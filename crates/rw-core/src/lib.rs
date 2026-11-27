@@ -32,6 +32,8 @@ pub struct Costume {
     pub bitmap_resolution: f64,
     pub rotation_center_x: f64,
     pub rotation_center_y: f64,
+    #[serde(default)]
+    pub size: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -69,11 +71,38 @@ pub enum Command {
     StopAll,
     SetEditingTarget { id: TargetId },
     LoadProject { bytes: Vec<u8> },
+    LoadProjectUrl {
+        url: String,
+    },
+    LoadProjectId {
+        id: String,
+    },
     SaveProject,
     SetTurboMode { enabled: bool },
     SetFramerate { fps: u32 },
     SetInterpolation { enabled: bool },
-    GetCostumeAsset { target: TargetId, index: usize },
+    SetHighQualityPen {
+        enabled: bool,
+    },
+    SetStageSize {
+        width: u32,
+        height: u32,
+    },
+    GetToolbox {
+        target: Option<TargetId>,
+    },
+    GetCostumeAsset {
+        target: TargetId,
+        index: usize,
+    },
+    GetCostumeThumbnail {
+        target: TargetId,
+        index: usize,
+    },
+    GetSoundSamples {
+        target: TargetId,
+        index: usize,
+    },
     /// scratch-blocks が VM に送るワークスペースイベントと同じ JSON を渡す
     BlockEvent { json: String },
     /// 上に当てはまらない操作。JS 側でメソッド名と引数を解釈する
@@ -90,7 +119,83 @@ pub enum Event {
     WorkspaceUpdate { target: TargetId, xml: String },
     RunningChanged { running: bool },
     TurboModeChanged { enabled: bool },
-    CostumeAsset { target: TargetId, index: usize, asset_id: String, data_url: String },
+    FramerateChanged {
+        fps: f64,
+    },
+    InterpolationChanged {
+        enabled: bool,
+    },
+    HighQualityPenChanged {
+        enabled: bool,
+    },
+    StageSizeChanged {
+        width: u32,
+        height: u32,
+    },
+    CompilerOptionsChanged {
+        enabled: bool,
+        warp_timer: bool,
+    },
+    RuntimeOptionsChanged {
+        fencing: bool,
+        misc_limits: bool,
+        max_clones: Option<f64>,
+    },
+    ToolboxUpdate {
+        target: Option<TargetId>,
+        xml: String,
+        blocks_json: String,
+    },
+    ExtensionAdded {
+        id: String,
+        category_json: String,
+    },
+    BlocksInfoUpdate {
+        id: String,
+        category_json: String,
+    },
+    MonitorsUpdate {
+        monitors_json: String,
+    },
+    ScriptGlow {
+        id: String,
+        active: bool,
+    },
+    BlockGlow {
+        id: String,
+        active: bool,
+    },
+    VisualReport {
+        id: String,
+        value: String,
+    },
+    CostumeAsset {
+        target: TargetId,
+        index: usize,
+        asset_id: String,
+        data_url: String,
+    },
+    CostumeThumbnail {
+        target: TargetId,
+        index: usize,
+        png: Vec<u8>,
+    },
+    SoundSamples {
+        target: TargetId,
+        index: usize,
+        asset_id: String,
+        sample_rate: u32,
+        channels: Vec<Vec<f32>>,
+    },
+    SoundData {
+        target: TargetId,
+        index: usize,
+        name: String,
+        samples: Vec<f32>,
+        rate: u32,
+        channels: u32,
+        size: usize,
+    },
     ProjectSaved { bytes: Vec<u8> },
     Error { message: String },
 }

@@ -1,0 +1,74 @@
+// Project data, web stores and token lookup follow TurboWarp scratch-gui (GPL-3.0).
+import ScratchStorage from '@turbowarp/scratch-storage';
+import defaultProject from './default-project/project.json';
+import backdrop from './default-project/cd21514d0531fdffb22204e0ec5ed84a.svg?raw';
+import costume from './default-project/dango-cat.svg?raw';
+
+const PROJECT_HOST = 'https://projects.scratch.mit.edu';
+const ASSET_HOST = 'https://assets.scratch.mit.edu';
+const METADATA_HOSTS = ['trampoline.turbowarp.org', 'trampoline.turbowarp.xyz'];
+
+export function createStorage() {
+    const storage = new ScratchStorage();
+    const {AssetType, DataFormat} = storage;
+    const encoder = new TextEncoder();
+    storage.cache(AssetType.ImageVector, DataFormat.SVG, encoder.encode(backdrop),
+        'cd21514d0531fdffb22204e0ec5ed84a');
+    storage.cache(AssetType.ImageVector, DataFormat.SVG, encoder.encode(costume),
+        '927d672925e7b99f7813735c484c6922');
+
+    storage.addWebStore([AssetType.Project], asset => `${PROJECT_HOST}/${asset.assetId}`);
+    storage.addWebStore([AssetType.ImageVector, AssetType.ImageBitmap, AssetType.Sound, AssetType.Font],
+        asset => `${ASSET_HOST}/internalapi/asset/${asset.assetId}.${asset.dataFormat}/get/`);
+    return storage;
+}
+
+async function fetchProjectToken(id) {
+    let firstError;
+    const query = new URLSearchParams({rudebuster: Math.random()});
+    for (const host of METADATA_HOSTS) {
+        let response;
+        try {
+            response = await fetch(`https://${host}/api/projects/${id}?${query}`);
+            if (!response.ok) throw new Error(`HTTP ${response.status}`);
+            return (await response.json()).project_token;
+        } catch (error) {
+            if ([400, 404, 451].includes(response?.status)) throw error;
+            firstError ??= error;
+        }
+    }
+    throw firstError;
+}
+
+async function fetchProject(url) {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(`Could not load project: HTTP ${response.status}`);
+    return response.arrayBuffer();
+}
+
+export function loadProjectUrl(url) {
+    url = url.trim();
+    if (!url) throw new Error('A project URL is required');
+    if (!/^(https?|data):/i.test(url)) url = `https://${url}`;
+    return fetchProject(url);
+}
+
+export async function loadProjectId(input) {
+    const [id, query] = input.replace(/^#/, '').split('?');
+    if (id === '0') return defaultProject;
+    if (!/^\d+$/.test(id)) throw new Error(`Invalid Scratch project ID: ${id}`);
+    const token = new URLSearchParams(query).get('token') ??
+        new URLSearchParams(location.search).get('token') ?? await fetchProjectToken(id);
+    const url = new URL(`${PROJECT_HOST}/${id}`);
+    if (token) url.searchParams.set('token', token);
+    return fetchProject(url);
+}
+
+export function initialProject() {
+    const url = new URLSearchParams(location.search).get('project_url');
+    if (url) return loadProjectUrl(url);
+    if (/^#\d+(?:\?|$)/.test(location.hash)) return loadProjectId(location.hash);
+    return defaultProject;
+}
+
+export {defaultProject};

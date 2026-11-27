@@ -1,0 +1,37 @@
+#!/bin/sh
+set -eu
+
+cd "$(dirname "$0")"
+bindgen=${WASM_BINDGEN:-wasm-bindgen}
+
+build() {
+    profile=debug
+    if [ "${1:-}" = --release ]; then
+        profile=release
+        cargo build --locked --target wasm32-unknown-unknown -p rw-app --lib --release || return $?
+    else
+        # Keep Cargo's debug dependencies, but remove DWARF from the final app
+        # before wasm-bindgen reads it.
+        cargo rustc --locked --target wasm32-unknown-unknown -p rw-app --lib -- -C strip=debuginfo || return $?
+    fi
+    target_dir=$(cargo metadata --locked --no-deps --format-version 1 |
+        node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).target_directory')
+    "$bindgen" --target web --out-dir pkg "$target_dir/wasm32-unknown-unknown/$profile/rw_app.wasm"
+}
+
+case "${1:---release}" in
+    --release) build --release ;;
+    --debug) build ;;
+    --watch)
+        # Rebuild when Rust sources, manifests, or the workspace lockfile change.
+        while :; do
+            stamp=$(find ../crates ../Cargo.toml ../Cargo.lock -type f \( -name '*.rs' -o -name 'Cargo.toml' -o -name 'Cargo.lock' \) -exec cksum {} + | cksum)
+            if [ "$stamp" != "${previous_stamp:-}" ]; then
+                previous_stamp=$stamp
+                build || true
+            fi
+            sleep 1
+        done
+        ;;
+    *) echo "Usage: $0 [--release | --debug | --watch]" >&2; exit 2 ;;
+esac

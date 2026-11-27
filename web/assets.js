@@ -1,0 +1,256 @@
+import WavEncoder from 'wav-encoder';
+
+// A timed-out VM encoder can still finish later. Keep its asset reference so
+// another edit cannot overtake it.
+const pendingBitmapAssets = new WeakMap();
+
+export function getTarget(vm, id) {
+    const target = id == null ? vm.editingTarget : vm.runtime.getTargetById(id);
+    if (!target) throw new Error(id == null ? 'No editing target' : `Unknown target ${id}`);
+    return target;
+}
+
+export function getAsset(target, kind, index) {
+    const assets = kind === 'costume' ? target.getCostumes() : target.getSounds();
+    const asset = assets[index];
+    if (!Number.isInteger(index) || !asset) throw new Error(`Unknown ${kind} index ${index}`);
+    return asset;
+}
+
+function editableCostume(target, index) {
+    const costume = getAsset(target, 'costume', index);
+    if (pendingBitmapAssets.has(costume) && pendingBitmapAssets.get(costume) === costume.asset) {
+        throw new Error('The VM is still encoding a bitmap for this costume');
+    }
+    return costume;
+}
+
+function canvasFor(width, height) {
+    const canvas = document.createElement('canvas');
+    canvas.width = width;
+    canvas.height = height;
+    return canvas;
+}
+
+function thumbnail(renderer, costume) {
+    const [width, height] = renderer.getSkinSize(costume.skinId);
+    if (width <= 0 || height <= 0) return canvasFor(1, 1).toDataURL('image/png');
+    const drawable = renderer.createDrawable('sprite');
+    try {
+        renderer.updateDrawableSkinId(drawable, costume.skinId);
+        const size = Math.min(100, 96 / Math.max(width, height) * 100);
+        renderer.updateDrawableDirectionScale(drawable, 90, [size, size]);
+        const {imageData} = renderer.extractDrawableScreenSpace(drawable);
+        const canvas = canvasFor(imageData.width, imageData.height);
+        canvas.getContext('2d').putImageData(imageData, 0, 0);
+        return canvas.toDataURL('image/png');
+    } finally {
+        renderer.destroyDrawable(drawable, 'sprite');
+    }
+}
+
+export function emitCostumeAsset(vm, emit, {target, index}) {
+    const costume = getAsset(getTarget(vm, target), 'costume', index);
+    const dataUrl = costume.asset?.encodeDataURI();
+    if (!dataUrl) throw new Error(`Missing costume asset for index ${index}`);
+    emit('costumeAsset', {target, index, asset_id: costume.assetId, data_url: dataUrl});
+}
+
+export function emitCostumeThumbnail(vm, emit, {target, index}) {
+    const costume = getAsset(getTarget(vm, target), 'costume', index);
+    const dataUrl = thumbnail(vm.renderer, costume);
+    const png = Array.from(atob(dataUrl.split(',')[1]), char => char.charCodeAt(0));
+    emit('costumeThumbnail', {target, index, png});
+}
+
+function soundBuffer(sprite, index) {
+    const sound = getAsset(sprite, 'sound', index);
+    const buffer = sprite.sprite.soundBank?.getSoundPlayer(sound.soundId)?.buffer;
+    if (!buffer) throw new Error(`Missing audio buffer for index ${index}`);
+    return {sound, buffer};
+}
+
+export function emitSoundSamples(vm, emit, {target, index}) {
+    const {sound, buffer} = soundBuffer(getTarget(vm, target), index);
+    const channels = Array.from({length: buffer.numberOfChannels}, (_, channel) =>
+        Array.from(buffer.getChannelData(channel)));
+    emit('soundSamples', {target, index, asset_id: sound.assetId, sample_rate: buffer.sampleRate, channels});
+}
+
+export function emitSoundData(vm, emit, index, id) {
+    const target = getTarget(vm, id);
+    const {sound, buffer} = soundBuffer(target, index);
+    emit('soundData', {
+        target: target.id,
+        index,
+        name: sound.name,
+        samples: Array.from(buffer.getChannelData(0)),
+        rate: buffer.sampleRate,
+        channels: buffer.numberOfChannels,
+        size: sound.asset?.data.byteLength ?? 0,
+    });
+}
+
+async function imageData(bitmap) {
+    if (typeof bitmap !== 'string') {
+        return new ImageData(Uint8ClampedArray.from(bitmap.data), bitmap.width, bitmap.height);
+    }
+    if (!/^data:image\/png[;,]/i.test(bitmap)) throw new Error('Expected a PNG data URL');
+    const image = new Image();
+    image.src = bitmap;
+    await image.decode();
+    const canvas = canvasFor(image.naturalWidth, image.naturalHeight);
+    const context = canvas.getContext('2d', {willReadFrequently: true});
+    context.drawImage(image, 0, 0);
+    return context.getImageData(0, 0, canvas.width, canvas.height);
+}
+
+async function updateBitmap(vm, index, bitmap, x, y, resolution, id) {
+    const target = getTarget(vm, id);
+    const costume = editableCostume(target, index);
+    const pixels = await imageData(bitmap);
+    if (!target.getCostumes().includes(costume) || vm.runtime.getTargetById(target.id) !== target) {
+        throw new Error('The costume was removed before it could be updated');
+    }
+    const previousAsset = costume.asset;
+
+    // The VM sends targetsUpdate only after canvas.toBlob and FileReader finish.
+    // Wait for the new asset so a subsequent edit or save sees the encoded PNG.
+    await new Promise((resolve, reject) => {
+        const cleanup = () => {
+            clearTimeout(timeout);
+            vm.off('targetsUpdate', check);
+        };
+        const check = () => {
+            if (costume.asset === previousAsset) return;
+            pendingBitmapAssets.delete(costume);
+            cleanup();
+            resolve();
+        };
+        const timeout = setTimeout(() => {
+            cleanup();
+            reject(new Error('The VM did not finish encoding the costume bitmap'));
+        }, 10000);
+        vm.on('targetsUpdate', check);
+        try {
+            pendingBitmapAssets.set(costume, previousAsset);
+            vm._updateBitmap(costume, pixels, x, y, resolution);
+        } catch (error) {
+            pendingBitmapAssets.delete(costume);
+            cleanup();
+            reject(error);
+        }
+    });
+}
+
+function localAsset(storage, type, descriptor, format) {
+    const {bytes, ...asset} = descriptor;
+    if (bytes) {
+        asset.asset = storage.createAsset(type, format, Uint8Array.from(bytes), null, true);
+        asset.assetId = asset.asset.assetId;
+        asset.dataFormat = asset.asset.dataFormat;
+    }
+    return asset;
+}
+
+function soundChannels({channels, samples}) {
+    const channelData = (channels ?? [samples]).map(channel => Float32Array.from(channel));
+    if (!channelData.length || !channelData[0].length ||
+        channelData.some(channel => channel.length !== channelData[0].length)) {
+        throw new Error('All sound channels must have the same positive length');
+    }
+    return channelData;
+}
+
+async function wavBytes(sampleRate, channelData) {
+    return new Uint8Array(await WavEncoder.encode({sampleRate, channelData}));
+}
+
+export function assetMethods(vm) {
+    const storage = vm.runtime.storage;
+
+    function addCostume(method, md5ext, descriptor, ...args) {
+        const asset = localAsset(storage, /\.svg$/i.test(md5ext ?? '') || descriptor.dataFormat === 'svg' ?
+            storage.AssetType.ImageVector : storage.AssetType.ImageBitmap,
+        descriptor, descriptor.dataFormat ?? md5ext?.split('.').pop());
+        const name = asset.asset ? `${asset.assetId}.${asset.dataFormat}` : md5ext;
+        return vm[method](name, asset, ...args);
+    }
+
+    async function addSound(descriptor, id) {
+        const target = getTarget(vm, id);
+        if (Array.isArray(descriptor.samples) || Array.isArray(descriptor.channels)) {
+            const {name, sampleRate} = descriptor;
+            descriptor = {name, dataFormat: 'wav', bytes: await wavBytes(sampleRate, soundChannels(descriptor))};
+        }
+        const asset = localAsset(storage, storage.AssetType.Sound, descriptor, descriptor.dataFormat);
+        asset.md5 = asset.asset ? `${asset.assetId}.${asset.dataFormat}` : asset.md5 ?? asset.md5ext;
+        return vm.addSound(asset, target.id);
+    }
+
+    function editAsset(method, id, ...args) {
+        const target = getTarget(vm, id);
+        if (target === vm.editingTarget) return vm[method](...args);
+        // These VM methods operate on the receiver's editingTarget. Bind event
+        // emission to the live VM so the real selection is preserved.
+        const receiver = {
+            editingTarget: target,
+            runtime: vm.runtime,
+            emitTargetsUpdate: vm.emitTargetsUpdate.bind(vm),
+        };
+        return vm[method].call(receiver, ...args);
+    }
+
+    async function duplicateAsset(kind, index, id) {
+        const target = getTarget(vm, id);
+        const asset = {...getAsset(target, kind, index)};
+        const costume = kind === 'costume';
+        if (costume) await vm.addCostume(`${asset.assetId}.${asset.dataFormat}`, asset, target.id);
+        else await vm.addSound(asset, target.id);
+        const assets = costume ? target.getCostumes() : target.getSounds();
+        const newIndex = assets.indexOf(asset);
+        if (costume) {
+            vm.reorderCostume(target.id, newIndex, index + 1);
+            target.setCostume(index + 1);
+        } else {
+            vm.reorderSound(target.id, newIndex, index + 1);
+        }
+    }
+
+    async function updateSoundBuffer(index, pcm, id) {
+        if (typeof index === 'object') {
+            pcm = index;
+            index = pcm.index;
+        }
+        const target = getTarget(vm, id);
+        const sound = getAsset(target, 'sound', index);
+        const channelData = soundChannels(pcm);
+        const newBuffer = new AudioBuffer({
+            length: channelData[0].length,
+            numberOfChannels: channelData.length,
+            sampleRate: pcm.sampleRate,
+        });
+        channelData.forEach((channel, index) => newBuffer.copyToChannel(channel, index));
+        const encoding = await wavBytes(pcm.sampleRate, channelData);
+        if (target.getSounds()[index] !== sound || vm.runtime.getTargetById(target.id) !== target) {
+            throw new Error('The sound was removed before it could be updated');
+        }
+        editAsset('updateSoundBuffer', target.id, index, newBuffer, encoding);
+    }
+
+    return {
+        addCostume: (...args) => addCostume('addCostume', ...args),
+        addBackdrop: (...args) => addCostume('addBackdrop', ...args),
+        addCostumeFromLibrary: (...args) => addCostume('addCostumeFromLibrary', ...args),
+        addSound,
+        renameCostume: (index, name, id) => editAsset('renameCostume', id, index, name),
+        deleteCostume: (index, id) => editAsset('deleteCostume', id, index),
+        duplicateCostume: (index, id) => duplicateAsset('costume', index, id),
+        renameSound: (index, name, id) => editAsset('renameSound', id, index, name),
+        deleteSound: (index, id) => editAsset('deleteSound', id, index),
+        duplicateSound: (index, id) => duplicateAsset('sound', index, id),
+        updateSvg: (index, svg, x, y, id) => vm._updateSvg(editableCostume(getTarget(vm, id), index), svg, x, y),
+        updateBitmap: (...args) => updateBitmap(vm, ...args),
+        updateSoundBuffer,
+    };
+}
