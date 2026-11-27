@@ -1115,13 +1115,14 @@ mod tests {
         let theme = Theme::default();
         for width in [1280.0, 320.0] {
             let ctx = egui::Context::default();
-            let output = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 720.0))),
                     ..Default::default()
                 },
                 |ui| addons.show_settings(ui, &theme, "en"),
             );
+            output.textures_delta.clear();
             assert!(output.shapes.len() > 20);
         }
     }
