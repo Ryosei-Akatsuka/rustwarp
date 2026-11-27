@@ -355,10 +355,19 @@ impl SettingsStore {
             return false;
         };
         let scale = step_places.max(places);
-        let Some(current) = current.checked_mul(10_i128.pow(scale - places)) else {
+        let Some(current_factor) = 10_i128.checked_pow(scale - places) else {
             return false;
         };
-        let Some(step) = step.abs().checked_mul(10_i128.pow(scale - step_places)) else {
+        let Some(current) = current.checked_mul(current_factor) else {
+            return false;
+        };
+        let Some(step_factor) = 10_i128.checked_pow(scale - step_places) else {
+            return false;
+        };
+        let Some(step) = step.abs().checked_mul(step_factor) else {
+            return false;
+        };
+        let Some(unit) = 10_u128.checked_pow(scale) else {
             return false;
         };
         let direction = ui.input_mut(|input| {
@@ -377,7 +386,6 @@ impl SettingsStore {
             return false;
         };
         let magnitude = next.unsigned_abs();
-        let unit = 10_u128.pow(scale);
         *value = format!("{}{}", if next < 0 { "-" } else { "" }, magnitude / unit);
         let remainder = magnitude % unit;
         if remainder != 0 {

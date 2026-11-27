@@ -17,8 +17,11 @@ pub(crate) fn line(a: Point, b: Point) -> BezPath {
 }
 
 pub(crate) fn brush(points: &[Point], width: f64) -> BezPath {
-    if points.len() < 2 || points.iter().all(|point| point.distance(points[0]) < 0.01) {
-        return kurbo::Circle::new(points[0], width / 2.0).to_path(0.1);
+    let Some(&first) = points.first() else {
+        return BezPath::new();
+    };
+    if points.len() < 2 || points.iter().all(|point| point.distance(first) < 0.01) {
+        return kurbo::Circle::new(first, width / 2.0).to_path(0.1);
     }
     let mut path = BezPath::new();
     path.move_to(points[0]);

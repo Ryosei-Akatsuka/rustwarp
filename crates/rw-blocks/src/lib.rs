@@ -648,6 +648,7 @@ impl Editor {
                 self.layout_dirty = true;
                 self.flyout_dirty = true;
                 self.cancel_field(rt);
+                self.drop_stale_dialog();
             }
         }
         if let Some(next) = self
@@ -662,6 +663,26 @@ impl Editor {
             self.layout_dirty = true;
             self.flyout_dirty = true;
             self.cancel_field(rt);
+            self.drop_stale_dialog();
+        }
+    }
+
+    fn drop_stale_dialog(&mut self) {
+        let stale = match &self.dialog {
+            Some(widgets::Dialog::DeleteVariable(id)) => !self.workspace.variables.contains_key(id),
+            Some(widgets::Dialog::Comment { id, .. }) => !self.workspace.comments.contains_key(id),
+            Some(widgets::Dialog::Procedure(procedure)) => {
+                procedure.editing.as_deref().is_some_and(|old| {
+                    !self.workspace.blocks.values().any(|block| {
+                        block.opcode == "procedures_prototype"
+                            && block.mutation.as_ref().and_then(|m| m.attr("proccode")) == Some(old)
+                    })
+                })
+            }
+            _ => false,
+        };
+        if stale {
+            self.dialog = None;
         }
     }
 

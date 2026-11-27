@@ -174,7 +174,7 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
                 );
                 let mut error_text = message.clone();
                 if error_text.len() > 4000 {
-                    error_text.truncate(4000);
+                    error_text.truncate(error_text.floor_char_boundary(4000));
                 }
                 ui.add(TextInput::unframed(&mut error_text.as_str(), error_rect.shrink(8.0), TextStyle::new(text::Font::Monospace, 14.0), pal.text_primary)
             .id(egui::Id::unique("invalid-project-error")).multiline_rows(5).interactive(false));
