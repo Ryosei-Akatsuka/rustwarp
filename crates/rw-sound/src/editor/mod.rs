@@ -1129,6 +1129,8 @@ impl Editor {
             || state.modals.blocks_input()
             || self.name_input_focused(ui)
             || self.name_input_active
+            || ui.ctx().memory(|m| m.focused().is_some())
+            || ui.ctx().egui_wants_keyboard_input()
         {
             return None;
         }

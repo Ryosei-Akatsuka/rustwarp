@@ -312,12 +312,20 @@ pub(super) fn rasterize_atlas_batch(
             .ok()?
             .data()
             .0;
-        // Premultiply pure-white glyphs: (255, 255, 255, a) -> (a, a, a, a).
+        // Premultiply RGBA while preserving color emoji RGB channels:
+        // monochrome white glyphs (255, 255, 255, a) become (a, a, a, a),
+        // while color emoji retain their true premultiplied RGB.
         for px in pixels.chunks_exact_mut(4) {
-            let a = px[3];
-            px[0] = a;
-            px[1] = a;
-            px[2] = a;
+            let a = u16::from(px[3]);
+            if a == 0 {
+                px[0] = 0;
+                px[1] = 0;
+                px[2] = 0;
+            } else if a < 255 {
+                px[0] = ((u16::from(px[0]) * a + 127) / 255) as u8;
+                px[1] = ((u16::from(px[1]) * a + 127) / 255) as u8;
+                px[2] = ((u16::from(px[2]) * a + 127) / 255) as u8;
+            }
         }
         Some(pixels)
     })
@@ -408,10 +416,13 @@ fn rasterize(
     with_canvas(|canvas| {
         if canvas.element.width() < width as u32 {
             canvas.element.set_width(width.next_power_of_two() as u32);
+            canvas.last_font = None;
         }
         if canvas.element.height() < height as u32 {
             canvas.element.set_height(height.next_power_of_two() as u32);
+            canvas.last_font = None;
         }
+        canvas.set_font(style);
         let ctx = &canvas.ctx;
         ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0).ok()?;
         ctx.clear_rect(0.0, 0.0, width as f64, height as f64);
@@ -424,7 +435,6 @@ fn rasterize(
             y - f64::from(top),
         )
         .ok()?;
-        ctx.set_font(&style.canvas_font());
         ctx.set_text_align("left");
         ctx.set_text_baseline("alphabetic");
         let [r, g, b, a] = key.color.to_srgba_unmultiplied();

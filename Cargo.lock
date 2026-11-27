@@ -2436,6 +2436,7 @@ dependencies = [
  "rw-theme",
  "serde",
  "serde_json",
+ "wasm-bindgen",
  "web-sys",
 ]
 

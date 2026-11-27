@@ -297,7 +297,7 @@ impl Widget for TextInput<'_> {
             self.rect.unwrap_or(output.text_clip_rect)
         };
         let ink = ui.painter_at(clip_rect);
-        if output.galley.is_empty() && !self.hint.is_empty() && !focused {
+        if output.galley.text().is_empty() && !self.hint.is_empty() && !focused {
             text::paint_aligned(
                 &ink,
                 pos2(
@@ -374,7 +374,8 @@ fn set_web_geometry(
                 _ => remaining.len(),
             };
             let (line, rest) = remaining.split_at(end);
-            let glyph_end = glyph_start + line.chars().count();
+            let glyph_start_clamped = glyph_start.min(glyphs.len());
+            let glyph_end = (glyph_start_clamped + line.chars().count()).min(glyphs.len());
             let mut placed = paragraph.clone();
             placed.ends_with_newline &= rest.is_empty();
             placed.pos = pos2(0.0, top);
@@ -382,7 +383,7 @@ fn set_web_geometry(
 
             let row = Arc::make_mut(&mut placed.row);
             row.glyphs
-                .extend_from_slice(&glyphs[glyph_start..glyph_end]);
+                .extend_from_slice(&glyphs[glyph_start_clamped..glyph_end]);
             let mut previous = 0.0;
             for ((byte, ch), glyph) in line.char_indices().zip(&mut row.glyphs) {
                 let advance = width_of(&line[..byte + ch.len_utf8()]);

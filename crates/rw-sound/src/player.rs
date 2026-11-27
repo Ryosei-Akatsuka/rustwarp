@@ -1,17 +1,26 @@
 //! `lib/audio/audio-buffer-player.js` 相当の再生。
 //!
-//! wasm32 では WebAudio の AudioContext で鳴らす。native では音は出さず、
-//! プレイヘッドの進行だけをシミュレートする（UI 開発用）。
+//! wasm32 では WebAudio の AudioContext で鳴らす（可能なら VM の共有 AudioContext を使う）。
+//! `AudioContext` が `suspended` のままでも壁時計フォールバックと `onended` で
+//! 必ず終端停止し、未処理 Promise 拒否や無限再描画を起こさない。
+
+#[cfg(target_arch = "wasm32")]
+use std::{cell::Cell, rc::Rc};
 
 use crate::audio::AudioBuffer;
 
 struct Playback {
     started_at: f64,
+    wall_started_at: f64,
     buffer_duration: f64,
     trim_start: f32,
     trim_end: f32,
     #[cfg(target_arch = "wasm32")]
     source: web_sys::AudioBufferSourceNode,
+    #[cfg(target_arch = "wasm32")]
+    ended: Rc<Cell<bool>>,
+    #[cfg(target_arch = "wasm32")]
+    _onended: Option<wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>>,
 }
 
 #[derive(Default)]
@@ -19,6 +28,8 @@ pub struct Player {
     playback: Option<Playback>,
     #[cfg(target_arch = "wasm32")]
     context: Option<web_sys::AudioContext>,
+    #[cfg(target_arch = "wasm32")]
+    owns_context: bool,
 }
 
 impl Player {
@@ -37,24 +48,35 @@ impl Player {
         }
 
         #[cfg(target_arch = "wasm32")]
-        let source = {
+        let (source, ended, onended) = {
             if self.context.is_none() {
-                self.context = web_sys::AudioContext::new().ok();
+                if let Some(shared) = shared_vm_audio_context() {
+                    self.context = Some(shared);
+                    self.owns_context = false;
+                } else if let Ok(created) = web_sys::AudioContext::new() {
+                    self.context = Some(created);
+                    self.owns_context = true;
+                }
             }
             let Some(context) = &self.context else { return };
-            let Some(source) = start_webaudio(context, buffer, trim_start, trim_end) else {
+            let Some(started) = start_webaudio(context, buffer, trim_start, trim_end) else {
                 return;
             };
-            source
+            started
         };
 
         self.playback = Some(Playback {
             started_at: self.current_time(),
+            wall_started_at: wall_time(),
             buffer_duration,
             trim_start,
             trim_end,
             #[cfg(target_arch = "wasm32")]
             source,
+            #[cfg(target_arch = "wasm32")]
+            ended,
+            #[cfg(target_arch = "wasm32")]
+            _onended: onended,
         });
     }
 
@@ -66,6 +88,7 @@ impl Player {
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(playback) = self.playback.take() {
+            web_sys::AudioScheduledSourceNode::set_onended(&playback.source, None);
             let _ = web_sys::AudioScheduledSourceNode::stop(&playback.source);
             let _ = playback.source.disconnect();
         }
@@ -78,10 +101,35 @@ impl Player {
     /// 現在の再生位置（サウンド全体に対する 0..1）。終端に達したら `None`。
     ///
     /// JS は `requestAnimationFrame` ごとに `percentage + trimStart` を通知し、
-    /// `trimEnd` に達すると停止する。ここでは毎フレーム同じ計算をする。
+    /// `trimEnd` に達すると停止する。AudioContext が `suspended` のまま動かない環境でも
+    /// 壁時計フォールバックと `onended` で終端停止を保証する。
     pub fn poll(&mut self) -> Option<f32> {
         let playback = self.playback.as_ref()?;
-        let elapsed = (self.current_time() - playback.started_at).max(0.0);
+        #[cfg(target_arch = "wasm32")]
+        if playback.ended.get() {
+            self.stop();
+            return None;
+        }
+        let wall_elapsed = (wall_time() - playback.wall_started_at).max(0.0);
+        let audio_elapsed = (self.current_time() - playback.started_at).max(0.0);
+        #[cfg(target_arch = "wasm32")]
+        let audio_running = self
+            .context
+            .as_ref()
+            .is_some_and(|ctx| ctx.state() == web_sys::AudioContextState::Running);
+        #[cfg(not(target_arch = "wasm32"))]
+        let audio_running = true;
+
+        let elapsed = if audio_running && audio_elapsed > 0.0 {
+            audio_elapsed
+        } else {
+            wall_elapsed
+        };
+        let play_duration = playback.buffer_duration * f64::from(playback.trim_end - playback.trim_start);
+        if wall_elapsed > play_duration + 0.25 {
+            self.stop();
+            return None;
+        }
         let percentage = elapsed / playback.buffer_duration;
         let playhead = percentage as f32 + playback.trim_start;
         if playhead < playback.trim_end {
@@ -101,12 +149,23 @@ impl Player {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            use std::time::{SystemTime, UNIX_EPOCH};
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map(|d| d.as_secs_f64())
-                .unwrap_or(0.0)
+            wall_time()
         }
+    }
+}
+
+fn wall_time() -> f64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        js_sys::Date::now() / 1000.0
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use std::time::{SystemTime, UNIX_EPOCH};
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64())
+            .unwrap_or(0.0)
     }
 }
 
@@ -114,10 +173,23 @@ impl Drop for Player {
     fn drop(&mut self) {
         self.stop();
         #[cfg(target_arch = "wasm32")]
-        if let Some(context) = self.context.take() {
+        if let Some(context) = self.context.take()
+            && self.owns_context
+        {
             let _ = context.close();
         }
     }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn shared_vm_audio_context() -> Option<web_sys::AudioContext> {
+    use wasm_bindgen::{JsCast, JsValue};
+    let window = web_sys::window()?;
+    let vm = js_sys::Reflect::get(&window, &JsValue::from_str("vm")).ok()?;
+    let runtime = js_sys::Reflect::get(&vm, &JsValue::from_str("runtime")).ok()?;
+    let audio = js_sys::Reflect::get(&runtime, &JsValue::from_str("audioEngine")).ok()?;
+    let ctx = js_sys::Reflect::get(&audio, &JsValue::from_str("audioContext")).ok()?;
+    ctx.dyn_into::<web_sys::AudioContext>().ok()
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -126,8 +198,21 @@ fn start_webaudio(
     buffer: &AudioBuffer,
     trim_start: f32,
     trim_end: f32,
-) -> Option<web_sys::AudioBufferSourceNode> {
-    let _ = context.resume();
+) -> Option<(
+    web_sys::AudioBufferSourceNode,
+    Rc<Cell<bool>>,
+    Option<wasm_bindgen::closure::Closure<dyn FnMut(web_sys::Event)>>,
+)> {
+    use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+
+    // Safely swallow NotAllowedError rejections when autoplay policy suspends AudioContext.
+    if let Ok(promise) = context.resume()
+        && let Ok(catch_val) = js_sys::Reflect::get(&promise, &JsValue::from_str("catch"))
+        && let Ok(catch_fn) = catch_val.dyn_into::<js_sys::Function>()
+    {
+        let noop = js_sys::Function::new_no_args("");
+        let _ = catch_fn.call1(&promise, &noop);
+    }
     let audio_buffer = context
         .create_buffer(1, buffer.samples.len() as u32, buffer.sample_rate as f32)
         .ok()?;
@@ -137,11 +222,20 @@ fn start_webaudio(
     source
         .connect_with_audio_node(&context.destination())
         .ok()?;
+    let ended = Rc::new(Cell::new(false));
+    let ended_flag = Rc::clone(&ended);
+    let onended = Closure::wrap(Box::new(move |_event: web_sys::Event| {
+        ended_flag.set(true);
+    }) as Box<dyn FnMut(web_sys::Event)>);
+    web_sys::AudioScheduledSourceNode::set_onended(
+        &source,
+        Some(onended.as_ref().unchecked_ref()),
+    );
     let duration = buffer.duration();
     let offset = duration * trim_start as f64;
     let play_duration = duration * (trim_end - trim_start) as f64;
     source
         .start_with_when_and_grain_offset_and_grain_duration(0.0, offset, play_duration)
         .ok()?;
-    Some(source)
+    Some((source, ended, Some(onended)))
 }
