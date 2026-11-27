@@ -1,30 +1,367 @@
-//! TurboWarp / scratch-l10n の翻訳文字列。
-//! TODO(i18n 担当): scratch-gui と scratch-l10n のメッセージを取り込み、全ロケールに対応する。
+//! TurboWarp / scratch-l10n translations.
+//!
+//! Message ids are the same ones scratch-gui passes to react-intl
+//! (`gui.menuBar.file`, `gui.gui.codeTab`, …), so ported components can keep
+//! using the upstream ids:
+//!
+//! ```ignore
+//! let label = rw_i18n::t("gui.menuBar.file", "File");
+//! let count = rw_i18n::t_args("gui.some.count", "{count} items", &[("count", "3")]);
+//! ```
+//!
+//! Block labels and addon strings use their own namespaces and id spaces:
+//! [`block_msg`] takes scratch-blocks ids (`MOTION_MOVESTEPS`), [`addon_msg`]
+//! takes Scratch Addons ids (`find-bar/@name`, `editor-devtools/copy-block`).
+//!
+//! The translations are generated offline by `tools/gen.mjs` from
+//! `@turbowarp/scratch-l10n`, `scratch-l10n`, `scratch-blocks` and the bundled
+//! addons, and embedded as compact little-endian tables (see `tools/gen.mjs`
+//! for the format). They are stored uncompressed: wasm data segments are
+//! compressed by the web server anyway, and avoiding a decompressor keeps the
+//! crate dependency-free and lets every lookup return `&'static str` without
+//! allocating. Only the locale/namespace tables that are actually used are
+//! parsed, once, on first access.
 
+mod data;
+mod detect;
+mod icu;
+mod table;
+
+use std::fmt;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Locale {
-    En,
-    Ja,
-}
+use table::Namespace;
 
-static LOCALE: AtomicUsize = AtomicUsize::new(0);
+/// A locale supported by TurboWarp, identified by its scratch-l10n code
+/// (`"ja"`, `"zh-cn"`, `"pt-br"`, …). Values can only be obtained from
+/// [`Locale::from_code`] or [`available_locales`], so the inner index is always
+/// valid.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct Locale(u8);
 
-pub fn set_locale(l: Locale) {
-    LOCALE.store(l as usize, Ordering::Relaxed);
-}
+impl Locale {
+    /// English, the fallback locale.
+    pub const ENGLISH: Self = Locale(data::EN_INDEX as u8);
 
-pub fn locale() -> Locale {
-    match LOCALE.load(Ordering::Relaxed) {
-        1 => Locale::Ja,
-        _ => Locale::En,
+    /// Looks up a locale by scratch-l10n code. Matching is ASCII
+    /// case-insensitive and accepts `_` instead of `-`, so `"pt-BR"` and
+    /// `"zh_cn"` resolve like `"pt-br"` and `"zh-cn"`.
+    pub fn from_code(code: &str) -> Option<Self> {
+        let normalized = code.trim().replace('_', "-");
+        data::LOCALES
+            .iter()
+            .position(|meta| meta.code.eq_ignore_ascii_case(&normalized))
+            .and_then(|index| u8::try_from(index).ok())
+            .map(Locale)
+    }
+
+    /// The scratch-l10n code, e.g. `"ja"` or `"pt-br"`.
+    pub fn code(self) -> &'static str {
+        data::LOCALES[self.0 as usize].code
+    }
+
+    /// The language name written in that language, as shown in the language
+    /// menu (`"日本語"`, `"Português Brasileiro"`, …).
+    pub fn native_name(self) -> &'static str {
+        data::LOCALES[self.0 as usize].name
+    }
+
+    /// Whether TurboWarp lays this locale out right-to-left.
+    pub fn is_rtl(self) -> bool {
+        data::LOCALES[self.0 as usize].rtl
     }
 }
 
-/// メッセージ ID（scratch-gui の `gui.menuBar.file` など）から文字列を引く。
-/// 見つからなければ `default` を返す。
+impl fmt::Debug for Locale {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Locale").field(&self.code()).finish()
+    }
+}
+
+impl Default for Locale {
+    fn default() -> Self {
+        Self::ENGLISH
+    }
+}
+
+static CURRENT: AtomicUsize = AtomicUsize::new(data::EN_INDEX);
+static ALL_LOCALES: OnceLock<Vec<Locale>> = OnceLock::new();
+
+/// Every locale TurboWarp supports, in scratch-l10n's language-menu order.
+pub fn available_locales() -> &'static [Locale] {
+    ALL_LOCALES.get_or_init(|| {
+        (0..data::LOCALES.len())
+            .filter_map(|index| u8::try_from(index).ok().map(Locale))
+            .collect()
+    })
+}
+
+fn current_index() -> usize {
+    let index = CURRENT.load(Ordering::Relaxed);
+    if index < data::LOCALES.len() {
+        index
+    } else {
+        data::EN_INDEX
+    }
+}
+
+/// The locale the editor is currently displaying.
+pub fn locale() -> Locale {
+    Locale(current_index() as u8)
+}
+
+/// The current locale's scratch-l10n code.
+pub fn locale_code() -> &'static str {
+    locale().code()
+}
+
+/// Whether the current locale is right-to-left.
+pub fn is_rtl() -> bool {
+    locale().is_rtl()
+}
+
+/// Switches the editor language and remembers it (`tw:language` in
+/// `localStorage` on wasm), like TurboWarp's language menu.
+pub fn set_locale(locale: Locale) {
+    CURRENT.store(locale.0 as usize, Ordering::Relaxed);
+    detect::store(locale.code());
+}
+
+/// Switches the editor language by scratch-l10n code. Returns `false` (and
+/// leaves the current locale unchanged) when the code is not supported.
+pub fn set_locale_code(code: &str) -> bool {
+    match Locale::from_code(code) {
+        Some(locale) => {
+            set_locale(locale);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Picks the initial locale the way TurboWarp does: a stored `tw:language`
+/// choice, then the browser's preferred languages, then `?locale=`/`?lang=`.
+/// On native builds this is always English.
+pub fn detect_locale() -> Locale {
+    detect::detect().unwrap_or(Locale::ENGLISH)
+}
+
+static GUI: Namespace = Namespace::new(data::GUI_KEYS, data::GUI_EN, data::GUI_BLOBS);
+static BLOCKS: Namespace = Namespace::new(data::BLOCKS_KEYS, data::BLOCKS_EN, data::BLOCKS_BLOBS);
+static ADDONS: Namespace = Namespace::new(data::ADDONS_KEYS, data::ADDONS_EN, data::ADDONS_BLOBS);
+
+/// The gui translation for the current locale. English uses the call-site
+/// default (the English source string), exactly like react-intl's
+/// `defaultMessage`.
+fn gui_message(id: &str) -> Option<&'static str> {
+    let index = current_index();
+    if index == data::EN_INDEX {
+        return None;
+    }
+    GUI.message(index, id)
+}
+
+/// Translates a scratch-gui message id (`gui.menuBar.file`) and falls back to
+/// `default` (the English string from the JSX) when the id is unknown or the
+/// current locale has no translation.
 pub fn t(id: &str, default: &'static str) -> String {
-    let _ = id;
-    default.to_string()
+    gui_message(id).unwrap_or(default).to_string()
+}
+
+/// Like [`t`], but also expands ICU placeholders:
+/// `{name}`, `{name, number}`, `{name, plural, …}` and `{name, select, …}`.
+pub fn t_args(id: &str, default: &'static str, args: &[(&str, &str)]) -> String {
+    let message = gui_message(id).unwrap_or(default);
+    icu::format(message, args, locale_code())
+}
+
+/// Translates a scratch-blocks label id (`MOTION_MOVESTEPS`). Falls back to
+/// English, then to `""` for unknown ids; use [`block_msg_or`] when a default
+/// should be visible instead.
+pub fn block_msg(id: &str) -> &'static str {
+    block_msg_or(id, "")
+}
+
+/// Translates a scratch-blocks label id, returning `default` for unknown ids.
+pub fn block_msg_or<'a>(id: &str, default: &'a str) -> &'a str {
+    match BLOCKS.message(current_index(), id) {
+        Some(message) => message,
+        None => default,
+    }
+}
+
+/// Translates a Scratch Addons message id (`find-bar/@name`,
+/// `editor-devtools/copy-block`). Falls back to English, then to `""`.
+pub fn addon_msg(id: &str) -> &'static str {
+    addon_msg_or(id, "")
+}
+
+/// Translates a Scratch Addons message id, returning `default` for unknown ids.
+pub fn addon_msg_or<'a>(id: &str, default: &'a str) -> &'a str {
+    match ADDONS.message(current_index(), id) {
+        Some(message) => message,
+        None => default,
+    }
+}
+
+/// Like [`addon_msg`], but expands ICU placeholders (addon strings use
+/// `{count, plural, …}` in a few places).
+pub fn addon_msg_args(id: &str, args: &[(&str, &str)]) -> String {
+    let message = addon_msg_or(id, "");
+    icu::format(message, args, locale_code())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// Tests mutate one process-wide locale; serialize the ones that do.
+    static LOCK: Mutex<()> = Mutex::new(());
+
+    fn with_locale(code: &str, f: impl FnOnce()) {
+        let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let previous = locale();
+        assert!(set_locale_code(code), "locale {code} should be supported");
+        f();
+        set_locale(previous);
+    }
+
+    #[test]
+    fn english_keeps_call_site_defaults() {
+        with_locale("en", || {
+            assert_eq!(t("gui.menuBar.file", "File"), "File");
+            assert_eq!(t("gui.gui.codeTab", "Code"), "Code");
+        });
+    }
+
+    #[test]
+    fn japanese_known_ids() {
+        with_locale("ja", || {
+            assert_eq!(t("gui.menuBar.file", "File"), "ファイル");
+            assert_eq!(t("gui.menuBar.edit", "Edit"), "編集");
+            assert_eq!(t("gui.menuBar.language", "Language"), "言語");
+            assert_eq!(t("gui.gui.codeTab", "Code"), "コード");
+            assert_eq!(t("gui.gui.costumesTab", "Costumes"), "コスチューム");
+        });
+    }
+
+    #[test]
+    fn german_known_ids() {
+        with_locale("de", || {
+            assert_eq!(t("gui.menuBar.file", "File"), "Datei");
+            assert_eq!(t("gui.gui.codeTab", "Code"), "Skripte");
+            assert_eq!(t("gui.gui.soundsTab", "Sounds"), "Klänge");
+        });
+    }
+
+    #[test]
+    fn substitutes_placeholders() {
+        with_locale("ja", || {
+            assert_eq!(
+                t_args(
+                    "gui.connection.updatePeripheral.microBitConnect",
+                    "Connect your {extensionName} to this device using a USB cable.",
+                    &[("extensionName", "micro:bit")]
+                ),
+                "micro:bitをUSBケーブルで接続してください"
+            );
+            assert_eq!(
+                t_args(
+                    "gui.connection.updatePeripheral.progress",
+                    "Updating {progressPercentage}%",
+                    &[("progressPercentage", "42")]
+                ),
+                " 42% 更新中"
+            );
+        });
+        with_locale("de", || {
+            assert_eq!(
+                t_args("gui.crashMessage.errorNumber", "Your error was logged with id {errorId}", &[
+                    ("errorId", "abc")
+                ]),
+                "Der Fehler wurde unter der ID abc gespeichert."
+            );
+        });
+    }
+
+    #[test]
+    fn unknown_ids_fall_back_to_default() {
+        with_locale("ja", || {
+            assert_eq!(t("gui.this.id.does.not.exist", "Fallback"), "Fallback");
+            assert_eq!(
+                t_args("gui.this.id.does.not.exist", "Hello {name}", &[("name", "World")]),
+                "Hello World"
+            );
+        });
+    }
+
+    #[test]
+    fn block_labels() {
+        with_locale("ja", || {
+            assert_eq!(block_msg("MOTION_MOVESTEPS"), "%1 歩動かす");
+            assert_eq!(block_msg("LOOKS_SAY"), "%1 と言う");
+            assert_eq!(block_msg("NOT_A_REAL_BLOCK"), "");
+            assert_eq!(block_msg_or("NOT_A_REAL_BLOCK", "fallback"), "fallback");
+        });
+        with_locale("de", || {
+            assert_eq!(block_msg("MOTION_MOVESTEPS"), "gehe %1 er Schritt");
+        });
+    }
+
+    #[test]
+    fn addon_labels_and_plurals() {
+        with_locale("ja", || {
+            assert_eq!(addon_msg("find-bar/@name"), "エディター検索バー");
+            assert_eq!(
+                addon_msg_args("editor-devtools/orphaned", &[("count", "3")]),
+                "開発者ツール: 未使用の値ブロックを 3 個見つけました。削除しますか?"
+            );
+        });
+        with_locale("en", || {
+            assert_eq!(addon_msg("find-bar/@name"), "Editor find bar");
+            assert_eq!(
+                addon_msg_args("editor-devtools/orphaned", &[("count", "1")]),
+                "Developer tools: Delete 1 orphaned reporter block?"
+            );
+            assert_eq!(
+                addon_msg_args("editor-devtools/orphaned", &[("count", "4")]).trim_end(),
+                "Developer tools: Delete 4 orphaned reporter blocks?"
+            );
+        });
+    }
+
+    #[test]
+    fn locale_metadata() {
+        assert_eq!(available_locales().len(), 80);
+        assert_eq!(Locale::from_code("ja").map(Locale::native_name), Some("日本語"));
+        assert_eq!(Locale::from_code("pt-BR").map(Locale::code), Some("pt-br"));
+        assert_eq!(Locale::from_code("zh_cn").map(Locale::code), Some("zh-cn"));
+        assert_eq!(Locale::from_code("en-US"), None);
+        assert!(Locale::from_code("ar").is_some_and(Locale::is_rtl));
+        assert!(Locale::from_code("he").is_some_and(Locale::is_rtl));
+        assert!(Locale::from_code("fa").is_some_and(Locale::is_rtl));
+        assert!(Locale::from_code("ckb").is_some_and(Locale::is_rtl));
+        assert!(!Locale::from_code("ja").is_some_and(Locale::is_rtl));
+        assert_eq!(Locale::default(), Locale::ENGLISH);
+    }
+
+    #[test]
+    fn rtl_flag_tracks_current_locale() {
+        with_locale("ar", || assert!(is_rtl()));
+        with_locale("en", || assert!(!is_rtl()));
+    }
+
+    #[test]
+    fn every_embedded_table_parses() {
+        for (index, locale) in available_locales().iter().enumerate() {
+            assert!(GUI.parsed_entries(index).is_some(), "gui table for {}", locale.code());
+            assert!(BLOCKS.parsed_entries(index).is_some(), "blocks table for {}", locale.code());
+            assert!(ADDONS.parsed_entries(index).is_some(), "addons table for {}", locale.code());
+        }
+        // A few sanity checks on the English tables (block/addon lookups use them as fallback).
+        assert!(BLOCKS.parsed_entries(Locale::ENGLISH.0 as usize).is_some_and(|n| n > 200));
+        assert!(ADDONS.parsed_entries(Locale::ENGLISH.0 as usize).is_some_and(|n| n > 500));
+    }
 }

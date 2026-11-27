@@ -2059,6 +2059,11 @@ dependencies = [
 [[package]]
 name = "rw-i18n"
 version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "wasm-bindgen",
+ "web-sys",
+]
 
 [[package]]
 name = "rw-paint"
