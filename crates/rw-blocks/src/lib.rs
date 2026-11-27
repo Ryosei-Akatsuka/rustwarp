@@ -861,10 +861,8 @@ impl Editor {
             else {
                 return;
             };
-            if duplicate_argument {
-                if let Some(block) = floating.blocks.get_mut(&root) {
-                    block.shadow = false;
-                }
+            if duplicate_argument && let Some(block) = floating.blocks.get_mut(&root) {
+                block.shadow = false;
             }
             (root, None)
         } else {
@@ -1207,9 +1205,11 @@ mod tests {
 
     #[test]
     fn numeric_restrictor_and_tab_field_order_match_blockly() {
-        let mut positive_int = definitions::Arg::default();
-        positive_int.min = Some(0.0);
-        positive_int.precision = Some(1.0);
+        let positive_int = definitions::Arg {
+            min: Some(0.0),
+            precision: Some(1.0),
+            ..Default::default()
+        };
         let mut text = "-12.3abc4".to_owned();
         widgets::restrict_number_input(&mut text, &positive_int);
         assert_eq!(text, "1234");

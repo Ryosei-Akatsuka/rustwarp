@@ -483,9 +483,15 @@ impl Measure {
         let mut ports = Vec::new();
         let mut fields = Vec::new();
         let mut decorations = Vec::new();
+        struct AlignedRow {
+            align: RowAlign,
+            row_end: f32,
+            decorations: std::ops::Range<usize>,
+            fields: std::ops::Range<usize>,
+            children: std::ops::Range<usize>,
+        }
         let mut inherited_width: f32 = 0.0;
-        let mut aligned_rows: Vec<(RowAlign, f32, usize, usize, usize, usize, usize, usize)> =
-            Vec::new();
+        let mut aligned_rows: Vec<AlignedRow> = Vec::new();
         for (index, row) in rows.iter().enumerate() {
             let following = rows.get(index + 1);
             if let Some(name) = &row.statement {
@@ -779,16 +785,13 @@ impl Measure {
             }
             let row_end = x + padding(row.inline.last());
             if row.align != RowAlign::Left {
-                aligned_rows.push((
-                    row.align,
+                aligned_rows.push(AlignedRow {
+                    align: row.align,
                     row_end,
-                    dec_start,
-                    decorations.len(),
-                    field_start,
-                    fields.len(),
-                    child_start,
-                    children.len(),
-                ));
+                    decorations: dec_start..decorations.len(),
+                    fields: field_start..fields.len(),
+                    children: child_start..children.len(),
+                });
                 let _ = (port_start, empty_start);
             }
             width = width.max(row_end);
@@ -800,16 +803,16 @@ impl Measure {
         if shape.reporter() {
             width = width.max(y + 2.0);
         }
-        for (align, row_end, dec_s, dec_e, fld_s, fld_e, ch_s, ch_e) in aligned_rows {
-            let extra = (width - row_end).max(0.0);
-            let dx = match align {
+        for aligned in aligned_rows {
+            let extra = (width - aligned.row_end).max(0.0);
+            let dx = match aligned.align {
                 RowAlign::Right => extra,
                 RowAlign::Centre => extra / 2.0,
                 RowAlign::Left => 0.0,
             };
             if dx > 0.0 {
                 let shift = vec2(dx, 0.0);
-                for visual in &mut decorations[dec_s..dec_e] {
+                for visual in &mut decorations[aligned.decorations] {
                     match visual {
                         Visual::Text { at, .. } | Visual::Matrix { at, .. } => *at += shift,
                         Visual::Image { rect, .. }
@@ -817,10 +820,10 @@ impl Measure {
                         | Visual::DropdownBox { rect, .. } => *rect = rect.translate(shift),
                     }
                 }
-                for field in &mut fields[fld_s..fld_e] {
+                for field in &mut fields[aligned.fields] {
                     field.rect = field.rect.translate(shift);
                 }
-                for (_, offset) in &mut children[ch_s..ch_e] {
+                for (_, offset) in &mut children[aligned.children] {
                     *offset += shift;
                 }
             }
