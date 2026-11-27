@@ -181,8 +181,8 @@ export function installBackpack(vm) {
             const root = (payload.blocks || payload).find(block => block.topLevel);
             if (root && position) [root.x, root.y] = position;
             await vm.shareBlocksToTarget(payload, target);
-            vm.refreshWorkspace();
             vm.runtime.emitProjectChanged();
+            vm.refreshWorkspace();
         } else {
             const storage = vm.runtime.storage;
             const format = formatForMime[mime];

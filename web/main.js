@@ -30,8 +30,16 @@ async function main() {
     const wasmReady = init({module_or_path: wasm});
 
     const canvas = document.getElementById('rustwarp-canvas');
+    canvas.addEventListener('webglcontextlost', event => {
+        event.preventDefault();
+        console.warn('[RustWarp] UI WebGL context lost');
+    }, false);
+    canvas.addEventListener('webglcontextrestored', () => {
+        console.info('[RustWarp] UI WebGL context restored');
+        window.rustwarpHost?.notify?.();
+    }, false);
     if (location.pathname.endsWith('/addons.html')) {
-        document.title = 'Addon Settings - RustWarp';
+        document.title = 'Addon Settings - TurboWarp';
         await wasmReady;
         await start_addons(canvas.id);
         return;

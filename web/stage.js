@@ -117,7 +117,7 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
         if (!inside(point)) return;
         const {data, width, height, color} = renderer.extractColor(point.x, point.y, 20);
         emit('stageColorSampled', {
-            x, y, width, height, rgba: Array.from(color ? [color.r, color.g, color.b, color.a] : []),
+            x, y, width, height, rgba: color ? [color.r, color.g, color.b, color.a] : [0, 0, 0, 0],
             pixels: Array.from(data), selected,
         });
     }
@@ -233,6 +233,18 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
         vm.runtime.emit('ANSWER', answer.value);
     });
 
+    let lastDpr = window.devicePixelRatio || 1;
+    const syncDpr = () => {
+        const dpr = window.devicePixelRatio || 1;
+        if (dpr === lastDpr) return;
+        lastDpr = dpr;
+        if (rect) {
+            renderer.resize(rect[2], rect[3]);
+            renderer.draw();
+        }
+    };
+    window.addEventListener('resize', syncDpr);
+
     function resizeMonitors() {
         if (!rect) return;
         const [width, height] = renderer.getNativeSize();
@@ -256,7 +268,10 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
         },
         setRect(next) {
             if (next && (next[2] <= 0 || next[3] <= 0)) next = null;
-            if (next ? next.every((value, index) => value === rect?.[index]) : !rect) return;
+            const dpr = window.devicePixelRatio || 1;
+            const dprChanged = dpr !== lastDpr;
+            lastDpr = dpr;
+            if (!dprChanged && (next ? next.every((value, index) => value === rect?.[index]) : !rect)) return;
             if (!next) {
                 finishPress(press?.point, true);
                 if (eyedropper) setEyedropper(false);
@@ -269,7 +284,7 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
             const style = {left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`};
             Object.assign(stage.style, style);
             Object.assign(overlays.style, style);
-            if (!previous || width !== previous[2] || height !== previous[3]) {
+            if (dprChanged || !previous || width !== previous[2] || height !== previous[3]) {
                 renderer.resize(width, height);
                 renderer.draw();
             }

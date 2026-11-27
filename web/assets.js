@@ -1,5 +1,5 @@
 import WavEncoder from 'wav-encoder';
-import {frameSoundSamples} from './workspace-binary.js';
+import {frameCostumeThumbnail, frameSoundData, frameSoundSamples} from './workspace-binary.js';
 
 // A timed-out VM encoder can still finish later. Keep its asset reference so
 // another edit cannot overtake it.
@@ -129,14 +129,14 @@ export function emitCostumeAsset(vm, emit, {target, index}) {
     emit('costumeAsset', {target, index, asset_id: costume.assetId, data_url: dataUrl});
 }
 
-export async function emitCostumeThumbnail(vm, emit, {target, index}) {
+export async function emitCostumeThumbnail(vm, emitBinary, {target, index}) {
     const owner = getTarget(vm, target);
     const costume = getAsset(owner, 'costume', index);
     const asset = costume.asset;
     const bytes = await thumbnailPngBytes(costume);
     if (vm.runtime.getTargetById(owner.id) !== owner ||
         owner.getCostumes()[index] !== costume || costume.asset !== asset) return;
-    emit('costumeThumbnail', {target: owner.id, index, png: Array.from(bytes)});
+    emitBinary(frameCostumeThumbnail(owner.id, index, bytes));
 }
 
 function soundBuffer(sprite, index) {
@@ -153,18 +153,18 @@ export function emitSoundSamples(vm, emitBinary, {target, index}) {
     emitBinary(frameSoundSamples(target, index, sound.assetId, buffer.sampleRate, channels));
 }
 
-export function emitSoundData(vm, emit, index, id) {
+export function emitSoundData(vm, emitBinary, index, id) {
     const target = getTarget(vm, id);
     const {sound, buffer} = soundBuffer(target, index);
-    emit('soundData', {
-        target: target.id,
+    emitBinary(frameSoundData(
+        target.id,
         index,
-        name: sound.name,
-        samples: Array.from(buffer.getChannelData(0)),
-        rate: buffer.sampleRate,
-        channels: buffer.numberOfChannels,
-        size: sound.asset?.data.byteLength ?? 0,
-    });
+        sound.name,
+        buffer.getChannelData(0),
+        buffer.sampleRate,
+        buffer.numberOfChannels,
+        sound.asset?.data.byteLength ?? 0,
+    ));
 }
 
 async function imageData(bitmap) {

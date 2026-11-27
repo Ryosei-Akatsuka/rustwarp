@@ -75,18 +75,12 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
     }
     ui.painter().rect_filled(full, 0.0, theme.ui_primary);
 
-    thumbnails::request_visible(state, rt);
+    thumbnails::request_visible(ui.ctx(), state, rt);
 
-    // ステージ以外のスプライトと、編集対象（ステージならスプライト情報は無効）。
-    let sprites: Vec<Target> = state
-        .targets
-        .iter()
-        .filter(|t| !t.is_stage)
-        .cloned()
-        .collect();
-    let stage = state.targets.iter().find(|t| t.is_stage).cloned();
-    let editing_id = state.editing_target.clone();
-    let editing = state.editing().filter(|t| !t.is_stage).cloned();
+    // ステージ以外のスプライト参照とインデックス（毎フレームの Target 二重クローンを回避）。
+    let sprites: Vec<&Target> = state.targets.iter().filter(|t| !t.is_stage).collect();
+    let stage_index = state.targets.iter().position(|t| t.is_stage);
+    let editing = state.editing().filter(|t| !t.is_stage);
 
     let content = full;
     if content.width() <= 100.0 || content.height() <= 20.0 {
@@ -145,14 +139,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         inner.min,
         egui::vec2(inner.width(), sprite_info::HEIGHT.min(inner.height())),
     );
-    sprite_info::show(ui, info_rect, editing.as_ref(), rt, theme);
+    sprite_info::show(ui, info_rect, editing, rt, theme);
 
     let list_rect = Rect::from_min_max(Pos2::new(inner.left(), info_rect.bottom()), inner.max);
     sprite_list::show(
         ui,
         list_rect,
         &sprites,
-        editing_id.as_deref(),
+        state.editing_target.as_deref(),
         state,
         rt,
         theme,
@@ -214,22 +208,22 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         theme,
     );
 
-    let stage_selected = stage
-        .as_ref()
-        .map(|s| editing_id.as_deref() == Some(s.id.as_str()))
-        .unwrap_or(false);
+    let stage_id = stage_index.and_then(|idx| state.targets.get(idx).map(|s| s.id.clone()));
+    let stage_selected = stage_id
+        .as_deref()
+        .is_some_and(|id| state.editing_target.as_deref() == Some(id));
     stage_selector::show(
         ui,
         stage_rect,
-        stage.as_ref(),
+        stage_index,
         stage_selected,
         state,
         rt,
         theme,
     );
-    if let Some(stage) = stage.as_ref() {
+    if let Some(stage_id) = stage_id.as_deref() {
         crate::backpack::accept(
-            ui.ctx(), stage_rect, Some(&stage.id),
+            ui.ctx(), stage_rect, Some(stage_id),
             &[crate::backpack::Kind::Costume, crate::backpack::Kind::Sound, crate::backpack::Kind::Script],
             Some(egui::pos2(30.0 / 0.675, 30.0 / 0.675)),
         );

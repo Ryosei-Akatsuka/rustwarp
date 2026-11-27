@@ -30,6 +30,7 @@ export function installEditorRuntime(vm, host) {
         if (ownedFullscreen && !document.fullscreenElement) {
             ownedFullscreen = false;
             fullscreenExit++;
+            host?.notify?.();
         }
     });
 
@@ -37,8 +38,8 @@ export function installEditorRuntime(vm, host) {
         for (const blocks of new Set(runtime.targets.map(target => target.blocks))) {
             blocks.resetCache();
         }
-        vm.emitWorkspaceUpdate();
         runtime.emitProjectChanged();
+        vm.emitWorkspaceUpdate();
     }
 
     function renameBroadcast(id, name) {
@@ -83,19 +84,29 @@ export function installEditorRuntime(vm, host) {
         const args = JSON.parse(json);
         switch (method) {
         case "togglePause":
-            if (pauseReady) pause.setPaused(!pause.isPaused());
+            if (pauseReady) {
+                pause.setPaused(!pause.isPaused());
+                host?.notify?.();
+            }
             break;
         case "singleStep":
-            if (pauseReady && pause.isPaused()) pause.singleStep();
+            if (pauseReady && pause.isPaused()) {
+                pause.singleStep();
+                host?.notify?.();
+            }
             break;
         case "toggleMute":
-            if (audioReady) volume.setMuted(!volume.isMuted());
+            if (audioReady) {
+                volume.setMuted(!volume.isMuted());
+                host?.notify?.();
+            }
             break;
         case "setVolume":
             if (audioReady) {
                 const next = Math.max(0, Math.min(1, Number(args.value) || 0));
                 volume.setVolume(next);
                 if (args.commit && next > 0) volume.setUnmutedVolume(next);
+                host?.notify?.();
             }
             break;
         case "stageColor":

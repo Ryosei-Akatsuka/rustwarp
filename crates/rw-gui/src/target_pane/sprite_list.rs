@@ -31,7 +31,7 @@ struct DragState {
 pub fn show(
     ui: &mut Ui,
     list_rect: Rect,
-    sprites: &[Target],
+    sprites: &[&Target],
     selected: Option<&str>,
     state: &AppState,
     rt: &mut dyn Runtime,

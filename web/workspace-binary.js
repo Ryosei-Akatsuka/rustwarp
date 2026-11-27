@@ -201,9 +201,12 @@ export function encodeWorkspaceBinary(vm) {
         }
     }
 
+    const activeStack = new Set();
     const visit = (origId, isRoot) => {
+        if (activeStack.has(origId)) return null;
         const block = blocksMap[origId];
         if (!block) return null;
+        activeStack.add(origId);
         let id = block.id;
         while (emittedBlockIds.has(id)) id += '@';
         emittedBlockIds.add(id);
@@ -212,11 +215,13 @@ export function encodeWorkspaceBinary(vm) {
             comments.push({comment: targetComments[block.comment], blockId: id});
         }
 
+        const bx = Number(block.x);
+        const by = Number(block.y);
         const entry = {
             id,
             opcode: block.opcode || '',
-            x: block.topLevel && Number.isFinite(block.x) ? block.x : 0,
-            y: block.topLevel && Number.isFinite(block.y) ? block.y : 0,
+            x: block.topLevel && Number.isFinite(bx) ? bx : 0,
+            y: block.topLevel && Number.isFinite(by) ? by : 0,
             shadow: Boolean(block.shadow),
             fields: block.fields,
             inputs: [],
@@ -236,14 +241,18 @@ export function encodeWorkspaceBinary(vm) {
                 if (inp.block && blocksMap[inp.block]) {
                     const childBlock = blocksMap[inp.block];
                     const childAssigned = visit(inp.block, false);
-                    if (childBlock.shadow) shadowId = childAssigned;
-                    else activeId = childAssigned;
+                    if (childAssigned != null) {
+                        if (childBlock.shadow) shadowId = childAssigned;
+                        else activeId = childAssigned;
+                    }
                 }
                 if (inp.shadow && inp.shadow !== inp.block && blocksMap[inp.shadow]) {
                     const shBlock = blocksMap[inp.shadow];
                     const shAssigned = visit(inp.shadow, false);
-                    if (shBlock.shadow) shadowId = shAssigned;
-                    else if (!activeId) activeId = shAssigned;
+                    if (shAssigned != null) {
+                        if (shBlock.shadow) shadowId = shAssigned;
+                        else if (!activeId) activeId = shAssigned;
+                    }
                 }
                 entry.inputs.push({name: inp.name || key, active: activeId, shadow: shadowId});
             }
@@ -251,6 +260,7 @@ export function encodeWorkspaceBinary(vm) {
         if (block.next && blocksMap[block.next]) {
             entry.next = visit(block.next, false);
         }
+        activeStack.delete(origId);
         return id;
     };
 
@@ -328,7 +338,8 @@ export function encodeWorkspaceBinary(vm) {
             body.u32(intern(inp.name));
             body.u32(inp.active != null ? intern(inp.active) : NONE_U32);
             body.u32(inp.shadow != null ? intern(inp.shadow) : NONE_U32);
-            body.u8(0); // blocks.toXML() always emits <value> (statement = false)
+            const isStatement = inp.name.startsWith('SUBSTACK') || inp.name === 'custom_block';
+            body.u8(isStatement ? 1 : 0);
         }
 
         if (b.mutation) {

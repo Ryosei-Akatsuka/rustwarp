@@ -298,6 +298,11 @@ pub struct AppState {
     /// サムネイルの PNG バイト列。`(target id, costume index)` をキーにする。
     /// `Event::CostumeThumbnail` で届いたものを保持し、rw-gui がテクスチャにする。
     pub costume_thumbnails: std::collections::HashMap<(TargetId, usize), Vec<u8>>,
+    /// サムネイル変更世代（`(ptr, len)` ABA 問題を回避する単調増加カウンター）。
+    pub costume_thumbnail_gen: std::collections::HashMap<(TargetId, usize), u64>,
+    /// プロジェクト読込ごとに増加する世代（`thumbnails.rs` のキャッシュ全破棄トリガー）。
+    pub thumbnail_project_gen: u64,
+    pub next_thumbnail_gen: u64,
     /// モーダル・ライブラリ・ローダー・アラートの状態。描画は `rw_gui::modals`。
     /// 他のクレートは `state.modals.open(..)` などで開くだけでよい。
     pub modals: Modals,
@@ -320,6 +325,8 @@ impl AppState {
         match ev {
             Event::ProjectLoaded => {
                 self.costume_thumbnails.clear();
+                self.costume_thumbnail_gen.clear();
+                self.thumbnail_project_gen = self.thumbnail_project_gen.wrapping_add(1);
                 self.project_changed = false;
                 self.has_started = !self.player_only && !self.embedded;
             }
@@ -422,14 +429,18 @@ impl AppState {
                 self.modals.settings.stage_height_text = height.to_string();
             }
             Event::TargetsUpdate { targets, editing_target } => {
+                fn costume_asset<'a>(list: &'a [Target], id: &str, index: usize) -> Option<&'a str> {
+                    list.iter()
+                        .find(|target| target.id == id)
+                        .and_then(|target| target.costumes.get(index))
+                        .map(|costume| costume.asset_id.as_str())
+                }
                 self.costume_thumbnails.retain(|(id, index), _| {
-                    let costume = |list: &[Target]| {
-                        list.iter().find(|target| target.id == *id)
-                            .and_then(|target| target.costumes.get(*index))
-                            .map(|costume| costume.asset_id.clone())
-                    };
-                    costume(&self.targets) == costume(targets) && costume(targets).is_some()
+                    let next = costume_asset(targets, id, *index);
+                    next.is_some() && costume_asset(&self.targets, id, *index) == next
                 });
+                self.costume_thumbnail_gen
+                    .retain(|key, _| self.costume_thumbnails.contains_key(key));
                 self.targets = targets.clone();
                 self.editing_target = editing_target.clone();
             }
@@ -441,7 +452,10 @@ impl AppState {
             }
             Event::TurboModeChanged { enabled } => self.turbo = *enabled,
             Event::CostumeThumbnail { target, index, png } => {
-                self.costume_thumbnails.insert((target.clone(), *index), png.clone());
+                let key = (target.clone(), *index);
+                self.next_thumbnail_gen = self.next_thumbnail_gen.wrapping_add(1);
+                self.costume_thumbnails.insert(key.clone(), png.clone());
+                self.costume_thumbnail_gen.insert(key, self.next_thumbnail_gen);
             }
             _ => {}
         }

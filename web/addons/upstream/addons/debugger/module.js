@@ -434,7 +434,7 @@ export const setup = (addon) => {
 
   // Prevent the VM's context from being resumed while the project is paused
   const newResume = function () {
-    if (!paused) AudioContext.prototype.resume.call(this);
+    return paused ? Promise.resolve() : AudioContext.prototype.resume.call(this);
   };
   if (vm.runtime.audioEngine) {
     vm.runtime.audioEngine.audioContext.resume = newResume;

@@ -161,6 +161,9 @@ fn decode_binary_batch(bytes: &[u8], out: &mut Vec<Event>) {
                 else {
                     break;
                 };
+                if n_ch > 64 {
+                    break;
+                }
                 let mut channels = Vec::with_capacity(n_ch as usize);
                 let mut ok = true;
                 for _ in 0..n_ch {

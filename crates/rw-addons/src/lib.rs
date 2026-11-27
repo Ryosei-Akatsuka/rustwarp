@@ -229,7 +229,7 @@ impl Addons {
     pub fn before_frame(
         &mut self,
         ctx: &egui::Context,
-        _state: &mut AppState,
+        state: &mut AppState,
         _: &mut dyn Runtime,
     ) {
         self.before_frame_settings(ctx);
@@ -242,25 +242,28 @@ impl Addons {
         if self.is_settings_page() {
             return;
         }
-        if let Some(state) = self.platform.runtime_state() {
-            self.blocks.reset_for_project(state.generation);
-            self.runtime = state;
+        if let Some(runtime) = self.platform.runtime_state() {
+            self.blocks.reset_for_project(runtime.generation);
+            self.runtime = runtime;
         }
-        if [
-            "mouse-pos",
-            "clones",
-            "gamepad",
-            "debugger",
-            "pause",
-            "mute-project",
-            "vol-slider",
-            "editor-stepping",
-            "fullscreen",
-        ]
-        .iter()
-        .any(|id| self.active.enabled(id))
-        {
-            ctx.request_repaint_after(std::time::Duration::from_millis(32));
+        // Only schedule periodic polling when live runtime metrics actually change:
+        // running VM (clones/debugger/stepping/mouse-pos), connected gamepad, or active stage mouse movement.
+        // Event-driven controls (`pause`, `mute-project`, `vol-slider`, `fullscreen`) wake via host.notify().
+        let active_running_poll = state.running
+            && ["clones", "debugger", "editor-stepping", "gamepad"]
+                .iter()
+                .any(|id| self.active.enabled(id));
+        let gamepad_poll = self.active.enabled("gamepad") && self.runtime.gamepad.connected;
+        let mouse_pos_poll = self.active.enabled("mouse-pos")
+            && state.stage_rect.is_some_and(|[x, y, w, h]| {
+                let rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
+                ctx.input(|i| {
+                    i.pointer.delta() != egui::Vec2::ZERO
+                        && i.pointer.hover_pos().is_some_and(|p| rect.contains(p))
+                })
+            });
+        if active_running_poll || gamepad_poll || mouse_pos_poll {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         ctx.data_mut(|data| {
             data.insert_temp(egui::Id::unique("rw-addon-block-count"), self.block_count())

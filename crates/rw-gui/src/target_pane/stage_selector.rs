@@ -4,7 +4,7 @@
 
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use rw_bridge::Runtime;
-use rw_core::{AppState, Command, Target};
+use rw_core::{AppState, Command};
 use rw_theme::Theme;
 
 use super::action_menu::{self, ActionMenuSpec, MoreButton};
@@ -14,7 +14,7 @@ use super::widgets::{self, MAIN_BUTTON, TooltipPlace, draw_text, raw};
 pub fn show(
     ui: &mut Ui,
     rect: Rect,
-    stage: Option<&Target>,
+    stage_index: Option<usize>,
     selected: bool,
     state: &mut AppState,
     rt: &mut dyn Runtime,
@@ -108,6 +108,9 @@ pub fn show(
     let mut y = header.bottom() + 4.0;
     let thumb_box =
         Rect::from_min_size(Pos2::new(rect.center().x - 32.0, y), Vec2::new(64.0, 48.0));
+    let stage = stage_index.and_then(|idx| state.targets.get(idx));
+    let stage_id = stage.map(|s| s.id.clone());
+    let count = stage.map(|s| s.costumes.len()).unwrap_or(0);
     let source = stage.and_then(|s| thumbnails::source(state, &s.id, s.current_costume));
     if let Some(source) = source {
         widgets::paint_image_contained(ui, thumb_box, source);
@@ -133,7 +136,6 @@ pub fn show(
         false,
     );
     y += 12.0 + 4.0;
-    let count = stage.map(|s| s.costumes.len()).unwrap_or(0);
     draw_text(
         &painter,
         Pos2::new(rect.center().x, y + 4.8),
@@ -191,10 +193,8 @@ pub fn show(
     action_menu::show(ui, id.with("add"), main_rect, &spec, state, rt, theme);
 
     if response.clicked()
-        && let Some(stage) = stage
+        && let Some(id) = stage_id
     {
-        rt.send(Command::SetEditingTarget {
-            id: stage.id.clone(),
-        });
+        rt.send(Command::SetEditingTarget { id });
     }
 }

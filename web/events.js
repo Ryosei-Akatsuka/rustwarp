@@ -58,10 +58,59 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
         blocks_json: getBlocksJson(),
     });
 
-    vm.on('targetsUpdate', ({targetList, editingTarget}) => emit('targetsUpdate', {
-        targets: targetList.map(targetInfo),
-        editing_target: editingTarget,
-    }));
+    let lastTargetsSignature = null;
+    let lastTargetsEmitAt = 0;
+    let pendingTargetsPayload = null;
+    let targetsFlushTimer = null;
+
+    const structuralSignature = (targetList, editingTarget) => {
+        let sig = `${editingTarget ?? ''}|${targetList.length}`;
+        for (let i = 0; i < targetList.length; i++) {
+            const t = targetList[i];
+            const c = t.costumes;
+            const s = t.sounds;
+            sig += `|${t.id}:${t.name}:${c.length}:${s.length}:`;
+            for (let j = 0; j < c.length; j++) {
+                sig += `${c[j].assetId ?? ''},${c[j].name};`;
+            }
+            for (let j = 0; j < s.length; j++) {
+                sig += `${s[j].assetId ?? ''},${s[j].name};`;
+            }
+        }
+        return sig;
+    };
+
+    const flushPendingTargets = () => {
+        if (targetsFlushTimer !== null) {
+            clearTimeout(targetsFlushTimer);
+            targetsFlushTimer = null;
+        }
+        if (!pendingTargetsPayload) return;
+        const {targetList, editingTarget} = pendingTargetsPayload;
+        pendingTargetsPayload = null;
+        lastTargetsEmitAt = performance.now();
+        emit('targetsUpdate', {
+            targets: targetList.map(targetInfo),
+            editing_target: editingTarget,
+        });
+    };
+
+    vm.on('targetsUpdate', ({targetList, editingTarget}) => {
+        const sig = structuralSignature(targetList, editingTarget);
+        const running = runtime.threads.length > 0;
+        const now = performance.now();
+        const structuralChange = sig !== lastTargetsSignature;
+        lastTargetsSignature = sig;
+        if (!running || structuralChange || now - lastTargetsEmitAt >= 100) {
+            pendingTargetsPayload = {targetList, editingTarget};
+            flushPendingTargets();
+        } else {
+            pendingTargetsPayload = {targetList, editingTarget};
+            if (targetsFlushTimer === null) {
+                targetsFlushTimer = setTimeout(flushPendingTargets, Math.max(16, 100 - (now - lastTargetsEmitAt)));
+            }
+        }
+    });
 
     // Fast binary workspace bridge: bypasses multi-megabyte XML string generation &
     // JSON escaping unless external listeners are explicitly attached to `workspaceUpdate`.
@@ -121,8 +170,24 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
         encodedWorkspaceCache.clear();
         emit('projectChanged');
     });
+    runtime.on('BLOCKS_NEED_UPDATE', () => {
+        encodedWorkspaceCache.clear();
+    });
+    runtime.on('RUNTIME_DISPOSED', () => {
+        cachedBlocksJson = null;
+        encodedWorkspaceCache.clear();
+        lastTargetsSignature = null;
+        pendingTargetsPayload = null;
+        if (targetsFlushTimer !== null) {
+            clearTimeout(targetsFlushTimer);
+            targetsFlushTimer = null;
+        }
+    });
     vm.on('PROJECT_RUN_START', () => emit('runningChanged', {running: true}));
-    vm.on('PROJECT_RUN_STOP', () => emit('runningChanged', {running: false}));
+    vm.on('PROJECT_RUN_STOP', () => {
+        flushPendingTargets();
+        emit('runningChanged', {running: false});
+    });
     vm.on('TURBO_MODE_ON', () => emit('turboModeChanged', {enabled: true}));
     vm.on('TURBO_MODE_OFF', () => emit('turboModeChanged', {enabled: false}));
     vm.on('FRAMERATE_CHANGED', fps => emit('framerateChanged', {fps}));
@@ -155,14 +220,25 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
         encodedWorkspaceCache.clear();
         updateToolbox();
     });
+    let lastVisibleMonitorsKey = null;
     runtime.on('PROJECT_LOADED', () => {
         cachedBlocksJson = null;
         encodedWorkspaceCache.clear();
+        lastTargetsSignature = null;
+        lastVisibleMonitorsKey = null;
+        flushPendingTargets();
     });
     vm.on('MONITORS_UPDATE', monitorMap => {
         const monitors = monitorMap.values().map(monitor => ({...monitor}));
         stage.updateMonitors(monitors);
-        emit('monitorsUpdate', {monitors_json: JSON.stringify(monitors)});
+        // Rust (rw-blocks) only reads `id` and `visible` for flyout checkboxes; avoid
+        // flooding JSON every VM tick when only monitor values change.
+        const visibleKey = monitors.filter(m => m.visible).map(m => m.id).sort().join('\0');
+        if (visibleKey !== lastVisibleMonitorsKey) {
+            lastVisibleMonitorsKey = visibleKey;
+            const minimal = monitors.map(m => ({id: m.id, visible: Boolean(m.visible)}));
+            emit('monitorsUpdate', {monitors_json: JSON.stringify(minimal)});
+        }
     });
 
     for (const [name, type, active] of [
@@ -188,5 +264,8 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
         else reportError(data?.message ?? data, 'PERIPHERAL_CONNECTION_LOST_ERROR');
     });
 
-    return updateToolbox;
+    return {
+        updateToolbox,
+        invalidateWorkspaceCache: () => encodedWorkspaceCache.clear(),
+    };
 }

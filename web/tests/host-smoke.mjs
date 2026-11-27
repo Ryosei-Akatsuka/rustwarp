@@ -60,10 +60,56 @@ try {
         };
         Object.defineProperty(window, 'rustwarpHost', {configurable: true, set(host) {
             const poll = host.poll;
+            const pollBinary = host.pollBinary;
+            const dec = new TextDecoder();
             host.poll = () => {
                 const result = poll();
                 window.testEvents.push(...JSON.parse(result));
                 return result;
+            };
+            host.pollBinary = () => {
+                const bytes = pollBinary();
+                if (bytes && bytes.byteLength > 0) {
+                    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+                    let pos = 0;
+                    const readU32 = () => { const v = view.getUint32(pos, true); pos += 4; return v; };
+                    const readBytes = () => { const n = readU32(); const s = bytes.subarray(pos, pos + n); pos += n; return s; };
+                    const readStr = () => dec.decode(readBytes());
+                    const readF32Vec = () => {
+                        const n = readU32();
+                        const arr = new Array(n);
+                        for (let i = 0; i < n; i++) { arr[i] = view.getFloat32(pos, true); pos += 4; }
+                        return arr;
+                    };
+                    while (pos < bytes.byteLength) {
+                        const tag = bytes[pos++];
+                        if (tag === 1) { readStr(); readBytes(); }
+                        else if (tag === 2) {
+                            const target = readStr();
+                            const index = readU32();
+                            const png = Array.from(readBytes());
+                            window.testEvents.push({type: 'costumeThumbnail', target, index, png});
+                        } else if (tag === 3) {
+                            readStr(); readU32(); readStr(); readU32();
+                            const ch = readU32();
+                            for (let i = 0; i < ch; i++) readF32Vec();
+                        } else if (tag === 4) {
+                            const target = readStr();
+                            const index = readU32();
+                            const name = readStr();
+                            const rate = readU32();
+                            const channels = readU32();
+                            const size = readU32();
+                            const samples = readF32Vec();
+                            window.testEvents.push({type: 'soundData', target, index, name, rate, channels, size, samples});
+                        } else if (tag === 5) {
+                            readBytes();
+                        } else {
+                            break;
+                        }
+                    }
+                }
+                return bytes;
             };
             Object.defineProperty(window, 'rustwarpHost', {value: host});
         }});
@@ -79,6 +125,7 @@ try {
             const start = window.testEvents.length;
             await window.rustwarpHost.send(JSON.stringify({type, ...fields}));
             window.rustwarpHost.poll();
+            window.rustwarpHost.pollBinary();
             return window.testEvents.slice(start).filter(event => event.type === 'error').map(event => event.message);
         }, {type, fields});
         assert.deepEqual(errors, [], fields.method ?? type);

@@ -17,17 +17,52 @@ import {connectStage} from './stage.js';
 import {VideoProvider} from './video-provider.js';
 import {concatBinaryFrames, frameProjectSaved} from './workspace-binary.js';
 
+function escapeAttr(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+function escapeText(s) {
+    return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+// scratch-vm's adapter.js feeds `block.outerHTML` into htmlparser2 in HTML mode, which
+// does not recognize XML self-closing tags like `<mutation .../>` and swallows following
+// `<value>` / `<field>` / `<next>` siblings into `mutation.children`. Always emit explicit
+// closing tags so HTML-mode parsing matches the browser HTML DOM.
+function serializeHtmlCompatible(node) {
+    if (node.nodeType === 3) return escapeText(node.nodeValue || '');
+    if (node.nodeType !== 1) return '';
+    const tag = node.tagName;
+    let out = `<${tag}`;
+    for (let i = 0; i < node.attributes.length; i++) {
+        const attr = node.attributes[i];
+        out += ` ${attr.name}="${escapeAttr(attr.value)}"`;
+    }
+    out += '>';
+    for (let child = node.firstChild; child; child = child.nextSibling) {
+        out += serializeHtmlCompatible(child);
+    }
+    out += `</${tag}>`;
+    return out;
+}
+
 function decodeBlockEvent(event) {
     const data = {...event};
     if (typeof data.xml === 'string') {
         const xml = new DOMParser().parseFromString(data.xml, 'application/xml');
         if (xml.querySelector('parsererror')) throw new Error('Invalid Blockly event XML');
-        data.xml = xml.documentElement;
+        let root = xml.documentElement;
         // VM's adapter reads a block's outerHTML. Accept the standard Blockly
         // workspace wrapper when it contains the single created root block.
-        if (data.xml.localName === 'xml' && data.xml.childElementCount === 1) {
-            data.xml = data.xml.firstElementChild;
+        if (root.localName === 'xml' && root.childElementCount === 1) {
+            root = root.firstElementChild;
         }
+        const html = serializeHtmlCompatible(root);
+        Object.defineProperty(root, 'outerHTML', {
+            value: html,
+            configurable: true,
+        });
+        data.xml = root;
     } else if (data.type === 'create' || (data.type === 'endDrag' && data.isOutside)) {
         throw new Error(`Blockly ${data.type} events require an XML string`);
     }
@@ -71,9 +106,11 @@ export function createHost(editorCanvas) {
         if (wasEmpty) onEvents?.();
     }
 
-    // Dedicated concurrency-limited lane for costume thumbnails so bursts never block
-    // sprite switches, project loads, or block edits on the main `operations` queue.
+    // Dedicated concurrency-limited priority lane for costume thumbnails:
+    // deduplicates by (target, index), promotes newest visible requests (LIFO),
+    // drops stale animation frames, and emits compact binary TAG_COSTUME_THUMBNAIL frames.
     const thumbQueue = [];
+    const thumbByKey = new Map();
     let activeThumbs = 0;
     const scheduleDrainThumbs = () => {
         if (thumbQueue.length === 0) return;
@@ -85,14 +122,15 @@ export function createHost(editorCanvas) {
     };
     const drainThumbs = () => {
         while (activeThumbs < 2 && thumbQueue.length > 0) {
-            const job = thumbQueue.shift();
+            const job = thumbQueue.pop(); // LIFO: newest visible UI request first
+            thumbByKey.delete(job.key);
             if (job.gen !== projectGen) {
                 job.resolve();
                 continue;
             }
             activeThumbs++;
             Promise.resolve()
-                .then(() => emitCostumeThumbnail(vm, emit, job.command))
+                .then(() => emitCostumeThumbnail(vm, emitBinary, job.command))
                 .catch(error => reportError(error, 'getCostumeThumbnail'))
                 .finally(() => {
                     activeThumbs--;
@@ -103,7 +141,23 @@ export function createHost(editorCanvas) {
     };
     function enqueueThumbnail(command) {
         return new Promise(resolve => {
-            thumbQueue.push({command, gen: projectGen, resolve});
+            const key = `${command.target ?? ''}:${command.index}`;
+            const existing = thumbByKey.get(key);
+            if (existing) {
+                const idx = thumbQueue.indexOf(existing);
+                if (idx !== -1) thumbQueue.splice(idx, 1);
+                existing.resolve();
+            }
+            const job = {key, command, gen: projectGen, resolve};
+            thumbByKey.set(key, job);
+            thumbQueue.push(job);
+            // Cap queued stale thumbnails (e.g. rapid costume switches during playback)
+            // by dropping the oldest queued entry when the backlog grows large.
+            while (thumbQueue.length > 64) {
+                const dropped = thumbQueue.shift();
+                thumbByKey.delete(dropped.key);
+                dropped.resolve();
+            }
             drainThumbs();
         });
     }
@@ -125,14 +179,50 @@ export function createHost(editorCanvas) {
     vm.attachStorage(createStorage());
 
     const canvas = document.getElementById('stage-canvas');
+    canvas.addEventListener('webglcontextlost', event => {
+        event.preventDefault();
+        console.warn('[RustWarp] Stage WebGL context lost');
+    }, false);
+    canvas.addEventListener('webglcontextrestored', () => {
+        console.info('[RustWarp] Stage WebGL context restored');
+        try {
+            renderer.draw();
+        } catch (error) {
+            reportError(error, 'Stage WebGL restore');
+        }
+    }, false);
     const renderer = new Renderer(canvas, -240, 240, -180, 180);
     installFastSvgSkin(renderer);
+    renderer._rwAttachVm?.(vm);
     vm.setStageSize(480, 360);
     vm.attachRenderer(renderer);
     vm.attachV2BitmapAdapter(new BitmapAdapter());
     vm.setVideoProvider(new VideoProvider());
     try {
-        vm.attachAudioEngine(new AudioEngine());
+        const audioEngine = new AudioEngine();
+        vm.attachAudioEngine(audioEngine);
+        // Unlock WebAudio on capture-phase user gestures even when eframe calls stopPropagation.
+        const detachAudioUnlock = () => {
+            window.removeEventListener('pointerdown', unlockAudio, true);
+            window.removeEventListener('keydown', unlockAudio, true);
+            window.removeEventListener('touchstart', unlockAudio, true);
+        };
+        const unlockAudio = () => {
+            const ctx = vm.runtime.audioEngine?.audioContext;
+            if (!ctx) return;
+            if (ctx.state === 'running') {
+                detachAudioUnlock();
+                return;
+            }
+            if (ctx.state === 'suspended') {
+                Promise.resolve(ctx.resume()).then(() => {
+                    if (ctx.state === 'running') detachAudioUnlock();
+                }).catch(() => {});
+            }
+        };
+        window.addEventListener('pointerdown', unlockAudio, {capture: true, passive: true});
+        window.addEventListener('keydown', unlockAudio, {capture: true, passive: true});
+        window.addEventListener('touchstart', unlockAudio, {capture: true, passive: true});
     } catch (error) {
         reportError(error, 'Audio initialization');
     }
@@ -149,7 +239,10 @@ export function createHost(editorCanvas) {
     renderer.draw();
 
     const stage = connectStage(vm, editorCanvas, emit, reportError);
-    const updateToolbox = connectEvents(vm, stage, emit, reportError, emitBinary);
+    const {updateToolbox, invalidateWorkspaceCache} = connectEvents(vm, stage, emit, reportError, emitBinary);
+    vm.on('PROJECT_RUN_START', () => {
+        renderer._rwPrioritizeRunSkins?.(vm, 0);
+    });
     const file = document.getElementById('project-file');
     file.addEventListener('change', event => {
         const selected = event.target.files[0];
@@ -182,7 +275,7 @@ export function createHost(editorCanvas) {
 
     vm.setFramerate(30);
     vm.setInterpolation(false);
-    vm.setCompilerOptions({enabled: true, warpTimer: false});
+    vm.setCompilerOptions({enabled: true, warpTimer: !isPlayerOnly});
     vm.setRuntimeOptions({maxClones: 300, miscLimits: true, fencing: true});
     renderer.setUseHighQualityRender(false);
     vm.setInEditor(!isPlayerOnly);
@@ -229,9 +322,12 @@ export function createHost(editorCanvas) {
 
     async function loadProject(data, nextTitle = 'Project', nextId = null) {
         projectGen++;
-        thumbQueue.length = 0;
+        while (thumbQueue.length > 0) thumbQueue.pop().resolve();
+        thumbByKey.clear();
+        binaryEvents.length = 0;
         deferredBinary.length = 0;
         holdingBinary = true;
+        renderer._rwResetPrehydrate?.();
         stage.finishPress();
         vm.quit();
         try {
@@ -246,6 +342,7 @@ export function createHost(editorCanvas) {
             renderer.draw();
             await renderer._rwWaitHydratingSkins?.();
             renderer.draw();
+            renderer._rwStartBackgroundPrehydrate?.(vm);
             emit('projectLoaded');
             holdingBinary = false;
             if (deferredBinary.length > 0) {
@@ -267,6 +364,7 @@ export function createHost(editorCanvas) {
     }
 
     function dispatchBlock(event, listener = event.listener ?? 'workspace') {
+        invalidateWorkspaceCache();
         const data = decodeBlockEvent(event);
         switch (listener) {
         case 'workspace':
@@ -326,8 +424,8 @@ export function createHost(editorCanvas) {
         },
         getBlocksXML: id => updateToolbox(id == null ? vm.editingTarget : getTarget(vm, id)),
         getBlocksJSON: id => updateToolbox(id == null ? vm.editingTarget : getTarget(vm, id)),
-        getCostumeThumbnail: request => emitCostumeThumbnail(vm, emit, request),
-        getSoundBuffer: (index, id) => emitSoundData(vm, emit, index, id),
+        getCostumeThumbnail: request => emitCostumeThumbnail(vm, emitBinary, request),
+        getSoundBuffer: (index, id) => emitSoundData(vm, emitBinary, index, id),
         blockListener: event => dispatchBlock(event, 'workspace'),
         flyoutBlockListener: event => dispatchBlock(event, 'flyout'),
         variableListener: event => dispatchBlock(event, 'variable'),
@@ -372,7 +470,10 @@ export function createHost(editorCanvas) {
     ]);
 
     const commands = {
-        greenFlag: () => vm.greenFlag(),
+        greenFlag: async () => {
+            await renderer._rwPrioritizeRunSkins?.(vm, 180);
+            vm.greenFlag();
+        },
         stopAll: () => {
             stage.finishPress();
             vm.stopAll();
@@ -390,7 +491,7 @@ export function createHost(editorCanvas) {
         blockEvent: ({json}) => dispatchBlock(JSON.parse(json)),
         getToolbox: ({target}) => raw.getBlocksXML(target),
         getCostumeAsset: command => emitCostumeAsset(vm, emit, command),
-        getCostumeThumbnail: command => emitCostumeThumbnail(vm, emit, command),
+        getCostumeThumbnail: command => emitCostumeThumbnail(vm, emitBinary, command),
         getSoundSamples: command => emitSoundSamples(vm, emitBinary, command),
         raw: ({method, args_json}) => {
             const args = JSON.parse(args_json);
@@ -444,6 +545,9 @@ export function createHost(editorCanvas) {
         setEventCallback(callback) {
             onEvents = callback;
             if (events.length || binaryEvents.length) onEvents();
+        },
+        notify() {
+            onEvents?.();
         },
     };
 
