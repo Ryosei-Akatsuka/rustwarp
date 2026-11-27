@@ -2127,6 +2127,7 @@ name = "rw-blocks"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "data-url",
  "egui",
  "egui-wgpu",
  "js-sys",

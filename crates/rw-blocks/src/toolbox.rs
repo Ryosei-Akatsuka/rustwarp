@@ -420,10 +420,7 @@ fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &
             "data_listcontents",
         ),
     ] {
-        entries.push(Entry::Button(
-            label.into(),
-            FlyoutAction::Variable(kind.into()),
-        ));
+        entries.push(Entry::Button(label, FlyoutAction::Variable(kind.into())));
         let mut vars: Vec<_> = project
             .variables
             .iter()

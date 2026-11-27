@@ -424,6 +424,7 @@ impl Editor {
                 touch,
                 keypad_started: false,
                 hsv: None,
+                matrix_painting: None,
             });
         } else if !from_flyout {
             self.selected_block = Some(block.id.clone());

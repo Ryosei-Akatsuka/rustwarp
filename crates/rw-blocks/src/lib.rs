@@ -7,6 +7,7 @@ mod input;
 mod layout;
 mod model;
 mod render;
+mod special_fields;
 mod toolbox;
 mod widgets;
 
@@ -159,6 +160,7 @@ struct FieldEdit {
     touch: bool,
     keypad_started: bool,
     hsv: Option<egui::ecolor::Hsva>,
+    matrix_painting: Option<bool>,
 }
 
 #[derive(Default)]
@@ -428,14 +430,13 @@ impl Editor {
             .target
             .as_ref()
             .and_then(|target| self.pending.remove(target))
+            && self.workspace != next
         {
-            if self.workspace != next {
-                self.cancel_drag();
-                self.workspace = next;
-                self.layout_dirty = true;
-                self.flyout_dirty = true;
-                self.field = None;
-            }
+            self.cancel_drag();
+            self.workspace = next;
+            self.layout_dirty = true;
+            self.flyout_dirty = true;
+            self.field = None;
         }
     }
 
@@ -652,6 +653,7 @@ impl Editor {
         self.flyout_dirty = true;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn start_drag(
         &mut self,
         ctx: &Context,

@@ -25,6 +25,7 @@ pub(crate) struct Arg {
     pub precision: Option<f64>,
     pub variable_types: Vec<Value>,
     pub variable: String,
+    pub matrix: String,
 }
 
 impl Arg {
@@ -43,6 +44,13 @@ impl Arg {
     }
 
     pub fn default_value(&self) -> String {
+        if self.kind == "field_matrix" {
+            return if self.matrix.is_empty() {
+                "0000000000000000000000000".into()
+            } else {
+                self.matrix.clone()
+            };
+        }
         for value in [&self.value, &self.text, &self.colour] {
             if !value.is_null() {
                 return value_text(value);

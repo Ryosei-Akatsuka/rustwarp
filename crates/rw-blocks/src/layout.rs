@@ -31,6 +31,11 @@ pub(crate) enum Visual {
         fill: Color32,
         border: Color32,
     },
+    Matrix {
+        at: Pos2,
+        cells: [bool; 25],
+        off: Color32,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -216,7 +221,7 @@ impl Layout {
 #[derive(Clone)]
 enum Token {
     Label(String),
-    Arg(Arg),
+    Arg(Box<Arg>),
 }
 
 #[derive(Default)]
@@ -242,7 +247,7 @@ fn interpolate(message: &str, args: &[Arg]) -> Vec<Token> {
                 tokens.push(Token::Label(label.trim().to_owned()));
             }
             label.clear();
-            tokens.push(Token::Arg(arg.clone()));
+            tokens.push(Token::Arg(Box::new(arg.clone())));
             rest = &tail[digits..];
         } else if let Some(tail) = tail.strip_prefix('%') {
             label.push('%');
@@ -281,7 +286,7 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
             }
             if let Some(kind) = tail.chars().next().filter(|c| matches!(c, 'n' | 's' | 'b')) {
                 if let Some(id) = args.next() {
-                    tokens.push(Token::Arg(Arg {
+                    tokens.push(Token::Arg(Box::new(Arg {
                         kind: "input_value".to_owned(),
                         name: id.clone(),
                         check: if kind == 'b' {
@@ -290,7 +295,7 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
                             Value::Null
                         },
                         ..Arg::default()
-                    }));
+                    })));
                 }
                 rest = &tail[1..];
             } else {
@@ -304,11 +309,11 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
     } else if def.rows.is_empty() {
         tokens.push(Token::Label(block.opcode.replace('_', " ")));
         for name in block.fields.keys() {
-            tokens.push(Token::Arg(Arg {
+            tokens.push(Token::Arg(Box::new(Arg {
                 kind: "field_input".into(),
                 name: name.clone(),
                 ..Arg::default()
-            }));
+            })));
         }
     } else {
         for (message, args) in &def.rows {
@@ -320,7 +325,7 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
             .iter()
             .any(|token| matches!(token, Token::Arg(arg) if arg.name == *name))
         {
-            tokens.push(Token::Arg(Arg {
+            tokens.push(Token::Arg(Box::new(Arg {
                 name: name.clone(),
                 kind: if block.inputs[name].statement {
                     "input_statement"
@@ -329,7 +334,7 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
                 }
                 .into(),
                 ..Arg::default()
-            }));
+            })));
         }
     }
     for token in tokens {
@@ -596,10 +601,36 @@ impl Measure {
                             .or_else(|| field.map(|f| f.text.clone()))
                             .or_else(|| options.first().map(|(s, _)| s.to_owned()))
                             .unwrap_or(value);
+                        if arg.kind == "field_matrix" {
+                            let width = crate::special_fields::MATRIX_WIDTH;
+                            decorations.push(Visual::Matrix {
+                                at: pos2(x + 4.0, cy - 13.0),
+                                cells: crate::special_fields::matrix(&text),
+                                off: colors[2],
+                            });
+                            decorations.push(Visual::Image {
+                                source: "dropdown-arrow.svg".into(),
+                                rect: Rect::from_min_size(
+                                    pos2(x + 38.0, cy - 6.0),
+                                    Vec2::splat(12.0),
+                                ),
+                            });
+                            fields.push(FieldHit {
+                                arg: arg.as_ref().clone(),
+                                rect: Rect::from_min_size(pos2(x, cy - 16.0), vec2(width, 32.0)),
+                            });
+                            x += width
+                                + if i + 1 == row.inline.len() {
+                                    0.0
+                                } else {
+                                    PADDING
+                                };
+                            continue;
+                        }
                         let color = arg.kind == "field_colour_slider";
                         let display = if color { String::new() } else { text };
                         let text_width = text_width(ctx, &display, 16.0);
-                        let arrow = menu.then_some(20.0).unwrap_or_default();
+                        let arrow = if menu { 20.0 } else { 0.0 };
                         let boxed = menu && !block.shadow;
                         let box_padding = if boxed { 16.0 } else { 0.0 };
                         let field_width = if color {
@@ -642,7 +673,7 @@ impl Measure {
                             && arg.kind != "field_label_serializable"
                         {
                             fields.push(FieldHit {
-                                arg: arg.clone(),
+                                arg: arg.as_ref().clone(),
                                 rect: Rect::from_min_max(
                                     pos2(start - 2.0, cy - 16.0),
                                     pos2(x + 2.0, cy + 16.0),

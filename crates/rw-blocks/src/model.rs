@@ -627,7 +627,7 @@ pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
             let mut event = json!({"type":"move","blockId":id,"newCoordinate":coordinates(new.at)});
             parent.event(&mut event, "oldParentId", "oldInputName");
             events.push(event);
-        } else if parent.is_none() && new_parents.get(id.as_str()).is_none() && new.at != block.at {
+        } else if parent.is_none() && !new_parents.contains_key(id.as_str()) && new.at != block.at {
             events.push(json!({"type":"move","blockId":id,"newCoordinate":coordinates(new.at)}));
         }
     }

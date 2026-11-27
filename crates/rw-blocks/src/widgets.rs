@@ -868,6 +868,11 @@ impl Editor {
         let mut action = None;
         let menu = layout::is_menu(arg);
         let color = arg.kind == "field_colour_slider";
+        let matrix = arg.kind == "field_matrix";
+        let note = arg.kind == "field_note";
+        let matrix_off = definitions::definition(&self.definitions, &block.opcode)
+            .map(|definition| palette.block(definition)[2])
+            .unwrap_or_else(|| palette.category("more")[2]);
         let numeric = matches!(
             arg.kind.as_str(),
             "field_number" | "field_numberdropdown" | "field_angle"
@@ -878,7 +883,7 @@ impl Editor {
         } else {
             Vec::new()
         };
-        let anchor = if menu || color {
+        let anchor = if menu || color || matrix {
             edit.anchor.left_bottom()
         } else {
             edit.anchor.left_top()
@@ -928,7 +933,17 @@ impl Editor {
                                 }
                             });
                     }
-                    if color {
+                    if matrix {
+                        crate::special_fields::edit_matrix(
+                            ui,
+                            &mut edit.value,
+                            &mut edit.matrix_painting,
+                            matrix_off,
+                        );
+                    } else if note {
+                        ui.add(egui::TextEdit::singleline(&mut edit.value).desired_width(64.0));
+                        crate::special_fields::edit_note(ui, &mut edit.value);
+                    } else if color {
                         let rgb = definitions::parse_color(&edit.value).unwrap_or(Color32::RED);
                         let mut hsv = edit.hsv.unwrap_or_else(|| {
                             egui::ecolor::Hsva::from_rgb(
@@ -1060,6 +1075,12 @@ impl Editor {
         if selected.is_none() && (commit || enter || clicked_out) && (!menu || numeric) {
             let valid = if numeric {
                 normalize_number(&edit.value, arg)
+            } else if note {
+                edit.value
+                    .trim()
+                    .parse::<i32>()
+                    .ok()
+                    .map(|value| value.clamp(0, 130).to_string())
             } else if color {
                 definitions::parse_color(&edit.value).map(|_| edit.value.clone())
             } else {

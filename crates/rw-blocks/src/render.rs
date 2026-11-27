@@ -100,6 +100,15 @@ pub(crate) fn draw(
                     Visual::Separator { rect, color } => {
                         painter.rect_filled(view.rect(*rect), 0.0, *color);
                     }
+                    Visual::Matrix { at, cells, off } => {
+                        crate::special_fields::matrix_thumbnail(
+                            &painter,
+                            view.point(*at),
+                            view.zoom,
+                            cells,
+                            *off,
+                        );
+                    }
                     Visual::DropdownBox { rect, fill, border } => {
                         painter.rect(
                             view.rect(*rect),
@@ -344,7 +353,9 @@ fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderP
 }
 
 pub(crate) fn paint_media(painter: &Painter, source: &str, rect: Rect) {
-    let Some(source) = media(source) else { return };
+    let Some(source) = media(source).or_else(|| extension_image(painter.ctx(), source)) else {
+        return;
+    };
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
         egui::Image::new(source).load_for_size(painter.ctx(), rect.size())
     {
@@ -355,6 +366,31 @@ pub(crate) fn paint_media(painter: &Painter, source: &str, rect: Rect) {
             Color32::WHITE,
         );
     }
+}
+
+fn extension_image(ctx: &egui::Context, url: &str) -> Option<egui::ImageSource<'static>> {
+    if !url.starts_with("data:image/") {
+        return None;
+    }
+    let key = egui::Id::unique(("scratch extension icon", url));
+    if let Some(cached) = ctx.data(|data| data.get_temp::<egui::ImageSource<'static>>(key)) {
+        return Some(cached);
+    }
+    let data = data_url::DataUrl::process(url).ok()?;
+    let extension = match data.mime_type().subtype.as_str() {
+        "svg+xml" => "svg",
+        "png" => "png",
+        "jpeg" => "jpg",
+        "webp" => "webp",
+        _ => return None,
+    };
+    let (bytes, _) = data.decode_to_vec().ok()?;
+    let image = egui::ImageSource::Bytes {
+        uri: format!("bytes://scratch-extension/{:x}.{extension}", key.value()).into(),
+        bytes: bytes.into(),
+    };
+    ctx.data_mut(|data| data.insert_temp(key, image.clone()));
+    Some(image)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
