@@ -212,6 +212,7 @@ impl Editor {
                             &self.workspace,
                             &self.definitions,
                             palette,
+                            None,
                             choices,
                         );
                         self.layout_dirty = false;

@@ -225,6 +225,9 @@ pub(crate) enum Action {
 }
 
 pub struct Editor {
+    pub(crate) addon_settings: Option<std::sync::Arc<rw_addons::SettingsStore>>,
+    pub(crate) onions: crate::onion::OnionSkins,
+    addon_defaults: Option<rw_addons::paint::PaintDefaults>,
     pub(crate) document: Document,
     pub(crate) scene: Option<Scene>,
     pub(crate) selection: Selection,
@@ -264,6 +267,9 @@ pub struct Editor {
 impl Default for Editor {
     fn default() -> Self {
         Self {
+            addon_settings: None,
+            onions: Default::default(),
+            addon_defaults: None,
             document: Document::default(),
             scene: None,
             selection: Selection::None,
@@ -322,6 +328,19 @@ impl Editor {
         theme: &Theme,
         selected_index: Option<usize>,
     ) {
+        self.show_with_addons(ui, state, runtime, theme, selected_index, None);
+    }
+
+    pub fn show_with_addons(
+        &mut self,
+        ui: &mut Ui,
+        state: &AppState,
+        runtime: &mut dyn Runtime,
+        theme: &Theme,
+        selected_index: Option<usize>,
+        mut addons: Option<&mut rw_addons::Addons>,
+    ) {
+        self.addon_settings = rw_addons::Addons::settings_for(ui.ctx());
         let costume = state.editing().and_then(|target| {
             let index = selected_index
                 .unwrap_or(target.current_costume)
@@ -331,8 +350,38 @@ impl Editor {
                 .get(index)
                 .map(|costume| (target.id.as_str(), index, costume))
         });
+        let previous = self.active.as_ref().map(|active| active.key.clone());
         self.sync(costume, runtime);
-        toolbar::show(self, ui, theme);
+        let defaults = self.addon_settings.as_deref().and_then(rw_addons::SettingsStore::paint_defaults);
+        if let Some(defaults) = defaults
+            && (self.addon_defaults != Some(defaults) || !defaults.persist_last_colors
+                && previous.as_ref().map(|key| (&key.target, key.index))
+                    != self.active.as_ref().map(|active| (&active.key.target, active.key.index)))
+        {
+            self.fill = Paint::solid(Some(defaults.fill));
+            self.stroke = Paint::solid(Some(defaults.stroke));
+            self.stroke_width = f64::from(defaults.stroke_width);
+        }
+        self.addon_defaults = defaults;
+        if let Some((field, stop)) = self.eyedropper
+            && let Some([left, top, width, height]) = state.stage_rect
+            && let Some(pointer) = ui.input(|input| {
+                input.pointer.primary_released().then(|| input.pointer.interact_pos()).flatten()
+            })
+            && let Some(color) = addons.as_ref().and_then(|addons| {
+                addons.pick_stage_color(egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(width, height)), pointer)
+            })
+        {
+            self.eyedropper = None;
+            self.apply_sample(field, stop, color);
+        }
+        let mut onion = addons.as_mut().map(|addons| addons.paint());
+        let layers = match (&mut onion, costume, state.editing()) {
+            (Some((settings, tools)), Some((_, index, _)), Some(target)) => tools.onion_layers(settings, index, target.costumes.len()),
+            _ => Vec::new(),
+        };
+        self.onions.update(state.editing(), layers, runtime);
+        toolbar::show(self, ui, theme, onion);
         if let Some(active) = &mut self.active
             && active.loaded
             && self.name != active.last_name
@@ -355,6 +404,7 @@ impl Editor {
 
     /// Handle the costume asset reply outside the egui frame.
     pub fn on_event(&mut self, event: &Event) {
+        self.onions.on_event(event);
         match event {
             Event::ProjectLoaded => {
                 self.active = None;
@@ -720,6 +770,11 @@ impl Editor {
                     } else {
                         bitmap.copy(*rect)
                     };
+                    if let Some(settings) = self.addon_settings.as_deref().filter(|settings| settings.enabled("bitmap-copy"))
+                        && let Ok(png) = bitmap::png_bytes(&pixels)
+                    {
+                        settings.copy_selected_bitmap(&png);
+                    }
                     self.clipboard = Some(Clipboard::Bitmap(pixels, rect.origin()));
                 }
                 _ => {}
@@ -729,7 +784,9 @@ impl Editor {
                     self.selection = Selection::Vector(vector.paste(copy, Vec2::new(10.0, 10.0)));
                 }
                 (Some(Clipboard::Bitmap(copy, origin)), Document::Bitmap(bitmap)) => {
-                    let origin = *origin + Vec2::new(10.0, 10.0);
+                    let default = egui::vec2(10.0, 10.0);
+                    let offset = self.addon_settings.as_deref().map_or(default, |settings| settings.paste_offset(default));
+                    let origin = *origin + Vec2::new(f64::from(offset.x), f64::from(offset.y));
                     let selection = FloatingBitmap::new(bitmap.clone(), copy.clone(), origin);
                     self.selection = Selection::Bitmap(selection.compose(bitmap));
                     self.floating = Some(selection);
@@ -978,7 +1035,9 @@ impl Editor {
                             delta
                         }),
                         Handle::Scale { x, y } => {
-                            scale(*bounds, x, y, delta, modifiers.shift, modifiers.alt)
+                            self.skew(*bounds, x, y, delta, modifiers).unwrap_or_else(|| {
+                                scale(*bounds, x, y, delta, modifiers.shift, modifiers.alt)
+                            })
                         }
                         Handle::Rotate => {
                             let center = bounds.center();
@@ -1274,14 +1333,25 @@ impl Editor {
             }),
         };
         if let Some(color) = color {
-            let mut paint = if field == ColorField::Fill {
-                self.fill
-            } else {
-                self.stroke
-            };
-            paint.colors[stop] = (color.a() > 0).then_some(color);
-            self.style(field, paint);
+            self.apply_sample(field, stop, color);
         }
+    }
+
+    fn apply_sample(&mut self, field: ColorField, stop: usize, color: Color32) {
+        let mut paint = if field == ColorField::Fill { self.fill } else { self.stroke };
+        paint.colors[stop] = (color.a() > 0).then_some(color);
+        self.style(field, paint);
+    }
+
+    fn skew(&self, bounds: Rect, x: i8, y: i8, delta: Vec2, modifiers: egui::Modifiers) -> Option<Affine> {
+        if self.document.is_bitmap() || x != 0 && y != 0 || !(modifiers.ctrl || modifiers.mac_cmd) {
+            return None;
+        }
+        let area = egui::Rect::from_min_max(egui::pos2(bounds.x0 as f32, bounds.y0 as f32), egui::pos2(bounds.x1 as f32, bounds.y1 as f32));
+        let handle = area.center() + egui::vec2(area.width() * f32::from(x), area.height() * f32::from(y)) / 2.0;
+        let (pivot, shear) = self.addon_settings.as_deref()?.paint_shear(area, handle, egui::vec2(delta.x as f32, delta.y as f32), modifiers.alt)?;
+        Some(Affine::new([1.0, f64::from(shear.y), f64::from(shear.x), 1.0,
+            -f64::from(shear.x * pivot.y), -f64::from(shear.y * pivot.x)]))
     }
 
     pub(crate) fn keys(&mut self, ui: &mut Ui) {

@@ -22,7 +22,7 @@ pub struct OnionLayer {
     pub tint: Option<Color32>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PaintDefaults {
     pub fill: Color32,
     pub stroke: Color32,
@@ -267,6 +267,13 @@ pub fn shear_point(point: Pos2, pivot: Pos2, shear: Vec2) -> Pos2 {
     pos2(point.x + shear.x * local.y, point.y + shear.y * local.x)
 }
 
+pub fn shade_gradient() -> Image<'static> {
+    Image::from_bytes(
+        "bytes://addon-paint/sv-gr.png",
+        include_bytes!("../assets/paint/sv-gr.png").as_slice(),
+    )
+}
+
 impl Addons {
     /// Copy a single selected bitmap, using its PNG bytes from the paint model.
     pub fn copy_bitmap(&self, png: &[u8]) -> bool {
@@ -289,5 +296,11 @@ impl Addons {
             channel("g")?,
             channel("b")?,
         ))
+    }
+}
+
+impl SettingsStore {
+    pub fn copy_selected_bitmap(&self, png: &[u8]) -> bool {
+        self.enabled("bitmap-copy") && crate::platform::Platform::new().copy_png(png)
     }
 }

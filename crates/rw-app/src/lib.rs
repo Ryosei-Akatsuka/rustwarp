@@ -333,7 +333,7 @@ impl eframe::App for RustWarpApp {
         self.pump_events();
         self.addons
             .before_frame(&ctx, &mut self.state, self.rt.as_mut());
-        if self.addons.is_settings_page(&ctx) {
+        if self.addons.settings_visible(&ctx) {
             self.rt.set_stage_rect(None);
             self.addons.show_settings(ui, &self.theme, rw_i18n::locale_code());
             return;
@@ -437,7 +437,7 @@ impl eframe::App for RustWarpApp {
                     asset_list::draw_detail_border(ui.painter(), detail, &theme);
                     match kind {
                         AssetKind::Costumes => component_ui(ui, detail, |ui| {
-                            self.paint.show_for_costume(ui, state, rt, &theme, selected);
+                            self.paint.show_with_addons(ui, state, rt, &theme, selected, Some(&mut self.addons));
                         }),
                         AssetKind::Sounds => {
                             if let Some(index) = selected {
@@ -460,7 +460,7 @@ impl eframe::App for RustWarpApp {
             let (settings, tools) = self.addons.blocks();
             if settings.enabled("find-bar") && tabs_end + 160.0 < layout.tab_panel.right() {
                 let area = Rect::from_min_size(pos2(tabs_end + 8.0, layout.tab_list.top() + 12.0), vec2(164.0, 26.0));
-                let items = self.blocks.find_items(state);
+                let items = if tools.find_is_open() { self.blocks.find_items(state) } else { Vec::new() };
                 let choice = component_ui(ui, area, |ui| tools.show_find(ui, settings, &items));
                 location = choice.or(location);
             }
@@ -472,7 +472,7 @@ impl eframe::App for RustWarpApp {
                 layout.show_fixed_large(),
             );
             component_ui(ui, layout.stage_header, |ui| {
-                rw_gui::stage_header::show(ui, state, rt, &theme, header_layout, &mut self.addons);
+                rw_gui::stage_header::show_with_addons(ui, state, rt, &theme, header_layout, &mut self.addons);
             });
 
             // ステージ枠（透明な stage_rect の周りだけを塗る）
@@ -579,7 +579,7 @@ fn show_fullscreen(
     let header_layout = StageHeaderLayout::overlay(menu_rect, false);
     if toolbar_visible {
         component_ui(ui, header_rect, |ui| {
-            rw_gui::stage_header::show(ui, state, rt, theme, header_layout, addons);
+            rw_gui::stage_header::show_with_addons(ui, state, rt, theme, header_layout, addons);
         });
     }
 

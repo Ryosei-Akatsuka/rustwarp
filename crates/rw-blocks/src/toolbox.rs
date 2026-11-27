@@ -183,7 +183,7 @@ impl Flyout {
         }
         let choices =
             |block: &crate::model::Block, arg: &Arg| menu_options(project, state, block, arg);
-        let mut layout = Layout::build(ctx, &result.workspace, definitions, palette, choices);
+        let mut layout = Layout::build(ctx, &result.workspace, definitions, palette, Some(rw_addons::theme::StackAppearance::Flyout), choices);
         let mut sizes: BTreeMap<_, _> = layout
             .scripts
             .iter()

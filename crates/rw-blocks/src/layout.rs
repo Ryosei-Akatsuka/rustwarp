@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use egui::{Color32, Context, Pos2, Rect, Stroke, Vec2, pos2, vec2};
+use rw_addons::theme::StackAppearance;
 use rw_theme::text::{self, Font, TextStyle, Weight};
 use serde_json::Value;
 
@@ -79,6 +80,7 @@ pub(crate) struct Script {
     pub blocks: Vec<PlacedBlock>,
     pub bounds: Rect,
     pub mesh: Arc<egui::Mesh>,
+    pub opacity: f32,
 }
 
 #[derive(Default)]
@@ -94,6 +96,7 @@ impl Layout {
         workspace: &Workspace,
         definitions: &Definitions,
         palette: Palette,
+        appearance: Option<StackAppearance>,
         choices: impl Fn(&Block, &Arg) -> Vec<(String, String)>,
     ) -> Self {
         let mut result = Self::default();
@@ -139,38 +142,83 @@ impl Layout {
             let Some(block) = workspace.blocks.get(root) else {
                 continue;
             };
+            let appearance = appearance.unwrap_or_else(|| {
+                if block.shape(definitions) == Shape::Hat || block.opcode == "procedures_definition"
+                {
+                    StackAppearance::Script
+                } else {
+                    StackAppearance::Orphan
+                }
+            });
+            let opacity = settings
+                .as_deref()
+                .map_or(1.0, |settings| settings.block_opacity(appearance));
+            let zebra = settings.as_deref().filter(|settings| {
+                settings.enabled("zebra-striping") && appearance != StackAppearance::Flyout
+            });
             let mut script = Script {
                 root: root.clone(),
                 blocks: Vec::new(),
                 bounds: Rect::NOTHING,
                 mesh: Arc::new(egui::Mesh::default()),
+                opacity,
             };
             let mut mesh = egui::Mesh::default();
-            let mut pending = vec![(root, block.at, None)];
-            while let Some((id, at, parent_stroke)) = pending.pop() {
+            let mut pending = vec![(root, block.at, None, None)];
+            while let Some((id, at, parent_stroke, surround)) = pending.pop() {
                 let Some(measure) = measures.get(id) else {
                     continue;
                 };
+                let block = &workspace.blocks[id];
+                let original = measure.colors[0];
+                let depth = surround.map_or(0, |(color, depth)| {
+                    if block.shadow {
+                        depth
+                    } else if color == original {
+                        depth + 1
+                    } else {
+                        0
+                    }
+                });
+                let mut visual = Arc::clone(measure);
+                if let Some(settings) = zebra.filter(|_| depth % 2 != 0) {
+                    let visual = Arc::make_mut(&mut visual);
+                    let shade = |color| settings.zebra_color(color, depth);
+                    visual.colors = visual.colors.map(shade);
+                    for decoration in &mut visual.decorations {
+                        match decoration {
+                            Visual::Text { color, .. } | Visual::Separator { color, .. } => {
+                                *color = shade(*color)
+                            }
+                            Visual::Matrix { off, .. } => *off = shade(*off),
+                            Visual::DropdownBox { fill, border, .. } => {
+                                *fill = shade(*fill);
+                                *border = shade(*border);
+                            }
+                            Visual::Image { .. } => {}
+                        }
+                    }
+                }
                 let item = PlacedBlock {
                     id: id.clone(),
                     at,
                     bounds: measure.outline.bounds().translate(at.to_vec2()),
-                    measure: measure.clone(),
+                    measure: visual,
                 };
                 script.bounds = script.bounds.union(item.bounds);
-                let block = &workspace.blocks[id];
+                let visual = &item.measure;
                 let stroke = if block.opcode == "colour_picker" {
                     palette.get("colourPickerStroke")
                 } else if block.shadow && !block.opcode.starts_with("argument_reporter_") {
-                    parent_stroke.unwrap_or(measure.colors[2])
+                    parent_stroke.unwrap_or(visual.colors[2])
                 } else {
-                    measure.colors[2]
+                    visual.colors[2]
                 };
                 tessellate(
                     &mut mesh,
                     &measure.path,
                     at.to_vec2(),
-                    measure.colors[0],
+                    visual.colors[0],
                     Stroke::new(1.0, stroke),
                 );
                 for (empty, offset) in &measure.empty {
@@ -178,21 +226,27 @@ impl Layout {
                         &mut mesh,
                         &empty.points(),
                         at.to_vec2() + *offset,
-                        measure.colors[2],
+                        visual.colors[2],
                         Stroke::NONE,
                     );
                 }
-                pending.extend(
-                    measure
-                        .children
-                        .iter()
-                        .rev()
-                        .map(|(child, offset)| (child, at + *offset, Some(stroke))),
-                );
+                pending.extend(measure.children.iter().rev().map(|(child, offset)| {
+                    let surround = if block.next.as_ref() == Some(child) {
+                        surround
+                    } else {
+                        Some((original, depth))
+                    };
+                    (child, at + *offset, Some(stroke), surround)
+                }));
                 result
                     .block_index
                     .insert(item.id.clone(), (result.scripts.len(), script.blocks.len()));
                 script.blocks.push(item);
+            }
+            if opacity < 1.0 {
+                for vertex in &mut mesh.vertices {
+                    vertex.color = vertex.color.gamma_multiply(opacity);
+                }
             }
             script.mesh = Arc::new(mesh);
             result.bounds = Some(
@@ -395,25 +449,39 @@ impl Measure {
     ) -> Self {
         let square_setting = match block.opcode.as_str() {
             "text" | "argument_editor_string_number" => Some("text"),
-            "math_number" | "math_integer" | "math_whole_number" | "math_positive_number" | "math_angle" | "note" => Some("number"),
+            "math_number"
+            | "math_integer"
+            | "math_whole_number"
+            | "math_positive_number"
+            | "math_angle"
+            | "note" => Some("number"),
             "colour_picker" => Some("color"),
             _ => None,
         };
         let square = settings.is_some_and(|settings| {
-            settings.enabled("editor-square-inputs") && square_setting.is_some_and(|key| settings.bool_setting("editor-square-inputs", key))
+            settings.enabled("editor-square-inputs")
+                && square_setting
+                    .is_some_and(|key| settings.bool_setting("editor-square-inputs", key))
         });
-        let shape = if square { Shape::Square } else { block.shape(definitions) };
+        let shape = if square {
+            Shape::Square
+        } else {
+            block.shape(definitions)
+        };
         let shadow_field = block.shadow && !block.opcode.starts_with("argument_reporter_");
         let input_text = block.opcode == "text" || block.opcode.starts_with("math_");
         let define_hat = block.opcode == "procedures_definition";
         let mut colors = palette.block(&def);
-        let block_colors = settings.and_then(|settings| settings.block_colors(&def.category, def.extension.then_some(colors[0])));
+        let block_colors = settings.and_then(|settings| {
+            settings.block_colors(&def.category, def.extension.then_some(colors[0]))
+        });
         let field_colors = settings.and_then(rw_addons::SettingsStore::field_colors);
         if let Some(custom) = block_colors {
             colors = [custom.primary, custom.secondary, custom.tertiary];
         }
         if input_text {
-            colors.fill(field_colors.map_or_else(|| palette.get("textField"), |custom| custom.input));
+            colors
+                .fill(field_colors.map_or_else(|| palette.get("textField"), |custom| custom.input));
         } else if block.opcode == "colour_picker" {
             colors[0] = block
                 .fields
@@ -428,6 +496,7 @@ impl Measure {
         } else {
             block_colors.map_or_else(|| palette.get("text"), |custom| custom.text)
         };
+        let text_style = block_text_style(settings, 16.0);
         let rows = rows(block, &def);
         let has_mouth = rows.iter().any(|row| row.statement.is_some());
         let mut width = if has_mouth {
@@ -511,6 +580,9 @@ impl Measure {
             } else {
                 STACK_HEIGHT
             };
+            if !row.inline.is_empty() {
+                height = height.max(text_style.size + 2.0 * GRID_UNIT);
+            }
             let input = |arg: &Arg| {
                 let child = block
                     .inputs
@@ -562,7 +634,15 @@ impl Measure {
             for (i, token) in row.inline.iter().enumerate() {
                 match token {
                     Token::Label(text) => {
-                        add_label(ctx, &mut decorations, &mut x, cy, text, text_color);
+                        add_label(
+                            ctx,
+                            &mut decorations,
+                            &mut x,
+                            cy,
+                            text,
+                            text_color,
+                            text_style,
+                        );
                     }
                     Token::Arg(arg) if arg.kind == "input_value" => {
                         if shape.previous() {
@@ -653,7 +733,7 @@ impl Measure {
                         }
                         let color = arg.kind == "field_colour_slider";
                         let display = if color { String::new() } else { text };
-                        let text_width = text_width(ctx, &display, 16.0);
+                        let text_width = text::measure(ctx, &display, text_style).x;
                         let arrow = if menu { 20.0 } else { 0.0 };
                         let boxed = menu && !block.shadow;
                         let box_padding = if boxed { 16.0 } else { 0.0 };
@@ -680,7 +760,7 @@ impl Measure {
                         decorations.push(Visual::Text {
                             text: display,
                             at: pos2(x + (field_width - text_width - arrow) / 2.0, cy),
-                            size: 16.0,
+                            size: text_style.size,
                             color: text_color,
                         });
                         if menu {
@@ -788,14 +868,31 @@ fn add_label(
     cy: f32,
     text: &str,
     color: Color32,
+    style: TextStyle,
 ) {
     visuals.push(Visual::Text {
         text: text.to_owned(),
         at: pos2(*x, cy),
-        size: 16.0,
+        size: style.size,
         color,
     });
-    *x += text_width(ctx, text, 16.0);
+    *x += text::measure(ctx, text, style).x;
+}
+
+pub(crate) fn block_text_style(
+    settings: Option<&rw_addons::SettingsStore>,
+    size: f32,
+) -> TextStyle {
+    let Some(settings) = settings.filter(|settings| settings.enabled("custom-block-text")) else {
+        return TextStyle::new(Font::Blocks, size).weight(Weight::Medium);
+    };
+    let size = size * settings.number_setting("custom-block-text", "size") as f32 / 100.0;
+    let weight = if settings.bool_setting("custom-block-text", "bold") {
+        Weight::Bold
+    } else {
+        Weight::Medium
+    };
+    TextStyle::new(Font::Blocks, size).weight(weight)
 }
 
 pub(crate) fn text_width(ctx: &Context, value: &str, size: f32) -> f32 {

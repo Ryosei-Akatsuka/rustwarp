@@ -175,14 +175,23 @@ struct FieldEdit {
 
 #[derive(Default)]
 struct History {
-    undo: Vec<Workspace>,
-    redo: Vec<Workspace>,
+    undo: Vec<UndoEntry>,
+    redo: Vec<UndoEntry>,
+}
+
+enum UndoEntry {
+    Workspace(Workspace),
+    Broadcast(u64),
 }
 
 impl History {
     fn record(&mut self, old: Workspace) {
         let limit = (80_000 / old.blocks.len().max(1)).clamp(4, 64);
-        self.undo.push(old);
+        self.push_undo(UndoEntry::Workspace(old), limit);
+    }
+
+    fn push_undo(&mut self, entry: UndoEntry, limit: usize) {
+        self.undo.push(entry);
         if self.undo.len() > limit {
             self.undo.remove(0);
         }
@@ -198,6 +207,7 @@ pub struct Editor {
     flyout_lock: Option<bool>,
     flyout_visible: bool,
     insert_at: Option<Pos2>,
+    comment_hover: Option<(Id, f64)>,
     format: Option<wgpu::TextureFormat>,
     hooks: Option<Arc<dyn Hooks>>,
     addon_actions: Vec<AddonAction>,
@@ -267,6 +277,7 @@ impl Editor {
             flyout_lock: None,
             flyout_visible: false,
             insert_at: None,
+            comment_hover: None,
             format,
             hooks: None,
             addon_actions: Vec::new(),
@@ -523,7 +534,7 @@ impl Editor {
             let choices = |b: &model::Block, arg: &definitions::Arg| {
                 toolbox::menu_options(&self.workspace, state, b, arg)
             };
-            self.layout = Layout::build(ctx, &self.workspace, &self.definitions, palette, choices);
+            self.layout = Layout::build(ctx, &self.workspace, &self.definitions, palette, None, choices);
             self.layout_dirty = false;
         }
         if self.flyout_dirty {
@@ -695,9 +706,20 @@ impl Editor {
         let Some(destination) = from.pop() else {
             return;
         };
-        let prior = std::mem::replace(&mut self.workspace, destination);
-        let group = self.new_id();
-        emit_changes(&prior, &self.workspace, &group, rt);
+        let prior = match destination {
+            UndoEntry::Workspace(workspace) => {
+                let prior = std::mem::replace(&mut self.workspace, workspace);
+                let group = self.new_id();
+                emit_changes(&prior, &self.workspace, &group, rt);
+                UndoEntry::Workspace(prior)
+            }
+            UndoEntry::Broadcast(token) => {
+                if !rw_addons::blocks::set_broadcast_history(token, redo) {
+                    return;
+                }
+                UndoEntry::Broadcast(token)
+            }
+        };
         let to = if redo {
             &mut self.history.undo
         } else {
@@ -779,7 +801,7 @@ impl Editor {
             (id, Some(source))
         };
         self.field = None;
-        let layout = Layout::build(ctx, &floating, &self.definitions, palette, |b, a| {
+        let layout = Layout::build(ctx, &floating, &self.definitions, palette, Some(rw_addons::theme::StackAppearance::Dragging), |b, a| {
             toolbox::menu_options(&self.workspace, state, b, a)
         });
         self.drag = Some(Drag {
@@ -978,6 +1000,7 @@ mod tests {
                 &workspace,
                 &Definitions::new(),
                 palette,
+                None,
                 |_, _| Vec::new(),
             ));
         })

@@ -6,10 +6,10 @@ use std::{
 use bytemuck::{Pod, Zeroable};
 use egui::{Align2, Color32, Mesh, Painter, Pos2, Rect, Shape, pos2};
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
-use rw_theme::text::{self, Font, Overflow, TextStyle, Weight};
+use rw_theme::text::{self, Font, Overflow, TextStyle};
 use wgpu::util::DeviceExt;
 
-use crate::layout::{Layout, Visual};
+use crate::layout::{Layout, Visual, block_text_style};
 
 #[derive(Clone, Copy)]
 pub(crate) struct View {
@@ -44,6 +44,12 @@ pub(crate) fn draw(
         return;
     }
     let painter = painter.with_clip_rect(clip);
+    let settings = rw_addons::Addons::settings_for(painter.ctx());
+    let weight = block_text_style(settings.as_deref(), 16.0).weight;
+    let shadow = settings.as_deref().is_some_and(|settings| {
+        settings.enabled("custom-block-text")
+            && settings.bool_setting("custom-block-text", "shadow")
+    });
     let world = Rect::from_min_max(view.world(clip.min), view.world(clip.max)).expand(2.0);
     let scripts: Vec<_> = layout
         .scripts
@@ -72,6 +78,8 @@ pub(crate) fn draw(
         }
     }
     for script in scripts {
+        let mut painter = painter.clone();
+        painter.multiply_opacity(script.opacity);
         for b in script.blocks.iter().filter(|b| b.bounds.intersects(world)) {
             let view = View {
                 origin: view.point(b.at),
@@ -85,12 +93,23 @@ pub(crate) fn draw(
                         size,
                         color,
                     } => {
+                        let style = TextStyle::new(Font::Blocks, size * view.zoom).weight(weight);
+                        if shadow {
+                            paint_text(
+                                &painter,
+                                view.point(*at) + egui::Vec2::splat(view.zoom),
+                                Align2::LEFT_CENTER,
+                                text,
+                                style,
+                                Color32::from_black_alpha(102),
+                            );
+                        }
                         paint_text(
                             &painter,
                             view.point(*at),
                             Align2::LEFT_CENTER,
                             text,
-                            TextStyle::new(Font::Blocks, size * view.zoom).weight(Weight::Medium),
+                            style,
                             *color,
                         );
                     }

@@ -5,6 +5,7 @@ mod canvas;
 mod editor;
 mod fonts;
 mod geometry;
+mod onion;
 mod toolbar;
 mod vector;
 

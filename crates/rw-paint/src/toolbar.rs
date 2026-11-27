@@ -72,7 +72,10 @@ impl Icon {
     }
 }
 
-pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, theme: &Theme) {
+pub(crate) fn show(
+    editor: &mut Editor, ui: &mut Ui, theme: &Theme,
+    onion: Option<(&rw_addons::SettingsStore, &mut rw_addons::paint::PaintAddons)>,
+) {
     let area = ui.available_rect_before_wrap();
     if area.width() <= 0.0 || area.height() <= 0.0 {
         return;
@@ -115,6 +118,12 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, theme: &Theme) {
     if canvas_rect.width() > 3.0 {
         let controls = Rect::from_min_max(pos2(left, bottom + 4.0), pos2(right, bottom + 40.0));
         canvas_controls(editor, &body, controls, theme);
+        if let Some((settings, tools)) = onion.filter(|(settings, _)| settings.enabled("onion-skinning")) {
+            let size = vec2(64.0, 32.0);
+            let anchor = controls.right_top() + vec2(-4.0 * SMALL_BUTTON - size.x - 16.0, 2.0);
+            let mut buttons = body.new_child(egui::UiBuilder::new().id_salt("onion-controls").max_rect(Rect::from_min_size(anchor, size)));
+            tools.show_onion_controls(&mut buttons, settings, theme);
+        }
         canvas::show(editor, &mut body, canvas_rect, theme);
     }
     editor.keys(&mut body);
@@ -988,6 +997,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
     let active = paint.colors[stop].unwrap_or(Color32::BLACK);
     let mut hsv = egui::ecolor::HsvaGamma::from(active);
     let saved_hue = id.with(("hue", field == ColorField::Stroke, stop));
+    let two_dimensional = editor.addon_settings.as_deref().is_some_and(|settings| settings.enabled("2d-color-picker"));
     if hsv.s == 0.0 {
         hsv.h = ui
             .ctx()
@@ -1002,6 +1012,19 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
     .into_iter()
     .enumerate()
     {
+        if two_dimensional && matches!(i, 1 | 2) {
+            if i == 1 {
+                let title = rw_i18n::addon_msg_or("2d-color-picker/shade", "Shade");
+                let width = label(ui, pos2(left, y), title, theme, 10.4);
+                label(ui, pos2(left + width + 10.0, y), &format!("{:.0}, {:.0}", hsv.s * 100.0, hsv.v * 100.0), theme, 10.4);
+                let rect = Rect::from_min_size(pos2(left, y + 14.0), Vec2::splat(150.0));
+                if shade_picker(ui, rect, id.with("shade"), &mut hsv) {
+                    paint.colors[stop] = Some(Color32::from(hsv));
+                }
+                y += 172.0;
+            }
+            continue;
+        }
         let value = [hsv.h, hsv.s, hsv.v, hsv.a][i];
         let width = label(ui, pos2(left, y), &title, theme, 10.4);
         label(
@@ -1142,6 +1165,31 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
     if previous != paint {
         editor.style(field, paint);
     }
+}
+
+fn shade_picker(ui: &Ui, rect: Rect, id: egui::Id, hsv: &mut egui::ecolor::HsvaGamma) -> bool {
+    let response = ui.interact(rect, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::PointingHand);
+    ui.painter().rect_filled(rect, 8, Color32::from(egui::ecolor::HsvaGamma { h: hsv.h, s: 1.0, v: 1.0, a: 1.0 }));
+    rw_addons::paint::shade_gradient().paint_at(ui, rect);
+    let mut changed = false;
+    if (response.is_pointer_button_down_on() || response.clicked() || response.drag_stopped())
+        && let Some(pointer) = response.interact_pointer_pos()
+    {
+        let limit = |pos: Pos2| pos.clamp(rect.min, rect.max);
+        let mut value = limit(pointer);
+        if let Some(origin) = ui.input(|input| input.modifiers.shift.then(|| input.pointer.press_origin()).flatten()) {
+            let origin = limit(origin);
+            let delta = value - origin;
+            if delta.x.abs() > delta.y.abs() { value.y = origin.y; } else { value.x = origin.x; }
+        }
+        hsv.s = (value.x - rect.left()) / rect.width();
+        hsv.v = 1.0 - (value.y - rect.top()) / rect.height();
+        changed = true;
+    }
+    let handle = pos2(rect.left() + hsv.s * rect.width(), rect.bottom() - hsv.v * rect.height());
+    ui.painter().circle_filled(handle, 11.0, Color32::from_black_alpha(38));
+    ui.painter().circle_filled(handle, 8.0, Color32::WHITE);
+    changed
 }
 
 fn secondary_color(first: Option<Color32>) -> Color32 {

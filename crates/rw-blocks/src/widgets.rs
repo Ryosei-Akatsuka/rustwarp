@@ -37,6 +37,7 @@ pub(super) struct Procedure {
     warp: bool,
     editing: Option<String>,
     return_kind: Option<String>,
+    active_part: Option<usize>,
 }
 
 impl Default for Procedure {
@@ -46,6 +47,7 @@ impl Default for Procedure {
             warp: false,
             editing: None,
             return_kind: None,
+            active_part: None,
         }
     }
 }
@@ -87,6 +89,7 @@ impl Procedure {
             warp: mutation.attr("warp") == Some("true"),
             editing: Some(code.to_owned()),
             return_kind: mutation.attr("return").map(str::to_owned),
+            active_part: None,
         }
     }
 
@@ -207,6 +210,7 @@ impl Editor {
             }
         }
         self.draw_comments(&wp, view);
+        self.draw_comment_preview(ui, workspace, view);
         if let Some(hooks) = &self.hooks {
             hooks.overlay(
                 WorkspaceView {
@@ -340,6 +344,7 @@ impl Editor {
             let stroke = Stroke::new(1.0, theme.ui_black_transparent);
             painter.vline(flyout.left() + 0.5, flyout.y_range(), stroke);
             painter.vline(flyout.right() + 0.5, flyout.y_range(), stroke);
+            self.draw_flyout_lock(ui, flyout, theme);
         }
         for bar in self.scrollbars(workspace, flyout) {
             let hover = ui
@@ -962,11 +967,14 @@ impl Editor {
         );
         let settings = self.addon_settings.clone();
         let touch = numeric && (edit.touch || settings.as_deref().is_some_and(|settings| settings.enabled("number-pad")));
-        let options = if menu {
+        let mut options = if menu {
             toolbox::menu_options(&self.workspace, state, block, arg)
         } else {
             Vec::new()
         };
+        if let Some(settings) = settings.as_deref() {
+            settings.add_extra_keys(&block.opcode, &mut options);
+        }
         let anchor = if menu || color || matrix {
             edit.anchor.left_bottom()
         } else {
@@ -1011,6 +1019,13 @@ impl Editor {
                                                     (edit.block.clone(), arg.name.clone())
                                                 }),
                                             });
+                                        }
+                                        if self.workspace.variables.contains_key(&edit.value)
+                                            && settings.as_deref().is_some_and(|settings| settings.enabled("rename-broadcasts"))
+                                            && ui.button("Rename message").clicked()
+                                        {
+                                            self.rename_dialog(edit.value.clone());
+                                            close = true;
                                         }
                                     } else if self.workspace.variables.contains_key(&edit.value) {
                                         if ui.button(format!("Rename {item}")).clicked() {
@@ -1263,7 +1278,8 @@ impl Editor {
         let procedure_title = rw_i18n::t("gui.customProcedures.myblockModalTitle", "Make a Block");
         let title = match &dialog {
             Dialog::Variable { kind, id, .. } => match (kind.as_str(), id.is_some()) {
-                ("broadcast_msg", _) => "New Message",
+                ("broadcast_msg", false) => "New Message",
+                ("broadcast_msg", true) => "Rename Message",
                 ("list", false) => "New List",
                 ("list", true) => "Rename List",
                 (_, false) => "New Variable",
@@ -1345,6 +1361,8 @@ impl Editor {
                         ui.label(format!("Delete {name}?"));
                     }
                     Dialog::Procedure(procedure) => {
+                        let settings = self.addon_settings.clone();
+                        let reorder = settings.as_deref().filter(|settings| settings.enabled("reorder-custom-inputs"));
                         let (preview, _) = ui
                             .allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
                         ui.painter().rect_filled(preview, 0.0, theme.ui_primary);
@@ -1359,6 +1377,8 @@ impl Editor {
                                         .show(ui, |ui| {
                                             ui.horizontal_wrapped(|ui| {
                                                 let mut remove = None;
+                                                let mut move_part = None;
+                                                let count = procedure.parts.len();
                                                 for (index, part) in
                                                     procedure.parts.iter_mut().enumerate()
                                                 {
@@ -1369,10 +1389,21 @@ impl Editor {
                                                     let width =
                                                         layout::text_width(ui.ctx(), name, 16.0)
                                                             .clamp(64.0, 180.0);
-                                                    ui.add(
+                                                    let response = ui.add(
                                                         egui::TextEdit::singleline(name)
                                                             .desired_width(width),
                                                     );
+                                                    if response.has_focus() {
+                                                        procedure.active_part = Some(index);
+                                                    }
+                                                    if reorder.is_some() && procedure.active_part == Some(index) {
+                                                        if index > 0 && ui.small_button("←").clicked() {
+                                                            move_part = Some((index, index - 1));
+                                                        }
+                                                        if index + 1 < count && ui.small_button("→").clicked() {
+                                                            move_part = Some((index, index + 1));
+                                                        }
+                                                    }
                                                     if index > 0 && ui.small_button("×").clicked()
                                                     {
                                                         remove = Some(index);
@@ -1380,6 +1411,12 @@ impl Editor {
                                                 }
                                                 if let Some(index) = remove {
                                                     procedure.parts.remove(index);
+                                                    procedure.active_part = None;
+                                                } else if let Some(settings) = reorder
+                                                    && let Some((from, to)) = move_part
+                                                    && settings.update_procedure_order(&mut procedure.parts, from, to)
+                                                {
+                                                    procedure.active_part = Some(to);
                                                 }
                                             });
                                         });
@@ -1461,7 +1498,11 @@ impl Editor {
                                 );
                             }
                             if response.clicked() {
-                                procedure.parts.push(match i {
+                                let index = reorder
+                                    .filter(|settings| settings.bool_setting("reorder-custom-inputs", "InsertInputsAfter"))
+                                    .and(procedure.active_part)
+                                    .map_or(procedure.parts.len(), |index| index + 1);
+                                procedure.parts.insert(index, match i {
                                     0 | 1 => Part::Input {
                                         kind: if i == 0 { 's' } else { 'b' },
                                         name: if i == 0 { "number or text" } else { "boolean" }
@@ -1470,6 +1511,7 @@ impl Editor {
                                     },
                                     _ => Part::Label("label text".into()),
                                 });
+                                procedure.active_part = Some(index);
                             }
                         }
                         ui.add_space(16.0);
@@ -1543,6 +1585,14 @@ impl Editor {
                 target_block,
             } => {
                 let name = value.trim();
+                if kind == "broadcast_msg" && !name.is_empty()
+                    && let Some(id) = id.as_deref()
+                    && let Some(token) = self.addon_settings.as_deref().and_then(|settings| settings.rename_broadcast_in_vm(id, name))
+                {
+                    let limit = (80_000 / self.workspace.blocks.len().max(1)).clamp(4, 64);
+                    self.history.push_undo(UndoEntry::Broadcast(token), limit);
+                    return true;
+                }
                 if name.is_empty()
                     || self.workspace.variables.iter().any(|(other, var)| {
                         Some(other) != id.as_ref()

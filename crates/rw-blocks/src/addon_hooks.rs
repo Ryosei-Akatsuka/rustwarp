@@ -150,10 +150,14 @@ impl Editor {
         rt: &mut dyn Runtime,
     ) {
         if !settings.enabled("middle-click-popup") {
+            tools.show_insert(ctx, settings, self.workspace_rect, &[]);
             return;
         }
         if let Some(at) = self.insert_at.take() {
             tools.open_insert(settings, at);
+        }
+        if !tools.needs_insert_choices(ctx) {
+            return;
         }
         let mut seen = BTreeSet::new();
         let choices: Vec<_> = self
@@ -517,5 +521,142 @@ impl Editor {
         self.selected_block = Some(replacement);
         self.workspace = workspace;
         self.finish(before, rt);
+    }
+}
+
+impl Editor {
+    pub(crate) fn draw_flyout_lock(&mut self, ui: &egui::Ui, flyout: Rect, theme: &Theme) {
+        let Some(settings) = self.addon_settings.as_deref() else {
+            return;
+        };
+        if !settings.enabled("hide-flyout")
+            || settings.string_setting("hide-flyout", "toggle") == "category"
+        {
+            return;
+        }
+        let Some(locked) = self.flyout_lock.as_mut() else {
+            return;
+        };
+        let rect = Rect::from_min_size(flyout.right_top() + vec2(-47.0, 3.0), vec2(32.0, 32.0));
+        let button = ui
+            .interact(rect, ui.scope_id().with("flyout-lock"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if *locked {
+                "Unlock palette"
+            } else {
+                "Lock palette"
+            });
+        let (fill, stroke) = if *locked {
+            (theme.looks_secondary, theme.looks_secondary_dark)
+        } else {
+            (theme.ui_white, theme.ui_black_transparent)
+        };
+        ui.painter().rect(
+            rect,
+            4.0,
+            fill,
+            egui::Stroke::new(1.0, stroke),
+            egui::StrokeKind::Inside,
+        );
+        rw_addons::blocks::flyout_lock_icon(*locked)
+            .paint_at(ui, Rect::from_center_size(rect.center(), vec2(20.0, 20.0)));
+        if button.clicked() {
+            *locked = !*locked;
+            ui.ctx().request_repaint();
+        }
+    }
+
+    pub(crate) fn draw_comment_preview(&mut self, ui: &egui::Ui, canvas: Rect, view: View) {
+        let Some(settings) = self.addon_settings.as_deref().filter(|settings| {
+            settings.enabled("editor-comment-previews")
+                && settings.bool_setting("editor-comment-previews", "hover-view")
+        }) else {
+            self.comment_hover = None;
+            return;
+        };
+        let pointer = ui
+            .ctx()
+            .pointer_hover_pos()
+            .filter(|point| canvas.contains(*point) && self.drag.is_none());
+        let found = pointer.and_then(|point| {
+            let world = view.world(point);
+            if let Some((id, comment)) = self.workspace.comments.iter().find(|(_, comment)| {
+                comment.minimized && input::comment_header(comment).contains(world)
+            }) {
+                let delay = match settings.string_setting("editor-comment-previews", "delay") {
+                    "none" => 0.0,
+                    "long" => 0.5,
+                    _ => 0.3,
+                };
+                return Some((
+                    id,
+                    comment,
+                    view.rect(input::comment_header(comment)),
+                    delay,
+                ));
+            }
+            let placed = self.layout.hit(world)?;
+            let block = self.workspace.blocks.get(&placed.id)?;
+            let direct = self
+                .workspace
+                .comments
+                .iter()
+                .find(|(_, comment)| comment.block.as_ref() == Some(&placed.id));
+            if let Some((id, comment)) = direct
+                && let Some(delay) = settings.comment_delay(false)
+            {
+                return Some((id, comment, view.rect(placed.bounds), delay));
+            }
+            let delay = settings.comment_delay(true)?;
+            if block.opcode != "procedures_call" {
+                return None;
+            }
+            let code = block.mutation.as_ref()?.attr("proccode")?;
+            let (definition, _) = self.workspace.blocks.iter().find(|(_, def)| {
+                def.opcode == "procedures_definition"
+                    && def
+                        .inputs
+                        .get("custom_block")
+                        .and_then(model::Input::visible)
+                        .and_then(|id| self.workspace.blocks.get(id))
+                        .and_then(|block| block.mutation.as_ref())
+                        .and_then(|mutation| mutation.attr("proccode"))
+                        == Some(code)
+            })?;
+            let (id, comment) = self
+                .workspace
+                .comments
+                .iter()
+                .find(|(_, comment)| comment.block.as_ref() == Some(definition))?;
+            Some((id, comment, view.rect(placed.bounds), delay))
+        });
+        let Some((id, comment, mut anchor, delay)) =
+            found.filter(|(_, comment, _, _)| !comment.text.is_empty())
+        else {
+            self.comment_hover = None;
+            return;
+        };
+        let time = ui.input(|input| input.time);
+        let entry = self.comment_hover.get_or_insert_with(|| (id.clone(), time));
+        if entry.0 != *id {
+            *entry = (id.clone(), time);
+        }
+        let remaining = f64::from(delay) - (time - entry.1);
+        if remaining > 0.0 {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(remaining));
+            return;
+        }
+        if settings.bool_setting("editor-comment-previews", "follow-mouse")
+            && let Some(point) = pointer
+        {
+            anchor = Rect::from_pos(point + vec2(0.0, 12.0));
+        }
+        rw_addons::blocks::paint_comment_preview(
+            ui,
+            anchor,
+            &comment.text,
+            settings.bool_setting("editor-comment-previews", "reduce-transparency"),
+        );
     }
 }

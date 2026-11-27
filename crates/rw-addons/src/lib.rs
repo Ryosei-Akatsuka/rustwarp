@@ -114,11 +114,22 @@ impl Addons {
         });
     }
 
-    pub fn is_settings_page(&self, ctx: &egui::Context) -> bool {
+    pub fn is_settings_page(&self) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.platform.is_settings_page()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            false
+        }
+    }
+
+    pub fn settings_visible(&self, ctx: &egui::Context) -> bool {
         #[cfg(target_arch = "wasm32")]
         {
             let _ = ctx;
-            self.platform.is_settings_page()
+            self.is_settings_page()
         }
         #[cfg(not(target_arch = "wasm32"))]
         ctx.data(|data| data.get_temp::<String>(settings_route()).is_some())

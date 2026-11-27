@@ -76,6 +76,16 @@ export function installAddons(vm, host) {
     scripts.set("vol-slider", ({ addon }) => runtime.enableVolume(addon));
     scripts.set("debugger", ({ addon }) => runtime.enableDebugger(addon));
     scripts.set("editor-stepping", ({ addon }) => runtime.enableStepping(addon));
+    scripts.set("remove-sprite-confirm", ({ addon }) => {
+        const remove = vm.deleteSprite;
+        vm.deleteSprite = function (...args) {
+            if (!addon.self.disabled && addon.tab.editorMode === "editor"
+                && !globalThis.confirm("Do you want to delete the sprite?")) {
+                return Promise.resolve();
+            }
+            return remove.apply(this, args);
+        };
+    });
     scripts.set("tw-disable-cloud-variables", () => {
         if (host.setCloudEnabled) host.setCloudEnabled(false);
         else vm.setCloudProvider(null);

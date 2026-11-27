@@ -2474,6 +2474,7 @@ dependencies = [
  "kurbo 0.13.1",
  "resvg",
  "roxmltree",
+ "rw-addons",
  "rw-bridge",
  "rw-core",
  "rw-i18n",
