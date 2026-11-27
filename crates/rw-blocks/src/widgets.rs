@@ -639,7 +639,10 @@ impl Editor {
                 *id = parent.parent().clone();
             }
         }
-        if !response.secondary_clicked() && !response.context_menu_opened() {
+        if self.capture_context.is_none()
+            && !response.secondary_clicked()
+            && !response.context_menu_opened()
+        {
             return;
         }
         let block_view = self.context_block.as_ref().and_then(|id| {
@@ -656,7 +659,13 @@ impl Editor {
             hooks.context_menu(block_view, &mut items);
         }
         let mut chosen = None;
-        response.context_menu(|ui| {
+        let popup = egui::Popup::context_menu(response);
+        let popup = if let Some(point) = self.capture_context {
+            popup.open(true).anchor(point)
+        } else {
+            popup
+        };
+        popup.show(|ui| {
             let mut entry = |ui: &mut egui::Ui, enabled, label: &str, action| {
                 if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
                     chosen = Some(action);
@@ -1181,7 +1190,14 @@ impl Editor {
             Dialog::DeleteAll => "Delete Blocks",
             Dialog::Extensions => "Choose an Extension",
         };
-        let result = egui::Modal::new(WidgetId::unique((&self.instance_key, "dialog"))).show(
+        let popup_id = WidgetId::unique((&self.instance_key, "dialog"));
+        let mut modal = egui::Modal::new(popup_id).backdrop_color(theme.ui_modal_overlay);
+        if matches!(dialog, Dialog::Procedure(_)) {
+            modal = modal.area(
+                egui::Modal::default_area(popup_id).anchor(Align2::CENTER_TOP, vec2(0.0, 50.0)),
+            );
+        }
+        let result = modal.show(
             ui.ctx(),
             |ui| {
                 ui.set_width(

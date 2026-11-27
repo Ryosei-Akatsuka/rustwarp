@@ -826,7 +826,13 @@ fn color_indicator(
         theme.text_primary.gamma_multiply(opacity),
     );
     if enabled {
-        popup(&response, theme, true).show(|ui| picker(editor, ui, field, theme));
+        let popup = popup(&response, theme, true);
+        let popup = if editor.capture_picker == Some(field) {
+            popup.open(true)
+        } else {
+            popup
+        };
+        popup.show(|ui| picker(editor, ui, field, theme));
     }
     x + 48.0
 }

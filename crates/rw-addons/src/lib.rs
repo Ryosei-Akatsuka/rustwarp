@@ -86,6 +86,13 @@ impl Addons {
                 .any(|change| change.reload_required)
     }
 
+    /// Apply the capture profile without publishing to addon storage.
+    pub fn test_state(&mut self, pause_enabled: bool) {
+        let enabled = if pause_enabled { "pause" } else { "" };
+        self.desired.force_enabled(enabled);
+        self.active.force_enabled(enabled);
+    }
+
     pub fn is_settings_page(&self) -> bool {
         self.platform.is_settings_page()
     }
