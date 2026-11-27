@@ -36,7 +36,7 @@ impl WebRuntime {
 /// Wake the application when a host event arrives between egui frames.
 pub fn wake_on_events(repaint: impl Fn() + 'static) {
     if let Some(runtime) = WebRuntime::connect() {
-        let callback = Closure::wrap(Box::new(repaint) as Box<dyn Fn()>);
+        let callback: Closure<dyn Fn()> = Closure::own_aborting(repaint);
         runtime.call("setEventCallback", &callback.into_js_value());
     }
 }

@@ -41,6 +41,14 @@ impl RustWarpApp {
 }
 
 impl eframe::App for RustWarpApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        if cfg!(target_arch = "wasm32") {
+            [0.0; 4]
+        } else {
+            egui::Color32::from_rgba_unmultiplied(12, 12, 12, 180).to_normalized_gamma_f32()
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
         self.pump_events();
@@ -59,9 +67,15 @@ impl eframe::App for RustWarpApp {
         egui::Panel::right("stage_and_target")
             .exact_size(metrics::STAGE_WIDTH + metrics::SPACE * 2.0 + 2.0)
             .resizable(false)
-            .frame(egui::Frame::NONE.fill(theme.ui_primary))
+            // On the web, the stage is rendered on a separate canvas beneath egui.
+            .frame(if cfg!(target_arch = "wasm32") {
+                egui::Frame::NONE
+            } else {
+                egui::Frame::NONE.fill(theme.ui_primary)
+            })
             .show(ui, |ui| {
                 let header = ui.allocate_ui(egui::vec2(ui.available_width(), metrics::STAGE_MENU_HEIGHT), |ui| {
+                    ui.set_min_height(metrics::STAGE_MENU_HEIGHT);
                     rw_gui::stage_header::show(ui, state, rt, &theme)
                 });
                 let _ = header;
@@ -70,6 +84,8 @@ impl eframe::App for RustWarpApp {
                     egui::Sense::hover(),
                 );
                 state.stage_rect = Some([stage_rect.min.x, stage_rect.min.y, stage_rect.width(), stage_rect.height()]);
+                // The target pane fills its UI bounds. Clip it to the region below the stage.
+                ui.set_clip_rect(ui.clip_rect().intersect(ui.available_rect_before_wrap()));
                 rw_gui::target_pane::show(ui, state, rt, &theme);
             });
 
@@ -112,6 +128,14 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
         .ok_or("canvas not found")?
         .dyn_into::<web_sys::HtmlCanvasElement>()?;
     eframe::WebRunner::new()
-        .start(canvas, eframe::WebOptions::default(), Box::new(|cc| Ok(Box::new(RustWarpApp::new(cc)))))
+        .start(
+            canvas,
+            eframe::WebOptions::default(),
+            Box::new(|cc| {
+                let context = cc.egui_ctx.clone();
+                rw_bridge::web::wake_on_events(move || context.request_repaint());
+                Ok(Box::new(RustWarpApp::new(cc)))
+            }),
+        )
         .await
 }
