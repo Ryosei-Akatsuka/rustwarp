@@ -10,10 +10,7 @@
 //! - Robot のリングモジュレータ（50Hz）とダイオード非線形、ハイパス、コンプレッサ
 //! - 選択範囲だけを反転する reverse
 //! - DynamicsCompressorNode は Chromium の `DynamicsCompressor` をそのまま移植
-//!
-//! 近似するもの:
-//! - AudioBufferSourceNode の再生レート変更は線形補間で再サンプリング（ブラウザは
-//!   帯域制限付きリサンプラなのでサンプル単位では一致しない）
+//! - Chromium の AudioBufferSourceNode と同じ 128 フレーム単位の再生レートと補間
 
 // Chromium の係数をそのまま転記している（f32 の精度を超える桁は丸められる）。
 #![allow(clippy::excessive_precision)]
@@ -184,22 +181,41 @@ fn reverse(buffer: &AudioBuffer, plan: &Plan) -> Vec<f32> {
     out
 }
 
-/// playbackRate のオートメーションを積分しながら元バッファを線形補間で読む。
+/// Match Chromium's AudioBufferSourceNode at the buffer's native sample rate.
 fn playback_rate(buffer: &AudioBuffer, plan: &Plan) -> Vec<f32> {
-    let rate = buffer.sample_rate as f64;
-    let mut out = Vec::with_capacity(plan.sample_count);
-    let mut pos = 0.0f64;
-    for n in 0..plan.sample_count {
-        out.push(read_linear(&buffer.samples, pos) as f32);
-        let t = n as f64 / rate;
-        let current_rate = if t >= plan.adjusted_start_seconds && t < plan.adjusted_end_seconds {
-            plan.playback_rate
+    const RENDER_QUANTUM: usize = 128;
+    let sample_rate = f64::from(buffer.sample_rate);
+    let mut output = vec![0.0; plan.sample_count];
+    let mut position = 0.0;
+    for (quantum, frames) in output.chunks_mut(RENDER_QUANTUM).enumerate() {
+        // playbackRate is k-rate. Blink evaluates the float32 AudioParam at the
+        // first frame of each render quantum and keeps it constant for that block.
+        let time = (quantum * RENDER_QUANTUM) as f64 / sample_rate;
+        let step = if time >= plan.adjusted_start_seconds && time < plan.adjusted_end_seconds {
+            f64::from(plan.playback_rate as f32)
         } else {
             1.0
         };
-        pos += current_rate;
+        for frame in frames {
+            let index = position as usize;
+            let Some(&sample) = buffer.samples.get(index) else {
+                return output;
+            };
+            let fraction = position - index as f64;
+            let sample = f64::from(sample);
+            let value = if let Some(&next) = buffer.samples.get(index + 1) {
+                (1.0 - fraction) * sample + fraction * f64::from(next)
+            } else {
+                // Blink extrapolates from the last two samples for the final
+                // fractional frame, then leaves the rest of the output silent.
+                let previous = f64::from(buffer.samples[index - 1]);
+                sample + (sample - previous) * fraction
+            };
+            *frame = value as f32;
+            position += step;
+        }
     }
-    out
+    output
 }
 
 fn volume(buffer: &AudioBuffer, plan: &Plan, volume: f64) -> Vec<f32> {
@@ -349,17 +365,6 @@ fn mute_gain(t: f64, start: f64, end: f64, ramp: f64) -> f64 {
     } else {
         1.0
     }
-}
-
-fn read_linear(samples: &[f32], pos: f64) -> f64 {
-    if pos < 0.0 {
-        return 0.0;
-    }
-    let index = pos.floor() as usize;
-    let frac = pos - index as f64;
-    let a = samples.get(index).copied().unwrap_or(0.0) as f64;
-    let b = samples.get(index + 1).copied().unwrap_or(0.0) as f64;
-    a + (b - a) * frac
 }
 
 fn read_interp(samples: &[f64], pos: f64) -> f64 {
@@ -845,29 +850,31 @@ mod tests {
     }
 
     #[test]
-    fn faster_matches_chrome_render_approximately() {
-        // 先頭（レート変更前）は完全一致。変更区間は Chrome の SincResampler と
-        // 線形補間の差で最大 5e-4 程度ずれる。
-        let samples: Vec<f32> = (0..44_100).map(|i| i as f32 / 44_100.0).collect();
-        let buffer = buffer(samples, 44_100);
-        let processed = apply(Effect::Faster, &buffer, 0.2, 0.6).unwrap();
-        assert_eq!(processed.buffer.samples.len(), 40_460);
-        assert_eq!(processed.buffer.samples[..=8820], buffer.samples[..=8820]);
-        assert!((processed.buffer.samples[9000] - 0.2050718).abs() < 1e-3);
-        assert!((processed.buffer.samples[13_229] - 0.3258928).abs() < 1e-3);
-        assert!((processed.buffer.samples[26_499] - 0.6838705).abs() < 1e-3);
-    }
-
-    #[test]
-    fn slower_matches_chrome_render_approximately() {
-        let samples: Vec<f32> = (0..44_100).map(|i| i as f32 / 44_100.0).collect();
-        let buffer = buffer(samples, 44_100);
-        let processed = apply(Effect::Slower, &buffer, 0.2, 0.6).unwrap();
-        assert_eq!(processed.buffer.samples.len(), 48_685);
-        assert_eq!(processed.buffer.samples[..=8820], buffer.samples[..=8820]);
-        assert!((processed.buffer.samples[9000] - 0.2032957).abs() < 1e-3);
-        assert!((processed.buffer.samples[20_000] - 0.4012709).abs() < 1e-3);
-        assert!((processed.buffer.samples[33_999] - 0.6667641).abs() < 1e-3);
+    fn speed_effects_match_chromium_offline_render() {
+        // Sample counts and FNV-style hashes of every float32 sample returned by
+        // scratch-gui/src/lib/audio/audio-effects.js in Chromium 159.0.8154.6.
+        // The sawtooth input exposes phase errors and end-of-buffer handling.
+        let cases = [
+            (44_100, 44_100, 0.2, 0.6, [(40_460, 0xe7ba66d4), (48_685, 0x13128c64)]),
+            (1_003, 22_050, 0.0, 1.0, [(796, 0xa857accf), (1_263, 0x9b4341b9)]),
+            (2_000, 8_000, 0.064, 0.512, [(1_815, 0x9705c1bd), (2_232, 0x105ef5c7)]),
+            (2, 8_000, 0.0, 1.0, [(1, 0xfbd15d1f), (2, 0xa1baaaf2)]),
+            (100, 8_000, 0.9, 0.99, [(98, 0x9a67974d), (102, 0x374bff1d)]),
+            (4_400, 22_050, 0.37, 1.0, [(3_828, 0xa2da6705), (5_120, 0x12cc3ce3)]),
+        ];
+        for (len, rate, start, end, expected) in cases {
+            let samples = (0..len).map(|i| ((i * 671 % 1021) - 510) as f32 / 512.0).collect();
+            let buffer = buffer(samples, rate);
+            for (effect, (length, hash)) in [Effect::Faster, Effect::Slower].into_iter().zip(expected) {
+                let processed = apply(effect, &buffer, start, end).unwrap();
+                let samples = processed.buffer.samples;
+                assert_eq!(samples.len(), length, "{effect:?} {len}");
+                let actual = samples.iter().fold(2166136261u32, |hash, sample| {
+                    (hash ^ sample.to_bits()).wrapping_mul(16777619)
+                });
+                assert_eq!(actual, hash, "{effect:?} {len}");
+            }
+        }
     }
 
     #[test]
