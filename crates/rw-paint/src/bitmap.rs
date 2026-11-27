@@ -88,12 +88,19 @@ impl Bitmap {
     }
 
     pub fn bounds(&self) -> Option<Rect> {
+        self.bounds_in(ARTBOARD)
+    }
+
+    pub fn bounds_in(&self, area: Rect) -> Option<Rect> {
+        let area = pixel_rect(area);
         let mut bounds: Option<Rect> = None;
-        for (x, y, pixel) in self.pixels.enumerate_pixels() {
-            if pixel[3] != 0 {
-                let point = Point::new(x.into(), y.into());
-                let pixel_bounds = Rect::from_origin_size(point, (1.0, 1.0));
-                bounds = Some(bounds.map_or(pixel_bounds, |bounds| bounds.union(pixel_bounds)));
+        for y in area.y0 as u32..area.y1 as u32 {
+            for x in area.x0 as u32..area.x1 as u32 {
+                if self.pixels.get_pixel(x, y)[3] > 0 {
+                    let point = Point::new(x.into(), y.into());
+                    let pixel = Rect::from_origin_size(point, (1.0, 1.0));
+                    bounds = Some(bounds.map_or(pixel, |bounds| bounds.union(pixel)));
+                }
             }
         }
         bounds

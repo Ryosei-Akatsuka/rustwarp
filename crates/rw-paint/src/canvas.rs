@@ -289,7 +289,7 @@ fn press(
         return;
     }
     if !matches!(editor.mode, Mode::Select | Mode::Reshape) {
-        editor.selection = Selection::None;
+        editor.clear_selection();
         editor.begin(
             world,
             GestureKind::Paint {
@@ -302,7 +302,11 @@ fn press(
     }
 
     if modifiers.alt && mapping.to_screen(CENTER).distance(screen) <= 9.0 {
-        let previous = editor.selection.clone();
+        let previous = if editor.document.is_bitmap() {
+            Selection::None
+        } else {
+            editor.selection.clone()
+        };
         editor.select_for_center();
         if let Some(bounds) = editor.selection_bounds() {
             editor.begin(
@@ -379,7 +383,7 @@ fn press(
         }
     } else {
         if !modifiers.shift {
-            editor.selection = Selection::None;
+            editor.clear_selection();
         }
         editor.begin(
             world,

@@ -76,6 +76,36 @@ impl Selection {
 }
 
 #[derive(Clone)]
+struct FloatingBitmap {
+    base: Bitmap,
+    pixels: Arc<RgbaImage>,
+    transform: Affine,
+}
+
+impl FloatingBitmap {
+    fn new(base: Bitmap, pixels: RgbaImage, origin: Point) -> Self {
+        Self {
+            base,
+            pixels: Arc::new(pixels),
+            transform: Affine::translate(origin.to_vec2()),
+        }
+    }
+
+    fn compose(&self, bitmap: &mut Bitmap) -> Rect {
+        *bitmap = self.base.clone();
+        bitmap.place(&self.pixels, self.transform);
+        let size = (
+            f64::from(self.pixels.width()),
+            f64::from(self.pixels.height()),
+        );
+        bitmap::pixel_rect(
+            self.transform
+                .transform_rect_bbox(Rect::from_origin_size(Point::ORIGIN, size)),
+        )
+    }
+}
+
+#[derive(Clone)]
 enum Clipboard {
     Vector(Vector),
     Bitmap(RgbaImage, Point),
@@ -139,6 +169,7 @@ pub(crate) struct Gesture {
     pub start: Point,
     pub kind: GestureKind,
     original: Document,
+    floating: Option<FloatingBitmap>,
     selection: Selection,
     restore_selection: Option<Selection>,
 }
@@ -222,6 +253,7 @@ pub struct Editor {
     clipboard: Option<Clipboard>,
     views: HashMap<String, View>,
     awaiting_asset: Option<(CostumeKey, String)>,
+    floating: Option<FloatingBitmap>,
     dirty: bool,
     fit_next: bool,
 }
@@ -258,6 +290,7 @@ impl Default for Editor {
             clipboard: None,
             views: HashMap::new(),
             awaiting_asset: None,
+            floating: None,
             dirty: false,
             fit_next: false,
         }
@@ -437,7 +470,7 @@ impl Editor {
     fn reset_document(&mut self, document: Document, view: View) {
         self.document = document;
         self.view = view;
-        self.selection = Selection::None;
+        self.clear_selection();
         self.anchor = None;
         self.gesture = None;
         self.text = None;
@@ -448,6 +481,11 @@ impl Editor {
         self.dirty = false;
         self.fit_next = false;
         self.invalidate();
+    }
+
+    pub(crate) fn clear_selection(&mut self) {
+        self.selection = Selection::None;
+        self.floating = None;
     }
 
     pub(crate) fn ready(&self) -> bool {
@@ -562,7 +600,7 @@ impl Editor {
         if self.mode != mode {
             self.commit_text();
             self.mode = mode;
-            self.selection = Selection::None;
+            self.clear_selection();
             self.anchor = None;
         }
     }
@@ -633,7 +671,7 @@ impl Editor {
                 if let Some(document) = source.pop() {
                     dest.push(std::mem::replace(&mut self.document, document));
                     self.dirty = true;
-                    self.selection = Selection::None;
+                    self.clear_selection();
                     self.anchor = None;
                     if self.document.is_bitmap() && self.mode == Mode::Reshape {
                         self.mode = Mode::Select;
@@ -647,7 +685,14 @@ impl Editor {
                     self.clipboard = Some(Clipboard::Vector(vector.copy(indices)))
                 }
                 (Document::Bitmap(bitmap), Selection::Bitmap(rect)) => {
-                    self.clipboard = Some(Clipboard::Bitmap(bitmap.copy(*rect), rect.origin()))
+                    let pixels = if let Some(floating) = &self.floating {
+                        let mut selected = Bitmap::default();
+                        selected.place(&floating.pixels, floating.transform);
+                        selected.copy(*rect)
+                    } else {
+                        bitmap.copy(*rect)
+                    };
+                    self.clipboard = Some(Clipboard::Bitmap(pixels, rect.origin()));
                 }
                 _ => {}
             },
@@ -657,11 +702,9 @@ impl Editor {
                 }
                 (Some(Clipboard::Bitmap(copy, origin)), Document::Bitmap(bitmap)) => {
                     let origin = *origin + Vec2::new(10.0, 10.0);
-                    bitmap.place(copy, Affine::translate(origin.to_vec2()));
-                    self.selection = Selection::Bitmap(bitmap::pixel_rect(Rect::from_origin_size(
-                        origin,
-                        (copy.width() as f64, copy.height() as f64),
-                    )));
+                    let selection = FloatingBitmap::new(bitmap.clone(), copy.clone(), origin);
+                    self.selection = Selection::Bitmap(selection.compose(bitmap));
+                    self.floating = Some(selection);
                 }
                 _ => {}
             },
@@ -684,10 +727,16 @@ impl Editor {
                             vector.delete(indices);
                         }
                     }
-                    (Document::Bitmap(bitmap), Selection::Bitmap(rect)) => bitmap.clear(*rect),
+                    (Document::Bitmap(bitmap), Selection::Bitmap(rect)) => {
+                        if let Some(selection) = self.floating.take() {
+                            *bitmap = selection.base;
+                        } else {
+                            bitmap.clear(*rect);
+                        }
+                    }
                     _ => {}
                 }
-                self.selection = Selection::None;
+                self.clear_selection();
                 self.anchor = None;
             }
             Action::Flip(horizontal) => {
@@ -723,7 +772,7 @@ impl Editor {
                         Err(error) => self.error = Some(error),
                     },
                 }
-                self.selection = Selection::None;
+                self.clear_selection();
                 self.anchor = None;
             }
             Action::Group | Action::Ungroup | Action::Order { .. } | Action::Curve(_) => {
@@ -768,6 +817,7 @@ impl Editor {
     }
 
     fn select_all(&mut self) {
+        self.floating = None;
         self.selection = match &self.document {
             Document::Vector(vector) => Selection::Vector((0..vector.items.len()).collect()),
             Document::Bitmap(bitmap) => bitmap.bounds().map_or(Selection::None, Selection::Bitmap),
@@ -782,13 +832,14 @@ impl Editor {
                 }
             }
             (Document::Bitmap(bitmap), Selection::Bitmap(rect)) => {
-                let copy = bitmap.copy(*rect);
-                bitmap.clear(*rect);
-                bitmap.place(
-                    &copy,
-                    transform * Affine::translate(rect.origin().to_vec2()),
-                );
-                *rect = bitmap::pixel_rect(transform.transform_rect_bbox(*rect));
+                let selection = self.floating.get_or_insert_with(|| {
+                    let pixels = bitmap.copy(*rect);
+                    let mut base = bitmap.clone();
+                    base.clear(*rect);
+                    FloatingBitmap::new(base, pixels, rect.origin())
+                });
+                selection.transform = transform * selection.transform;
+                *rect = selection.compose(bitmap);
             }
             _ => {}
         }
@@ -852,6 +903,7 @@ impl Editor {
         self.gesture = Some(Gesture {
             start: point,
             original: self.document.clone(),
+            floating: self.floating.clone(),
             selection: self.selection.clone(),
             restore_selection: None,
             kind,
@@ -885,6 +937,7 @@ impl Editor {
             } => {
                 if point.distance(*last) >= 0.01 {
                     self.document = gesture.original.clone();
+                    self.floating = gesture.floating.clone();
                     self.selection = gesture.selection.clone();
                     let transform = match *handle {
                         Handle::Move => Affine::translate(if self.document.is_bitmap() {
@@ -999,12 +1052,11 @@ impl Editor {
                         indices.dedup();
                         self.selection = Selection::Vector(indices);
                     }
-                    Document::Bitmap(_) => {
-                        self.selection = if rect.area() > 0.0 {
-                            Selection::Bitmap(bitmap::pixel_rect(rect))
-                        } else {
-                            Selection::None
-                        };
+                    Document::Bitmap(bitmap) => {
+                        self.floating = None;
+                        self.selection = bitmap
+                            .bounds_in(rect)
+                            .map_or(Selection::None, Selection::Bitmap);
                     }
                 }
             }
@@ -1013,6 +1065,7 @@ impl Editor {
                 ..
             } => {
                 self.selection = gesture.restore_selection.unwrap_or(gesture.selection);
+                self.floating = None;
             }
             _ => {}
         }
@@ -1022,10 +1075,11 @@ impl Editor {
     pub(crate) fn cancel(&mut self) {
         if let Some(gesture) = self.gesture.take() {
             self.document = gesture.original;
+            self.floating = gesture.floating;
             self.selection = gesture.restore_selection.unwrap_or(gesture.selection);
             self.invalidate();
         } else {
-            self.selection = Selection::None;
+            self.clear_selection();
             self.anchor = None;
         }
         self.text = None;
@@ -1257,6 +1311,7 @@ impl Editor {
     }
 
     pub(crate) fn select_for_center(&mut self) {
+        self.floating = None;
         self.selection = match &self.document {
             Document::Vector(vector) => Selection::Vector((0..vector.items.len()).collect()),
             Document::Bitmap(_) => Selection::Bitmap(ARTBOARD),
@@ -1348,6 +1403,25 @@ mod tests {
             Vec::new()
         }
         fn set_stage_rect(&mut self, _: Option<[f32; 4]>) {}
+    }
+
+    #[test]
+    fn moving_a_bitmap_selection_twice_restores_pixels_it_passed_over() {
+        let mut bitmap = Bitmap::default();
+        bitmap.brush(&[(20.0, 20.0).into()], 1.0, Some(Color32::RED), false);
+        bitmap.brush(&[(30.0, 20.0).into()], 1.0, Some(Color32::BLUE), false);
+        let mut editor = Editor {
+            document: Document::Bitmap(bitmap),
+            ..Editor::default()
+        };
+        editor.selection = Selection::Bitmap(Rect::new(20.0, 20.0, 21.0, 21.0));
+        editor.transform(Affine::translate((10.0, 0.0)));
+        editor.transform(Affine::translate((10.0, 0.0)));
+        let Document::Bitmap(bitmap) = &editor.document else {
+            unreachable!()
+        };
+        assert_eq!(bitmap.pixel((30.0, 20.0).into()), Some(Color32::BLUE));
+        assert_eq!(bitmap.pixel((40.0, 20.0).into()), Some(Color32::RED));
     }
 
     #[test]
