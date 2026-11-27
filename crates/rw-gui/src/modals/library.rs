@@ -767,31 +767,29 @@ fn paint_library_thumbnail(ui: &Ui, rect: Rect, image: egui::Image<'_>) {
     }
 }
 
+const FEATURED_TEXT_WIDTH: f32 = FEATURED_WIDTH - 30.0;
+const FEATURED_DESCRIPTION_STYLE: TextStyle = TextStyle::gui(16.0).line_height(22.0);
+const FEATURED_METADATA_HEIGHT: f32 = 14.0 + 6.4 + 23.0 + 16.0;
+
 fn featured_height(ui: &Ui, item: &Item) -> f32 {
-    let text_width = FEATURED_WIDTH - 40.0;
     let description = text::layout(
         ui.ctx(),
         &item.description,
-        TextStyle::gui(16.0),
-        Overflow::Wrap(text_width),
+        FEATURED_DESCRIPTION_STYLE,
+        Overflow::Wrap(FEATURED_TEXT_WIDTH),
     );
     let mut height = 4.0; // border
-    height += FEATURED_WIDTH / 2.0; // featured-image (aspect-ratio: 2)
+    height += (FEATURED_WIDTH - 4.0) / 2.0 + 3.0; // aspect ratio and inline-image baseline
     height += if item.inset_icon.is_some() { 16.0 } else { 0.0 };
-    height += 10.0 + 19.0 + 9.0 + description.size.y + 10.0;
-    if !item.docs_uri.is_none() || !item.samples.is_empty() {
+    height += 10.0 + 19.0 + 5.0 + description.size.y + 4.0 + 10.0;
+    if item.docs_uri.is_some() || !item.samples.is_empty() {
         height += 36.0;
     }
     if !item.credits.is_empty() {
         height += 30.0;
     }
-    if item.bluetooth_required || item.internet_required {
-        height += 52.0;
-    }
-    if let Some(collaborator) = item.collaborator {
-        if !collaborator.is_empty() {
-            height += 52.0;
-        }
+    if item.bluetooth_required || item.internet_required || item.collaborator.is_some() {
+        height += FEATURED_METADATA_HEIGHT;
     }
     height.max(160.0)
 }
@@ -817,13 +815,9 @@ fn featured_item(
     } else {
         pal.ui_black_transparent
     };
-    ui.painter().rect(
-        inner,
-        CornerRadius::same(SPACE as u8),
-        pal.ui_white,
-        Stroke::new(2.0, border),
-        StrokeKind::Inside,
-    );
+    ui.painter().rect_filled(inner, SPACE, pal.ui_white);
+    ui.painter()
+        .rect_stroke(inner, SPACE, Stroke::new(2.0, border), StrokeKind::Inside);
 
     let content = inner.shrink(2.0);
     let image_rect = Rect::from_min_size(content.min, vec2(content.width(), content.width() / 2.0));
@@ -846,12 +840,10 @@ fn featured_item(
         ui.painter().rect_filled(image_rect, 0, pal.ui_tertiary);
     }
 
-    let mut y = image_rect.bottom();
+    let mut y = image_rect.bottom() + 3.0;
     if let Some(inset) = item.inset_icon {
-        let inset_outer = Rect::from_min_size(
-            pos2(content.left() + 16.0, image_rect.bottom() - 40.0),
-            vec2(56.0, 56.0),
-        );
+        let inset_outer =
+            Rect::from_min_size(pos2(content.left() + 16.0, y - 40.0), vec2(56.0, 56.0));
         ui.painter()
             .rect_filled(inset_outer, CornerRadius::same(8), pal.ui_white);
         ui.painter().rect_filled(
@@ -860,25 +852,33 @@ fn featured_item(
             Color32::from_rgb(0x0F, 0xBD, 0x8C),
         );
         egui::Image::new(inset.source()).paint_at(ui, inset_outer.shrink(8.0));
-        y = inset_outer.bottom().max(image_rect.bottom());
+        y = inset_outer.bottom();
     }
 
-    let text_x = content.left() + 20.0;
-    let text_width = content.width() - 40.0;
-    let name_rect = Rect::from_min_size(pos2(text_x, y + 10.0), vec2(text_width, 19.0));
-    frame::text_left(ui, name_rect, &item.name, 16.0, pal.text_primary);
-    let description_rect = Rect::from_min_size(
-        pos2(text_x, name_rect.bottom() + 9.0),
-        vec2(text_width, 200.0),
-    );
-    let description_height = frame::text_wrapped(
-        ui,
-        description_rect,
-        &item.description,
-        16.0,
+    let text_x = inner.left() + 20.0;
+    let name_rect = Rect::from_min_size(pos2(text_x, y + 10.0), vec2(FEATURED_TEXT_WIDTH, 19.0));
+    text::paint_aligned(
+        ui.painter(),
+        name_rect.left_center(),
+        Align2::LEFT_CENTER,
+        &item.name,
+        TextStyle::gui(16.0).bold(),
         pal.text_primary,
     );
-    let mut bottom = description_rect.top() + description_height + 10.0;
+    let description = text::layout(
+        ui.ctx(),
+        &item.description,
+        FEATURED_DESCRIPTION_STYLE,
+        Overflow::Wrap(FEATURED_TEXT_WIDTH),
+    );
+    let description_top = name_rect.bottom() + 5.0;
+    description.paint(
+        ui.painter(),
+        pos2(text_x, description_top),
+        pal.text_primary,
+    );
+    let mut bottom = description_top + description.size.y + 4.0 + 10.0;
+    let text_width = FEATURED_TEXT_WIDTH;
 
     if !item.credits.is_empty() {
         let credit = format!(
@@ -892,7 +892,10 @@ fn featured_item(
     }
 
     if item.bluetooth_required || item.internet_required || item.collaborator.is_some() {
-        let rect = Rect::from_min_size(pos2(text_x, bottom), vec2(text_width, 44.0));
+        let rect = Rect::from_min_size(
+            pos2(content.left() + 20.0, bottom),
+            vec2(content.width() - 40.0, FEATURED_METADATA_HEIGHT),
+        );
         let column_width = rect.width() / 2.0;
         let mut y = rect.top();
         if item.bluetooth_required || item.internet_required {
@@ -904,7 +907,7 @@ fn featured_item(
                 TextStyle::gui(12.0),
                 Color32::from_rgba_unmultiplied(87, 94, 117, 191),
             );
-            y += 16.0;
+            y += 14.0 + 6.4;
             let mut x = rect.left();
             if item.bluetooth_required {
                 frame::image_fit(
@@ -933,14 +936,14 @@ fn featured_item(
             );
             text::paint_aligned(
                 ui.painter(),
-                pos2(rect.left() + column_width, rect.top() + 16.0),
+                pos2(rect.left() + column_width, rect.top() + 14.0 + 6.4),
                 Align2::LEFT_TOP,
                 collaborator,
-                TextStyle::gui(12.0),
+                TextStyle::gui(12.0).bold(),
                 pal.text_primary,
             );
         }
-        bottom = rect.top() + 44.0 + 12.0;
+        bottom = rect.bottom();
     }
 
     if item.docs_uri.is_some() || !item.samples.is_empty() {

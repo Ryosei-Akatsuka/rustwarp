@@ -81,6 +81,8 @@ pub struct RustWarpApp {
     costume_selection: Option<(String, usize)>,
     #[cfg(target_arch = "wasm32")]
     pixel_test: Option<pixel_test::Driver>,
+    #[cfg(target_arch = "wasm32")]
+    canvas: Option<web_sys::HtmlCanvasElement>,
 }
 
 impl RustWarpApp {
@@ -107,6 +109,8 @@ impl RustWarpApp {
             costume_selection: None,
             #[cfg(target_arch = "wasm32")]
             pixel_test: pixel_test::Driver::register(&cc.egui_ctx),
+            #[cfg(target_arch = "wasm32")]
+            canvas: None,
         }
     }
 
@@ -323,6 +327,30 @@ fn fullscreen_stage_dimensions(viewport: Rect, custom: StageSize) -> (f32, f32) 
 }
 
 impl eframe::App for RustWarpApp {
+    #[cfg(target_arch = "wasm32")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let (Some(canvas), Some(window)) = (&self.canvas, web_sys::window()) else {
+            return;
+        };
+        // Chromium can report CSS pixels in devicePixelContentBoxSize under DPR emulation.
+        // The backing store and egui's viewport must both use the browser's actual DPR.
+        let dpr = window.device_pixel_ratio();
+        let width = (f64::from(canvas.client_width()) * dpr).round() as u32;
+        let height = (f64::from(canvas.client_height()) * dpr).round() as u32;
+        if width == 0 || height == 0 {
+            return;
+        }
+        if width.abs_diff(canvas.width()) > 1 || height.abs_diff(canvas.height()) > 1 {
+            canvas.set_width(width);
+            canvas.set_height(height);
+            let pixels_per_point = dpr as f32 * ctx.zoom_factor();
+            input.screen_rect = Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(width as f32, height as f32) / pixels_per_point,
+            ));
+        }
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         if cfg!(target_arch = "wasm32") {
             [0.0; 4]
@@ -1029,12 +1057,14 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
         .dyn_into::<web_sys::HtmlCanvasElement>()?;
     eframe::WebRunner::new()
         .start(
-            canvas,
+            canvas.clone(),
             eframe::WebOptions::default(),
-            Box::new(|cc| {
+            Box::new(move |cc| {
                 let context = cc.egui_ctx.clone();
                 rw_bridge::web::wake_on_events(move || context.request_repaint());
-                Ok(Box::new(RustWarpApp::new(cc)))
+                let mut app = RustWarpApp::new(cc);
+                app.canvas = Some(canvas);
+                Ok(Box::new(app))
             }),
         )
         .await
