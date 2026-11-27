@@ -4,7 +4,12 @@
 //! ここでは同じ点列・同じ制御点から折れ線にサンプリングして egui で塗りつぶす。
 //! 色は waveform.css の `hsl(300, 54%, 72%)`（塗り）と `$sound-tertiary`（線）。
 
-use egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2};
+use std::borrow::Cow;
+use std::cell::RefCell;
+use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use egui::{Color32, Pos2, Rect, Vec2, load::Bytes};
 
 /// waveform.css の塗り色 `hsl(300, 54%, 72%)`。
 pub const WAVEFORM_FILL: Color32 = Color32::from_rgb(0xDE, 0x91, 0xDE);
@@ -15,44 +20,139 @@ pub const WAVEFORM_STROKE: Color32 = Color32::from_rgb(0xBD, 0x42, 0xBD);
 pub const VIEWBOX_WIDTH: f32 = 600.0;
 pub const VIEWBOX_HEIGHT: f32 = 160.0;
 
-/// サンプリング済みの波形の輪郭（viewBox 座標、y は下向き）。
+static NEXT_WAVEFORM_ID: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Clone, Debug)]
+struct CachedSvg {
+    size: (u32, u32),
+    scale_y_bits: u32,
+    uri: String,
+    bytes: Bytes,
+}
+
+/// サンプリング済みの波形の輪郭（viewBox 座標、y は下向き）と SVG バイト列。
 #[derive(Clone, Debug, Default)]
 pub struct Waveform {
     pub points: Vec<Pos2>,
+    path_d: String,
+    cached: RefCell<Option<CachedSvg>>,
 }
 
 impl Waveform {
-    /// `data`（1024 サンプルごとの RMS）から JS と同じ点列を作る。
+    /// `data`（1024 サンプルごとの RMS）から JS と同じ点列・SVG パスを作る。
     pub fn from_levels(levels: &[f32], width: f32, height: f32) -> Self {
         let filtered = filter_levels(levels, width);
         let mut outline = outline_points(&filtered, width, height);
+        if outline.is_empty() {
+            return Self::default();
+        }
+        let path_d = build_path_d(&outline);
         outline.push(Pos2::new(0.0, 0.0)); // パスの `M0 0` と閉路
         let points = sample_quadratics(&outline);
-        Self { points }
+        Self {
+            points,
+            path_d,
+            cached: RefCell::new(None),
+        }
     }
 
     pub fn is_empty(&self) -> bool {
         self.points.is_empty()
     }
 
-    /// 波形を `rect` に描く。`rect` は SVG のビューポート（waveform-container の内側）。
-    pub fn paint(&self, painter: &egui::Painter, rect: Rect) {
-        if self.points.len() < 3 || rect.width() <= 0.0 || rect.height() <= 0.0 {
-            return;
+    pub fn forget_in(&self, ctx: &egui::Context) {
+        if let Some(cached) = self.cached.borrow_mut().take() {
+            ctx.forget_image(&cached.uri);
         }
-        let scale = Vec2::new(rect.width() / VIEWBOX_WIDTH, rect.height() / VIEWBOX_HEIGHT);
-        let points: Vec<Pos2> = self
-            .points
-            .iter()
-            .map(|p| Pos2::new(rect.left() + p.x * scale.x, rect.top() + p.y * scale.y))
-            .collect();
-        painter.add(Shape::Path(egui::epaint::PathShape {
-            points,
-            closed: true,
-            fill: WAVEFORM_FILL,
-            stroke: Stroke::new(1.0, WAVEFORM_STROKE).into(),
-        }));
     }
+
+    /// 波形を `rect` に描く。`rect` は SVG のビューポート（waveform-container の内側）。
+    ///
+    /// テクスチャサイズは整数ピクセルに切り上げ、SVG 内の `<g transform>` で正確な
+    /// `rect.width() / 600` と `rect.height() / 160` を掛けることで、GPU のバイリニア
+    /// リサンプリングによるストロークのにじみを避ける。
+    pub fn paint(&self, ui: &egui::Ui, rect: Rect) -> Option<String> {
+        if self.points.len() < 3
+            || self.path_d.is_empty()
+            || rect.width() <= 0.0
+            || rect.height() <= 0.0
+        {
+            return None;
+        }
+        let tex_w = rect.width().ceil().max(1.0) as u32;
+        let tex_h = rect.height().ceil().max(1.0) as u32;
+        let scale_y_bits = rect.height().to_bits();
+        let (uri, bytes) = {
+            let mut cached = self.cached.borrow_mut();
+            let needs_rebuild = cached.as_ref().is_none_or(|c| {
+                c.size != (tex_w, tex_h) || c.scale_y_bits != scale_y_bits
+            });
+            if needs_rebuild {
+                if let Some(old) = cached.take() {
+                    ui.ctx().forget_image(&old.uri);
+                }
+                let svg = build_svg(
+                    &self.path_d,
+                    tex_w,
+                    tex_h,
+                    rect.width() / VIEWBOX_WIDTH,
+                    rect.height() / VIEWBOX_HEIGHT,
+                );
+                let id = NEXT_WAVEFORM_ID.fetch_add(1, Ordering::Relaxed);
+                let uri = format!("bytes://rw-sound/waveform-{id}.svg");
+                let bytes = Bytes::from(svg.into_bytes());
+                *cached = Some(CachedSvg {
+                    size: (tex_w, tex_h),
+                    scale_y_bits,
+                    uri: uri.clone(),
+                    bytes: bytes.clone(),
+                });
+                (uri, bytes)
+            } else {
+                let c = cached.as_ref().unwrap();
+                (c.uri.clone(), c.bytes.clone())
+            }
+        };
+        let target = Rect::from_min_size(rect.min, Vec2::new(tex_w as f32, tex_h as f32));
+        let source = egui::ImageSource::Bytes {
+            uri: Cow::Owned(uri.clone()),
+            bytes,
+        };
+        egui::Image::new(source)
+            .fit_to_exact_size(target.size())
+            .paint_at(ui, target);
+        Some(uri)
+    }
+}
+
+/// `components/waveform/waveform.jsx` と同一の `d` 属性を組み立てる。
+fn build_path_d(outline: &[Pos2]) -> String {
+    let mut d = String::with_capacity(outline.len() * 28 + 16);
+    d.push_str("M0 0");
+    let n = outline.len();
+    for i in 0..n {
+        let p = outline[i];
+        let next = outline[if i + 1 < n { i + 1 } else { 0 }];
+        let _ = write!(
+            d,
+            "Q{} {} {} {} ",
+            p.x,
+            p.y,
+            (p.x + next.x) / 2.0,
+            (p.y + next.y) / 2.0,
+        );
+    }
+    d.push('Z');
+    d
+}
+
+/// `components/waveform/waveform.jsx` と同一の SVG を整数キャンバス上で組み立てる。
+fn build_svg(path_d: &str, tex_w: u32, tex_h: u32, scale_x: f32, scale_y: f32) -> String {
+    format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{tex_w}" height="{tex_h}" viewBox="0 0 {tex_w} {tex_h}"><g transform="scale({scale_x}, {neg_scale_y}) translate(0, {ty})"><path fill="#de91de" stroke="#bd42bd" stroke-width="1" stroke-linejoin="round" d="{path_d}"/></g></svg>"##,
+        neg_scale_y = -scale_y,
+        ty = -VIEWBOX_HEIGHT / 2.0,
+    )
 }
 
 /// `takeEveryN = Math.ceil(data.length / width)` で間引く。
@@ -85,7 +185,8 @@ fn outline_points(filtered: &[f32], width: f32, height: f32) -> Vec<Pos2> {
     }
     for (i, &v) in filtered.iter().rev().enumerate() {
         let x = if max_index == 0 { width } else { width * (1.0 - (i as f32 / max_index as f32)) };
-        points.push(Pos2::new(x, -height * v / 2.0));
+        let y = -height * v / 2.0;
+        points.push(Pos2::new(x, if y == 0.0 { 0.0 } else { y }));
     }
     points
 }
@@ -171,5 +272,18 @@ mod tests {
     #[test]
     fn empty_levels_produce_empty_waveform() {
         assert!(Waveform::from_levels(&[], 600.0, 160.0).is_empty());
+    }
+
+    #[test]
+    fn svg_matches_waveform_jsx_markup() {
+        let waveform = Waveform::from_levels(&[0.0, 1.0], 600.0, 160.0);
+        assert_eq!(
+            waveform.path_d,
+            "M0 0Q0 0 300 40 Q600 80 600 0 Q600 -80 300 -40 Q0 0 0 0 Z"
+        );
+        let svg = build_svg(&waveform.path_d, 600, 160, 1.0, 1.0);
+        assert!(svg.contains(r#"viewBox="0 0 600 160""#));
+        assert!(svg.contains(r#"transform="scale(1, -1) translate(0, -80)""#));
+        assert!(svg.contains(r##"fill="#de91de" stroke="#bd42bd" stroke-width="1" stroke-linejoin="round""##));
     }
 }

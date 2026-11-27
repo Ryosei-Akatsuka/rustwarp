@@ -156,7 +156,9 @@ impl Icons {
         flip_y: bool,
     ) {
         let source = self.source(icon, accent);
-        let mut image = egui::Image::new(source).fit_to_exact_size(rect.size());
+        let mut image = egui::Image::new(source)
+            .maintain_aspect_ratio(false)
+            .fit_to_exact_size(rect.size());
         let mut uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         if flip_x {
             uv = egui::Rect::from_min_max(egui::pos2(1.0, uv.top()), egui::pos2(0.0, uv.bottom()));

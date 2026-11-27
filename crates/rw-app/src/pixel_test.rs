@@ -64,9 +64,6 @@ impl Driver {
                     let Some(name) = name.as_string().filter(|name| names.contains(name)) else {
                         return Promise::resolve(&JsValue::FALSE);
                     };
-                    if name == "sounds" || name.starts_with("sounds-") || name == "context-sound" {
-                        return Promise::resolve(&JsValue::FALSE);
-                    }
                     let Some(locale) = capture_locale(&options) else {
                         return Promise::reject(&JsValue::from_str(
                             "Invalid capture profile or browser viewport",
@@ -206,7 +203,10 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     state.tab =
         if name.starts_with("costumes-") || matches!(name, "library-costume" | "context-costume") {
             EditorTab::Costumes
-        } else if name == "library-sound" {
+        } else if name == "sounds"
+            || name.starts_with("sounds-")
+            || matches!(name, "library-sound" | "context-sound")
+        {
             EditorTab::Sounds
         } else {
             EditorTab::Code
@@ -281,6 +281,7 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     rw_gui::test_state(ctx, name);
     app.blocks.test_state(name);
     app.paint.test_state(name);
+    app.sound.test_state(name, state, app.rt.as_mut());
     app.addons.test_state(name == "addon-pause");
     let preferences = Preferences {
         mode: if name == "theme-dark" {
@@ -326,6 +327,7 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
     );
     let ready = !ctx.has_pending_images()
         && (!needs_costume || app.paint.test_ready())
+        && app.sound.test_ready()
         && (!needs_thumbnails || thumbnails_ready(&app.state, needs_costume));
     driver.ready_frames = if ready {
         driver.ready_frames.saturating_add(1)

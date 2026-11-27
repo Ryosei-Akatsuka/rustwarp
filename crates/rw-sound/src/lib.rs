@@ -10,12 +10,12 @@
 //!
 //! | method | args_json | 意味 |
 //! |---|---|---|
-//! | `getSoundBuffer` | `[soundIndex]` | 選択サウンドの PCM を要求。応答は `Event::SoundData` |
-//! | `updateSoundBuffer` | `{"index":n,"samples":[f32...],"sampleRate":r}` | 編集後の PCM を反映（JS 側で AudioBuffer と WAV を作る） |
-//! | `renameSound` | `[soundIndex, name]` | 名前変更 |
-//! | `addSound` | `{"name":"...","samples":[f32...],"sampleRate":r}` | Copy to New。新しいサウンドを追加 |
-//! | `duplicateSound` | `[soundIndex]` | （一覧側が使う。参考） |
-//! | `deleteSound` | `[soundIndex]` | （一覧側が使う。参考） |
+//! | `getSoundBuffer` | `[soundIndex, targetId]` | 選択サウンドの PCM を要求。応答は `Event::SoundData` |
+//! | `updateSoundBuffer` | `[soundIndex, {"channels":[[f32...]],"sampleRate":r}, targetId]` | 編集後の PCM を反映（JS 側で AudioBuffer と WAV を作る） |
+//! | `renameSound` | `[soundIndex, name, targetId]` | 名前変更 |
+//! | `addSound` | `[{"name":"...","samples":[f32...],"sampleRate":r}, targetId]` | Copy to New。新しいサウンドを追加 |
+//! | `duplicateSound` | `[soundIndex, targetId]` | （一覧側が使う。参考） |
+//! | `deleteSound` | `[soundIndex, targetId]` | （一覧側が使う。参考） |
 //!
 //! ブリッジは次のイベントを返す:
 //!

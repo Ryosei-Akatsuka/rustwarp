@@ -503,6 +503,9 @@ impl eframe::App for RustWarpApp {
             self.fullscreen_exit = self.addons.runtime().fullscreen_exit;
             state.fullscreen = false;
         }
+        if state.tab != EditorTab::Sounds || state.fullscreen {
+            self.sound.hide();
+        }
 
         // `StageHeader.checkInvalidStageSizeMode`: large が選べない環境では full にする。
         if state.stage_size == StageSizeMode::Large
@@ -606,7 +609,11 @@ impl eframe::App for RustWarpApp {
                 EditorTab::Costumes | EditorTab::Sounds => {
                     let kind = if state.tab == EditorTab::Costumes { AssetKind::Costumes } else { AssetKind::Sounds };
                     let outer = ui.max_rect();
-                    asset_list::draw_wrapper(ui.painter(), outer, &theme);
+                    if kind == AssetKind::Sounds {
+                        asset_list::draw_sound_wrapper(ui.painter(), outer, &theme, rtl);
+                    } else {
+                        asset_list::draw_wrapper(ui.painter(), outer, &theme);
+                    }
                     let inner = outer.shrink(1.0);
                     let selection = &mut self.asset_selection[kind as usize];
                     let selected = selection
@@ -614,10 +621,6 @@ impl eframe::App for RustWarpApp {
                         .and_then(|(id, index)| (Some(id) == state.editing_target.as_ref()).then_some(*index))
                         .or_else(|| (kind == AssetKind::Sounds).then(|| self.sound.selected_index()));
                     let selector_w = asset_list::selector_width(&ctx).min(inner.width());
-                    let selected = component_ui(ui, inner, |ui| {
-                        asset_list::show_kind(ui, state, rt, &theme, kind, selected)
-                    });
-                    *selection = state.editing_target.clone().zip(selected);
                     let (selector_rect, detail) = if rtl {
                         (
                             Rect::from_min_max(pos2(inner.right() - selector_w, inner.top()), inner.max),
@@ -629,6 +632,10 @@ impl eframe::App for RustWarpApp {
                             Rect::from_min_max(inner.min + vec2(selector_w, 0.0), inner.max),
                         )
                     };
+                    let selected = component_ui(ui, selector_rect, |ui| {
+                        asset_list::show_kind(ui, state, rt, &theme, kind, selected)
+                    });
+                    *selection = state.editing_target.clone().zip(selected);
                     if let Some(restored) = backpack::accept(
                         &ctx, selector_rect,
                         state.editing_target.as_deref(), &[BackpackKind::Costume, BackpackKind::Sound], None,
@@ -644,10 +651,15 @@ impl eframe::App for RustWarpApp {
                             if let Some(index) = selected {
                                 self.sound.set_selected_index(index);
                             }
+                            let editor = if rtl {
+                                Rect::from_min_max(detail.min, detail.max - vec2(1.0, 0.0))
+                            } else {
+                                Rect::from_min_max(detail.min + vec2(1.0, 0.0), detail.max)
+                            };
                             // 選択範囲のハンドルは詳細エリアの外にはみ出す（TurboWarp と同じ）ので切り抜かない。
                             let mut child = ui.new_child(
                                 UiBuilder::new()
-                                    .max_rect(detail)
+                                    .max_rect(editor)
                                     .layout(egui::Layout::top_down(Align::Min)),
                             );
                             self.sound.show(&mut child, state, rt, &theme);

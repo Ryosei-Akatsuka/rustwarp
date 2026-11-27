@@ -72,7 +72,7 @@ impl eframe::App for Preview {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(self.theme.ui_white))
             .show(ui, |ui| {
-                self.editor.show(ui, &mut self.state, &mut self.runtime, &self.theme);
+                self.editor.show(ui, &self.state, &mut self.runtime, &self.theme);
             });
 
         if self.initialized && !self.trim_set {

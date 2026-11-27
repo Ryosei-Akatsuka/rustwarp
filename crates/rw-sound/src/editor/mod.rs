@@ -4,15 +4,18 @@
 //! 右側のサウンド一覧（asset panel）は rw-gui の担当。このクレートは詳細ペインだけを描く。
 
 mod icons;
-mod text;
+
+use std::collections::VecDeque;
 
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, FontId, Id, Margin, Pos2, Rect, Sense, Stroke,
-    StrokeKind, Vec2,
+    Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2,
 };
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, Event, TargetId};
-use rw_theme::Theme;
+use rw_theme::{
+    TextInput, Theme,
+    text::{self, TextStyle},
+};
 
 use crate::audio::{AudioBuffer, SOUND_BYTE_LIMIT};
 use crate::effects::{self, Effect};
@@ -22,22 +25,17 @@ use icons::{Icon, Icons};
 
 /// 1rem = 16px。sound-editor.css と実測 DOM の値。
 const ROW_HEIGHT: f32 = 46.0;
-const NAME_INPUT_X: f32 = 38.58;
 const NAME_INPUT_WIDTH: f32 = 139.0;
 const NAME_INPUT_Y: f32 = 7.0;
-const UNDO_GROUP_X: f32 = 193.58;
-const UNDO_FIRST_WIDTH: f32 = 32.19;
-const UNDO_SECOND_WIDTH: f32 = 33.19;
-const DIVIDER_1_X: f32 = 275.95;
-const TOOL_GROUP_X: f32 = 291.95;
+const UNDO_FIRST_WIDTH: f32 = 32.1875;
+const UNDO_SECOND_WIDTH: f32 = 33.1875;
 const TOOL_BUTTON_WIDTH: f32 = 64.0;
-const DIVIDER_2_X: f32 = 500.95;
 const EFFECT_WIDTH: f32 = 60.0;
 const EFFECT_HEIGHT: f32 = 42.0;
 const PLAY_OUTER_WIDTH: f32 = 65.0;
 
-const FONT_TINY: f32 = 10.0;
-const FONT_BODY: f32 = 13.6;
+const FONT_TINY: TextStyle = TextStyle::gui(10.0);
+const FONT_BODY: TextStyle = TextStyle::gui(13.6);
 
 const UNDO_STACK_SIZE: usize = 99;
 const MAX_RMS: f32 = 1.2;
@@ -63,17 +61,39 @@ struct LoadedSound {
 }
 
 impl LoadedSound {
-    fn new(target: TargetId, index: usize, name: String, buffer: AudioBuffer, channels: u32, size: usize) -> Self {
+    fn new(
+        target: TargetId,
+        index: usize,
+        name: String,
+        buffer: AudioBuffer,
+        channels: u32,
+        size: usize,
+    ) -> Self {
         let levels = buffer.chunk_levels(1024);
-        let waveform =
-            Waveform::from_levels(&levels, crate::waveform::VIEWBOX_WIDTH, crate::waveform::VIEWBOX_HEIGHT);
-        Self { target, index, name, buffer, levels, waveform, channels, size }
+        let waveform = Waveform::from_levels(
+            &levels,
+            crate::waveform::VIEWBOX_WIDTH,
+            crate::waveform::VIEWBOX_HEIGHT,
+        );
+        Self {
+            target,
+            index,
+            name,
+            buffer,
+            levels,
+            waveform,
+            channels,
+            size,
+        }
     }
 
     fn set_buffer(&mut self, buffer: AudioBuffer) {
         self.levels = buffer.chunk_levels(1024);
-        self.waveform =
-            Waveform::from_levels(&self.levels, crate::waveform::VIEWBOX_WIDTH, crate::waveform::VIEWBOX_HEIGHT);
+        self.waveform = Waveform::from_levels(
+            &self.levels,
+            crate::waveform::VIEWBOX_WIDTH,
+            crate::waveform::VIEWBOX_HEIGHT,
+        );
         self.size = buffer.wav_byte_len();
         self.buffer = buffer;
     }
@@ -82,8 +102,17 @@ impl LoadedSound {
 #[derive(Clone, Debug)]
 enum Drag {
     None,
-    NewSelection { initial: f32, press_x: f32, press_ms: f64 },
-    Handle { side: Side, initial_start: f32, initial_end: f32, press_x: f32 },
+    NewSelection {
+        initial: f32,
+        press_x: f32,
+        press_ms: f64,
+    },
+    Handle {
+        side: Side,
+        initial_start: f32,
+        initial_end: f32,
+        press_x: f32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -112,6 +141,7 @@ enum Action {
 #[derive(Clone, Copy, Debug)]
 struct Layout {
     editor: Rect,
+    rtl: bool,
     content: Rect,
     row1: Rect,
     name_input: Rect,
@@ -130,29 +160,54 @@ struct Layout {
 }
 
 impl Layout {
-    fn new(editor: Rect) -> Self {
-        let content = Rect::from_min_max(editor.min + Vec2::splat(16.0), editor.max - Vec2::splat(16.0));
+    fn new(editor: Rect, label_width: f32, rtl: bool) -> Self {
+        let content = editor.shrink(16.0);
         let row1 = Rect::from_min_size(content.min, Vec2::new(content.width(), ROW_HEIGHT));
+        // The label and undo/redo retain their intrinsic widths. The input can
+        // shrink when the panel is narrower than the toolbar.
+        let name_offset = label_width + 8.0;
+        let undo_width = UNDO_FIRST_WIDTH + UNDO_SECOND_WIDTH;
+        let reserved = name_offset + undo_width + 16.0 * 4.0 + 2.0 + TOOL_BUTTON_WIDTH * 4.0;
+        let input_width = NAME_INPUT_WIDTH.min((content.width() - reserved).max(26.0));
         let name_input = Rect::from_min_size(
-            Pos2::new(content.left() + NAME_INPUT_X, row1.top() + NAME_INPUT_Y),
-            Vec2::new(NAME_INPUT_WIDTH, 32.0),
+            Pos2::new(content.left() + name_offset, row1.top() + NAME_INPUT_Y),
+            Vec2::new(input_width, 32.0),
         );
         let undo_group = Rect::from_min_size(
-            Pos2::new(content.left() + UNDO_GROUP_X, row1.top() + NAME_INPUT_Y),
-            Vec2::new(UNDO_FIRST_WIDTH + UNDO_SECOND_WIDTH, 32.0),
+            Pos2::new(name_input.right() + 16.0, name_input.top()),
+            Vec2::new(undo_width, 32.0),
         );
+        let divider_1_x = undo_group.right() + 16.5;
         let tool_group = Rect::from_min_size(
-            Pos2::new(content.left() + TOOL_GROUP_X, row1.top()),
-            Vec2::new(TOOL_BUTTON_WIDTH * 3.0 + 16.0, ROW_HEIGHT),
+            Pos2::new(divider_1_x + 16.5, row1.top()),
+            Vec2::new(TOOL_BUTTON_WIDTH * 3.0, ROW_HEIGHT),
         );
+        let divider_2_x = tool_group.right() + 16.5;
         let delete = Rect::from_min_size(
-            Pos2::new(content.left() + DIVIDER_2_X, row1.top()),
+            Pos2::new(divider_2_x + 0.5, row1.top()),
             Vec2::new(TOOL_BUTTON_WIDTH, ROW_HEIGHT),
         );
+        let reflect_x = |x: f32| {
+            if rtl {
+                content.right() - (x - content.left())
+            } else {
+                x
+            }
+        };
+        let reflect_rect = |rect: Rect| {
+            Rect::from_two_pos(
+                Pos2::new(reflect_x(rect.left()), rect.top()),
+                Pos2::new(reflect_x(rect.right()), rect.bottom()),
+            )
+        };
 
         let wave_width = content.width();
-        let wave_height =
-            (wave_width - 2.0) * crate::waveform::VIEWBOX_HEIGHT / crate::waveform::VIEWBOX_WIDTH + 2.0;
+        let wave_height = ((wave_width - 2.0) * crate::waveform::VIEWBOX_HEIGHT
+            / crate::waveform::VIEWBOX_WIDTH
+            * 64.0)
+            .floor()
+            / 64.0
+            + 2.0;
         let wave_outer = Rect::from_min_size(
             Pos2::new(content.left(), row1.bottom() + 16.0 + 20.0),
             Vec2::new(wave_width, wave_height),
@@ -167,8 +222,11 @@ impl Layout {
             Pos2::new(content.left(), wave_outer.bottom() + 20.0 + 16.0),
             Vec2::new(content.width(), row3_height),
         );
-        let play =
-            Rect::from_center_size(Pos2::new(row3.left() + 24.0, row3.center().y), Vec2::splat(48.0));
+        let play_top = (row3.center().y - 24.0).round();
+        let play = Rect::from_min_size(
+            Pos2::new(row3.left(), play_top),
+            Vec2::splat(48.0),
+        );
         let effects = Rect::from_min_size(
             Pos2::new(row3.left() + PLAY_OUTER_WIDTH, row3.top()),
             Vec2::new(effects_width, EFFECT_HEIGHT * effect_rows as f32),
@@ -180,14 +238,15 @@ impl Layout {
 
         Self {
             editor,
+            rtl,
             content,
             row1,
-            name_input,
-            undo_group,
-            divider_1_x: content.left() + DIVIDER_1_X,
-            tool_group,
-            divider_2_x: content.left() + DIVIDER_2_X,
-            delete,
+            name_input: reflect_rect(name_input),
+            undo_group: reflect_rect(undo_group),
+            divider_1_x: reflect_x(divider_1_x),
+            tool_group: reflect_rect(tool_group),
+            divider_2_x: reflect_x(divider_2_x),
+            delete: reflect_rect(delete),
             wave_outer,
             wave_inner,
             row3,
@@ -203,11 +262,27 @@ impl Layout {
         let row = index / self.effect_cols;
         Rect::from_min_size(
             Pos2::new(
-                self.effects.left() + col as f32 * EFFECT_WIDTH,
+                self.item_x(self.effects, col, EFFECT_WIDTH),
                 self.effects.top() + row as f32 * EFFECT_HEIGHT,
             ),
             Vec2::new(EFFECT_WIDTH, EFFECT_HEIGHT),
         )
+    }
+
+    fn item_x(&self, group: Rect, index: usize, width: f32) -> f32 {
+        if self.rtl {
+            group.right() - (index + 1) as f32 * width
+        } else {
+            group.left() + index as f32 * width
+        }
+    }
+
+    fn text_anchor(&self, rect: Rect, start: bool) -> (Pos2, Align2) {
+        if start != self.rtl {
+            (rect.left_center(), Align2::LEFT_CENTER)
+        } else {
+            (rect.right_center(), Align2::RIGHT_CENTER)
+        }
     }
 }
 
@@ -215,19 +290,55 @@ struct SoundInfo {
     target_id: TargetId,
     index: usize,
     name: String,
+    asset_id: String,
     demo: bool,
 }
 
 /// エフェクトボタンの並び（sound-editor.jsx と同じ順）。
 const EFFECTS: [(Effect, Icon, &str, &str); 10] = [
-    (Effect::Faster, Icon::Faster, "gui.soundEditor.faster", "Faster"),
-    (Effect::Slower, Icon::Slower, "gui.soundEditor.slower", "Slower"),
-    (Effect::Louder, Icon::Louder, "gui.soundEditor.louder", "Louder"),
-    (Effect::Softer, Icon::Softer, "gui.soundEditor.softer", "Softer"),
+    (
+        Effect::Faster,
+        Icon::Faster,
+        "gui.soundEditor.faster",
+        "Faster",
+    ),
+    (
+        Effect::Slower,
+        Icon::Slower,
+        "gui.soundEditor.slower",
+        "Slower",
+    ),
+    (
+        Effect::Louder,
+        Icon::Louder,
+        "gui.soundEditor.louder",
+        "Louder",
+    ),
+    (
+        Effect::Softer,
+        Icon::Softer,
+        "gui.soundEditor.softer",
+        "Softer",
+    ),
     (Effect::Mute, Icon::Mute, "gui.soundEditor.mute", "Mute"),
-    (Effect::FadeIn, Icon::FadeIn, "gui.soundEditor.fadeIn", "Fade in"),
-    (Effect::FadeOut, Icon::FadeOut, "gui.soundEditor.fadeOut", "Fade out"),
-    (Effect::Reverse, Icon::Reverse, "gui.soundEditor.reverse", "Reverse"),
+    (
+        Effect::FadeIn,
+        Icon::FadeIn,
+        "gui.soundEditor.fadeIn",
+        "Fade in",
+    ),
+    (
+        Effect::FadeOut,
+        Icon::FadeOut,
+        "gui.soundEditor.fadeOut",
+        "Fade out",
+    ),
+    (
+        Effect::Reverse,
+        Icon::Reverse,
+        "gui.soundEditor.reverse",
+        "Reverse",
+    ),
     (Effect::Robot, Icon::Robot, "gui.soundEditor.robot", "Robot"),
     (Effect::Echo, Icon::Echo, "gui.soundEditor.echo", "Echo"),
 ];
@@ -245,11 +356,20 @@ pub struct Editor {
     player: Player,
     drag: Drag,
     name_buffer: String,
+    name_input_active: bool,
+    editing_target: Option<TargetId>,
+    sound_count: usize,
+    asset_id: Option<String>,
+    pending_edits: VecDeque<(usize, u32)>,
     /// 直前に表示していた (target, sound index)。切り替えで undo 等をリセットする。
     last_key: Option<(TargetId, usize)>,
     requested: Option<(TargetId, usize)>,
     demo_enabled: bool,
     name_input_id: Id,
+    #[cfg(target_arch = "wasm32")]
+    test_load_sound: bool,
+    test_hover: Option<Effect>,
+    last_waveform_uri: Option<String>,
 }
 
 impl Default for Editor {
@@ -267,10 +387,19 @@ impl Default for Editor {
             player: Player::default(),
             drag: Drag::None,
             name_buffer: String::new(),
+            name_input_active: false,
+            editing_target: None,
+            sound_count: 0,
+            asset_id: None,
+            pending_edits: VecDeque::new(),
             last_key: None,
             requested: None,
             demo_enabled: demo_enabled_by_env(),
             name_input_id: Id::unique("rw_sound_name_input"),
+            #[cfg(target_arch = "wasm32")]
+            test_load_sound: false,
+            test_hover: None,
+            last_waveform_uri: None,
         }
     }
 }
@@ -287,6 +416,52 @@ fn demo_enabled_by_env() -> bool {
 }
 
 impl Editor {
+    /// Load the same sound as the upstream capture, using the normal VM asset path.
+    #[cfg(target_arch = "wasm32")]
+    pub fn test_state(&mut self, name: &str, state: &AppState, rt: &mut dyn Runtime) {
+        self.selected = 0;
+        self.last_key = None;
+        self.reset_for_sound_change(false);
+        self.copy_buffer = None;
+        self.test_load_sound =
+            matches!(name, "sounds" | "context-sound") || name.starts_with("sounds-hover-");
+        self.test_hover = name
+            .strip_prefix("sounds-hover-")
+            .and_then(|suffix| match suffix {
+                "louder" => Some(Effect::Louder),
+                "softer" => Some(Effect::Softer),
+                "fade-in" => Some(Effect::FadeIn),
+                "fade-out" => Some(Effect::FadeOut),
+                id => Effect::from_id(id),
+            });
+        if self.test_load_sound {
+            let bytes = include_bytes!("../../../../tools/pixeldiff/fixtures/Pixel tone.wav");
+            send_json(
+                rt,
+                "addSound",
+                &serde_json::json!([
+                    {"name": "Pixel tone", "dataFormat": "wav", "bytes": bytes.as_slice()},
+                    state.editing_target,
+                ]),
+            );
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn test_ready(&self) -> bool {
+        !self.test_load_sound || self.loaded.is_some()
+    }
+
+    /// The Sounds tab unmounts the editor and its preview when it is hidden.
+    pub fn hide(&mut self) {
+        if self.last_key.is_some() {
+            self.last_key = None;
+            self.selected = 0;
+            self.copy_buffer = None;
+            self.reset_for_sound_change(false);
+        }
+    }
+
     pub fn selected_index(&self) -> usize {
         self.selected
     }
@@ -319,23 +494,107 @@ impl Editor {
     }
 
     pub fn on_event(&mut self, ev: &Event) {
-        if let Event::SoundData { target, index, name, samples, rate, channels, size } = ev {
-            let matches_current = self.selected == *index
-                && self.last_key.as_ref().map(|(id, _)| id == target).unwrap_or(true);
-            if !matches_current {
-                return;
+        match ev {
+            Event::ProjectLoaded => {
+                self.selected = 0;
+                self.last_key = None;
+                self.copy_buffer = None;
+                self.reset_for_sound_change(false);
             }
-            let buffer = AudioBuffer::new(samples.clone(), *rate);
-            self.loaded =
-                Some(LoadedSound::new(target.clone(), *index, name.clone(), buffer, *channels, *size));
-            self.player.stop();
-            self.playhead = None;
+            Event::TargetsUpdate {
+                targets,
+                editing_target,
+            } => {
+                if &self.editing_target != editing_target {
+                    self.selected = 0;
+                    self.last_key = None;
+                    self.copy_buffer = None;
+                    self.reset_for_sound_change(false);
+                    self.editing_target.clone_from(editing_target);
+                }
+                let Some(target) = targets
+                    .iter()
+                    .find(|target| Some(&target.id) == editing_target.as_ref())
+                else {
+                    return;
+                };
+                let count_changed = self.sound_count != target.sounds.len();
+                self.sound_count = target.sounds.len();
+                self.set_selected_index(self.selected.min(self.sound_count.saturating_sub(1)));
+                let Some(sound) = target.sounds.get(self.selected) else {
+                    self.last_key = None;
+                    self.reset_for_sound_change(false);
+                    return;
+                };
+                if !self
+                    .last_key
+                    .as_ref()
+                    .is_some_and(|(id, index)| *id == target.id && *index == self.selected)
+                {
+                    return;
+                }
+                // The host emits TargetsUpdate when it applies each edit in queue order.
+                let acknowledged = !count_changed
+                    && self.pending_edits.front()
+                        == Some(&(sound.sample_count as usize, sound.rate))
+                    && self
+                        .loaded
+                        .as_ref()
+                        .is_some_and(|loaded| loaded.name == sound.name);
+                if acknowledged {
+                    self.pending_edits.pop_front();
+                } else if self.asset_id.as_ref() != Some(&sound.asset_id) {
+                    self.reset_for_sound_change(false);
+                }
+                self.asset_id = Some(sound.asset_id.clone());
+                if let Some(loaded) = &mut self.loaded {
+                    loaded.name.clone_from(&sound.name);
+                }
+            }
+            Event::SoundData {
+                target,
+                index,
+                name,
+                samples,
+                rate,
+                channels,
+                size,
+            } => {
+                let requested = self
+                    .requested
+                    .as_ref()
+                    .is_some_and(|(id, requested_index)| id == target && requested_index == index);
+                // The native preview sends its initial buffer before its first frame.
+                let preview = cfg!(not(target_arch = "wasm32"))
+                    && self.editing_target.is_none()
+                    && self.last_key.is_none()
+                    && *index == self.selected;
+                if !requested && !preview {
+                    return;
+                }
+                let buffer = AudioBuffer::new(samples.clone(), *rate);
+                self.loaded = Some(LoadedSound::new(
+                    target.clone(),
+                    *index,
+                    name.clone(),
+                    buffer,
+                    *channels,
+                    *size,
+                ));
+                self.requested = None;
+            }
+            _ => {}
         }
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &AppState,
+        rt: &mut dyn Runtime,
+        theme: &Theme,
+    ) {
         let editor_rect = ui.available_rect_before_wrap();
-        ui.painter().rect_filled(editor_rect, 0.0, theme.ui_white);
 
         if self.player.is_playing() {
             self.playhead = self.player.poll();
@@ -346,6 +605,7 @@ impl Editor {
 
         let Some(sound) = self.resolve_sound(state) else {
             self.last_key = None;
+            self.reset_for_sound_change(false);
             return;
         };
         if sound.index != self.selected {
@@ -353,40 +613,57 @@ impl Editor {
         }
         let key = (sound.target_id.clone(), sound.index);
         if self.last_key.as_ref() != Some(&key) {
-            let keep_loaded =
-                self.loaded.as_ref().is_some_and(|l| l.target == key.0 && l.index == key.1);
+            let keep_loaded = self
+                .loaded
+                .as_ref()
+                .is_some_and(|l| l.target == key.0 && l.index == key.1);
             self.reset_for_sound_change(keep_loaded);
             self.last_key = Some(key.clone());
-            self.name_buffer = sound.name.clone();
+            self.asset_id = Some(sound.asset_id.clone());
+            self.name_buffer.clone_from(&sound.name);
         }
 
         if sound.demo {
-            let needs_buffer =
-                self.loaded.as_ref().map(|l| l.target != key.0 || l.index != key.1).unwrap_or(true);
+            let needs_buffer = self
+                .loaded
+                .as_ref()
+                .map(|l| l.target != key.0 || l.index != key.1)
+                .unwrap_or(true);
             if needs_buffer {
                 let buffer = crate::demo::buffer();
                 let size = buffer.wav_byte_len();
-                self.loaded =
-                    Some(LoadedSound::new(key.0.clone(), key.1, sound.name.clone(), buffer, 1, size));
+                self.loaded = Some(LoadedSound::new(
+                    key.0.clone(),
+                    key.1,
+                    sound.name.clone(),
+                    buffer,
+                    1,
+                    size,
+                ));
                 self.requested = None;
             }
         }
 
-        let loaded_matches =
-            self.loaded.as_ref().is_some_and(|l| l.target == key.0 && l.index == key.1);
+        let loaded_matches = self
+            .loaded
+            .as_ref()
+            .is_some_and(|l| l.target == key.0 && l.index == key.1);
         if !loaded_matches {
             if !sound.demo && self.requested.as_ref() != Some(&key) {
-                send_json(rt, "getSoundBuffer", &serde_json::json!([key.1]));
+                send_json(rt, "getSoundBuffer", &serde_json::json!([key.1, key.0]));
                 self.requested = Some(key.clone());
             }
             return;
         }
 
-        if !self.name_input_focused(ui) && self.name_buffer != sound.name {
+        if !self.name_input_active && !self.name_input_focused(ui) && self.name_buffer != sound.name
+        {
             self.name_buffer = sound.name.clone();
         }
 
-        let layout = Layout::new(editor_rect);
+        let label = rw_i18n::t("gui.soundEditor.sound", "Sound");
+        let label_width = text::measure(ui.ctx(), &label, FONT_TINY.bold()).x;
+        let layout = Layout::new(editor_rect, label_width, rw_i18n::is_rtl());
         if layout.content.width() < 100.0 || layout.content.height() < 100.0 {
             return;
         }
@@ -400,15 +677,13 @@ impl Editor {
 
         let painter = ui.painter().clone();
         // 1 行目: 名前 + undo/redo + ツール
-        text::draw(
-            &painter,
-            Pos2::new(layout.content.left(), layout.row1.center().y),
-            Align2::LEFT_CENTER,
-            &rw_i18n::t("gui.soundEditor.sound", "Sound"),
-            FONT_TINY,
-            theme.text_primary,
-            true,
-        );
+        let color = if theme.mode == rw_theme::Mode::Dark {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        };
+        let (anchor, align) = layout.text_anchor(layout.row1, true);
+        text::paint_aligned(&painter, anchor, align, &label, FONT_TINY.bold(), color);
         if let Some(action) = self.draw_name_input(ui, &layout, theme) {
             actions.push(action);
         }
@@ -421,28 +696,14 @@ impl Editor {
         if let Some(action) = self.draw_delete_button(ui, &layout, theme) {
             actions.push(action);
         }
-        for x in [layout.divider_1_x, layout.divider_2_x] {
-            painter.extend(egui::Shape::dashed_line(
-                &[Pos2::new(x, layout.row1.top()), Pos2::new(x, layout.row1.bottom())],
-                Stroke::new(1.0, theme.ui_black_transparent),
-                3.0,
-                2.0,
-            ));
-        }
+        paint_divider(&painter, layout.divider_1_x, layout.undo_group, theme);
+        paint_divider(&painter, layout.divider_2_x, layout.row1, theme);
 
         // 2 行目: 波形と選択
         self.draw_waveform(ui, &layout, theme);
 
-        // 3 行目: 再生 + エフェクト
-        painter.extend(egui::Shape::dashed_line(
-            &[
-                Pos2::new(layout.row3.left() + 64.0, layout.row3.top()),
-                Pos2::new(layout.row3.left() + 64.0, layout.row3.bottom()),
-            ],
-            Stroke::new(1.0, theme.ui_black_transparent),
-            3.0,
-            2.0,
-        ));
+        // RTL reverses this flex row twice, so the play button stays at the left.
+        paint_divider(&painter, layout.effects.left() - 0.5, layout.row3, theme);
         let playing = self.playhead.is_some() || self.player.is_playing();
         if self.draw_play_button(ui, &layout, theme, playing) {
             actions.push(if playing { Action::Stop } else { Action::Play });
@@ -456,14 +717,14 @@ impl Editor {
             let duration = loaded.buffer.duration();
             let duration_text =
                 format_duration(self.playhead, self.trim_start, self.trim_end, duration);
-            text::draw(
+            let (anchor, align) = layout.text_anchor(layout.info, true);
+            text::paint_aligned(
                 &painter,
-                Pos2::new(layout.info.left(), layout.info.center().y),
-                Align2::LEFT_CENTER,
+                anchor,
+                align,
                 &duration_text,
-                FONT_BODY,
-                Color32::BLACK,
-                true,
+                FONT_BODY.bold(),
+                color,
             );
             let channels = if loaded.channels == 1 {
                 rw_i18n::t("tw.mono", "Mono")
@@ -471,27 +732,28 @@ impl Editor {
                 rw_i18n::t("tw.stereo", "Stereo")
             };
             let advanced = format!("{} ({})", channels, format_sound_size(loaded.size));
-            text::draw(
-                &painter,
-                Pos2::new(layout.info.right(), layout.info.center().y),
-                Align2::RIGHT_CENTER,
-                &advanced,
-                FONT_BODY,
-                Color32::BLACK,
-                false,
-            );
+            let (anchor, align) = layout.text_anchor(layout.info, false);
+            text::paint_aligned(&painter, anchor, align, &advanced, FONT_BODY, color);
 
-            if loaded.size >= SOUND_BYTE_LIMIT && let Some(rect) = alerts.first() {
+            if loaded.size >= SOUND_BYTE_LIMIT
+                && let Some(rect) = alerts.first()
+            {
                 paint_alert(
                     &painter,
                     *rect,
                     Color32::from_rgba_unmultiplied(0xFF, 0x77, 0x00, 76),
                     Color32::from_rgb(0xFF, 0x77, 0x00),
-                    &rw_i18n::t("tw.tooLarge", "This sound may be too large to upload to Scratch."),
-                    theme,
+                    &rw_i18n::t(
+                        "tw.tooLarge",
+                        "This sound may be too large to upload to Scratch.",
+                    ),
+                    layout.rtl,
+                    color,
                 );
             }
-            if loaded.channels != 1 && let Some(rect) = alerts.last() {
+            if loaded.channels != 1
+                && let Some(rect) = alerts.last()
+            {
                 paint_alert(
                     &painter,
                     *rect,
@@ -501,18 +763,21 @@ impl Editor {
                         "tw.stereoAlert",
                         "Editing this stereo sound will irreversibly convert it to mono.",
                     ),
-                    theme,
+                    layout.rtl,
+                    color,
                 );
             }
         }
 
         for action in actions {
-            self.apply_action(action, state, rt);
+            self.apply_action(action, rt);
         }
     }
 
     fn alert_rects(&self, layout: &Layout) -> Vec<Rect> {
-        let Some(loaded) = self.loaded.as_ref() else { return Vec::new() };
+        let Some(loaded) = self.loaded.as_ref() else {
+            return Vec::new();
+        };
         let mut out = Vec::new();
         let mut y = layout.info.bottom() + 16.0;
         if loaded.size >= SOUND_BYTE_LIMIT {
@@ -536,13 +801,16 @@ impl Editor {
     }
 
     fn resolve_sound(&self, state: &AppState) -> Option<SoundInfo> {
-        if let Some(target) = state.editing() && !target.sounds.is_empty() {
+        if let Some(target) = state.editing()
+            && !target.sounds.is_empty()
+        {
             let index = self.selected.min(target.sounds.len() - 1);
             let sound = &target.sounds[index];
             return Some(SoundInfo {
                 target_id: target.id.clone(),
                 index,
                 name: sound.name.clone(),
+                asset_id: sound.asset_id.clone(),
                 demo: false,
             });
         }
@@ -552,6 +820,7 @@ impl Editor {
                 target_id: demo.id,
                 index: 0,
                 name: demo.sounds[0].name.clone(),
+                asset_id: String::new(),
                 demo: true,
             });
         }
@@ -567,7 +836,10 @@ impl Editor {
         self.redo_stack.clear();
         if !keep_loaded {
             self.loaded = None;
+            self.asset_id = None;
+            self.pending_edits.clear();
         }
+        self.name_input_active = false;
         self.requested = None;
         self.drag = Drag::None;
     }
@@ -585,10 +857,11 @@ impl Editor {
         samples: Vec<f32>,
         rate: u32,
         skip_undo: bool,
-        state: &mut AppState,
         rt: &mut dyn Runtime,
     ) {
-        let Some(loaded) = self.loaded.as_ref() else { return };
+        let Some(loaded) = self.loaded.as_ref() else {
+            return;
+        };
         let index = loaded.index;
         let target = loaded.target.clone();
         let buffer = AudioBuffer::new(samples, rate).downsample_if_needed();
@@ -610,34 +883,26 @@ impl Editor {
         self.player.stop();
         self.playhead = None;
 
-        let Some(loaded) = self.loaded.as_ref() else { return };
-        send_update_sound(rt, index, &loaded.buffer.samples, loaded.buffer.sample_rate);
-        self.update_state_metadata(state, &target, index);
-    }
-
-    fn update_state_metadata(&self, state: &mut AppState, target: &TargetId, index: usize) {
-        let Some(loaded) = self.loaded.as_ref() else { return };
-        let sample_count = loaded.buffer.samples.len() as u32;
-        let rate = loaded.buffer.sample_rate;
-        let name = loaded.name.clone();
-        for t in &mut state.targets {
-            if &t.id != target {
-                continue;
-            }
-            if let Some(sound) = t.sounds.get_mut(index) {
-                sound.sample_count = sample_count;
-                sound.rate = rate;
-                sound.name = name.clone();
-            }
-        }
+        let Some(loaded) = self.loaded.as_ref() else {
+            return;
+        };
+        self.pending_edits
+            .push_back((loaded.buffer.samples.len(), loaded.buffer.sample_rate));
+        let pcm = Pcm {
+            sample_rate: loaded.buffer.sample_rate,
+            channels: [&loaded.buffer.samples],
+        };
+        send_json(rt, "updateSoundBuffer", &(index, pcm, &target));
     }
 
     fn play(&mut self) {
-        let Some(loaded) = self.loaded.as_ref() else { return };
+        let Some(loaded) = self.loaded.as_ref() else {
+            return;
+        };
         let start = self.trim_start.unwrap_or(0.0);
         let end = self.trim_end.unwrap_or(1.0);
         self.player.play(&loaded.buffer, start, end);
-        self.playhead = Some(start);
+        self.playhead = self.player.is_playing().then_some(start);
     }
 
     fn stop(&mut self) {
@@ -645,17 +910,17 @@ impl Editor {
         self.playhead = None;
     }
 
-    fn apply_action(&mut self, action: Action, state: &mut AppState, rt: &mut dyn Runtime) {
+    fn apply_action(&mut self, action: Action, rt: &mut dyn Runtime) {
         match action {
             Action::Play => self.play(),
             Action::Stop => self.stop(),
-            Action::Undo => self.undo(state, rt),
-            Action::Redo => self.redo(state, rt),
+            Action::Undo => self.undo(rt),
+            Action::Redo => self.redo(rt),
             Action::Copy => self.copy(),
-            Action::Paste => self.paste(state, rt),
+            Action::Paste => self.paste(rt),
             Action::CopyToNew => self.copy_to_new(rt),
-            Action::Delete => self.delete_selection(false, state, rt),
-            Action::DeleteInverse => self.delete_selection(true, state, rt),
+            Action::Delete => self.delete_selection(false, rt),
+            Action::DeleteInverse => self.delete_selection(true, rt),
             Action::SelectAll => {
                 self.trim_start = Some(0.0);
                 self.trim_end = Some(1.0);
@@ -666,35 +931,51 @@ impl Editor {
                 self.trim_end = None;
                 self.stop();
             }
-            Action::ApplyEffect(effect) => self.apply_effect(effect, state, rt),
-            Action::Rename => self.rename(state, rt),
+            Action::ApplyEffect(effect) => self.apply_effect(effect, rt),
+            Action::Rename => self.rename(rt),
         }
     }
 
-    fn undo(&mut self, state: &mut AppState, rt: &mut dyn Runtime) {
-        let Some(item) = self.undo_stack.pop() else { return };
+    fn undo(&mut self, rt: &mut dyn Runtime) {
+        let Some(item) = self.undo_stack.pop() else {
+            return;
+        };
         if let Some(current) = self.current_undo_item() {
             self.redo_stack.push(current);
         }
-        self.submit_new_samples(item.buffer.samples.clone(), item.buffer.sample_rate, true, state, rt);
+        self.submit_new_samples(
+            item.buffer.samples.clone(),
+            item.buffer.sample_rate,
+            true,
+            rt,
+        );
         self.trim_start = item.trim_start;
         self.trim_end = item.trim_end;
         self.play();
     }
 
-    fn redo(&mut self, state: &mut AppState, rt: &mut dyn Runtime) {
-        let Some(item) = self.redo_stack.pop() else { return };
+    fn redo(&mut self, rt: &mut dyn Runtime) {
+        let Some(item) = self.redo_stack.pop() else {
+            return;
+        };
         if let Some(current) = self.current_undo_item() {
             self.undo_stack.push(current);
         }
-        self.submit_new_samples(item.buffer.samples.clone(), item.buffer.sample_rate, true, state, rt);
+        self.submit_new_samples(
+            item.buffer.samples.clone(),
+            item.buffer.sample_rate,
+            true,
+            rt,
+        );
         self.trim_start = item.trim_start;
         self.trim_end = item.trim_end;
         self.play();
     }
 
     fn copy(&mut self) {
-        let Some(loaded) = self.loaded.as_ref() else { return };
+        let Some(loaded) = self.loaded.as_ref() else {
+            return;
+        };
         let len = loaded.buffer.samples.len();
         let start = slice_index(self.trim_start.unwrap_or(0.0), len);
         let end = slice_index(self.trim_end.unwrap_or(1.0), len);
@@ -704,14 +985,29 @@ impl Editor {
 
     fn copy_to_new(&mut self, rt: &mut dyn Runtime) {
         self.copy();
-        let Some(copy) = self.copy_buffer.as_ref() else { return };
-        let Some(loaded) = self.loaded.as_ref() else { return };
-        send_add_sound(rt, &loaded.name, &copy.samples, copy.sample_rate);
+        let Some(copy) = self.copy_buffer.as_ref() else {
+            return;
+        };
+        let Some(loaded) = self.loaded.as_ref() else {
+            return;
+        };
+        if !copy.samples.is_empty() {
+            let sound = NewSound {
+                name: &loaded.name,
+                sample_rate: copy.sample_rate,
+                samples: &copy.samples,
+            };
+            send_json(rt, "addSound", &(sound, &loaded.target));
+        }
     }
 
-    fn paste(&mut self, state: &mut AppState, rt: &mut dyn Runtime) {
-        let Some(copy) = self.copy_buffer.clone() else { return };
-        let Some(loaded) = self.loaded.as_ref() else { return };
+    fn paste(&mut self, rt: &mut dyn Runtime) {
+        let Some(copy) = self.copy_buffer.clone() else {
+            return;
+        };
+        let Some(loaded) = self.loaded.as_ref() else {
+            return;
+        };
         let current_rate = loaded.buffer.sample_rate;
         let copy = if copy.sample_rate != current_rate {
             let resampled = copy.resample_to(current_rate);
@@ -726,45 +1022,63 @@ impl Editor {
         if self.trim_start.is_none() {
             let mut new_samples = samples;
             new_samples.extend_from_slice(&copy.samples);
-            self.submit_new_samples(new_samples, current_rate, false, state, rt);
+            self.submit_new_samples(new_samples, current_rate, false, rt);
             self.play();
         } else {
             let start_f = self.trim_start.unwrap_or(0.0) as f64 * len as f64;
             let end_f = self.trim_end.unwrap_or(1.0) as f64 * len as f64;
             let start = slice_index_f(start_f, len);
             let end = slice_index_f(end_f, len);
-            let mut new_samples = Vec::with_capacity(start + copy.samples.len() + len.saturating_sub(end));
+            let mut new_samples =
+                Vec::with_capacity(start + copy.samples.len() + len.saturating_sub(end));
             new_samples.extend_from_slice(&samples[..start]);
             new_samples.extend_from_slice(&copy.samples);
             new_samples.extend_from_slice(&samples[end..]);
 
             let trim_start_seconds = start_f / current_rate as f64;
-            let trim_end_seconds = trim_start_seconds + copy.samples.len() as f64 / copy.sample_rate as f64;
+            let trim_end_seconds =
+                trim_start_seconds + copy.samples.len() as f64 / copy.sample_rate as f64;
             let new_duration_seconds = new_samples.len() as f64 / copy.sample_rate as f64;
-            let adjusted_start =
-                if new_duration_seconds > 0.0 { trim_start_seconds / new_duration_seconds } else { 0.0 };
-            let adjusted_end =
-                if new_duration_seconds > 0.0 { trim_end_seconds / new_duration_seconds } else { 0.0 };
-            self.submit_new_samples(new_samples, current_rate, false, state, rt);
+            let adjusted_start = if new_duration_seconds > 0.0 {
+                trim_start_seconds / new_duration_seconds
+            } else {
+                0.0
+            };
+            let adjusted_end = if new_duration_seconds > 0.0 {
+                trim_end_seconds / new_duration_seconds
+            } else {
+                0.0
+            };
+            self.submit_new_samples(new_samples, current_rate, false, rt);
             self.trim_start = Some(adjusted_start as f32);
             self.trim_end = Some(adjusted_end as f32);
             self.play();
         }
     }
 
-    fn delete_selection(&mut self, inverse: bool, state: &mut AppState, rt: &mut dyn Runtime) {
-        let Some(loaded) = self.loaded.as_ref() else { return };
+    fn delete_selection(&mut self, inverse: bool, rt: &mut dyn Runtime) {
+        let Some(loaded) = self.loaded.as_ref() else {
+            return;
+        };
         let samples = loaded.buffer.samples.clone();
         let rate = loaded.buffer.sample_rate;
         let len = samples.len();
-        let start = (self.trim_start.unwrap_or(0.0) as f64 * len as f64).floor().max(0.0) as usize;
-        let end = (self.trim_end.unwrap_or(0.0) as f64 * len as f64).floor().max(0.0) as usize;
+        let start = (self.trim_start.unwrap_or(0.0) as f64 * len as f64)
+            .floor()
+            .max(0.0) as usize;
+        let end = (self.trim_end.unwrap_or(0.0) as f64 * len as f64)
+            .floor()
+            .max(0.0) as usize;
         let start = start.min(len);
         let end = end.clamp(start, len);
 
         let new_samples = if inverse {
             let clipped = &samples[start..end];
-            if clipped.is_empty() { vec![0.0] } else { clipped.to_vec() }
+            if clipped.is_empty() {
+                vec![0.0]
+            } else {
+                clipped.to_vec()
+            }
         } else {
             let mut out = Vec::with_capacity(start + len - end);
             out.extend_from_slice(&samples[..start]);
@@ -774,13 +1088,15 @@ impl Editor {
             }
             out
         };
-        self.submit_new_samples(new_samples, rate, false, state, rt);
+        self.submit_new_samples(new_samples, rate, false, rt);
         self.trim_start = None;
         self.trim_end = None;
     }
 
-    fn apply_effect(&mut self, effect: Effect, state: &mut AppState, rt: &mut dyn Runtime) {
-        let Some(loaded) = self.loaded.as_ref() else { return };
+    fn apply_effect(&mut self, effect: Effect, rt: &mut dyn Runtime) {
+        let Some(loaded) = self.loaded.as_ref() else {
+            return;
+        };
         let trim_start = self.trim_start.unwrap_or(0.0);
         let trim_end = self.trim_end.unwrap_or(1.0);
         let Some(processed) =
@@ -789,7 +1105,7 @@ impl Editor {
             return;
         };
         let rate = processed.buffer.sample_rate;
-        self.submit_new_samples(processed.buffer.samples, rate, false, state, rt);
+        self.submit_new_samples(processed.buffer.samples, rate, false, rt);
         if self.trim_start.is_some() {
             self.trim_start = Some(processed.adjusted_trim_start as f32);
             self.trim_end = Some(processed.adjusted_trim_end as f32);
@@ -797,33 +1113,23 @@ impl Editor {
         self.play();
     }
 
-    fn rename(&mut self, state: &mut AppState, rt: &mut dyn Runtime) {
-        let name = self.name_buffer.clone();
-        let Some(loaded) = self.loaded.as_ref() else { return };
-        let index = loaded.index;
-        let unchanged = state
-            .editing()
-            .and_then(|t| t.sounds.get(index))
-            .map(|s| s.name == name)
-            .unwrap_or(true);
-        if unchanged {
-            return;
-        }
-        send_json(rt, "renameSound", &serde_json::json!([index, name.clone()]));
-        if let Some(loaded) = self.loaded.as_mut() {
-            loaded.name = name.clone();
-        }
-        if let Some(target_id) = state.editing_target.clone() {
-            for target in &mut state.targets {
-                if target.id == target_id && let Some(sound) = target.sounds.get_mut(index) {
-                    sound.name = name.clone();
-                }
-            }
+    fn rename(&mut self, rt: &mut dyn Runtime) {
+        let Some(loaded) = &self.loaded else { return };
+        if self.name_buffer != loaded.name {
+            send_json(
+                rt,
+                "renameSound",
+                &serde_json::json!([loaded.index, self.name_buffer, loaded.target]),
+            );
         }
     }
 
     fn handle_keyboard(&self, ui: &mut egui::Ui, state: &AppState) -> Option<Action> {
-        if state.fullscreen || self.name_input_focused(ui) {
+        if state.fullscreen
+            || state.modals.blocks_input()
+            || self.name_input_focused(ui)
+            || self.name_input_active
+        {
             return None;
         }
         let modifiers = ui.input(|i| i.modifiers);
@@ -876,10 +1182,6 @@ impl Editor {
         let inner = layout.wave_inner;
 
         if pressed && let Some(pos) = pointer {
-            if layout.editor.contains(pos) && !layout.name_input.contains(pos) {
-                ui.memory_mut(|m| m.surrender_focus(self.name_input_id));
-                self.name_buffer = self.name_buffer.trim_end().to_string();
-            }
             if let Some(side) = self.handle_hit(inner, pos) {
                 self.drag = Drag::Handle {
                     side,
@@ -892,7 +1194,11 @@ impl Editor {
                 let initial = ((pos.x - inner.left()) / inner.width()).clamp(0.0, 1.0);
                 self.trim_start = Some(initial);
                 self.trim_end = Some(initial);
-                self.drag = Drag::NewSelection { initial, press_x: pos.x, press_ms: now_ms() };
+                self.drag = Drag::NewSelection {
+                    initial,
+                    press_x: pos.x,
+                    press_ms: now_ms(),
+                };
             } else if is_container_click(layout, alerts, pos) {
                 if self.trim_start.is_some() {
                     self.trim_start = None;
@@ -905,13 +1211,20 @@ impl Editor {
         if down && let Some(pos) = pointer {
             let width = inner.width().max(1.0);
             match self.drag {
-                Drag::NewSelection { initial, press_x, .. } => {
+                Drag::NewSelection {
+                    initial, press_x, ..
+                } => {
                     let delta = (pos.x - press_x) / width;
                     let (start, end) = drag_new_selection(initial, delta);
                     self.trim_start = Some(start);
                     self.trim_end = Some(end);
                 }
-                Drag::Handle { side, initial_start, initial_end, press_x } => {
+                Drag::Handle {
+                    side,
+                    initial_start,
+                    initial_end,
+                    press_x,
+                } => {
                     let delta = (pos.x - press_x) / width;
                     let (start, end) = match side {
                         Side::Start => drag_start_handle(initial_start, initial_end, delta),
@@ -948,90 +1261,98 @@ impl Editor {
     }
 
     fn handle_hit(&self, inner: Rect, pos: Pos2) -> Option<Side> {
-        let (Some(start), Some(end)) = (self.trim_start, self.trim_end) else { return None };
+        let (Some(start), Some(end)) = (self.trim_start, self.trim_end) else {
+            return None;
+        };
         let x0 = inner.left() + start * inner.width();
         let x1 = inner.left() + end * inner.width();
         let top = inner.top() - 26.0;
         let bottom = inner.bottom() - 4.0;
-        let left_line =
-            Rect::from_min_max(Pos2::new(x0 - 1.0, inner.top()), Pos2::new(x0 + 1.0, inner.bottom()));
-        let right_line =
-            Rect::from_min_max(Pos2::new(x1 - 1.0, inner.top()), Pos2::new(x1 + 1.0, inner.bottom()));
+        let left_line = Rect::from_min_max(
+            Pos2::new(x0 - 1.0, inner.top()),
+            Pos2::new(x0 + 1.0, inner.bottom()),
+        );
+        let right_line = Rect::from_min_max(
+            Pos2::new(x1 - 1.0, inner.top()),
+            Pos2::new(x1 + 1.0, inner.bottom()),
+        );
         let left_top = Rect::from_min_size(Pos2::new(x0 - 30.0, top), Vec2::splat(30.0));
         let left_bottom = Rect::from_min_size(Pos2::new(x0 - 30.0, bottom), Vec2::splat(30.0));
         let right_top = Rect::from_min_size(Pos2::new(x1, top), Vec2::splat(30.0));
         let right_bottom = Rect::from_min_size(Pos2::new(x1, bottom), Vec2::splat(30.0));
         if left_line.contains(pos) || left_top.contains(pos) || left_bottom.contains(pos) {
             Some(Side::Start)
-        } else if right_line.contains(pos) || right_top.contains(pos) || right_bottom.contains(pos) {
+        } else if right_line.contains(pos) || right_top.contains(pos) || right_bottom.contains(pos)
+        {
             Some(Side::End)
         } else {
             None
         }
     }
 
-    fn draw_name_input(&mut self, ui: &mut egui::Ui, layout: &Layout, theme: &Theme) -> Option<Action> {
-        let rect = layout.name_input;
-        let focused = self.name_input_focused(ui);
-        let hovered = ui.rect_contains_pointer(rect);
-        let border = if focused || hovered { theme.looks_secondary } else { theme.ui_black_transparent };
-        let painter = ui.painter().clone();
-        if focused {
-            painter.rect(
-                rect.expand(4.0),
-                CornerRadius::same(20),
-                theme.looks_transparent,
-                Stroke::NONE,
-                StrokeKind::Inside,
-            );
-        }
-        painter.rect(
-            rect,
-            CornerRadius::same(16),
-            theme.ui_white,
-            Stroke::new(1.0, border),
-            StrokeKind::Inside,
+    fn draw_name_input(
+        &mut self,
+        ui: &mut egui::Ui,
+        layout: &Layout,
+        theme: &Theme,
+    ) -> Option<Action> {
+        let mut input_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(layout.name_input)
+                .layout(egui::Layout::top_down(egui::Align::Min)),
         );
-
-        let inner = rect.shrink(1.0);
-        let response = ui.put(
-            inner,
-            egui::TextEdit::singleline(&mut self.name_buffer)
-                .id(self.name_input_id)
-                .font(FontId::proportional(FONT_TINY))
-                .text_color(theme.text_primary)
-                .frame(egui::Frame::NONE)
-                .margin(Margin::symmetric(11, 0))
-                .align(Align2::LEFT_CENTER)
-                .min_size(inner.size())
-                .desired_width(inner.width()),
+        input_ui.spacing_mut().item_spacing = Vec2::ZERO;
+        let response = input_ui.add(
+            TextInput::singleline(&mut self.name_buffer, theme)
+                .width(layout.name_input.width())
+                .right_aligned(layout.rtl)
+                .id(self.name_input_id),
         );
-        if response.hovered() {
-            ui.ctx().set_cursor_icon(CursorIcon::Text);
-        }
-        let enter = response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        if enter {
-            response.surrender_focus();
-        }
-        if enter || response.lost_focus() {
-            return Some(Action::Rename);
-        }
-        None
+        let focused = response.has_focus();
+        let submit = self.name_input_active && !focused || response.lost_focus();
+        self.name_input_active = focused;
+        submit.then_some(Action::Rename)
     }
 
-    fn draw_undo_group(&mut self, ui: &mut egui::Ui, layout: &Layout, theme: &Theme) -> Option<Action> {
+    fn draw_undo_group(
+        &mut self,
+        ui: &mut egui::Ui,
+        layout: &Layout,
+        theme: &Theme,
+    ) -> Option<Action> {
         let rect = layout.undo_group;
-        let first = Rect::from_min_size(rect.min, Vec2::new(UNDO_FIRST_WIDTH, rect.height()));
-        let second = Rect::from_min_size(
-            Pos2::new(rect.left() + UNDO_FIRST_WIDTH, rect.top()),
-            Vec2::new(UNDO_SECOND_WIDTH, rect.height()),
-        );
+        let split = if layout.rtl {
+            rect.right() - UNDO_FIRST_WIDTH
+        } else {
+            rect.left() + UNDO_FIRST_WIDTH
+        };
+        let left = Rect::from_min_max(rect.min, Pos2::new(split, rect.bottom()));
+        let right = Rect::from_min_max(Pos2::new(split, rect.top()), rect.max);
+        let (first, second) = if layout.rtl {
+            (right, left)
+        } else {
+            (left, right)
+        };
         let can_undo = !self.undo_stack.is_empty();
         let can_redo = !self.redo_stack.is_empty();
-        let mut r1 =
-            ui.interact(first, Id::unique("rw_sound_undo"), if can_undo { Sense::click() } else { Sense::hover() });
-        let mut r2 =
-            ui.interact(second, Id::unique("rw_sound_redo"), if can_redo { Sense::click() } else { Sense::hover() });
+        let mut r1 = ui.interact(
+            first,
+            Id::unique("rw_sound_undo"),
+            if can_undo {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
+        let mut r2 = ui.interact(
+            second,
+            Id::unique("rw_sound_redo"),
+            if can_redo {
+                Sense::click()
+            } else {
+                Sense::hover()
+            },
+        );
         if can_undo {
             r1 = r1
                 .on_hover_cursor(CursorIcon::PointingHand)
@@ -1044,10 +1365,34 @@ impl Editor {
         }
 
         let painter = ui.painter().clone();
+        let left_corner = CornerRadius {
+            nw: 4,
+            ne: 0,
+            sw: 4,
+            se: 0,
+        };
+        let right_corner = CornerRadius {
+            nw: 0,
+            ne: 4,
+            sw: 0,
+            se: 4,
+        };
+        let (first_corner, second_corner) = if layout.rtl {
+            (right_corner, left_corner)
+        } else {
+            (left_corner, right_corner)
+        };
+        painter.rect(
+            rect,
+            CornerRadius::same(4),
+            theme.ui_white,
+            Stroke::NONE,
+            StrokeKind::Inside,
+        );
         if can_undo && r1.is_pointer_button_down_on() {
             painter.rect(
                 first,
-                CornerRadius { nw: 8, ne: 0, sw: 0, se: 8 },
+                first_corner,
                 theme.looks_transparent,
                 Stroke::NONE,
                 StrokeKind::Inside,
@@ -1056,7 +1401,7 @@ impl Editor {
         if can_redo && r2.is_pointer_button_down_on() {
             painter.rect(
                 second,
-                CornerRadius { nw: 0, ne: 8, sw: 8, se: 0 },
+                second_corner,
                 theme.looks_transparent,
                 Stroke::NONE,
                 StrokeKind::Inside,
@@ -1064,42 +1409,41 @@ impl Editor {
         }
         painter.rect(
             rect,
-            CornerRadius::same(8),
+            CornerRadius::same(4),
             Color32::TRANSPARENT,
             Stroke::new(1.0, theme.ui_black_transparent),
             StrokeKind::Inside,
         );
         painter.line_segment(
             [
-                Pos2::new(rect.left() + UNDO_FIRST_WIDTH, rect.top() + 1.0),
-                Pos2::new(rect.left() + UNDO_FIRST_WIDTH, rect.bottom() - 1.0),
+                Pos2::new(
+                    split + if layout.rtl { -0.5 } else { 0.5 },
+                    rect.top() + 1.0,
+                ),
+                Pos2::new(
+                    split + if layout.rtl { -0.5 } else { 0.5 },
+                    rect.bottom() - 1.0,
+                ),
             ],
             Stroke::new(1.0, theme.ui_black_transparent),
         );
-        self.icons.paint(
-            ui,
-            Icon::Undo,
-            Rect::from_center_size(
-                Pos2::new(rect.left() + 6.59 + 10.0, rect.top() + 6.59 + 9.405),
-                Vec2::splat(18.81),
-            ),
-            theme.looks_secondary,
-            if can_undo { 1.0 } else { 0.25 },
-            false,
-            false,
-        );
-        self.icons.paint(
-            ui,
-            Icon::Redo,
-            Rect::from_center_size(
-                Pos2::new(rect.left() + UNDO_FIRST_WIDTH + 6.59 + 10.0, rect.top() + 6.59 + 9.405),
-                Vec2::splat(18.81),
-            ),
-            theme.looks_secondary,
-            if can_redo { 1.0 } else { 0.25 },
-            false,
-            false,
-        );
+        let size = Vec2::new(20.0, 18.8125);
+        let offset = if layout.rtl { -0.5 } else { 0.5 };
+        for (icon, rect, enabled) in [
+            (Icon::Undo, first, can_undo),
+            (Icon::Redo, second, can_redo),
+        ] {
+            let x = rect.center().x + if icon == Icon::Undo { offset } else { 0.0 };
+            self.icons.paint(
+                ui,
+                icon,
+                Rect::from_center_size(Pos2::new(x, rect.center().y), size),
+                theme.looks_secondary,
+                if enabled { 1.0 } else { 0.25 },
+                layout.rtl,
+                false,
+            );
+        }
 
         if r1.clicked() {
             Some(Action::Undo)
@@ -1110,10 +1454,27 @@ impl Editor {
         }
     }
 
-    fn draw_tool_group(&mut self, ui: &mut egui::Ui, layout: &Layout, theme: &Theme) -> Option<Action> {
+    fn draw_tool_group(
+        &mut self,
+        ui: &mut egui::Ui,
+        layout: &Layout,
+        theme: &Theme,
+    ) -> Option<Action> {
         let buttons = [
-            (Icon::Copy, "gui.soundEditor.copy", "Copy", true, Action::Copy),
-            (Icon::Paste, "gui.soundEditor.paste", "Paste", self.copy_buffer.is_some(), Action::Paste),
+            (
+                Icon::Copy,
+                "gui.soundEditor.copy",
+                "Copy",
+                true,
+                Action::Copy,
+            ),
+            (
+                Icon::Paste,
+                "gui.soundEditor.paste",
+                "Paste",
+                self.copy_buffer.is_some(),
+                Action::Paste,
+            ),
             (
                 Icon::CopyToNew,
                 "gui.soundEditor.copyToNew",
@@ -1125,18 +1486,24 @@ impl Editor {
         let mut action = None;
         for (i, (icon, id, default, enabled, act)) in buttons.into_iter().enumerate() {
             let rect = Rect::from_min_size(
-                Pos2::new(layout.tool_group.left() + i as f32 * TOOL_BUTTON_WIDTH, layout.tool_group.top()),
+                Pos2::new(
+                    layout.item_x(layout.tool_group, i, TOOL_BUTTON_WIDTH),
+                    layout.tool_group.top(),
+                ),
                 Vec2::new(TOOL_BUTTON_WIDTH, ROW_HEIGHT),
             );
-            if draw_tool_button(
+            if draw_icon_button(
                 &mut self.icons,
                 ui,
                 rect,
                 icon,
                 &rw_i18n::t(id, default),
                 enabled,
+                layout.rtl && icon == Icon::CopyToNew,
+                false,
                 Id::unique(("rw_sound_tool", i)),
                 theme,
+                24.0,
             ) {
                 action = action.or(Some(act));
             }
@@ -1144,17 +1511,25 @@ impl Editor {
         action
     }
 
-    fn draw_delete_button(&mut self, ui: &mut egui::Ui, layout: &Layout, theme: &Theme) -> Option<Action> {
+    fn draw_delete_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        layout: &Layout,
+        theme: &Theme,
+    ) -> Option<Action> {
         let enabled = self.trim_start.is_some();
-        if draw_tool_button(
+        if draw_icon_button(
             &mut self.icons,
             ui,
             layout.delete,
             Icon::Delete,
             &rw_i18n::t("gui.soundEditor.delete", "Delete"),
             enabled,
+            false,
+            false,
             Id::unique("rw_sound_delete"),
             theme,
+            24.0,
         ) {
             Some(Action::Delete)
         } else {
@@ -1162,7 +1537,13 @@ impl Editor {
         }
     }
 
-    fn draw_play_button(&mut self, ui: &mut egui::Ui, layout: &Layout, theme: &Theme, playing: bool) -> bool {
+    fn draw_play_button(
+        &mut self,
+        ui: &mut egui::Ui,
+        layout: &Layout,
+        theme: &Theme,
+        playing: bool,
+    ) -> bool {
         let rect = layout.play;
         let response = ui.interact(rect, Id::unique("rw_sound_play"), Sense::click());
         let title = if playing {
@@ -1181,25 +1562,41 @@ impl Editor {
         } else {
             Rect::from_center_size(rect.center(), Vec2::new(22.61, 24.0))
         };
-        self.icons.paint(ui, icon, icon_rect, theme.looks_secondary, 1.0, false, false);
+        self.icons.paint(
+            ui,
+            icon,
+            icon_rect,
+            theme.looks_secondary,
+            1.0,
+            false,
+            false,
+        );
         response.clicked()
     }
 
-    fn draw_effects(&mut self, ui: &mut egui::Ui, layout: &Layout, theme: &Theme) -> Option<Effect> {
+    fn draw_effects(
+        &mut self,
+        ui: &mut egui::Ui,
+        layout: &Layout,
+        theme: &Theme,
+    ) -> Option<Effect> {
         let loud = self.too_loud();
         let mut action = None;
         for (i, (effect, icon, id, default)) in EFFECTS.iter().enumerate() {
             let enabled = !(*effect == Effect::Louder && loud);
             let rect = layout.effect_rect(i);
-            if draw_effect_button(
+            if draw_icon_button(
                 &mut self.icons,
                 ui,
                 rect,
                 *icon,
                 &rw_i18n::t(id, default),
                 enabled,
+                layout.rtl && matches!(effect, Effect::Louder | Effect::Softer | Effect::Mute),
+                self.test_hover == Some(*effect),
                 Id::unique(("rw_sound_effect", i)),
                 theme,
+                20.0,
             ) {
                 action = action.or(Some(*effect));
             }
@@ -1208,23 +1605,43 @@ impl Editor {
     }
 
     fn too_loud(&self) -> bool {
-        let Some(loaded) = self.loaded.as_ref() else { return false };
+        let Some(loaded) = self.loaded.as_ref() else {
+            return false;
+        };
         too_loud(&loaded.levels, self.trim_start, self.trim_end)
     }
 
     fn draw_waveform(&mut self, ui: &mut egui::Ui, layout: &Layout, theme: &Theme) {
         let painter = ui.painter().clone();
-        let wave_bg = Color32::from_rgba_unmultiplied(0xCF, 0x63, 0xCF, 38);
+        // CSS paints the waveform background under its translucent border.
+        let wave_bg = blend_over(theme.assets_background, Color32::from_rgb(207, 99, 207), 0.15);
+        let [r, g, b, a] = theme.ui_black_transparent.to_srgba_unmultiplied();
+        let wave_border = blend_over_floor(
+            wave_bg,
+            Color32::from_rgb(r, g, b),
+            (f32::from(a) / 255.0).max(0.15),
+        );
         painter.rect(
             layout.wave_outer,
             CornerRadius::same(5),
             wave_bg,
-            Stroke::new(1.0, theme.ui_black_transparent),
+            Stroke::new(1.0, wave_border),
             StrokeKind::Inside,
         );
         if let Some(loaded) = self.loaded.as_ref() {
-            let clipped = painter.with_clip_rect(layout.wave_inner);
-            loaded.waveform.paint(&clipped, layout.wave_inner);
+            let mut clipped = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(layout.wave_inner)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            clipped.set_clip_rect(layout.wave_inner);
+            let painted_uri = loaded.waveform.paint(&clipped, layout.wave_inner);
+            if painted_uri.as_deref() != self.last_waveform_uri.as_deref() {
+                if let Some(previous) = self.last_waveform_uri.take() {
+                    ui.ctx().forget_image(&previous);
+                }
+                self.last_waveform_uri = painted_uri;
+            }
         }
 
         if let (Some(start), Some(end)) = (self.trim_start, self.trim_end) {
@@ -1243,12 +1660,18 @@ impl Editor {
                 selection,
             );
             painter.rect_filled(
-                Rect::from_min_max(Pos2::new(x0 - 1.0, inner.top()), Pos2::new(x0 + 1.0, inner.bottom())),
+                Rect::from_min_max(
+                    Pos2::new(x0 - 1.0, inner.top()),
+                    Pos2::new(x0 + 1.0, inner.bottom()),
+                ),
                 0.0,
                 theme.looks_secondary,
             );
             painter.rect_filled(
-                Rect::from_min_max(Pos2::new(x1 - 1.0, inner.top()), Pos2::new(x1 + 1.0, inner.bottom())),
+                Rect::from_min_max(
+                    Pos2::new(x1 - 1.0, inner.top()),
+                    Pos2::new(x1 + 1.0, inner.bottom()),
+                ),
                 0.0,
                 theme.looks_secondary,
             );
@@ -1299,7 +1722,10 @@ impl Editor {
             let inner = layout.wave_inner;
             let x = inner.left() + playhead.clamp(0.0, 1.0) * inner.width();
             painter.rect_filled(
-                Rect::from_min_max(Pos2::new(x, inner.top()), Pos2::new(x + 1.0, inner.bottom())),
+                Rect::from_min_max(
+                    Pos2::new(x, inner.top()),
+                    Pos2::new(x + 1.0, inner.bottom()),
+                ),
                 0.0,
                 theme.looks_secondary,
             );
@@ -1307,103 +1733,83 @@ impl Editor {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn draw_tool_button(
-    icons: &mut Icons,
-    ui: &egui::Ui,
-    rect: Rect,
-    icon: Icon,
-    title: &str,
-    enabled: bool,
-    id: Id,
-    theme: &Theme,
-) -> bool {
-    let mut response =
-        ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
-    if enabled {
-        response = response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(title);
-    }
-    let painter = ui.painter();
-    if enabled && response.is_pointer_button_down_on() {
-        painter.rect(
-            rect,
-            CornerRadius::same(8),
-            theme.looks_light_transparent,
-            Stroke::NONE,
-            StrokeKind::Inside,
-        );
-    }
-    let opacity = if enabled { 1.0 } else { 0.5 };
-    // img の CSS は 64x24 だが、SVG は preserveAspectRatio=xMidYMid meet なので
-    // 内容は 24x24 で中央に描かれる（ブラウザと同じ）。
-    icons.paint(
-        ui,
-        icon,
-        Rect::from_center_size(
-            Pos2::new(rect.center().x, rect.top() + 16.0),
-            Vec2::splat(24.0),
-        ),
-        theme.looks_secondary,
-        opacity,
-        false,
-        false,
-    );
-    text::draw(
-        painter,
-        Pos2::new(rect.center().x, rect.top() + 36.0),
-        Align2::CENTER_CENTER,
-        title,
-        FONT_TINY,
-        theme.text_primary.gamma_multiply(opacity),
-        false,
-    );
-    enabled && response.clicked()
+fn blend_over(background: Color32, foreground: Color32, opacity: f32) -> Color32 {
+    let blend = |a, b| (f32::from(a) * (1.0 - opacity) + f32::from(b) * opacity).round() as u8;
+    Color32::from_rgb(
+        blend(background.r(), foreground.r()),
+        blend(background.g(), foreground.g()),
+        blend(background.b(), foreground.b()),
+    )
+}
+
+fn blend_over_floor(background: Color32, foreground: Color32, opacity: f32) -> Color32 {
+    let blend = |a, b| (f32::from(a) * (1.0 - opacity) + f32::from(b) * opacity).floor() as u8;
+    Color32::from_rgb(
+        blend(background.r(), foreground.r()),
+        blend(background.g(), foreground.g()),
+        blend(background.b(), foreground.b()),
+    )
+}
+
+fn paint_divider(painter: &egui::Painter, x: f32, row: Rect, theme: &Theme) {
+    let top = row.top().round();
+    let bottom = row.bottom().round();
+    painter.extend(egui::Shape::dashed_line(
+        &[Pos2::new(x, top), Pos2::new(x, bottom)],
+        Stroke::new(1.0, theme.ui_black_transparent),
+        3.0,
+        2.0,
+    ));
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_effect_button(
+fn draw_icon_button(
     icons: &mut Icons,
     ui: &egui::Ui,
     rect: Rect,
     icon: Icon,
     title: &str,
     enabled: bool,
+    flip: bool,
+    test_hover: bool,
     id: Id,
     theme: &Theme,
+    icon_size: f32,
 ) -> bool {
-    let mut response =
-        ui.interact(rect, id, if enabled { Sense::click() } else { Sense::hover() });
-    if enabled {
-        response = response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(title);
+    let response = ui.interact(
+        rect,
+        id,
+        if enabled {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if enabled && (response.hovered() || test_hover) {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let painter = ui.painter();
     if enabled && response.is_pointer_button_down_on() {
-        painter.rect(
-            rect,
-            CornerRadius::same(8),
-            theme.looks_light_transparent,
-            Stroke::NONE,
-            StrokeKind::Inside,
-        );
+        painter.rect_filled(rect, 8.0, theme.looks_light_transparent);
     }
     let opacity = if enabled { 1.0 } else { 0.5 };
+    let center = Pos2::new(rect.center().x, rect.top() + 4.0 + icon_size / 2.0);
     icons.paint(
         ui,
         icon,
-        Rect::from_center_size(Pos2::new(rect.center().x, rect.top() + 14.0), Vec2::splat(20.0)),
+        Rect::from_center_size(center, Vec2::splat(icon_size)),
         theme.looks_secondary,
         opacity,
-        false,
+        flip,
         false,
     );
-    text::draw(
+    text::paint_aligned(
         painter,
-        Pos2::new(rect.center().x, rect.top() + 32.0),
-        Align2::CENTER_CENTER,
+        Pos2::new(rect.center().x, rect.top() + icon_size + 6.0),
+        Align2::CENTER_TOP,
         title,
         FONT_TINY,
         theme.text_primary.gamma_multiply(opacity),
-        false,
     );
     enabled && response.clicked()
 }
@@ -1414,7 +1820,8 @@ fn paint_alert(
     fill: Color32,
     border: Color32,
     message: &str,
-    _theme: &Theme,
+    rtl: bool,
+    color: Color32,
 ) {
     painter.rect(
         rect,
@@ -1423,15 +1830,13 @@ fn paint_alert(
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
-    text::draw(
-        painter,
-        Pos2::new(rect.left() + 9.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        message,
-        FONT_BODY,
-        Color32::BLACK,
-        false,
-    );
+    let inner = rect.shrink(9.0);
+    let (anchor, align) = if rtl {
+        (inner.right_center(), Align2::RIGHT_CENTER)
+    } else {
+        (inner.left_center(), Align2::LEFT_CENTER)
+    };
+    text::paint_aligned(painter, anchor, align, message, FONT_BODY, color);
 }
 
 fn is_container_click(layout: &Layout, alerts: &[Rect], pos: Pos2) -> bool {
@@ -1537,39 +1942,34 @@ fn now_ms() -> f64 {
     #[cfg(not(target_arch = "wasm32"))]
     {
         use std::time::{SystemTime, UNIX_EPOCH};
-        SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs_f64() * 1000.0)
+            .unwrap_or(0.0)
     }
 }
 
-fn send_json(rt: &mut dyn Runtime, method: &str, args: &serde_json::Value) {
-    rt.send(Command::Raw { method: method.to_string(), args_json: args.to_string() });
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Pcm<'a> {
+    sample_rate: u32,
+    channels: [&'a [f32]; 1],
 }
 
-fn send_update_sound(rt: &mut dyn Runtime, index: usize, samples: &[f32], rate: u32) {
-    #[derive(serde::Serialize)]
-    struct Args<'a> {
-        index: usize,
-        samples: &'a [f32],
-        #[serde(rename = "sampleRate")]
-        sample_rate: u32,
-    }
-    let args = Args { index, samples, sample_rate: rate };
-    if let Ok(args_json) = serde_json::to_string(&args) {
-        rt.send(Command::Raw { method: "updateSoundBuffer".to_string(), args_json });
-    }
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NewSound<'a> {
+    name: &'a str,
+    sample_rate: u32,
+    samples: &'a [f32],
 }
 
-fn send_add_sound(rt: &mut dyn Runtime, name: &str, samples: &[f32], rate: u32) {
-    #[derive(serde::Serialize)]
-    struct Args<'a> {
-        name: &'a str,
-        samples: &'a [f32],
-        #[serde(rename = "sampleRate")]
-        sample_rate: u32,
-    }
-    let args = Args { name, samples, sample_rate: rate };
-    if let Ok(args_json) = serde_json::to_string(&args) {
-        rt.send(Command::Raw { method: "addSound".to_string(), args_json });
+fn send_json(rt: &mut dyn Runtime, method: &str, args: &impl serde::Serialize) {
+    if let Ok(args_json) = serde_json::to_string(args) {
+        rt.send(Command::Raw {
+            method: method.into(),
+            args_json,
+        });
     }
 }
 
@@ -1610,7 +2010,15 @@ mod tests {
             targets: vec![target],
             ..Default::default()
         };
-        let mut editor = Editor { demo_enabled: false, ..Default::default() };
+        let mut editor = Editor {
+            demo_enabled: false,
+            last_key: Some(("t1".into(), 0)),
+            requested: Some(("t1".into(), 0)),
+            editing_target: Some("t1".into()),
+            asset_id: Some("asset".into()),
+            sound_count: 1,
+            ..Default::default()
+        };
         editor.on_event(&Event::SoundData {
             target: "t1".into(),
             index: 0,
@@ -1620,7 +2028,13 @@ mod tests {
             channels: 1,
             size: 56,
         });
-        (editor, state, Recorder { commands: Vec::new() })
+        (
+            editor,
+            state,
+            Recorder {
+                commands: Vec::new(),
+            },
+        )
     }
 
     fn raw_commands(recorder: &Recorder) -> Vec<(&str, &str)> {
@@ -1640,49 +2054,55 @@ mod tests {
 
     #[test]
     fn delete_selection_and_undo_round_trip() {
-        let (mut editor, mut state, mut rt) = setup();
+        let (mut editor, _state, mut rt) = setup();
         editor.set_trim(2.0 / 6.0, 4.0 / 6.0);
-        editor.delete_selection(false, &mut state, &mut rt);
+        editor.delete_selection(false, &mut rt);
         assert_eq!(samples(&editor), vec![1.0, 2.0, 5.0, 6.0]);
         assert_eq!(editor.undo_stack.len(), 1);
         assert_eq!(raw_commands(&rt)[0].0, "updateSoundBuffer");
 
-        editor.undo(&mut state, &mut rt);
+        editor.undo(&mut rt);
         assert_eq!(samples(&editor), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
         assert_eq!(editor.redo_stack.len(), 1);
         assert_eq!(editor.trim_start, Some(2.0 / 6.0));
 
-        editor.redo(&mut state, &mut rt);
+        editor.redo(&mut rt);
         assert_eq!(samples(&editor), vec![1.0, 2.0, 5.0, 6.0]);
     }
 
     #[test]
     fn delete_inverse_keeps_selection_only() {
-        let (mut editor, mut state, mut rt) = setup();
+        let (mut editor, _state, mut rt) = setup();
         editor.set_trim(2.0 / 6.0, 4.0 / 6.0);
-        editor.delete_selection(true, &mut state, &mut rt);
+        editor.delete_selection(true, &mut rt);
         assert_eq!(samples(&editor), vec![3.0, 4.0]);
         assert_eq!(editor.trim_start, None);
     }
 
     #[test]
     fn copy_and_paste_appends_without_selection() {
-        let (mut editor, mut state, mut rt) = setup();
+        let (mut editor, _state, mut rt) = setup();
         editor.set_trim(0.5, 1.0);
         editor.copy();
-        assert_eq!(editor.copy_buffer.as_ref().unwrap().samples, vec![4.0, 5.0, 6.0]);
+        assert_eq!(
+            editor.copy_buffer.as_ref().unwrap().samples,
+            vec![4.0, 5.0, 6.0]
+        );
         editor.clear_trim();
-        editor.paste(&mut state, &mut rt);
-        assert_eq!(samples(&editor), vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 4.0, 5.0, 6.0]);
+        editor.paste(&mut rt);
+        assert_eq!(
+            samples(&editor),
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 4.0, 5.0, 6.0]
+        );
     }
 
     #[test]
     fn paste_replaces_selection_and_adjusts_trim() {
-        let (mut editor, mut state, mut rt) = setup();
+        let (mut editor, _state, mut rt) = setup();
         editor.set_trim(0.5, 1.0);
         editor.copy();
         editor.set_trim(0.0, 2.0 / 6.0);
-        editor.paste(&mut state, &mut rt);
+        editor.paste(&mut rt);
         // [] + [4,5,6] + [3,4,5,6]
         assert_eq!(samples(&editor), vec![4.0, 5.0, 6.0, 3.0, 4.0, 5.0, 6.0]);
         let start = editor.trim_start.unwrap();
@@ -1694,9 +2114,9 @@ mod tests {
 
     #[test]
     fn reverse_effect_adjusts_trim_and_keeps_stack() {
-        let (mut editor, mut state, mut rt) = setup();
+        let (mut editor, _state, mut rt) = setup();
         editor.set_trim(1.0 / 6.0, 4.0 / 6.0);
-        editor.apply_effect(Effect::Reverse, &mut state, &mut rt);
+        editor.apply_effect(Effect::Reverse, &mut rt);
         assert_eq!(samples(&editor), vec![1.0, 4.0, 3.0, 2.0, 5.0, 6.0]);
         assert_eq!(editor.undo_stack.len(), 1);
         assert!((editor.trim_start.unwrap() - 1.0 / 6.0).abs() < 1e-6);
@@ -1704,15 +2124,63 @@ mod tests {
     }
 
     #[test]
-    fn rename_sends_command_and_updates_metadata() {
+    fn rename_sends_command_and_applies_vm_name() {
         let (mut editor, mut state, mut rt) = setup();
         editor.name_buffer = "new name".into();
-        editor.rename(&mut state, &mut rt);
+        editor.rename(&mut rt);
         let commands = raw_commands(&rt);
         assert_eq!(commands[0].0, "renameSound");
-        assert_eq!(commands[0].1, r#"[0,"new name"]"#);
-        assert_eq!(state.targets[0].sounds[0].name, "new name");
-        assert_eq!(editor.loaded.as_ref().unwrap().name, "new name");
+        assert_eq!(commands[0].1, r#"[0,"new name","t1"]"#);
+        state.targets[0].sounds[0].name = "unique name".into();
+        editor.on_event(&Event::TargetsUpdate {
+            targets: state.targets,
+            editing_target: state.editing_target,
+        });
+        assert_eq!(editor.loaded.as_ref().unwrap().name, "unique name");
+    }
+
+    #[test]
+    fn vm_edits_preserve_undo_and_deleted_assets_reload() {
+        let (mut editor, mut state, mut rt) = setup();
+        editor.set_trim(0.0, 0.5);
+        editor.delete_selection(false, &mut rt);
+
+        let mut sound = state.targets[0].sounds[0].clone();
+        sound.asset_id = "edited asset".into();
+        sound.sample_count = 3;
+        state.targets[0].sounds[0] = sound;
+        editor.on_event(&Event::TargetsUpdate {
+            targets: state.targets.clone(),
+            editing_target: state.editing_target.clone(),
+        });
+        assert_eq!(editor.undo_stack.len(), 1);
+        assert!(editor.loaded.is_some());
+
+        state.targets[0].sounds[0] = Sound {
+            asset_id: "replacement".into(),
+            name: "replacement".into(),
+            rate: 6,
+            sample_count: 3,
+            ..Default::default()
+        };
+        editor.on_event(&Event::TargetsUpdate {
+            targets: state.targets,
+            editing_target: state.editing_target,
+        });
+        assert!(editor.undo_stack.is_empty());
+        assert!(editor.loaded.is_none());
+    }
+
+    #[test]
+    fn rtl_reverses_the_toolbar_and_effects_but_keeps_play_at_left() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(629.0, 592.0));
+        let ltr = Layout::new(rect, 30.578125, false);
+        let rtl = Layout::new(rect, 30.578125, true);
+        assert!((ltr.name_input.left() - (rect.right() - rtl.name_input.right())).abs() < 0.001);
+        assert_eq!(ltr.play, rtl.play);
+        assert_eq!(ltr.effect_rect(0).left(), ltr.effects.left());
+        assert_eq!(rtl.effect_rect(0).right(), rtl.effects.right());
+        assert!(rtl.effect_rect(1).right() < rtl.effect_rect(0).left() + 1.0);
     }
 
     #[test]
@@ -1723,9 +2191,9 @@ mod tests {
         let commands = raw_commands(&rt);
         assert_eq!(commands[0].0, "addSound");
         let args: serde_json::Value = serde_json::from_str(commands[0].1).unwrap();
-        assert_eq!(args["name"], "tone");
-        assert_eq!(args["sampleRate"], 6);
-        assert_eq!(args["samples"], serde_json::json!([1.0, 2.0, 3.0]));
+        assert_eq!(args[0]["name"], "tone");
+        assert_eq!(args[0]["sampleRate"], 6);
+        assert_eq!(args[0]["samples"], serde_json::json!([1.0, 2.0, 3.0]));
     }
 
     #[test]
@@ -1742,37 +2210,44 @@ mod tests {
             }],
             ..Default::default()
         };
-        let mut state = AppState {
+        let state = AppState {
             editing_target: Some("t1".into()),
             targets: vec![target],
             ..Default::default()
         };
-        let mut editor = Editor { demo_enabled: false, ..Default::default() };
-        let mut rt = Recorder { commands: Vec::new() };
+        let mut editor = Editor {
+            demo_enabled: false,
+            ..Default::default()
+        };
+        let mut rt = Recorder {
+            commands: Vec::new(),
+        };
         let theme = Theme::default();
         let ctx = egui::Context::default();
+        theme.install(&ctx);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                editor.show(ui, &mut state, &mut rt, &theme);
+                editor.show(ui, &state, &mut rt, &theme);
             });
         });
         output.textures_delta.clear();
         let commands = raw_commands(&rt);
         assert_eq!(commands.len(), 1);
         assert_eq!(commands[0].0, "getSoundBuffer");
-        assert_eq!(commands[0].1, "[0]");
+        assert_eq!(commands[0].1, r#"[0,"t1"]"#);
     }
 
     #[test]
     fn show_renders_headlessly_with_selection() {
-        let (mut editor, mut state, mut rt) = setup();
+        let (mut editor, state, mut rt) = setup();
         editor.set_trim(0.2, 0.5);
         let theme = Theme::default();
         let ctx = egui::Context::default();
+        theme.install(&ctx);
         for _ in 0..3 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
                 egui::CentralPanel::default().show(ui, |ui| {
-                    editor.show(ui, &mut state, &mut rt, &theme);
+                    editor.show(ui, &state, &mut rt, &theme);
                 });
             });
             output.textures_delta.clear();
@@ -1816,9 +2291,8 @@ mod tests {
 
     #[test]
     fn drag_helpers_match_audio_selector() {
-        let close = |a: (f32, f32), b: (f32, f32)| {
-            (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6
-        };
+        let close =
+            |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-6 && (a.1 - b.1).abs() < 1e-6;
         assert!(close(drag_new_selection(0.5, 0.1), (0.5, 0.6)));
         assert!(close(drag_new_selection(0.5, -0.1), (0.4, 0.5)));
         assert!(close(drag_start_handle(0.3, 0.6, 0.5), (0.6, 0.8)));

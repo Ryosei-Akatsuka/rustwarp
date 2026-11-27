@@ -41,6 +41,7 @@ pub struct TextInput<'a> {
     char_limit: usize,
     multiline: bool,
     centered: bool,
+    right_aligned: bool,
     interactive: bool,
 }
 
@@ -79,6 +80,7 @@ impl<'a> TextInput<'a> {
             char_limit: usize::MAX,
             multiline: false,
             centered: false,
+            right_aligned: false,
             interactive: true,
         }
     }
@@ -110,6 +112,12 @@ impl<'a> TextInput<'a> {
 
     pub fn centered(mut self, centered: bool) -> Self {
         self.centered = centered;
+        self
+    }
+
+    /// Align the text to the right edge of a single-line input.
+    pub fn right_aligned(mut self, right_aligned: bool) -> Self {
+        self.right_aligned = right_aligned;
         self
     }
 
@@ -165,6 +173,8 @@ impl Widget for TextInput<'_> {
             Align2::LEFT_TOP
         } else if self.centered {
             Align2::CENTER_CENTER
+        } else if self.right_aligned {
+            Align2::RIGHT_CENTER
         } else {
             Align2::LEFT_CENTER
         };
@@ -271,12 +281,38 @@ impl Widget for TextInput<'_> {
             ui.painter().set(background, frame);
         }
 
-        let ink = ui.painter_at(output.text_clip_rect);
+        let clip_rect = if theme.is_some() {
+            let margin = Margin::symmetric(horizontal + 1, vertical + 1);
+            Rect::from_min_max(
+                pos2(
+                    response.rect.left() + f32::from(margin.left),
+                    response.rect.top() + f32::from(margin.top),
+                ),
+                pos2(
+                    response.rect.right() - f32::from(margin.right),
+                    response.rect.bottom() - f32::from(margin.bottom),
+                ),
+            )
+        } else {
+            self.rect.unwrap_or(output.text_clip_rect)
+        };
+        let ink = ui.painter_at(clip_rect);
         if output.galley.is_empty() && !self.hint.is_empty() && !focused {
             text::paint_aligned(
                 &ink,
-                pos2(output.text_clip_rect.left(), response.rect.center().y),
-                Align2::LEFT_CENTER,
+                pos2(
+                    if self.right_aligned {
+                        clip_rect.right()
+                    } else {
+                        clip_rect.left()
+                    },
+                    response.rect.center().y,
+                ),
+                if self.right_aligned {
+                    Align2::RIGHT_CENTER
+                } else {
+                    Align2::LEFT_CENTER
+                },
                 &self.hint,
                 style.weight(text::Weight::Regular),
                 self.color.gamma_multiply(0.65),
@@ -286,10 +322,14 @@ impl Widget for TextInput<'_> {
                 ui.ctx(),
                 output.galley.text(),
                 style,
-                Overflow::Ellipsis(output.text_clip_rect.width()),
+                Overflow::Ellipsis(clip_rect.width()),
             );
             let position = pos2(
-                output.text_clip_rect.left(),
+                if self.right_aligned {
+                    clip_rect.right() - layout.size.x
+                } else {
+                    clip_rect.left()
+                },
                 response.rect.center().y - layout.size.y / 2.0,
             );
             layout.paint(&ink, position, self.color);

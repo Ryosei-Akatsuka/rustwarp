@@ -248,7 +248,7 @@ pub fn show(
     }
     ui.data_mut(|d| d.insert_temp(drag_id, drag));
 
-    widgets::show_context_menu(ui, menu_id, theme, rt);
+    let _ = widgets::show_context_menu(ui, menu_id, theme, rt);
 }
 
 fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, String) {
