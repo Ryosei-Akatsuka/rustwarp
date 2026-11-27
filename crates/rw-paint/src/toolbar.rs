@@ -51,7 +51,12 @@ impl Icon {
                     .replace("#855cd6", &color_hex(accent))
             };
             egui::Image::from_bytes(
-                format!("bytes://rw-paint/{}/{}", color_hex(accent), self.name),
+                // URI に `#` を入れると以降がフラグメント扱いになり、拡張子で SVG と判定されなくなる。
+                format!(
+                    "bytes://rw-paint/{}/{}",
+                    color_hex(accent).trim_start_matches('#'),
+                    self.name
+                ),
                 replaced.into_bytes(),
             )
         } else {
