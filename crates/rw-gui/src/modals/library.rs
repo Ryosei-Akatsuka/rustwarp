@@ -73,14 +73,13 @@ pub fn show(
             if let Some(index) = state.modals.pending_library_select.take() {
                 if let Some(item) = items.get(index) {
                     let item = item.clone();
-                    state.modals.close(); // Confirm を閉じる
+                    // Confirm はダイアログ側で閉じている。select がライブラリを閉じる。
                     select(state, rt, theme, kind, &item);
                     return;
                 }
             }
         } else {
             state.modals.pending_library_select = None;
-            state.modals.close(); // Confirm を閉じる（ライブラリは残す）
         }
     }
 
