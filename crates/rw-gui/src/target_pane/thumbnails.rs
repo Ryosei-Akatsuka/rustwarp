@@ -69,7 +69,7 @@ pub fn request(state: &AppState, rt: &mut dyn Runtime, target: &Target, index: u
         rt.send(raw(
             "getCostumeThumbnail",
             format!(
-                "{{\"target\":{},\"index\":{}}}",
+                "[{{\"target\":{},\"index\":{}}}]",
                 json_string(&target.id),
                 index
             ),

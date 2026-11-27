@@ -719,7 +719,14 @@ pub fn json_string(s: &str) -> String {
     out
 }
 
+/// `Command::Raw` を作る。ホストは位置引数の JSON 配列を受け取る（docs/bridge.md）ので、
+/// オブジェクト1つだけを渡されたら、それを唯一の引数として配列に包む。
 pub fn raw(method: &str, args_json: String) -> Command {
+    let args_json = if args_json.trim_start().starts_with('{') {
+        format!("[{args_json}]")
+    } else {
+        args_json
+    };
     Command::Raw {
         method: method.to_owned(),
         args_json,

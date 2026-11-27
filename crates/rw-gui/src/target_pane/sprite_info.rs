@@ -132,7 +132,7 @@ fn row_primary(
         rt.send(raw(
             "renameSprite",
             format!(
-                "{{\"target\":{},\"name\":{}}}",
+                "[{},{}]",
                 json_string(&target.id),
                 json_string(&value)
             ),

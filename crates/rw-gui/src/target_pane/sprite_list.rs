@@ -96,7 +96,7 @@ pub fn show(
         if item.delete_clicked {
             rt.send(raw(
                 "deleteSprite",
-                format!("{{\"target\":{}}}", json_string(&sprite.id)),
+                format!("[{}]", json_string(&sprite.id)),
             ));
             continue;
         }
@@ -118,7 +118,7 @@ pub fn show(
                         bordered: false,
                         command: raw(
                             "duplicateSprite",
-                            format!("{{\"target\":{}}}", json_string(&id)),
+                            format!("[{}]", json_string(&id)),
                         ),
                     },
                     ContextMenuItem {
@@ -127,7 +127,7 @@ pub fn show(
                         bordered: false,
                         command: raw(
                             "exportSprite",
-                            format!("{{\"target\":{}}}", json_string(&id)),
+                            format!("[{}]", json_string(&id)),
                         ),
                     },
                     ContextMenuItem {
@@ -136,7 +136,7 @@ pub fn show(
                         bordered: true,
                         command: raw(
                             "deleteSprite",
-                            format!("{{\"target\":{}}}", json_string(&id)),
+                            format!("[{}]", json_string(&id)),
                         ),
                     },
                 ],
@@ -167,7 +167,7 @@ pub fn show(
                 rt.send(raw(
                     "reorderTarget",
                     format!(
-                        "{{\"target_index\":{},\"new_index\":{}}}",
+                        "[{},{}]",
                         drag.from + 1,
                         target + 1
                     ),
