@@ -20,8 +20,8 @@
 //! ブリッジは次のイベントを返す:
 //!
 //! - `Event::SoundData { target, index, name, samples, rate, channels, size }`
-//!   サウンドの PCM（モノラル、0 チャンネル）。`channels` は AudioBuffer のチャンネル数、
-//!   `size` は WAV アセットのバイト数。
+//!   サウンドの PCM（AudioBuffer の 0 番目のチャンネル）。`channels` は AudioBuffer の
+//!   チャンネル数、`size` は WAV アセットのバイト数。
 //! - `Event::TargetsUpdate` — 名前・サンプル数・レートの更新に使う。
 //!
 //! JS 側は `updateSoundBuffer` で従来どおり `wav-encoder` を使って WAV を作ること
