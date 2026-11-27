@@ -1,0 +1,97 @@
+# RustWarp — agent guide
+
+RustWarp is a rewrite of the TurboWarp editor (scratch-gui fork) in Rust.
+The goal is a fully working editor whose UI is **pixel-identical** to TurboWarp, including the bundled addons,
+the costume editor (scratch-paint) and the sound editor.
+
+## What stays in JavaScript
+
+The project runtime and stage rendering are TurboWarp's own packages, unchanged:
+scratch-vm, scratch-render, scratch-audio, scratch-storage, scratch-svg-renderer.
+Everything else (menu bar, block editor, costume editor, sound editor, sprite pane, modals, addons) is drawn and
+handled in Rust with egui 0.37 + wgpu 30, compiled to wasm32 and running in the same page as the JS runtime.
+
+```
+browser page (web/)
+├─ <canvas> scratch-render stage (below)
+├─ <canvas> egui app (above; transparent where the stage is)
+└─ scratch-vm (JS)  <— window.rustwarpHost —>  rw-bridge (Rust)
+```
+
+## Reference sources
+
+Read-only checkouts of TurboWarp live at `/Users/dia/.t3/projects/rustwarp/reference/`
+(scratch-gui, scratch-vm, scratch-render, scratch-blocks, scratch-paint, scratch-audio, scratch-storage, desktop).
+They are git-ignored; use the absolute path from any worktree. The source of truth for every pixel is the CSS/JSX
+in `reference/scratch-gui/src` (and scratch-blocks / scratch-paint for their parts). Copy exact numbers, colors,
+radii, shadows, font sizes and line heights from there; never eyeball.
+
+## Crates and who owns them
+
+See `docs/ownership.md`. Edit only the paths your task owns. If you need a change in a path you do not own
+(for example a new field in `rw-core::AppState` or a new `Command`), make the smallest additive change, keep it
+backward compatible, and list it under "Cross-boundary edits" in your final report.
+
+- `rw-core` – shared state (`AppState`), `Command` (UI → runtime) and `Event` (runtime → UI). No UI deps.
+- `rw-bridge` – `Runtime` trait; `WebRuntime` talks to `window.rustwarpHost`; `NullRuntime` for native/tests.
+- `rw-theme` – colors, metrics (`metrics::*`, 1rem = 16px), fonts, and the `gui_asset!` macro.
+- `rw-i18n` – `rw_i18n::t("gui.menuBar.file", "File")`; message ids match scratch-gui's react-intl ids.
+- `rw-gui` – menu bar, stage header, target pane, asset list, modals/libraries.
+- `rw-blocks` – the block workspace (scratch-blocks parity), toolbox, flyout.
+- `rw-paint` – costume editor (scratch-paint parity).
+- `rw-sound` – sound editor.
+- `rw-addons` – reimplementation of the addons bundled in TurboWarp.
+- `rw-app` – app shell and layout; native binary and wasm entry `start(canvas_id)`.
+- `web/` – JS host page that loads TurboWarp's runtime and the wasm app.
+- `tools/pixeldiff/` – reference screenshots of real TurboWarp and pixel comparison against RustWarp.
+
+## Assets
+
+`assets/gui/` mirrors every image under `reference/scratch-gui/src` (outside `lib/libraries` and `addons`) at the
+same relative path. Use them with:
+
+```rust
+ui.add(egui::Image::new(rw_theme::gui_asset!("components/menu-bar/tw-advanced.svg")));
+```
+
+If you need an image that is not there, copy it from the reference checkout into `assets/` at the matching path.
+
+## egui 0.37 API notes
+
+- `eframe::App` implements `fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame)` (no `update`).
+- Panels are `egui::Panel::top/bottom/left/right(id).exact_size(px).show(ui, …)`; `egui::CentralPanel::default().show(ui, …)`.
+- When unsure, read the source under `~/.cargo/registry/src/index.crates.io-*/egui-0.37.0/`.
+
+## Build and check
+
+```sh
+cargo build                                              # native (NullRuntime)
+cargo run -p rw-app                                      # native window
+cargo build --target wasm32-unknown-unknown -p rw-app --lib
+cargo clippy --workspace --all-targets
+cargo test --workspace
+```
+
+Both the native and the wasm32 builds must pass before you finish. Do not leave `todo!()` or panics in paths that
+run at startup.
+
+## Pixel parity rules
+
+- Canonical comparison viewport: 1280×720 CSS px at devicePixelRatio 1, TurboWarp default theme (light, red accent),
+  English locale, default settings, no addons enabled unless the test says so. `tools/pixeldiff` produces the
+  reference screenshots; check `docs/pixel-parity.md` for the current method once it exists.
+- Lay out with explicit rects computed from the CSS (`ui.allocate_exact_size`, `painter.rect_filled`, etc.) rather
+  than egui's default widget spacing. Set `ui.spacing_mut()` explicitly where you use egui widgets.
+- Fonts: TurboWarp uses `"Helvetica Neue", Helvetica, Arial, sans-serif`. Font loading and text rasterization are
+  owned by `rw-theme`; use `rw_theme` text helpers once they exist, otherwise egui's default text.
+
+## Git
+
+Work on the branch your task names. Commit in small logical steps with clear messages. Do not push, do not touch
+`main`, do not rewrite history. Before finishing, make sure `git status` is clean and the builds pass.
+
+## License
+
+TurboWarp's scratch-gui, scratch-blocks, scratch-paint and the Scratch Addons code are GPL-3.0, so RustWarp is
+GPL-3.0-only. Porting their logic and reusing their assets is fine; keep upstream copyright notices where you port
+substantial code.

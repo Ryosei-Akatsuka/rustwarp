@@ -1,0 +1,50 @@
+//! Rust のエディタと TurboWarp の JS ランタイム（scratch-vm / scratch-render / scratch-audio）をつなぐ層。
+//!
+//! - wasm32: `web/` の JS ホストが `window.rustwarpHost` を用意し、ここから呼ぶ
+//! - native: ランタイムなしのスタブ（UI 開発とテスト用）
+
+use rw_core::{Command, Event};
+
+pub trait Runtime {
+    fn send(&mut self, cmd: Command);
+    /// 前回から届いた通知をすべて取り出す。毎フレーム呼ぶ。
+    fn poll(&mut self) -> Vec<Event>;
+    /// ステージの canvas を置く矩形（論理ピクセル）。None なら隠す。
+    fn set_stage_rect(&mut self, rect: Option<[f32; 4]>);
+}
+
+/// ランタイムなしで UI だけ動かすためのスタブ。
+#[derive(Default)]
+pub struct NullRuntime {
+    queue: Vec<Event>,
+}
+
+impl Runtime for NullRuntime {
+    fn send(&mut self, cmd: Command) {
+        log::debug!("NullRuntime: {cmd:?}");
+        match cmd {
+            Command::GreenFlag => self.queue.push(Event::RunningChanged { running: true }),
+            Command::StopAll => self.queue.push(Event::RunningChanged { running: false }),
+            Command::SetTurboMode { enabled } => self.queue.push(Event::TurboModeChanged { enabled }),
+            _ => {}
+        }
+    }
+    fn poll(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.queue)
+    }
+    fn set_stage_rect(&mut self, _rect: Option<[f32; 4]>) {}
+}
+
+#[cfg(target_arch = "wasm32")]
+pub mod web;
+
+/// 実行環境に合ったランタイムを返す。
+pub fn default_runtime() -> Box<dyn Runtime> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(rt) = web::WebRuntime::connect() {
+            return Box::new(rt);
+        }
+    }
+    Box::new(NullRuntime::default())
+}
