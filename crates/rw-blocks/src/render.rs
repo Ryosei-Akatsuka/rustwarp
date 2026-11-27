@@ -56,6 +56,7 @@ pub(crate) fn draw(
     format: Option<wgpu::TextureFormat>,
     slot: egui::Id,
     grid: Option<GridSpec>,
+    skip_script: Option<usize>,
 ) {
     let clip = painter.clip_rect().intersect(rect);
     if !clip.is_positive() {
@@ -67,7 +68,7 @@ pub(crate) fn draw(
     // Coalesce visible script index ranges into minimal draw ranges (1 range when zoomed out!).
     let mut visible_ranges: Vec<Range<u32>> = Vec::new();
     for (idx, script) in layout.scripts.iter().enumerate() {
-        if !script.bounds.intersects(world) {
+        if skip_script == Some(idx) || !script.bounds.intersects(world) {
             continue;
         }
         let range = layout.solid.script_index_ranges[idx].clone();
@@ -95,6 +96,7 @@ pub(crate) fn draw(
                     visible_ranges,
                     text: Arc::clone(&layout.text),
                     draw_text: has_text && cfg!(target_arch = "wasm32"),
+                    skip_script,
                     view,
                     rect: clip,
                     format,
@@ -107,7 +109,7 @@ pub(crate) fn draw(
         // On native (non-wasm32), fall back to culled egui text painting since Canvas2D is web-only.
         #[cfg(not(target_arch = "wasm32"))]
         if has_text {
-            draw_text_fallback(&painter, layout, world, view);
+            draw_text_fallback(&painter, layout, world, view, skip_script);
         }
     } else {
         // Software / test fallback (no wgpu device).
@@ -136,14 +138,15 @@ pub(crate) fn draw(
                 );
             }
             painter.add(Shape::mesh(mesh));
-            draw_text_fallback(&painter, layout, world, view);
+            draw_text_fallback(&painter, layout, world, view, skip_script);
         }
     }
 
     // Rare non-dropdown-arrow SVG icons (green-flag.svg, repeat.svg, rotate-*, extension icons).
     // Typically 0-30 items even in a 15,936-block sprite!
-    for img in &layout.fallback_images {
-        if !img.rect.intersects(world) {
+    let skip_img = skip_script.and_then(|s| layout.scripts.get(s).map(|sc| sc.image_range.clone()));
+    for (idx, img) in layout.fallback_images.iter().enumerate() {
+        if skip_img.as_ref().is_some_and(|r| r.contains(&idx)) || !img.rect.intersects(world) {
             continue;
         }
         if img.opacity < 1.0 {
@@ -157,14 +160,20 @@ pub(crate) fn draw(
 }
 
 #[allow(dead_code)]
-fn draw_text_fallback(painter: &Painter, layout: &Layout, world: Rect, view: View) {
+fn draw_text_fallback(
+    painter: &Painter,
+    layout: &Layout,
+    world: Rect,
+    view: View,
+    skip_script: Option<usize>,
+) {
     // Skip illegible sub-2.5px text when zoomed all the way out.
     if 16.0 * view.zoom * painter.pixels_per_point() < 2.5 {
         return;
     }
     let text_scene = &layout.text;
     for (idx, script) in layout.scripts.iter().enumerate() {
-        if !script.bounds.intersects(world) {
+        if skip_script == Some(idx) || !script.bounds.intersects(world) {
             continue;
         }
         let range = text_scene.script_run_ranges[idx].clone();
@@ -345,6 +354,7 @@ struct GpuTextBatch {
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
+    script_index_ranges: Vec<Range<u32>>,
 }
 
 struct Pipelines {
@@ -384,6 +394,8 @@ struct PaintWorkspace {
     text: Arc<TextScene>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     draw_text: bool,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    skip_script: Option<usize>,
     view: View,
     rect: Rect,
     format: wgpu::TextureFormat,
@@ -610,7 +622,20 @@ impl CallbackTrait for PaintWorkspace {
             pass.set_bind_group(1, &atlas.bind_group, &[]);
             pass.set_vertex_buffer(0, batch.vertices.slice(..));
             pass.set_index_buffer(batch.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..batch.index_count, 0, 0..1);
+            if let Some(skip_range) = self
+                .skip_script
+                .and_then(|s| batch.script_index_ranges.get(s))
+                .filter(|r| !r.is_empty())
+            {
+                if skip_range.start > 0 {
+                    pass.draw_indexed(0..skip_range.start, 0, 0..1);
+                }
+                if skip_range.end < batch.index_count {
+                    pass.draw_indexed(skip_range.end..batch.index_count, 0, 0..1);
+                }
+            } else {
+                pass.draw_indexed(0..batch.index_count, 0, 0..1);
+            }
         }
     }
 }
@@ -958,43 +983,48 @@ fn build_text_batch(
         font_size_bits: 0,
     };
 
-    for run in &scene.runs {
-        let text = &scene.unique_strings[run.string_id as usize];
-        if text.is_empty() {
-            continue;
-        }
-        lookup_key.text.clear();
-        lookup_key.text.push_str(text);
-        lookup_key.font_size_bits = run.world_size.to_bits();
-        let Some(&g) = atlas.entries.get(&lookup_key) else {
-            continue;
-        };
+    let mut script_index_ranges = Vec::with_capacity(scene.script_run_ranges.len());
+    for run_range in &scene.script_run_ranges {
+        let i_start = idxs.len() as u32;
+        for run in &scene.runs[run_range.clone()] {
+            let text = &scene.unique_strings[run.string_id as usize];
+            if text.is_empty() {
+                continue;
+            }
+            lookup_key.text.clear();
+            lookup_key.text.push_str(text);
+            lookup_key.font_size_bits = run.world_size.to_bits();
+            let Some(&g) = atlas.entries.get(&lookup_key) else {
+                continue;
+            };
 
-        let x0 = run.world_pos.x + g.offset_min[0];
-        let y0 = run.world_pos.y + g.offset_min[1];
-        let x1 = x0 + g.size[0];
-        let y1 = y0 + g.size[1];
+            let x0 = run.world_pos.x + g.offset_min[0];
+            let y0 = run.world_pos.y + g.offset_min[1];
+            let x1 = x0 + g.size[0];
+            let y1 = y0 + g.size[1];
 
-        if scene.shadow {
+            if scene.shadow {
+                let base = verts.len() as u32;
+                verts.extend_from_slice(&[
+                    TextVertex { pos: [x0 + 1.0, y0 + 1.0], uv: [g.uv_min[0], g.uv_min[1]], color: shadow_col },
+                    TextVertex { pos: [x1 + 1.0, y0 + 1.0], uv: [g.uv_max[0], g.uv_min[1]], color: shadow_col },
+                    TextVertex { pos: [x1 + 1.0, y1 + 1.0], uv: [g.uv_max[0], g.uv_max[1]], color: shadow_col },
+                    TextVertex { pos: [x0 + 1.0, y1 + 1.0], uv: [g.uv_min[0], g.uv_max[1]], color: shadow_col },
+                ]);
+                idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+            }
+
+            let col = run.color.to_array();
             let base = verts.len() as u32;
             verts.extend_from_slice(&[
-                TextVertex { pos: [x0 + 1.0, y0 + 1.0], uv: [g.uv_min[0], g.uv_min[1]], color: shadow_col },
-                TextVertex { pos: [x1 + 1.0, y0 + 1.0], uv: [g.uv_max[0], g.uv_min[1]], color: shadow_col },
-                TextVertex { pos: [x1 + 1.0, y1 + 1.0], uv: [g.uv_max[0], g.uv_max[1]], color: shadow_col },
-                TextVertex { pos: [x0 + 1.0, y1 + 1.0], uv: [g.uv_min[0], g.uv_max[1]], color: shadow_col },
+                TextVertex { pos: [x0, y0], uv: [g.uv_min[0], g.uv_min[1]], color: col },
+                TextVertex { pos: [x1, y0], uv: [g.uv_max[0], g.uv_min[1]], color: col },
+                TextVertex { pos: [x1, y1], uv: [g.uv_max[0], g.uv_max[1]], color: col },
+                TextVertex { pos: [x0, y1], uv: [g.uv_min[0], g.uv_max[1]], color: col },
             ]);
             idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
-
-        let col = run.color.to_array();
-        let base = verts.len() as u32;
-        verts.extend_from_slice(&[
-            TextVertex { pos: [x0, y0], uv: [g.uv_min[0], g.uv_min[1]], color: col },
-            TextVertex { pos: [x1, y0], uv: [g.uv_max[0], g.uv_min[1]], color: col },
-            TextVertex { pos: [x1, y1], uv: [g.uv_max[0], g.uv_max[1]], color: col },
-            TextVertex { pos: [x0, y1], uv: [g.uv_min[0], g.uv_max[1]], color: col },
-        ]);
-        idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        script_index_ranges.push(i_start..idxs.len() as u32);
     }
 
     let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1014,6 +1044,7 @@ fn build_text_batch(
         vertices,
         indices,
         index_count: idxs.len() as u32,
+        script_index_ranges,
     })
 }
 

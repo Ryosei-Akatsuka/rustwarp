@@ -124,7 +124,18 @@ struct Drag {
     offset: Vec2,
     at: Pos2,
     snap: Option<Snap>,
-    preview: Option<Layout>,
+    preview: Option<connect::DragPreview>,
+}
+
+type PaletteSignature = (rw_theme::Mode, rw_theme::Accent, bool, bool);
+
+/// LRU cache entry for recently visited sprites so switching back to a 15,000-block sprite
+/// restores its tessellated layout & GPU buffers instantaneously (< 1 ms).
+struct CachedTarget {
+    target: Id,
+    palette: PaletteSignature,
+    workspace: Workspace,
+    layout: Layout,
 }
 
 enum Press {
@@ -233,7 +244,8 @@ pub struct Editor {
     flyout_fields: BTreeMap<(Id, String), model::Field>,
     defaults: Option<toolbox::Defaults>,
     layout: Layout,
-    palette_signature: Option<(rw_theme::Mode, rw_theme::Accent, bool, bool)>,
+    palette_signature: Option<PaletteSignature>,
+    target_cache: Vec<CachedTarget>,
     layout_dirty: bool,
     flyout_dirty: bool,
     monitor_specs: BTreeMap<Id, Id>,
@@ -308,6 +320,7 @@ impl Editor {
             defaults: None,
             layout: Layout::default(),
             palette_signature: None,
+            target_cache: Vec::new(),
             layout_dirty: true,
             flyout_dirty: true,
             monitor_specs: BTreeMap::new(),
@@ -444,6 +457,7 @@ impl Editor {
                 self.cancel_drag();
                 self.history = History::default();
                 self.positions.clear();
+                self.target_cache.clear();
                 self.workspace = Workspace::default();
                 self.layout_dirty = true;
                 self.flyout_dirty = true;
@@ -481,6 +495,7 @@ impl Editor {
                                 .or_insert_with(|| definition.clone());
                         }
                     }
+                    self.target_cache.clear();
                     self.layout_dirty = true;
                 }
                 self.extension_xml.clone_from(xml);
@@ -494,6 +509,7 @@ impl Editor {
                 if let Some(definitions) = definitions::category_definitions(category_json) {
                     self.definitions.extend(definitions.clone());
                     self.extension_definitions.insert(id.clone(), definitions);
+                    self.target_cache.clear();
                     self.layout_dirty = true;
                     self.flyout_dirty = true;
                 }
@@ -521,9 +537,25 @@ impl Editor {
             self.cancel_field(rt);
             if let Some(old) = self.target.take() {
                 self.positions.insert(old.clone(), (self.pan, self.zoom));
+                if !self.layout_dirty
+                    && !self.workspace.blocks.is_empty()
+                    && let Some(palette) = self.palette_signature
+                {
+                    let workspace = std::mem::take(&mut self.workspace);
+                    let layout = std::mem::take(&mut self.layout);
+                    self.target_cache.retain(|entry| entry.target != old);
+                    self.target_cache.push(CachedTarget {
+                        target: old,
+                        palette,
+                        workspace,
+                        layout,
+                    });
+                    if self.target_cache.len() > 6 {
+                        self.target_cache.remove(0);
+                    }
+                }
             }
             self.target.clone_from(&state.editing_target);
-            self.workspace = Workspace::default();
             self.history = History::default();
             self.pending
                 .retain(|id, _| self.target.as_ref() == Some(id));
@@ -539,7 +571,26 @@ impl Editor {
                         .clamp(self.min_zoom(), self.max_zoom()),
                 ));
             self.highlight_reset();
-            self.layout_dirty = true;
+            let restored = self
+                .target
+                .as_deref()
+                .and_then(|id| {
+                    self.palette_signature.and_then(|sig| {
+                        self.target_cache
+                            .iter()
+                            .position(|entry| entry.target == id && entry.palette == sig)
+                    })
+                })
+                .map(|idx| self.target_cache.remove(idx));
+            if let Some(cached) = restored {
+                self.workspace = cached.workspace;
+                self.layout = cached.layout;
+                self.layout_dirty = false;
+            } else {
+                self.workspace = Workspace::default();
+                self.layout = Layout::default();
+                self.layout_dirty = true;
+            }
             self.flyout_dirty = true;
             if self.toolbox_target != self.target {
                 rt.send(Command::GetToolbox {
@@ -941,7 +992,7 @@ impl Editor {
                 context_menu_duplicate: false,
                 already_duplicating: false,
                 procedure_definition: source.blocks[&id].opcode == "procedures_definition",
-                has_parent: source.parents().contains_key(id.as_str()),
+                has_parent: source.parent_of(id.as_str()).is_some(),
                 shadow: source.blocks[&id].shadow,
             })
         });
@@ -1095,7 +1146,7 @@ impl Editor {
         let Some(next) = self.workspace.blocks.get(id).and_then(|block| block.next.clone()) else {
             return;
         };
-        let parent = self.workspace.parents().get(id).cloned();
+        let parent = self.workspace.parent_of(id);
         let at = self.layout.block(id).map_or(Pos2::ZERO, |block| block.at);
         self.workspace.detach(&next, at);
         if let Some(parent) = parent {

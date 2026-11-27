@@ -588,6 +588,10 @@ impl Layout {
         self.scripts.get(script)?.blocks.get(block)
     }
 
+    pub fn script_index_of(&self, id: &str) -> Option<usize> {
+        self.block_index.get(id).map(|&(script, _)| script)
+    }
+
     pub fn hit(&self, at: Pos2) -> Option<&PlacedBlock> {
         let candidates = self.spatial.query_point(at)?;
         for &(si, bi) in candidates.iter().rev() {

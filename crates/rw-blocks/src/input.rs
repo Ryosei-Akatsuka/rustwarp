@@ -253,18 +253,20 @@ impl Editor {
                             state,
                             palette,
                         );
-                        let choices = |b: &model::Block, a: &definitions::Arg| {
-                            toolbox::menu_options(&self.workspace, state, b, a)
-                        };
-                        self.layout = Layout::build(
-                            ui.ctx(),
-                            &self.workspace,
-                            &self.definitions,
-                            palette,
-                            None,
-                            choices,
-                        );
-                        self.layout_dirty = false;
+                        if self.layout_dirty {
+                            let choices = |b: &model::Block, a: &definitions::Arg| {
+                                toolbox::menu_options(&self.workspace, state, b, a)
+                            };
+                            self.layout = Layout::build(
+                                ui.ctx(),
+                                &self.workspace,
+                                &self.definitions,
+                                palette,
+                                None,
+                                choices,
+                            );
+                            self.layout_dirty = false;
+                        }
                     }
                 }
                 Press::Pan { start, pan } => {
@@ -510,14 +512,13 @@ impl Editor {
                 &self.definitions,
             );
             let target_root = {
-                let parents = self.workspace.parents();
-                let mut cur = drag.root.as_str();
-                while let Some(parent) = parents.get(cur) {
-                    cur = parent.parent().as_str();
+                let mut cur = drag.root.clone();
+                while let Some(parent) = self.workspace.parent_of(&cur) {
+                    cur = parent.parent().clone();
                 }
-                cur.to_owned()
+                cur
             };
-            let layout = Layout::build(
+            let mut layout = Layout::build(
                 ctx,
                 &self.workspace,
                 &self.definitions,
@@ -525,8 +526,20 @@ impl Editor {
                 None,
                 |b, a| toolbox::menu_options(&self.workspace, state, b, a),
             );
-            connect::bump_neighbours(&mut self.workspace, &layout, &self.definitions, &target_root);
+            let bumps =
+                connect::bump_neighbours(&mut self.workspace, &layout, &self.definitions, &target_root);
+            if !bumps.is_empty() {
+                for (script_idx, delta) in bumps {
+                    layout.translate_script(script_idx, delta);
+                }
+                layout.rebuild_spatial_index();
+            }
             self.selected_block = Some(drag.root);
+            self.finish(before, rt);
+            self.layout = layout;
+            self.layout_dirty = false;
+            self.press = None;
+            return;
         } else {
             self.selected_block = None;
         }
@@ -545,7 +558,7 @@ impl Editor {
         }
         let block = self.workspace.blocks.get(&id)?;
         if block.shadow && !block.opcode.starts_with("argument_reporter_") {
-            id = self.workspace.parents().get(id.as_str())?.parent().clone();
+            id = self.workspace.parent_of(id.as_str())?.parent().clone();
         }
         self.workspace.blocks[&id]
             .attrs

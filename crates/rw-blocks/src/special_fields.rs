@@ -1,9 +1,7 @@
 // LED matrix and piano layouts derived from Scratch Blocks.
 // Copyright 2016 Massachusetts Institute of Technology. Apache License, Version 2.0.
 
-use egui::{
-    Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
-};
+use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
 pub(crate) const MATRIX_WIDTH: f32 = 50.0;
 const GRID_X: usize = 5;

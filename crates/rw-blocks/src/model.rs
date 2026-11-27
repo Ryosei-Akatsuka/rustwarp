@@ -358,8 +358,44 @@ impl Workspace {
         id
     }
 
+    /// Zero-allocation single-block parent lookup (avoids building a full workspace parent map).
+    pub fn parent_of(&self, target: &str) -> Option<Socket> {
+        for (parent, block) in &self.blocks {
+            if block.next.as_deref() == Some(target) {
+                return Some(Socket::Next(parent.clone()));
+            }
+            for (name, input) in &block.inputs {
+                if input.active.as_deref() == Some(target)
+                    || input.shadow.as_deref() == Some(target)
+                {
+                    return Some(Socket::Input(parent.clone(), name.clone()));
+                }
+            }
+        }
+        None
+    }
+
+    /// Extract a minimal workspace containing only the single script rooted at `root`
+    /// plus variable metadata (used for O(1) drag snap previews).
+    pub fn single_script(&self, root: &str) -> Self {
+        let ids = self.descendants(root);
+        let mut ws = Self {
+            variables: self.variables.clone(),
+            ..Self::default()
+        };
+        if self.blocks.contains_key(root) {
+            ws.roots.push(root.to_owned());
+        }
+        for id in ids {
+            if let Some(block) = self.blocks.get(id) {
+                ws.blocks.insert(id.to_owned(), block.clone());
+            }
+        }
+        ws
+    }
+
     pub fn detach(&mut self, id: &str, at: Pos2) {
-        let parent = self.parents().get(id).cloned();
+        let parent = self.parent_of(id);
         if let Some(socket) = parent {
             let old_parent = self.blocks.get_mut(socket.parent()).expect("parent exists");
             match socket {

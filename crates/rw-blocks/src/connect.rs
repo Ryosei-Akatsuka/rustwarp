@@ -171,7 +171,13 @@ pub(crate) fn find(
     best
 }
 
-/// Lay out the stationary workspace with a temporary marker connected. The real
+/// Single-script drag insertion preview overlay (O(single script) instead of rebuilding all blocks).
+pub(crate) struct DragPreview {
+    pub hidden_script: Option<usize>,
+    pub overlay: Layout,
+}
+
+/// Lay out ONLY the affected stationary script with a temporary marker connected. The real
 /// workspace and VM event group are untouched until the user releases the drag.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn preview(
@@ -183,22 +189,22 @@ pub(crate) fn preview(
     definitions: &Definitions,
     palette: crate::Palette,
     state: &rw_core::AppState,
-) -> Option<Layout> {
-    let (id, at) = match &snap.dock {
+) -> Option<DragPreview> {
+    let (id, at, target_block) = match &snap.dock {
         Dock::At(_, false) => return None,
         Dock::At(socket, true) => {
             let tail = &drag.workspace.blocks[drag.workspace.stack_tail(&drag.root)];
             if !tail.shape(definitions).next() && occupant(workspace, socket).is_some() {
                 return None;
             }
-            (&drag.root, snap.at)
+            (&drag.root, snap.at, socket.parent().as_str())
         }
-        Dock::Before(_) => {
+        Dock::Before(target) => {
             let tail = drag.workspace.stack_tail(&drag.root);
             let block = drag.layout.block(tail)?;
-            (&block.id, snap.at + block.at.to_vec2())
+            (&block.id, snap.at + block.at.to_vec2(), target.as_str())
         }
-        Dock::Surround { .. } => (&drag.root, snap.at),
+        Dock::Surround { target, .. } => (&drag.root, snap.at, target.as_str()),
     };
     let width = drag.layout.block(id)?.measure.outline.size.x;
     let mut block = drag.workspace.blocks[id].clone();
@@ -209,9 +215,15 @@ pub(crate) fn preview(
     floating.roots.push(id.clone());
     let mut placement = snap.clone();
     placement.at = at;
-    let mut workspace = workspace.clone();
+
+    let hidden_script = layout.script_index_of(target_block);
+    let mut sub_workspace = if let Some(s_idx) = hidden_script {
+        workspace.single_script(&layout.scripts[s_idx].root)
+    } else {
+        workspace.clone()
+    };
     drop(
-        &mut workspace,
+        &mut sub_workspace,
         floating,
         id,
         at,
@@ -219,15 +231,19 @@ pub(crate) fn preview(
         layout,
         definitions,
     );
-    Some(Layout::build_with_marker(
+    let overlay = Layout::build_with_marker(
         ctx,
-        &workspace,
+        &sub_workspace,
         definitions,
         palette,
         None,
-        |block, arg| crate::toolbox::menu_options(&workspace, state, block, arg),
+        |block, arg| crate::toolbox::menu_options(&sub_workspace, state, block, arg),
         Some((id, width)),
-    ))
+    );
+    Some(DragPreview {
+        hidden_script,
+        overlay,
+    })
 }
 
 pub(crate) fn occupant<'a>(workspace: &'a Workspace, socket: &Socket) -> Option<&'a Id> {
@@ -292,7 +308,7 @@ pub(crate) fn drop(
             workspace.connect(&block, &Socket::Next(tail), true, snap.at);
         }
         Dock::Surround { target, input } => {
-            let parent = workspace.parents().get(target.as_str()).cloned();
+            let parent = workspace.parent_of(target.as_str());
             workspace.connect(
                 &target,
                 &Socket::Input(root.to_owned(), input),
@@ -313,27 +329,49 @@ pub(crate) fn drop(
 }
 
 /// Match `BlockSvg.prototype.bumpNeighbours_` and `RenderedConnection.prototype.bumpAwayFrom_`:
-/// push unconnected overlapping connections from other trees out of `SNAP_RADIUS`.
+/// push unconnected overlapping connections from nearby trees out of `SNAP_RADIUS`.
+/// Returns `(script_idx, shift)` pairs so callers can translate scripts in-place without rebuilding.
 pub(crate) fn bump_neighbours(
     workspace: &mut Workspace,
     layout: &Layout,
     definitions: &Definitions,
     target_root: &str,
-) {
-    use std::collections::BTreeMap;
+) -> Vec<(usize, Vec2)> {
+    use rustc_hash::{FxHashMap, FxHashSet};
+
+    let Some(my_idx) = layout.script_index_of(target_root) else {
+        return Vec::new();
+    };
+    let my_script = &layout.scripts[my_idx];
+    let search_bounds = my_script.bounds.expand(SNAP_RADIUS * 2.0);
+
+    // Collect only scripts within bump range via the O(1) spatial grid.
+    let mut candidate_scripts: FxHashSet<usize> = FxHashSet::default();
+    candidate_scripts.insert(my_idx);
+    for (root_id, _) in layout.query_rect(search_bounds) {
+        if let Some(idx) = layout.script_index_of(root_id) {
+            candidate_scripts.insert(idx);
+        }
+    }
+    if candidate_scripts.len() <= 1 {
+        return Vec::new();
+    }
 
     #[derive(Clone, Copy)]
-    struct Conn<'a> {
-        root: &'a str,
+    struct Conn {
+        script_idx: usize,
         pos: Pos2,
         superior: bool,
         statement: bool,
         connected: bool,
     }
 
-    let mut all_conns: Vec<Conn<'_>> = Vec::new();
-    for script in &layout.scripts {
+    let collect_script = |script_idx: usize, out: &mut Vec<Conn>| {
+        let script = &layout.scripts[script_idx];
         for block in &script.blocks {
+            if script_idx != my_idx && !block.bounds.intersects(search_bounds) {
+                continue;
+            }
             let Some(model) = workspace.blocks.get(&block.id) else {
                 continue;
             };
@@ -345,8 +383,8 @@ pub(crate) fn bump_neighbours(
                 let connected = occupant(workspace, &port.socket)
                     .and_then(|id| workspace.blocks.get(id))
                     .is_some_and(|child| !child.shadow);
-                all_conns.push(Conn {
-                    root: script.root.as_str(),
+                out.push(Conn {
+                    script_idx,
                     pos: block.at + port.at.to_vec2(),
                     superior: true,
                     statement: port.statement,
@@ -355,16 +393,16 @@ pub(crate) fn bump_neighbours(
             }
             let inferior_connected = script.root != block.id;
             if shape.previous() {
-                all_conns.push(Conn {
-                    root: script.root.as_str(),
+                out.push(Conn {
+                    script_idx,
                     pos: block.at + vec2(NOTCH, 0.0),
                     superior: false,
                     statement: true,
                     connected: inferior_connected,
                 });
             } else if shape.reporter() {
-                all_conns.push(Conn {
-                    root: script.root.as_str(),
+                out.push(Conn {
+                    script_idx,
                     pos: block.at + vec2(0.0, block.measure.outline.size.y / 2.0),
                     superior: false,
                     statement: false,
@@ -372,6 +410,18 @@ pub(crate) fn bump_neighbours(
                 });
             }
         }
+    };
+
+    let mut mine_conns = Vec::new();
+    collect_script(my_idx, &mut mine_conns);
+    let mut other_conns = Vec::new();
+    let mut other_scripts: Vec<usize> = candidate_scripts
+        .into_iter()
+        .filter(|&idx| idx != my_idx)
+        .collect();
+    other_scripts.sort_unstable();
+    for idx in other_scripts {
+        collect_script(idx, &mut other_conns);
     }
 
     let is_movable = |ws: &Workspace, root: &str| {
@@ -380,36 +430,37 @@ pub(crate) fn bump_neighbours(
             .is_some_and(|b| b.attrs.get("movable").is_none_or(|v| v != "false"))
     };
 
-    let mut shifts: BTreeMap<Id, Vec2> = BTreeMap::new();
-    for mine in all_conns.iter().filter(|c| c.root == target_root) {
-        for other in all_conns.iter().filter(|c| c.root != target_root) {
+    let mut shifts: FxHashMap<usize, Vec2> = FxHashMap::default();
+    for mine in &mine_conns {
+        for other in &other_conns {
             if mine.superior == other.superior || mine.statement != other.statement {
                 continue;
             }
             if mine.connected && other.connected {
                 continue;
             }
-            let my_pos = mine.pos + shifts.get(mine.root).copied().unwrap_or(Vec2::ZERO);
-            let other_pos = other.pos + shifts.get(other.root).copied().unwrap_or(Vec2::ZERO);
+            let my_pos = mine.pos + shifts.get(&mine.script_idx).copied().unwrap_or(Vec2::ZERO);
+            let other_pos =
+                other.pos + shifts.get(&other.script_idx).copied().unwrap_or(Vec2::ZERO);
             if my_pos.distance(other_pos) > SNAP_RADIUS {
                 continue;
             }
-            // Always bump the inferior block away from the superior connection,
-            // reversing the bump if the inferior root is immovable.
-            let (static_root, static_pos, inferior_root, inferior_pos) = if mine.superior {
-                (mine.root, my_pos, other.root, other_pos)
+            let (static_idx, static_pos, inferior_idx, inferior_pos) = if mine.superior {
+                (mine.script_idx, my_pos, other.script_idx, other_pos)
             } else {
-                (other.root, other_pos, mine.root, my_pos)
+                (other.script_idx, other_pos, mine.script_idx, my_pos)
             };
-            let (moved_root, dx, dy) = if is_movable(workspace, inferior_root) {
+            let inferior_root = layout.scripts[inferior_idx].root.as_str();
+            let static_root = layout.scripts[static_idx].root.as_str();
+            let (moved_idx, dx, dy) = if is_movable(workspace, inferior_root) {
                 (
-                    inferior_root,
+                    inferior_idx,
                     (static_pos.x + SNAP_RADIUS) - inferior_pos.x,
                     (static_pos.y + SNAP_RADIUS) - inferior_pos.y,
                 )
             } else if is_movable(workspace, static_root) {
                 (
-                    static_root,
+                    static_idx,
                     (inferior_pos.x + SNAP_RADIUS) - static_pos.x,
                     -((inferior_pos.y + SNAP_RADIUS) - static_pos.y),
                 )
@@ -417,12 +468,14 @@ pub(crate) fn bump_neighbours(
                 continue;
             };
             let delta = vec2(dx, dy);
-            *shifts.entry(moved_root.to_owned()).or_insert(Vec2::ZERO) += delta;
+            *shifts.entry(moved_idx).or_insert(Vec2::ZERO) += delta;
+            let moved_root = layout.scripts[moved_idx].root.as_str();
             if let Some(block) = workspace.blocks.get_mut(moved_root) {
                 block.at += delta;
             }
         }
     }
+    shifts.into_iter().collect()
 }
 
 #[cfg(test)]
@@ -535,8 +588,8 @@ mod tests {
                 &rw_core::AppState::default(),
             )
             .unwrap();
-            assert_eq!(marker.block("insert").unwrap().at, at);
-            assert!(marker.block("after").unwrap().at.y > at.y);
+            assert_eq!(marker.overlay.block("insert").unwrap().at, at);
+            assert!(marker.overlay.block("after").unwrap().at.y > at.y);
             assert_eq!(layout.block("after").unwrap().at, at);
             assert!(!workspace.blocks.contains_key("insert"));
         })

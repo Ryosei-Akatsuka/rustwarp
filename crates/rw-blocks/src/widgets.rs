@@ -179,22 +179,35 @@ impl Editor {
                 view,
             },
         );
-        let layout = self
-            .drag
-            .as_ref()
-            .and_then(|drag| drag.preview.as_ref())
-            .unwrap_or(&self.layout);
+        let preview = self.drag.as_ref().and_then(|drag| drag.preview.as_ref());
+        let skip_script = preview.and_then(|p| p.hidden_script);
         render::draw(
             painter,
-            layout,
+            &self.layout,
             workspace,
             view,
             self.format,
             WidgetId::unique((&self.instance_key, "workspace")),
             workspace_grid,
+            skip_script,
         );
+        if let Some(preview) = preview {
+            render::draw(
+                painter,
+                &preview.overlay,
+                workspace,
+                view,
+                self.format,
+                WidgetId::unique((&self.instance_key, "preview")),
+                None,
+                None,
+            );
+        }
         for id in &self.highlights {
-            if let Some(b) = layout.block(id) {
+            let b = preview
+                .and_then(|p| p.overlay.block(id))
+                .or_else(|| self.layout.block(id));
+            if let Some(b) = b {
                 let outline = b
                     .measure
                     .outline
@@ -286,6 +299,7 @@ impl Editor {
                 self.format,
                 WidgetId::unique((&self.instance_key, "flyout")),
                 flyout_grid,
+                None,
             );
             let pointer = ui.ctx().pointer_hover_pos();
             for label in &self.flyout.labels {
@@ -466,6 +480,7 @@ impl Editor {
                     },
                     self.format,
                     WidgetId::unique((&self.instance_key, "drag")),
+                    None,
                     None,
                 );
             }
