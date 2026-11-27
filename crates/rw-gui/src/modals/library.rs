@@ -476,6 +476,7 @@ fn grid(
             let origin = ui.min_rect().min;
             let clip = ui.clip_rect();
             let time = ui.input(|i| i.time);
+            let mut any_hovered = false;
 
             for cell in &placed.cells {
                 let rect = cell.outer.translate(origin.to_vec2());
@@ -507,22 +508,28 @@ fn grid(
                                 action,
                             ) {
                                 lib.hovered = Some(*data_index);
+                                any_hovered = true;
                             }
-                        } else {
-                            ordinary_item(
-                                ui,
-                                rect,
-                                item,
-                                *data_index,
-                                kind,
-                                lib,
-                                pal,
-                                time,
-                                action,
-                            );
+                        } else if ordinary_item(
+                            ui,
+                            rect,
+                            item,
+                            *data_index,
+                            kind,
+                            lib,
+                            pal,
+                            time,
+                            action,
+                        ) {
+                            any_hovered = true;
                         }
                     }
                 }
+            }
+
+            if !any_hovered {
+                lib.hovered = None;
+                lib.icon_index = 0;
             }
 
             // 商標の注意書き（スプライト / コスチューム）
@@ -612,7 +619,7 @@ fn ordinary_item(
     pal: &Palette,
     time: f64,
     action: &mut Option<Action>,
-) {
+) -> bool {
     let inner = cell.shrink(SPACE);
     let id = ui.id().with(("library-item", kind as u8, data_index));
     let resp = ui.interact(inner, id, Sense::click());
@@ -704,7 +711,7 @@ fn ordinary_item(
             } else {
                 Action::Play(data_index)
             });
-            return;
+            return hovered;
         }
         // 画像コンテナのホバーで再生 / 離すと停止
         let image_resp = ui.interact(
@@ -734,13 +741,14 @@ fn ordinary_item(
         frame::image_fit(ui, star, icon);
         if star_resp.clicked() {
             *action = Some(Action::Favorite(data_index));
-            return;
+            return hovered;
         }
     }
 
     if resp.clicked() {
         *action = Some(Action::Select(data_index));
     }
+    hovered
 }
 
 fn featured_height(ui: &Ui, item: &Item) -> f32 {
