@@ -25,6 +25,7 @@ mod alerts;
 mod custom_extension;
 pub mod data;
 mod dialogs;
+mod extension_gallery;
 mod frame;
 mod library;
 mod loader;
@@ -41,6 +42,7 @@ use rw_theme::Theme;
 use egui_extras as _;
 
 pub use dialogs::open_about;
+pub use alerts::localized_message as localized_alert_message;
 pub use library::variable_prompt_command;
 pub use settings::open_framerate_prompt;
 
@@ -133,15 +135,20 @@ fn open_debug_modal_if_requested(state: &mut AppState) {
                 state.modals.restore_points.points = vec![
                     rw_core::RestorePoint {
                         id: 1,
-                        label: "2026-11-27 18:24:03".into(),
+                        label: "Project".into(),
                         size_bytes: 1_240_000,
+                        created: 1_764_267_843,
+                        asset_count: 12,
                     },
                     rw_core::RestorePoint {
                         id: 2,
-                        label: "2026-11-27 18:19:03".into(),
+                        label: "Project".into(),
                         size_bytes: 1_190_000,
+                        created: 1_764_267_543,
+                        asset_count: 11,
                     },
                 ];
+                state.modals.restore_points.total_size = 1_300_000;
                 open(state, ModalKind::RestorePoints);
             }
             "confirm" => {
