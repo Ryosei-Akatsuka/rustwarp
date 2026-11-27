@@ -1,11 +1,281 @@
-//! TODO: scratch-gui の対応コンポーネントを 1:1 で再現する（docs/ownership.md 参照）。
+//! ステージの下・右列のターゲットペイン。
+//!
+//! 再現元: `reference/scratch-gui/src/components/target-pane/`, `sprite-info/`,
+//! `sprite-selector/`, `sprite-selector-item/`, `stage-selector/`, `action-menu/`。
+//!
+//! # ランタイムに送るコマンド
+//!
+//! 専用の [`Command`] があるものはそれを使い、無いものは scratch-vm の
+//! メソッド名をそのまま `Command::Raw { method, args_json }` で送る。
+//!
+//! | method | args | 元の呼び出し |
+//! |---|---|---|
+//! | `postSpriteInfo` | `{"x":…}` / `{"y":…}` / `{"size":…}` / `{"direction":…}` / `{"visible":…}` / `{"rotationStyle":"all around"}` | `vm.postSpriteInfo` |
+//! | `renameSprite` | `{"target":id,"name":"…"}` | `vm.renameSprite(id, name)` |
+//! | `deleteSprite` | `{"target":id}` | `vm.deleteSprite(id)` |
+//! | `duplicateSprite` | `{"target":id}` | `vm.duplicateSprite(id)` |
+//! | `exportSprite` | `{"target":id}` | `vm.exportSprite(id)` |
+//! | `reorderTarget` | `{"target_index":1始まり,"new_index":1始まり}` | `vm.reorderTarget`（ステージを数えない） |
+//! | `getCostumeThumbnail` | `{"target":id,"index":n}` | 独自。PNG を `Event::CostumeThumbnail` で返す |
+//! | `openSpriteLibrary` / `openBackdropLibrary` | `{}` | ライブラリを開く（ホスト側） |
+//! | `uploadSprite` / `uploadBackdrop` | `{}` | ファイル選択（ホスト側） |
+//! | `surpriseSprite` / `surpriseBackdrop` | `{}` | ランダム追加（ホスト側） |
+//! | `paintNewSprite` / `paintNewBackdrop` | `{}` | 空のアセットを追加（ホスト側） |
+//!
+//! 選択は [`Command::SetEditingTarget`]。
+//!
+//! # サムネイル
+//!
+//! スプライトとステージのサムネイルは `getCostumeThumbnail` を要求し、
+//! `rw_core::Event::CostumeThumbnail` → `AppState::costume_thumbnails` で受け取る。
+//! 届くまでは灰色のプレースホルダーを描く。
 
+use egui::{CornerRadius, Pos2, Rect, Ui};
 use rw_bridge::Runtime;
-use rw_core::AppState;
-use rw_theme::Theme;
+use rw_core::{AppState, Target};
+#[cfg(not(target_arch = "wasm32"))]
+use rw_core::{Costume, Sound};
+use rw_theme::{Theme, metrics};
 
-pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
-    let _ = (state, rt);
-    ui.painter().rect_filled(ui.max_rect(), 0.0, theme.ui_white);
-    ui.label("target_pane");
+pub(crate) mod action_menu;
+pub(crate) mod selector_item;
+mod sprite_info;
+mod sprite_list;
+mod stage_selector;
+pub(crate) mod thumbnails;
+pub(crate) mod widgets;
+
+pub(crate) use widgets::ContextMenuItem;
+
+pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
+    debug_fill(state);
+
+    let full = ui.available_rect_before_wrap();
+    if full.width() <= 1.0 || full.height() <= 1.0 {
+        return;
+    }
+    ui.painter().rect_filled(full, 0.0, theme.ui_primary);
+
+    thumbnails::request_visible(state, rt);
+
+    // ステージ以外のスプライトと、編集対象（ステージならスプライト情報は無効）。
+    let sprites: Vec<Target> = state
+        .targets
+        .iter()
+        .filter(|t| !t.is_stage)
+        .cloned()
+        .collect();
+    let stage = state.targets.iter().find(|t| t.is_stage).cloned();
+    let editing_id = state.editing_target.clone();
+    let editing = state.editing().filter(|t| !t.is_stage).cloned();
+
+    // `stage-and-target-wrapper` は左右 8px のパディングを持つ。
+    // rw-app がまだパディングを付けていない場合はここで補う。
+    let padded = full.width() > metrics::STAGE_WIDTH + metrics::SPACE * 2.0 - 1.0;
+    let pad_x = if padded { metrics::SPACE } else { 0.0 };
+    let content = Rect::from_min_max(
+        Pos2::new(full.left() + pad_x, full.top() + metrics::SPACE),
+        Pos2::new(full.right() - pad_x, full.bottom()),
+    );
+    if content.width() <= 100.0 || content.height() <= 20.0 {
+        return;
+    }
+
+    let stage_w = 72.0;
+    let selector_rect = Rect::from_min_max(
+        content.min,
+        Pos2::new(content.right() - stage_w - 8.0 - 4.0, content.bottom()),
+    );
+    let stage_rect = Rect::from_min_max(
+        Pos2::new(content.right() - stage_w, content.top()),
+        content.right_bottom(),
+    );
+
+    // sprite-selector: 上角丸 8、1px の枠、下は枠なし、背景 ui-secondary。
+    let outer_radius = CornerRadius {
+        nw: 8,
+        ne: 8,
+        sw: 0,
+        se: 0,
+    };
+    let painter = ui.painter();
+    painter.rect_filled(selector_rect, outer_radius, theme.ui_black_transparent);
+    let inner = Rect::from_min_max(
+        selector_rect.min + egui::vec2(1.0, 1.0),
+        Pos2::new(selector_rect.right() - 1.0, selector_rect.bottom() + 1.0),
+    );
+    painter.rect_filled(
+        inner,
+        CornerRadius {
+            nw: 7,
+            ne: 7,
+            sw: 0,
+            se: 0,
+        },
+        theme.ui_secondary,
+    );
+
+    let info_rect = Rect::from_min_size(
+        inner.min,
+        egui::vec2(inner.width(), sprite_info::HEIGHT.min(inner.height())),
+    );
+    sprite_info::show(ui, info_rect, editing.as_ref(), rt, theme);
+
+    let list_rect = Rect::from_min_max(Pos2::new(inner.left(), info_rect.bottom()), inner.max);
+    sprite_list::show(
+        ui,
+        list_rect,
+        &sprites,
+        editing_id.as_deref(),
+        state,
+        rt,
+        theme,
+    );
+
+    // 追加ボタン（`.add-button { bottom: .75rem; right: 1rem; }`）
+    let main_rect = Rect::from_center_size(
+        Pos2::new(
+            selector_rect.right() - 16.0 - widgets::MAIN_BUTTON / 2.0,
+            selector_rect.bottom() - 12.0 - widgets::MAIN_BUTTON / 2.0,
+        ),
+        egui::Vec2::splat(widgets::MAIN_BUTTON),
+    );
+    let spec = action_menu::ActionMenuSpec {
+        title: rw_i18n::t("gui.spriteSelector.addSpriteFromLibrary", "Choose a Sprite"),
+        main_icon: rw_theme::gui_asset!("components/action-menu/icon--sprite.svg"),
+        main_action: widgets::raw("openSpriteLibrary", "{}".to_string()),
+        more: vec![
+            action_menu::MoreButton {
+                title: rw_i18n::t("gui.spriteSelector.addSpriteFromFile", "Upload Sprite"),
+                icon: rw_theme::gui_asset!("components/action-menu/icon--file-upload.svg"),
+                action: widgets::raw("uploadSprite", "{}".to_string()),
+            },
+            action_menu::MoreButton {
+                title: rw_i18n::t("gui.spriteSelector.addSpriteFromSurprise", "Surprise"),
+                icon: rw_theme::gui_asset!("components/action-menu/icon--surprise.svg"),
+                action: widgets::raw("surpriseSprite", "{}".to_string()),
+            },
+            action_menu::MoreButton {
+                title: rw_i18n::t("gui.spriteSelector.addSpriteFromPaint", "Paint"),
+                icon: rw_theme::gui_asset!("components/action-menu/icon--paint.svg"),
+                action: widgets::raw("paintNewSprite", "{}".to_string()),
+            },
+            action_menu::MoreButton {
+                title: rw_i18n::t("gui.spriteSelector.addSpriteFromLibrary", "Choose a Sprite"),
+                icon: rw_theme::gui_asset!("components/action-menu/icon--search.svg"),
+                action: widgets::raw("openSpriteLibrary", "{}".to_string()),
+            },
+        ],
+        tooltip_place: widgets::TooltipPlace::Left,
+    };
+    action_menu::show(
+        ui,
+        egui::Id::unique("rw_sprite_add_menu"),
+        main_rect,
+        &spec,
+        rt,
+        theme,
+    );
+
+    let stage_selected = stage
+        .as_ref()
+        .map(|s| editing_id.as_deref() == Some(s.id.as_str()))
+        .unwrap_or(false);
+    stage_selector::show(
+        ui,
+        stage_rect,
+        stage.as_ref(),
+        stage_selected,
+        state,
+        rt,
+        theme,
+    );
+}
+
+/// 開発用。`RUSTWARP_DEBUG_TARGETS=1` のときだけ偽のスプライトを入れる（既定では無効）。
+fn debug_fill(state: &mut AppState) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        if state.targets.is_empty() && std::env::var_os("RUSTWARP_DEBUG_TARGETS").is_some() {
+            state.targets = sample_targets();
+            state.editing_target = Some("sprite-1".to_string());
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = state;
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn sample_targets() -> Vec<Target> {
+    let costume = |name: &str, w: f64, h: f64| Costume {
+        name: name.to_string(),
+        data_format: "svg".to_string(),
+        bitmap_resolution: 1.0,
+        size: Some([w, h]),
+        ..Costume::default()
+    };
+    let mut targets = vec![Target {
+        id: "stage".to_string(),
+        name: "Stage".to_string(),
+        is_stage: true,
+        current_costume: 0,
+        costumes: vec![costume("backdrop1", 480.0, 360.0)],
+        sounds: vec![Sound {
+            name: "pop".to_string(),
+            data_format: "wav".to_string(),
+            rate: 48000,
+            sample_count: 24000,
+            ..Sound::default()
+        }],
+        ..Target::default()
+    }];
+    let names = [
+        "Sprite1", "Sprite2", "Sprite3", "Sprite4", "Sprite5", "Sprite6", "Sprite7", "Sprite8",
+    ];
+    for (i, name) in names.iter().enumerate() {
+        targets.push(Target {
+            id: format!("sprite-{}", i + 1),
+            name: name.to_string(),
+            x: (i as f64 - 3.0) * 40.0,
+            y: 0.0,
+            size: 100.0,
+            direction: 90.0,
+            visible: i != 2,
+            rotation_style: "all around".to_string(),
+            current_costume: 0,
+            costumes: if i == 0 {
+                vec![
+                    costume("costume1", 100.0, 100.0),
+                    costume("costume2 two", 48.0, 64.0),
+                    costume("costume3", 200.0, 120.0),
+                ]
+            } else {
+                vec![costume(&format!("costume{}", i + 1), 100.0, 100.0)]
+            },
+            sounds: if i == 0 {
+                vec![
+                    Sound {
+                        name: "pop".into(),
+                        data_format: "wav".into(),
+                        rate: 48000,
+                        sample_count: 24000,
+                        ..Sound::default()
+                    },
+                    Sound {
+                        name: "meow".into(),
+                        data_format: "wav".into(),
+                        rate: 44100,
+                        sample_count: 66150,
+                        ..Sound::default()
+                    },
+                ]
+            } else {
+                Vec::new()
+            },
+            ..Target::default()
+        });
+    }
+    targets
 }

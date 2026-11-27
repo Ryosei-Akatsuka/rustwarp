@@ -1,0 +1,627 @@
+//! `components/sprite-info/sprite-info.jsx` + `direction-picker/direction-picker.jsx`。
+//!
+//! スプライト名、x/y、表示/非表示、サイズ、向き（ダイヤル付きポップオーバー）と
+//! 回転スタイルのボタン。入力欄は scratch-gui の `BufferedInput` と同じく
+//! Enter / フォーカス喪失で `postSpriteInfo` / `renameSprite` を送る。
+
+use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use rw_bridge::Runtime;
+use rw_core::Target;
+use rw_theme::Theme;
+
+use super::widgets::{
+    self, InputStyle, TOGGLE_SIZE, ToggleButton, black_transparent, buffered_input, draw_label,
+    grayscale, json_string, label_width, looks_transparent, raw, rounded, toggle_buttons,
+};
+
+const PADDING: f32 = 12.0;
+const ROW_GAP: f32 = 8.0;
+const ICON_WRAPPER: f32 = 34.0;
+const LABEL_GAP: f32 = 8.0;
+
+/// スプライト情報の高さ（padding 12 + row 34 + gap 8 + row 34 + padding 12 + border 1）。
+pub const HEIGHT: f32 = 101.0;
+
+const ALL_AROUND: &str = "all around";
+const LEFT_RIGHT: &str = "left-right";
+const DONT_ROTATE: &str = "don't rotate";
+
+#[derive(Clone, Default)]
+struct PopoverState {
+    open: bool,
+    drag_offset: Option<f64>,
+    live_direction: Option<f64>,
+}
+
+pub fn show(ui: &mut Ui, rect: Rect, target: Option<&Target>, rt: &mut dyn Runtime, theme: &Theme) {
+    let painter = ui.painter().with_clip_rect(rect);
+
+    // 背景: 上だけ角丸、下に 1px の境界線。
+    painter.rect_filled(
+        rect,
+        CornerRadius {
+            nw: 8,
+            ne: 8,
+            sw: 0,
+            se: 0,
+        },
+        theme.ui_white,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(rect.left(), rect.bottom() - 0.5),
+            Pos2::new(rect.right(), rect.bottom() - 0.5),
+        ],
+        Stroke::new(1.0, black_transparent(theme)),
+    );
+
+    let content = Rect::from_min_max(
+        Pos2::new(rect.left() + PADDING, rect.top() + PADDING),
+        Pos2::new(rect.right() - PADDING, rect.bottom() - PADDING - 1.0),
+    );
+    if content.width() <= 0.0 {
+        return;
+    }
+    let row1 = Rect::from_min_size(content.min, Vec2::new(content.width(), 34.0));
+    let row2 = Rect::from_min_size(
+        Pos2::new(content.left(), row1.bottom() + ROW_GAP),
+        Vec2::new(content.width(), 34.0),
+    );
+
+    let disabled = target.is_none();
+    let id = target.map(|t| t.id.as_str()).unwrap_or("");
+
+    row_primary(ui, row1, target, disabled, id, rt, theme);
+    row_secondary(ui, row2, target, disabled, id, rt, theme);
+
+    // 向きのポップオーバー（スプライト情報の外側に描くので、最後に描く）。
+    popover(ui, target, disabled, theme, rt);
+}
+
+fn row_primary(
+    ui: &mut Ui,
+    row: Rect,
+    target: Option<&Target>,
+    disabled: bool,
+    id: &str,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+) {
+    let painter = ui.painter().with_clip_rect(row);
+    let name_label = rw_i18n::t("gui.SpriteInfo.sprite", "Sprite");
+    let name_label_w = label_width(ui, &name_label, false);
+    let x_icon_w = ICON_WRAPPER;
+    let x_label_w = label_width(ui, "x", false) + LABEL_GAP;
+    let y_icon_w = ICON_WRAPPER;
+    let y_label_w = label_width(ui, "y", false) + LABEL_GAP;
+    let x_group_w = x_icon_w + x_label_w + InputStyle::SMALL.width;
+    let y_group_w = y_icon_w + y_label_w + InputStyle::SMALL.width;
+    let name_group_w = name_label_w + LABEL_GAP + InputStyle::NORMAL.width;
+    let total = name_group_w + x_group_w + y_group_w;
+    let gap = ((row.width() - total) / 2.0).max(0.0);
+
+    // 名前
+    draw_label(
+        &painter,
+        row.left() + name_label_w,
+        row.center().y,
+        &name_label,
+        theme,
+        false,
+    );
+    let name_rect = Rect::from_min_size(
+        Pos2::new(row.left() + name_label_w + LABEL_GAP, row.center().y - 16.0),
+        Vec2::new(InputStyle::NORMAL.width, 32.0),
+    );
+    let name = target.map(|t| t.name.as_str()).unwrap_or("");
+    let events = buffered_input(
+        ui,
+        ui.make_persistent_id(("sprite_name", id)),
+        name_rect,
+        name,
+        &rw_i18n::t("gui.SpriteInfo.spritePlaceholder", "Name"),
+        InputStyle::NORMAL,
+        disabled,
+        theme,
+    );
+    if let Some(value) = events.submitted
+        && let Some(target) = target
+        && !value.is_empty()
+        && value != target.name
+    {
+        rt.send(raw(
+            "renameSprite",
+            format!(
+                "{{\"target\":{},\"name\":{}}}",
+                json_string(&target.id),
+                json_string(&value)
+            ),
+        ));
+    }
+
+    // x / y（ステージが small 以外のときアイコン付き）
+    let x_left = row.left() + name_group_w + gap;
+    position_field(
+        ui,
+        &painter,
+        Rect::from_min_size(Pos2::new(x_left, row.top()), Vec2::new(x_group_w, 34.0)),
+        "icon--x.svg",
+        "x",
+        target.map(|t| t.x).unwrap_or(0.0),
+        disabled,
+        ("sprite_x", id),
+        rt,
+        theme,
+    );
+    let y_left = row.right() - y_group_w;
+    position_field(
+        ui,
+        &painter,
+        Rect::from_min_size(Pos2::new(y_left, row.top()), Vec2::new(y_group_w, 34.0)),
+        "icon--y.svg",
+        "y",
+        target.map(|t| t.y).unwrap_or(0.0),
+        disabled,
+        ("sprite_y", id),
+        rt,
+        theme,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn position_field(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    icon_path: &'static str,
+    label: &str,
+    value: f64,
+    disabled: bool,
+    id_key: (&'static str, &str),
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+) {
+    // `.icon-wrapper` 34x34 + 8px パディング、アイコンは 18x18。
+    let icon_box = Rect::from_min_size(rect.min, Vec2::splat(ICON_WRAPPER));
+    let icon_rect = Rect::from_center_size(icon_box.center(), Vec2::splat(18.0));
+    match icon_path {
+        "icon--x.svg" => widgets::paint_icon(
+            ui,
+            icon_rect,
+            rw_theme::gui_asset!("components/sprite-info/icon--x.svg"),
+        ),
+        _ => widgets::paint_icon(
+            ui,
+            icon_rect,
+            rw_theme::gui_asset!("components/sprite-info/icon--y.svg"),
+        ),
+    }
+    let label_w = label_width(ui, label, false);
+    let label_x = icon_box.right() + label_w;
+    draw_label(painter, label_x, rect.center().y, label, theme, false);
+    let field = Rect::from_min_size(
+        Pos2::new(label_x + LABEL_GAP, rect.center().y - 16.0),
+        Vec2::new(InputStyle::SMALL.width, 32.0),
+    );
+    let events = buffered_input(
+        ui,
+        ui.make_persistent_id(id_key),
+        field,
+        &if disabled {
+            String::new()
+        } else {
+            rounded(value)
+        },
+        label,
+        InputStyle::SMALL,
+        disabled,
+        theme,
+    );
+    if let Some(text) = events.submitted
+        && let Ok(v) = text.trim().parse::<f64>()
+    {
+        rt.send(raw("postSpriteInfo", format!("{{\"{}\":{}}}", label, v)));
+    }
+}
+
+fn row_secondary(
+    ui: &mut Ui,
+    row: Rect,
+    target: Option<&Target>,
+    disabled: bool,
+    id: &str,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+) {
+    let painter = ui.painter().with_clip_rect(row);
+
+    let show_label = rw_i18n::t("gui.SpriteInfo.show", "Show");
+    let size_label = rw_i18n::t("gui.SpriteInfo.size", "Size");
+    let direction_label = rw_i18n::t("gui.SpriteInfo.direction", "Direction");
+
+    let toggle_w = TOGGLE_SIZE * 2.0;
+    let show_w = label_width(ui, &show_label, true) + LABEL_GAP + toggle_w;
+    let size_w = label_width(ui, &size_label, true) + LABEL_GAP + InputStyle::LARGER.width;
+    let direction_w =
+        label_width(ui, &direction_label, true) + LABEL_GAP + InputStyle::LARGER.width;
+    let total = show_w + size_w + direction_w;
+    let gap = ((row.width() - total) / 2.0).max(0.0);
+
+    // 表示 / 非表示
+    let show_x = row.left();
+    draw_label(
+        &painter,
+        show_x + label_width(ui, &show_label, true),
+        row.center().y,
+        &show_label,
+        theme,
+        true,
+    );
+    let toggles = Rect::from_min_size(
+        Pos2::new(
+            show_x + label_width(ui, &show_label, true) + LABEL_GAP,
+            row.center().y - 17.0,
+        ),
+        Vec2::new(toggle_w, TOGGLE_SIZE),
+    );
+    let accent = theme.looks_secondary;
+    let gray = grayscale(accent);
+    let visible = target.map(|t| t.visible).unwrap_or(false);
+    let visibility_icon = |selected: bool, path: &'static str| {
+        widgets::recolored_svg(
+            if path == "show" {
+                include_bytes!("../../../../assets/gui/components/sprite-info/icon--show.svg")
+            } else {
+                include_bytes!("../../../../assets/gui/components/sprite-info/icon--hide.svg")
+            },
+            path,
+            if selected { accent } else { gray },
+        )
+    };
+    let buttons = [
+        ToggleButton {
+            title: rw_i18n::t("gui.SpriteInfo.showSpriteAction", "Show sprite"),
+            icon: visibility_icon(visible && !disabled, "show"),
+            selected: visible && !disabled,
+        },
+        ToggleButton {
+            title: rw_i18n::t("gui.SpriteInfo.hideSpriteAction", "Hide sprite"),
+            icon: visibility_icon(!visible && !disabled, "hide"),
+            selected: !visible && !disabled,
+        },
+    ];
+    if let Some(clicked) = toggle_buttons(ui, toggles, &buttons, 18.0, disabled, theme) {
+        let visible = clicked == 0;
+        rt.send(raw("postSpriteInfo", format!("{{\"visible\":{visible}}}")));
+    }
+
+    // サイズ
+    let size_x = show_x + show_w + gap;
+    draw_label(
+        &painter,
+        size_x + label_width(ui, &size_label, true),
+        row.center().y,
+        &size_label,
+        theme,
+        true,
+    );
+    let size_field = Rect::from_min_size(
+        Pos2::new(
+            size_x + label_width(ui, &size_label, true) + LABEL_GAP,
+            row.center().y - 16.0,
+        ),
+        Vec2::new(InputStyle::LARGER.width, 32.0),
+    );
+    let size = target.map(|t| t.size).unwrap_or(100.0);
+    let events = buffered_input(
+        ui,
+        ui.make_persistent_id(("sprite_size", id)),
+        size_field,
+        &if disabled {
+            String::new()
+        } else {
+            rounded(size)
+        },
+        "",
+        InputStyle::LARGER,
+        disabled,
+        theme,
+    );
+    if let Some(text) = events.submitted
+        && let Ok(v) = text.trim().parse::<f64>()
+    {
+        rt.send(raw("postSpriteInfo", format!("{{\"size\":{v}}}")));
+    }
+
+    // 向き
+    let direction_x = row.right() - direction_w;
+    draw_label(
+        &painter,
+        direction_x + label_width(ui, &direction_label, true),
+        row.center().y,
+        &direction_label,
+        theme,
+        true,
+    );
+    let direction_field = Rect::from_min_size(
+        Pos2::new(
+            direction_x + label_width(ui, &direction_label, true) + LABEL_GAP,
+            row.center().y - 16.0,
+        ),
+        Vec2::new(InputStyle::LARGER.width, 32.0),
+    );
+    let direction = target.map(|t| t.direction).unwrap_or(90.0);
+    let popover_id = egui::Id::unique("rw_direction_popover");
+    let events = buffered_input(
+        ui,
+        ui.make_persistent_id(("sprite_direction", id)),
+        direction_field,
+        &if disabled {
+            String::new()
+        } else {
+            rounded(direction)
+        },
+        "",
+        InputStyle::LARGER,
+        disabled,
+        theme,
+    );
+    if let Some(text) = events.submitted
+        && let Ok(v) = text.trim().parse::<f64>()
+    {
+        rt.send(raw("postSpriteInfo", format!("{{\"direction\":{v}}}")));
+    }
+    if (events.focus_gained || events.clicked) && !disabled {
+        let mut state = ui
+            .data_mut(|d| d.get_temp::<PopoverState>(popover_id))
+            .unwrap_or_default();
+        state.open = true;
+        state.live_direction = None;
+        ui.data_mut(|d| d.insert_temp(popover_id, state));
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique("rw_direction_anchor"), direction_field));
+    }
+}
+
+fn popover(
+    ui: &mut Ui,
+    target: Option<&Target>,
+    disabled: bool,
+    theme: &Theme,
+    rt: &mut dyn Runtime,
+) {
+    if disabled {
+        return;
+    }
+    let popover_id = egui::Id::unique("rw_direction_popover");
+    let Some(mut state) = ui.data_mut(|d| d.get_temp::<PopoverState>(popover_id)) else {
+        return;
+    };
+    if !state.open {
+        return;
+    }
+    let Some(anchor) = ui.data(|d| d.get_temp::<Rect>(egui::Id::unique("rw_direction_anchor")))
+    else {
+        state.open = false;
+        ui.data_mut(|d| d.insert_temp(popover_id, state));
+        return;
+    };
+    let Some(target) = target else {
+        return;
+    };
+    let direction = state.live_direction.unwrap_or(target.direction);
+    let ctx = ui.ctx().clone();
+
+    let dial_size = 112.0;
+    let padding = 16.0;
+    let body_w = dial_size + padding * 2.0;
+    let button_row_margin = 16.0;
+    let body_h = padding + dial_size + TOGGLE_SIZE + button_row_margin;
+    let mut pos = Pos2::new(
+        (anchor.center().x - body_w / 2.0).round(),
+        (anchor.top() - 6.0 - body_h).round(),
+    );
+    if pos.y < 4.0 {
+        pos.y = 4.0;
+    }
+    let mut close = false;
+    let area = egui::Area::new(popover_id.with("area"))
+        .order(egui::Order::Foreground)
+        .fixed_pos(pos)
+        .show(&ctx, |ui| {
+            egui::Frame::NONE
+                .fill(theme.ui_white)
+                .corner_radius(4.0)
+                .shadow(egui::epaint::Shadow {
+                    offset: [0, 0],
+                    blur: 10,
+                    spread: 0,
+                    color: Color32::from_black_alpha(40),
+                })
+                .show(ui, |ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::new(body_w, body_h), Sense::hover());
+                    let dial_rect = Rect::from_min_size(
+                        rect.min + Vec2::splat(padding),
+                        Vec2::splat(dial_size),
+                    );
+                    draw_dial(ui, dial_rect, direction, theme, &mut state, rt);
+                    let buttons_rect = Rect::from_min_size(
+                        Pos2::new(
+                            rect.center().x - TOGGLE_SIZE * 1.5,
+                            dial_rect.bottom(),
+                        ),
+                        Vec2::new(TOGGLE_SIZE * 3.0, TOGGLE_SIZE),
+                    );
+                    let accent = theme.looks_secondary;
+                    let gray = grayscale(accent);
+                    let mk = |name: &'static str, selected: bool| {
+                        let bytes: &'static [u8] = match name {
+                            "all-around" => include_bytes!(
+                                "../../../../assets/gui/components/direction-picker/icon--all-around.svg"
+                            ),
+                            "left-right" => include_bytes!(
+                                "../../../../assets/gui/components/direction-picker/icon--left-right.svg"
+                            ),
+                            _ => include_bytes!(
+                                "../../../../assets/gui/components/direction-picker/icon--dont-rotate.svg"
+                            ),
+                        };
+                        ToggleButton {
+                            title: match name {
+                                "all-around" => rw_i18n::t(
+                                    "gui.directionPicker.rotationStyles.allAround",
+                                    "All Around",
+                                ),
+                                "left-right" => rw_i18n::t(
+                                    "gui.directionPicker.rotationStyles.leftRight",
+                                    "Left/Right",
+                                ),
+                                _ => rw_i18n::t(
+                                    "gui.directionPicker.rotationStyles.dontRotate",
+                                    "Do not rotate",
+                                ),
+                            },
+                            icon: widgets::recolored_svg(
+                                bytes,
+                                name,
+                                if selected { accent } else { gray },
+                            ),
+                            selected,
+                        }
+                    };
+                    let buttons = [
+                        mk("all-around", target.rotation_style == ALL_AROUND),
+                        mk("left-right", target.rotation_style == LEFT_RIGHT),
+                        mk("dont-rotate", target.rotation_style == DONT_ROTATE),
+                    ];
+                    if let Some(clicked) =
+                        toggle_buttons(ui, buttons_rect, &buttons, 20.0, disabled, theme)
+                    {
+                        let style = [ALL_AROUND, LEFT_RIGHT, DONT_ROTATE][clicked];
+                        rt.send(raw(
+                            "postSpriteInfo",
+                            format!("{{\"rotationStyle\":{}}}", json_string(style)),
+                        ));
+                    }
+                });
+        });
+    let body = area.response.rect;
+    let inside = ctx
+        .input(|i| i.pointer.interact_pos())
+        .map(|p| body.contains(p) || anchor.contains(p))
+        .unwrap_or(false);
+    if ctx.input(|i| i.pointer.any_click()) && !inside {
+        close = true;
+    }
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        close = true;
+    }
+    if close {
+        state.open = false;
+        state.drag_offset = None;
+        state.live_direction = None;
+    }
+    ui.data_mut(|d| d.insert_temp(popover_id, state));
+}
+
+fn draw_dial(
+    ui: &mut Ui,
+    rect: Rect,
+    direction: f64,
+    theme: &Theme,
+    state: &mut PopoverState,
+    rt: &mut dyn Runtime,
+) {
+    let painter = ui.painter();
+    let center = rect.center();
+    let radius = rect.width() / 2.0;
+    let accent = theme.looks_secondary;
+    let face = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 64);
+    painter.circle_filled(center, radius - 0.5, face);
+    painter.circle_stroke(center, radius - 0.5, Stroke::new(1.0, face));
+
+    // 目盛り（半径 35.4 -> 41.1、不透明度 15% の黒）
+    let tick_color = Color32::from_rgba_unmultiplied(0, 0, 0, 38);
+    for i in 0..24 {
+        let angle = (i as f32 * 15.0 - 90.0).to_radians();
+        let dir = Vec2::new(angle.cos(), angle.sin());
+        let inner = center + dir * (radius - 20.6);
+        let outer = center + dir * (radius - 14.9);
+        painter.line_segment([inner, outer], Stroke::new(0.5, tick_color));
+    }
+
+    // ゲージ（上から時計回りに direction 度）
+    let segments = 96;
+    let mut points = Vec::with_capacity(segments + 2);
+    points.push(center);
+    for i in 0..=segments {
+        let a = (-90.0 + direction as f32 * i as f32 / segments as f32).to_radians();
+        points.push(center + Vec2::new(a.cos(), a.sin()) * radius);
+    }
+    let fill = looks_transparent(theme);
+    if direction.abs() > 0.01 {
+        painter.add(egui::Shape::convex_polygon(
+            points.clone(),
+            fill,
+            Stroke::NONE,
+        ));
+    }
+    for pair in points.windows(2).skip(1) {
+        painter.line_segment([pair[0], pair[1]], Stroke::new(1.0, accent));
+    }
+    painter.line_segment([center, points[1]], Stroke::new(1.0, accent));
+    painter.line_segment([center, *points.last().unwrap()], Stroke::new(1.0, accent));
+
+    // 中心の点
+    painter.circle_filled(center, 2.0, Color32::from_rgb(0xCC, 0xB3, 0xFF));
+
+    // ハンドル
+    let dir = (direction as f32).to_radians();
+    let handle_center = center + Vec2::new(dir.sin(), -dir.cos()) * radius;
+    let handle_rect = Rect::from_center_size(handle_center, Vec2::splat(40.0));
+    let handle_id = egui::Id::unique("rw_direction_handle");
+    let response = ui.interact(handle_rect, handle_id, Sense::click_and_drag());
+    if response.drag_started()
+        && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+    {
+        let degrees = direction_to(center, p);
+        state.drag_offset = Some(direction - degrees);
+        state.live_direction = Some(direction);
+    }
+    if response.dragged()
+        && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+    {
+        let mut value = direction_to(center, p) + state.drag_offset.unwrap_or(0.0);
+        value = ((value + 180.0).rem_euclid(360.0)) - 180.0;
+        state.live_direction = Some(value);
+        rt.send(raw("postSpriteInfo", format!("{{\"direction\":{value}}}")));
+    }
+    if response.drag_stopped() {
+        state.drag_offset = None;
+    }
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
+    let source = widgets::recolored_svg(
+        include_bytes!("../../../../assets/gui/components/direction-picker/icon--handle.svg"),
+        "dial-handle",
+        accent,
+    );
+    if let Some(texture) = load_texture(ui, source) {
+        egui::Image::new(egui::ImageSource::Texture(texture))
+            .rotate(dir, Vec2::splat(0.5))
+            .paint_at(ui, handle_rect);
+    }
+}
+
+fn load_texture(ui: &Ui, source: egui::ImageSource<'static>) -> Option<egui::load::SizedTexture> {
+    let image = egui::Image::new(source);
+    match image.load_for_size(ui.ctx(), Vec2::splat(40.0)) {
+        Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture),
+        _ => None,
+    }
+}
+
+fn direction_to(center: Pos2, p: Pos2) -> f64 {
+    let angle = (p.y - center.y).atan2(p.x - center.x) as f64;
+    angle.to_degrees() + 90.0
+}
