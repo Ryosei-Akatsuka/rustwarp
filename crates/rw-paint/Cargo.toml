@@ -12,7 +12,7 @@ rw-i18n.workspace = true
 rw-bridge.workspace = true
 rw-addons.workspace = true
 base64 = "0.22"
-i_overlay = "9.2"
+linesweeper = "0.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
 kurbo = "0.13"
 resvg = { version = "0.45", default-features = false, features = ["text", "raster-images"] }

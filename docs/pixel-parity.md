@@ -66,7 +66,7 @@ The hook handles all 91 scenarios, including the 12 `sounds` / `sounds-*` scenar
 
 The table compares production captures at 1280×720, DPR 1 and English. The before column uses the first build that could navigate the full scenario list (for the 13 sound scenarios, the initial build with the `test_state` sound hook and shared typography before the sound-editor pixel fixes). Both passes use the same committed reference images and the existing `stage-running` mask. The greater-than-16 columns count pixels where the largest RGBA channel difference exceeds 16.
 
-The remaining Code and Costume differences include the Backpack strip on the separate addon integration branch and the block and costume renderers. The Make a Block dialog, color pickers, and addon settings retain visible layout differences. The player capture omits the live featured-project feed. Library thumbnails come from the Scratch CDN. Exact comparison also counts small differences from Canvas2D glyph rasterization, fractional placement, texture sampling, shadows, and WebGPU alpha blending.
+The remaining Code and Costume differences include the Backpack strip on the separate addon integration branch and the block and costume renderers. In the costume editor specifically, the paint toolbar, tool column, and color picker now sit at ~0.12%–3.6% >16 mismatch (`0.12%–0.45%` on the tool column, `0.75%–2.82%` on the top row, `1.18%–3.65%` on the options row, and `0.06%–0.77%` on color-picker slider tracks); the remaining ~11–12% full-viewport >16 mismatch in `costumes-*` and `context-costume` is dominated by the absent 35 px Backpack strip (which makes the paint canvas 35 px taller, shifting the bottom controls down 35 px and changing zoom-to-fit from ~1.125× to ~1.225× and the checkerboard/artwork pitch), plus `rw-gui`'s menu bar (`Save to your computer` indicator in bitmap states) and asset/sprite panes, and minor subpixel Canvas2D/WebGPU glyph and shadow anti-aliasing. The Make a Block dialog, color pickers, and addon settings retain visible layout differences. The player capture omits the live featured-project feed. Library thumbnails come from the Scratch CDN. Exact comparison also counts small differences from Canvas2D glyph rasterization, fractional placement, texture sampling, shadows, and WebGPU alpha blending.
 
 In the block editor (`rw-blocks`), matching Scratch Blocks field padding (`EDITABLE_FIELD_PADDING`), `INPUT_AND_FIELD_MIN_X`, right-aligned loop icons, Data category flyout gaps, category circle inner stroke, flyout borders, opaque pre-blended flyout background, and viewport-clamped block shader projection reduced `editor-code` from 5.62% to 3.71% (>16) and `modal-make-a-block` from 24.67% to 1.26% (>16). Remaining residue in `editor-code` (3.71% >16) comes from non-`rw-blocks` areas or cross-branch omissions: the 32 px Backpack strip (1.19%) and the resulting 32 px vertical shift of the extension button (0.25%), workspace zoom controls, and scrollbars plus the workspace sprite watermark (0.67%), the stage and sprite pane (0.50%), the menu bar and tabs (0.21%), and 1 px stroke/glyph anti-aliasing across the category rail (0.07%) and flyout blocks (0.81%). In `code-sensing`, the three `colour_picker` shadows use random colors in reference TurboWarp. In `modal-variable`, `modal-list`, and `modal-make-a-block`, the reference captures shift the page behind the modal overlay by (-2, -7) px and use sRGB overlay compositing vs WebGPU linear blending.
 
@@ -86,28 +86,28 @@ Two scenarios were also checked against the existing DPR 2 and Japanese referenc
 | `code-operators` | 7.86% | 3.61% | 12.78% | 6.93% |
 | `code-variables` | 8.89% | 3.36% | 14.34% | 7.16% |
 | `code-my-blocks` | 6.29% | 2.78% | 12.12% | 6.09% |
-| `costumes-vector` | 17.07% | 14.62% | 21.19% | 18.89% |
-| `costumes-bitmap` | 17.45% | 15.00% | 21.61% | 19.32% |
-| `costumes-vector-select` | 17.07% | 14.62% | 21.19% | 18.89% |
-| `costumes-vector-reshape` | 16.91% | 14.46% | 21.01% | 18.71% |
-| `costumes-vector-brush` | 16.77% | 14.32% | 20.91% | 18.61% |
-| `costumes-vector-eraser` | 16.90% | 14.45% | 21.00% | 18.71% |
-| `costumes-vector-fill` | 16.67% | 14.22% | 20.80% | 18.50% |
-| `costumes-vector-text` | 16.80% | 14.35% | 20.95% | 18.65% |
-| `costumes-vector-line` | 16.80% | 14.36% | 20.88% | 18.59% |
-| `costumes-vector-circle` | 16.73% | 14.28% | 20.80% | 18.51% |
-| `costumes-vector-rectangle` | 16.73% | 14.28% | 20.80% | 18.51% |
-| `costumes-vector-fill-picker` | 21.44% | 18.99% | 26.70% | 24.41% |
-| `costumes-bitmap-brush` | 17.11% | 14.66% | 21.26% | 18.96% |
-| `costumes-bitmap-line` | 17.10% | 14.66% | 21.26% | 18.96% |
-| `costumes-bitmap-circle` | 17.32% | 14.88% | 21.47% | 19.17% |
-| `costumes-bitmap-rectangle` | 17.33% | 14.89% | 21.48% | 19.18% |
-| `costumes-bitmap-text` | 17.15% | 14.70% | 21.30% | 19.01% |
-| `costumes-bitmap-fill` | 17.02% | 14.57% | 21.15% | 18.86% |
-| `costumes-bitmap-eraser` | 17.17% | 14.73% | 21.34% | 19.04% |
-| `costumes-bitmap-select` | 17.42% | 14.97% | 21.62% | 19.32% |
-| `costumes-bitmap-fill-picker` | 20.57% | 18.13% | 25.69% | 23.39% |
-| `costumes-vector-outline-picker` | 19.06% | 16.62% | 23.58% | 21.29% |
+| `costumes-vector` | 17.07% | 12.31% | 21.19% | 19.18% |
+| `costumes-bitmap` | 17.45% | 12.59% | 21.61% | 19.51% |
+| `costumes-vector-select` | 17.07% | 12.31% | 21.19% | 19.18% |
+| `costumes-vector-reshape` | 16.91% | 12.26% | 21.01% | 19.12% |
+| `costumes-vector-brush` | 16.77% | 12.23% | 20.91% | 19.08% |
+| `costumes-vector-eraser` | 16.90% | 12.23% | 21.00% | 19.08% |
+| `costumes-vector-fill` | 16.67% | 12.22% | 20.80% | 19.04% |
+| `costumes-vector-text` | 16.80% | 12.22% | 20.95% | 19.06% |
+| `costumes-vector-line` | 16.80% | 12.22% | 20.88% | 19.04% |
+| `costumes-vector-circle` | 16.73% | 12.22% | 20.80% | 19.03% |
+| `costumes-vector-rectangle` | 16.73% | 12.22% | 20.80% | 19.03% |
+| `costumes-vector-fill-picker` | 21.44% | 12.43% | 26.70% | 21.00% |
+| `costumes-bitmap-brush` | 17.11% | 12.50% | 21.26% | 19.39% |
+| `costumes-bitmap-line` | 17.10% | 12.50% | 21.26% | 19.39% |
+| `costumes-bitmap-circle` | 17.32% | 12.52% | 21.47% | 19.40% |
+| `costumes-bitmap-rectangle` | 17.33% | 12.53% | 21.48% | 19.41% |
+| `costumes-bitmap-text` | 17.15% | 12.50% | 21.30% | 19.37% |
+| `costumes-bitmap-fill` | 17.02% | 12.50% | 21.15% | 19.35% |
+| `costumes-bitmap-eraser` | 17.17% | 12.50% | 21.34% | 19.39% |
+| `costumes-bitmap-select` | 17.42% | 12.59% | 21.62% | 19.51% |
+| `costumes-bitmap-fill-picker` | 20.57% | 12.71% | 25.69% | 21.36% |
+| `costumes-vector-outline-picker` | 19.06% | 11.15% | 23.58% | 18.08% |
 | `sounds-empty` | 2.46% | 2.46% | 3.42% | 3.42% |
 | `sounds` | 2.88% | 2.84% | 4.57% | 4.38% |
 | `sounds-hover-faster` | 2.88% | 2.84% | 4.57% | 4.38% |
@@ -148,7 +148,7 @@ Two scenarios were also checked against the existing DPR 2 and Japanese referenc
 | `stage-player` | 93.39% | 6.08% | 93.79% | 7.01% |
 | `stage-running` | 9.97% | 6.99% | 15.83% | 13.04% |
 | `context-sprite` | 8.29% | 5.63% | 13.28% | 10.86% |
-| `context-costume` | 17.11% | 14.62% | 21.45% | 19.10% |
+| `context-costume` | 17.11% | 12.35% | 21.45% | 19.44% |
 | `context-sound` | 2.97% | 2.93% | 4.92% | 4.74% |
 | `context-workspace` | 8.34% | 3.70% | 14.75% | 7.52% |
 | `context-block` | 8.74% | 3.83% | 13.96% | 7.71% |

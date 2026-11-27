@@ -7,7 +7,7 @@ use kurbo::{Affine, Point, Rect};
 use resvg::tiny_skia;
 
 use crate::{
-    ARTBOARD, CENTER,
+    ARTBOARD,
     vector::{Gradient, Paint},
 };
 
@@ -38,17 +38,32 @@ pub(crate) struct Bitmap {
 
 impl Default for Bitmap {
     fn default() -> Self {
-        Self {
-            pixels: Arc::new(RgbaImage::new(
-                ARTBOARD.width() as u32,
-                ARTBOARD.height() as u32,
-            )),
-        }
+        Self::new(ARTBOARD)
     }
 }
 
 impl Bitmap {
-    pub fn import(bytes: &[u8], center: Point, resolution: f64) -> Result<Self, String> {
+    pub fn new(board: Rect) -> Self {
+        Self {
+            pixels: Arc::new(RgbaImage::new(board.width() as u32, board.height() as u32)),
+        }
+    }
+
+    pub fn board(&self) -> Rect {
+        Rect::new(
+            0.0,
+            0.0,
+            self.pixels.width().into(),
+            self.pixels.height().into(),
+        )
+    }
+
+    pub fn import(
+        bytes: &[u8],
+        center: Point,
+        resolution: f64,
+        board: Rect,
+    ) -> Result<Self, String> {
         let image = image::load_from_memory(bytes)
             .map_err(|error| error.to_string())?
             .into_rgba8();
@@ -57,9 +72,9 @@ impl Bitmap {
         } else {
             1.0
         };
-        let mut bitmap = Self::default();
-        let transform =
-            Affine::translate(CENTER.to_vec2() - center.to_vec2() * scale) * Affine::scale(scale);
+        let mut bitmap = Self::new(board);
+        let transform = Affine::translate(board.center().to_vec2() - center.to_vec2() * scale)
+            * Affine::scale(scale);
         bitmap.place(&image, transform);
         Ok(bitmap)
     }
@@ -82,18 +97,18 @@ impl Bitmap {
     pub fn pixel(&self, point: Point) -> Option<Color32> {
         let x = point.x.floor() as i32;
         let y = point.y.floor() as i32;
-        in_board(x, y).then(|| {
+        in_board(&self.pixels, x, y).then(|| {
             let [r, g, b, a] = self.pixels.get_pixel(x as u32, y as u32).0;
             Color32::from_rgba_unmultiplied(r, g, b, a)
         })
     }
 
     pub fn bounds(&self) -> Option<Rect> {
-        self.bounds_in(ARTBOARD)
+        self.bounds_in(self.board())
     }
 
     pub fn bounds_in(&self, area: Rect) -> Option<Rect> {
-        let area = pixel_rect(area);
+        let area = pixel_rect(area, self.board());
         let mut bounds: Option<Rect> = None;
         for y in area.y0 as u32..area.y1 as u32 {
             for x in area.x0 as u32..area.x1 as u32 {
@@ -114,13 +129,13 @@ impl Bitmap {
         let image = self.copy(bounds);
         Ok((
             encode_png(&image)?,
-            (CENTER - bounds.origin()).to_point(),
+            (self.board().center() - bounds.origin()).to_point(),
             bounds,
         ))
     }
 
     pub fn copy(&self, rect: Rect) -> RgbaImage {
-        let rect = pixel_rect(rect);
+        let rect = pixel_rect(rect, self.board());
         image::imageops::crop_imm(
             &*self.pixels,
             rect.x0 as u32,
@@ -132,7 +147,7 @@ impl Bitmap {
     }
 
     pub fn clear(&mut self, rect: Rect) {
-        let rect = pixel_rect(rect);
+        let rect = pixel_rect(rect, self.board());
         let image = Arc::make_mut(&mut self.pixels);
         for y in rect.y0 as u32..rect.y1 as u32 {
             for x in rect.x0 as u32..rect.x1 as u32 {
@@ -146,7 +161,7 @@ impl Bitmap {
             return;
         }
         let source_rect = Rect::new(0.0, 0.0, source.width().into(), source.height().into());
-        let dest = pixel_rect(transform.transform_rect_bbox(source_rect));
+        let dest = pixel_rect(transform.transform_rect_bbox(source_rect), self.board());
         let inverse = transform.inverse();
         let image = Arc::make_mut(&mut self.pixels);
         for y in dest.y0 as u32..dest.y1 as u32 {
@@ -202,7 +217,7 @@ impl Bitmap {
         let radius = if filled { 0.0 } else { width / 2.0 };
         let outer = rect.inflate(radius, radius);
         let inner = rect.inflate(-radius, -radius);
-        let bounds = pixel_rect(outer);
+        let bounds = pixel_rect(outer, self.board());
         let image = Arc::make_mut(&mut self.pixels);
         for y in bounds.y0 as u32..bounds.y1 as u32 {
             for x in bounds.x0 as u32..bounds.x1 as u32 {
@@ -217,7 +232,7 @@ impl Bitmap {
     pub fn fill(&mut self, point: Point, paint: Paint, global: bool) {
         let x = point.x.floor() as i32;
         let y = point.y.floor() as i32;
-        if !in_board(x, y) {
+        if !in_board(&self.pixels, x, y) {
             return;
         }
         let image = Arc::make_mut(&mut self.pixels);
@@ -281,14 +296,14 @@ impl Bitmap {
     }
 }
 
-pub(crate) fn pixel_rect(rect: Rect) -> Rect {
+pub(crate) fn pixel_rect(rect: Rect, board: Rect) -> Rect {
     Rect::new(
         rect.x0.floor(),
         rect.y0.floor(),
         rect.x1.ceil(),
         rect.y1.ceil(),
     )
-    .intersect(ARTBOARD)
+    .intersect(board)
 }
 
 fn contains(rect: Rect, point: Point, oval: bool) -> bool {
@@ -339,8 +354,8 @@ fn paint_at(paint: Paint, bounds: Rect, point: Point) -> Rgba<u8> {
     Rgba(color)
 }
 
-fn in_board(x: i32, y: i32) -> bool {
-    x >= 0 && y >= 0 && x < ARTBOARD.width() as i32 && y < ARTBOARD.height() as i32
+fn in_board(image: &RgbaImage, x: i32, y: i32) -> bool {
+    x >= 0 && y >= 0 && x < image.width() as i32 && y < image.height() as i32
 }
 
 fn stamp(image: &mut RgbaImage, x: i32, y: i32, width: f64, color: Rgba<u8>, erase: bool) {
@@ -351,7 +366,7 @@ fn stamp(image: &mut RgbaImage, x: i32, y: i32, width: f64, color: Rgba<u8>, era
         for dx in -half..=half {
             if (f64::from(dx) + center).powi(2) + (f64::from(dy) + center).powi(2)
                 <= radius * radius
-                && in_board(x + dx, y + dy)
+                && in_board(image, x + dx, y + dy)
             {
                 let pixel = image.get_pixel_mut((x + dx) as u32, (y + dy) as u32);
                 if erase {
@@ -380,7 +395,8 @@ mod tests {
         let (url, center, bounds) = bitmap.export().unwrap();
         assert_eq!(bounds, Rect::new(339.0, 269.0, 342.0, 272.0));
         assert_eq!(center, Point::new(141.0, 91.0));
-        let imported = Bitmap::import(&decode_data_url(&url).unwrap(), center, 2.0).unwrap();
+        let imported =
+            Bitmap::import(&decode_data_url(&url).unwrap(), center, 2.0, ARTBOARD).unwrap();
         assert!(imported == bitmap, "reopened bitmap changed the pixels");
     }
 

@@ -1,4 +1,5 @@
 import VM from 'scratch-vm';
+import {Buffer} from 'buffer';
 import Renderer from 'scratch-render';
 import AudioEngine from 'scratch-audio';
 import {BitmapAdapter} from '@turbowarp/scratch-svg-renderer';
@@ -80,6 +81,12 @@ export function createHost(editorCanvas) {
         reportError(error, 'Audio initialization');
     }
     for (const font of ['Helvetica Neue', 'Helvetica', 'Arial']) vm.runtime.fontManager.restrictFont(font);
+    vm.runtime.fontManager.on('change', () => {
+        const fonts = vm.runtime.fontManager.getFonts().map(({name, family, data}) => ({
+            name, family, data: data ? Buffer.from(data).toString('base64') : null
+        }));
+        emit('costumeFontsChanged', {fonts});
+    });
     vm.setLocale('en', {});
     vm.setInEditor(true);
     vm.initialized = true;
