@@ -574,16 +574,15 @@ impl Editor {
     }
 
     fn pan_limits(&self, rect: Rect) -> (Vec2, Vec2) {
-        let bounds = self
-            .layout
-            .bounds
-            .unwrap_or(Rect::from_min_max(Pos2::ZERO, Pos2::ZERO));
-        let viewport = rect.size();
-        let min =
-            Vec2::ZERO.min(viewport / 2.0 - bounds.max.to_vec2() * self.zoom) - viewport / 2.0;
-        let max =
-            Vec2::ZERO.max(viewport / 2.0 - bounds.min.to_vec2() * self.zoom) + viewport / 2.0;
-        (min, max)
+        // Scratch Blocks bounds the content by at least half a visible workspace
+        // on each side. The opposite edge can scroll all the way into view.
+        let bounds = self.layout.bounds.unwrap_or(Rect::from_pos(Pos2::ZERO));
+        let view = rect.size();
+        let lo = bounds.min.to_vec2() * self.zoom;
+        let hi = bounds.max.to_vec2() * self.zoom;
+        let content_lo = (lo - view / 2.0).min(hi - view);
+        let content_hi = (hi + view / 2.0).max(lo + view);
+        (view - content_hi, -content_lo)
     }
 
     pub(super) fn scrollbars(&self, workspace: Rect, flyout: Rect) -> Vec<Scrollbar> {
@@ -595,8 +594,8 @@ impl Editor {
                 let (track, length, visible, scroll) = if horizontal {
                     (
                         Rect::from_min_max(
-                            workspace.left_bottom() - vec2(0.0, 12.0),
-                            workspace.right_bottom() - vec2(12.0, 0.0),
+                            workspace.left_bottom() + vec2(0.5, -11.5),
+                            workspace.right_bottom() - vec2(11.5, 0.5),
                         ),
                         range.x,
                         workspace.width(),
@@ -605,8 +604,8 @@ impl Editor {
                 } else {
                     (
                         Rect::from_min_max(
-                            workspace.right_top() - vec2(12.0, 0.0),
-                            workspace.right_bottom() - vec2(0.0, 12.0),
+                            workspace.right_top() + vec2(-11.5, 0.5),
+                            workspace.right_bottom() - vec2(0.5, 11.5),
                         ),
                         range.y,
                         workspace.height(),
@@ -661,7 +660,9 @@ impl Scrollbar {
         } else {
             track.height()
         };
-        let size = (extent * view / (view + limit)).max(12.0).min(extent);
+        let size = (extent * view / (view + limit).max(1.0))
+            .max(12.0)
+            .min(extent);
         let start = (extent - size) * (scroll / limit.max(1.0)).clamp(0.0, 1.0);
         let handle = if horizontal {
             Rect::from_min_size(track.min + vec2(start, 2.0), vec2(size, 8.0))

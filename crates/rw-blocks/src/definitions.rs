@@ -292,6 +292,8 @@ impl Palette {
     pub fn category(self, category: &str) -> [Color32; 3] {
         let category = match category {
             "sound" => "sounds",
+            "events" => "event",
+            "variables" => "data",
             "procedures" | "myBlocks" => "more",
             other => other,
         };

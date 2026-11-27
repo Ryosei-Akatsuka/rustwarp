@@ -320,6 +320,11 @@ impl Editor {
             }
         }
         self.draw_categories(ui, category_rect, palette, theme);
+        if self.options.show_flyout {
+            let stroke = Stroke::new(1.0, theme.ui_black_transparent);
+            painter.vline(flyout.left() + 0.5, flyout.y_range(), stroke);
+            painter.vline(flyout.right() + 0.5, flyout.y_range(), stroke);
+        }
         for bar in self.scrollbars(workspace, flyout) {
             let hover = ui
                 .ctx()
@@ -1820,9 +1825,9 @@ fn theme_frame(palette: Palette) -> Frame {
 
 fn grid(painter: &Painter, rect: Rect, view: View, color: Color32) {
     let spacing = 40.0 * view.zoom;
-    let extent = (2.0 * view.zoom).max(1.0);
-    let mut x = rect.left() + (view.origin.x - rect.left() + spacing / 2.0).rem_euclid(spacing);
-    let start_y = rect.top() + (view.origin.y - rect.top() + spacing / 2.0).rem_euclid(spacing);
+    let extent = 2.0 * view.zoom;
+    let mut x = rect.left() + (view.origin.x - rect.left() + 20.5 * view.zoom).rem_euclid(spacing);
+    let start_y = rect.top() + (view.origin.y - rect.top() + 20.5 * view.zoom).rem_euclid(spacing);
     while x < rect.right() {
         let mut y = start_y;
         while y < rect.bottom() {

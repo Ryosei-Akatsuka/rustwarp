@@ -521,6 +521,9 @@ impl Measure {
                 }
             }
             let padding = |token: Option<&Token>| {
+                if shadow_field && matches!(token, Some(Token::Arg(arg)) if is_menu(arg)) {
+                    return PADDING + 3.0;
+                }
                 if !shape.reporter() || shadow_field {
                     return PADDING;
                 }
@@ -663,7 +666,11 @@ impl Measure {
                             decorations.push(Visual::Image {
                                 source: "dropdown-arrow.svg".into(),
                                 rect: Rect::from_min_size(
-                                    pos2(x + field_width - 16.0 - box_padding / 2.0, cy - 6.0),
+                                    pos2(
+                                        x + field_width - 16.0 - box_padding / 2.0
+                                            + if shadow_field { 3.0 } else { 0.0 },
+                                        cy - 6.0,
+                                    ),
                                     vec2(12.0, 12.0),
                                 ),
                             });
