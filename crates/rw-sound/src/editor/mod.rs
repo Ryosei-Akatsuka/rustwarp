@@ -202,8 +202,11 @@ impl Layout {
         };
 
         let wave_width = content.width();
-        let wave_height = (wave_width - 2.0) * crate::waveform::VIEWBOX_HEIGHT
+        let wave_height = ((wave_width - 2.0) * crate::waveform::VIEWBOX_HEIGHT
             / crate::waveform::VIEWBOX_WIDTH
+            * 64.0)
+            .floor()
+            / 64.0
             + 2.0;
         let wave_outer = Rect::from_min_size(
             Pos2::new(content.left(), row1.bottom() + 16.0 + 20.0),
@@ -219,8 +222,9 @@ impl Layout {
             Pos2::new(content.left(), wave_outer.bottom() + 20.0 + 16.0),
             Vec2::new(content.width(), row3_height),
         );
-        let play = Rect::from_center_size(
-            Pos2::new(row3.left() + 24.0, row3.center().y),
+        let play_top = (row3.center().y - 24.0).round();
+        let play = Rect::from_min_size(
+            Pos2::new(row3.left(), play_top),
             Vec2::splat(48.0),
         );
         let effects = Rect::from_min_size(
@@ -365,6 +369,7 @@ pub struct Editor {
     #[cfg(target_arch = "wasm32")]
     test_load_sound: bool,
     test_hover: Option<Effect>,
+    last_waveform_uri: Option<String>,
 }
 
 impl Default for Editor {
@@ -394,6 +399,7 @@ impl Default for Editor {
             #[cfg(target_arch = "wasm32")]
             test_load_sound: false,
             test_hover: None,
+            last_waveform_uri: None,
         }
     }
 }
@@ -1360,22 +1366,29 @@ impl Editor {
 
         let painter = ui.painter().clone();
         let left_corner = CornerRadius {
-            nw: 8,
+            nw: 4,
             ne: 0,
-            sw: 8,
+            sw: 4,
             se: 0,
         };
         let right_corner = CornerRadius {
             nw: 0,
-            ne: 8,
+            ne: 4,
             sw: 0,
-            se: 8,
+            se: 4,
         };
         let (first_corner, second_corner) = if layout.rtl {
             (right_corner, left_corner)
         } else {
             (left_corner, right_corner)
         };
+        painter.rect(
+            rect,
+            CornerRadius::same(4),
+            theme.ui_white,
+            Stroke::NONE,
+            StrokeKind::Inside,
+        );
         if can_undo && r1.is_pointer_button_down_on() {
             painter.rect(
                 first,
@@ -1396,7 +1409,7 @@ impl Editor {
         }
         painter.rect(
             rect,
-            CornerRadius::same(8),
+            CornerRadius::same(4),
             Color32::TRANSPARENT,
             Stroke::new(1.0, theme.ui_black_transparent),
             StrokeKind::Inside,
@@ -1404,17 +1417,17 @@ impl Editor {
         painter.line_segment(
             [
                 Pos2::new(
-                    split + if layout.rtl { 0.5 } else { -0.5 },
+                    split + if layout.rtl { -0.5 } else { 0.5 },
                     rect.top() + 1.0,
                 ),
                 Pos2::new(
-                    split + if layout.rtl { 0.5 } else { -0.5 },
+                    split + if layout.rtl { -0.5 } else { 0.5 },
                     rect.bottom() - 1.0,
                 ),
             ],
             Stroke::new(1.0, theme.ui_black_transparent),
         );
-        let size = Vec2::splat(18.8125);
+        let size = Vec2::new(20.0, 18.8125);
         let offset = if layout.rtl { -0.5 } else { 0.5 };
         for (icon, rect, enabled) in [
             (Icon::Undo, first, can_undo),
@@ -1603,7 +1616,11 @@ impl Editor {
         // CSS paints the waveform background under its translucent border.
         let wave_bg = blend_over(theme.assets_background, Color32::from_rgb(207, 99, 207), 0.15);
         let [r, g, b, a] = theme.ui_black_transparent.to_srgba_unmultiplied();
-        let wave_border = blend_over(wave_bg, Color32::from_rgb(r, g, b), f32::from(a) / 255.0);
+        let wave_border = blend_over_floor(
+            wave_bg,
+            Color32::from_rgb(r, g, b),
+            (f32::from(a) / 255.0).max(0.15),
+        );
         painter.rect(
             layout.wave_outer,
             CornerRadius::same(5),
@@ -1612,8 +1629,19 @@ impl Editor {
             StrokeKind::Inside,
         );
         if let Some(loaded) = self.loaded.as_ref() {
-            let clipped = painter.with_clip_rect(layout.wave_inner);
-            loaded.waveform.paint(&clipped, layout.wave_inner);
+            let mut clipped = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(layout.wave_inner)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+            );
+            clipped.set_clip_rect(layout.wave_inner);
+            let painted_uri = loaded.waveform.paint(&clipped, layout.wave_inner);
+            if painted_uri.as_deref() != self.last_waveform_uri.as_deref() {
+                if let Some(previous) = self.last_waveform_uri.take() {
+                    ui.ctx().forget_image(&previous);
+                }
+                self.last_waveform_uri = painted_uri;
+            }
         }
 
         if let (Some(start), Some(end)) = (self.trim_start, self.trim_end) {
@@ -1714,9 +1742,20 @@ fn blend_over(background: Color32, foreground: Color32, opacity: f32) -> Color32
     )
 }
 
+fn blend_over_floor(background: Color32, foreground: Color32, opacity: f32) -> Color32 {
+    let blend = |a, b| (f32::from(a) * (1.0 - opacity) + f32::from(b) * opacity).floor() as u8;
+    Color32::from_rgb(
+        blend(background.r(), foreground.r()),
+        blend(background.g(), foreground.g()),
+        blend(background.b(), foreground.b()),
+    )
+}
+
 fn paint_divider(painter: &egui::Painter, x: f32, row: Rect, theme: &Theme) {
+    let top = row.top().round();
+    let bottom = row.bottom().round();
     painter.extend(egui::Shape::dashed_line(
-        &[Pos2::new(x, row.top()), Pos2::new(x, row.bottom())],
+        &[Pos2::new(x, top), Pos2::new(x, bottom)],
         Stroke::new(1.0, theme.ui_black_transparent),
         3.0,
         2.0,
