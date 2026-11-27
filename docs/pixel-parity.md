@@ -68,20 +68,22 @@ The table compares production captures at 1280×720, DPR 1 and English. The befo
 
 The remaining Code and Costume differences include the Backpack strip on the separate addon integration branch and the block and costume renderers. The Make a Block dialog, color pickers, and addon settings retain visible layout differences. The player capture omits the live featured-project feed. Library thumbnails come from the Scratch CDN. Exact comparison also counts small differences from Canvas2D glyph rasterization, fractional placement, texture sampling, shadows, and WebGPU alpha blending.
 
+In the block editor (`rw-blocks`), matching Scratch Blocks field padding (`EDITABLE_FIELD_PADDING`), `INPUT_AND_FIELD_MIN_X`, right-aligned loop icons, Data category flyout gaps, category circle inner stroke, flyout borders, opaque pre-blended flyout background, and viewport-clamped block shader projection reduced `editor-code` from 5.62% to 3.71% (>16) and `modal-make-a-block` from 24.67% to 1.26% (>16). Remaining residue in `editor-code` (3.71% >16) comes from non-`rw-blocks` areas or cross-branch omissions: the 32 px Backpack strip (1.19%) and the resulting 32 px vertical shift of the extension button (0.25%), workspace zoom controls, and scrollbars plus the workspace sprite watermark (0.67%), the stage and sprite pane (0.50%), the menu bar and tabs (0.21%), and 1 px stroke/glyph anti-aliasing across the category rail (0.07%) and flyout blocks (0.81%). In `code-sensing`, the three `colour_picker` shadows use random colors in reference TurboWarp. In `modal-variable`, `modal-list`, and `modal-make-a-block`, the reference captures shift the page behind the modal overlay by (-2, -7) px and use sRGB overlay compositing vs WebGPU linear blending.
+
 Two scenarios were also checked against the existing DPR 2 and Japanese references. The DPR 2 backing-buffer fix reduced `editor-code` from 37.88% to 5.58% and `menu-settings-language` from 60.84% to 5.17% at the greater-than-16 threshold. The Japanese captures measured 10.51% and 9.43%, respectively.
 
 | Scenario | Before >16 | After >16 | Before exact | After exact |
 | --- | ---: | ---: | ---: | ---: |
-| `editor-code` | 8.05% | 5.62% | 12.84% | 10.58% |
-| `code-motion` | 8.12% | 5.70% | 12.96% | 10.69% |
-| `code-looks` | 8.60% | 6.17% | 13.23% | 10.96% |
-| `code-sound` | 8.44% | 6.02% | 13.29% | 11.03% |
-| `code-events` | 8.11% | 5.69% | 13.01% | 10.75% |
-| `code-control` | 7.43% | 5.01% | 12.31% | 10.05% |
-| `code-sensing` | 8.14% | 5.72% | 13.22% | 10.95% |
-| `code-operators` | 7.86% | 5.44% | 12.78% | 10.51% |
-| `code-variables` | 8.89% | 6.47% | 14.34% | 12.07% |
-| `code-my-blocks` | 6.29% | 3.87% | 12.12% | 9.86% |
+| `editor-code` | 8.05% | 3.71% | 12.84% | 7.53% |
+| `code-motion` | 8.12% | 3.63% | 12.96% | 7.43% |
+| `code-looks` | 8.60% | 3.84% | 13.23% | 7.18% |
+| `code-sound` | 8.44% | 3.66% | 13.29% | 7.03% |
+| `code-events` | 8.11% | 3.53% | 13.01% | 7.20% |
+| `code-control` | 7.43% | 3.33% | 12.31% | 6.81% |
+| `code-sensing` | 8.14% | 3.47% | 13.22% | 7.35% |
+| `code-operators` | 7.86% | 3.61% | 12.78% | 6.93% |
+| `code-variables` | 8.89% | 3.36% | 14.34% | 7.16% |
+| `code-my-blocks` | 6.29% | 2.78% | 12.12% | 6.09% |
 | `costumes-vector` | 17.07% | 14.62% | 21.19% | 18.89% |
 | `costumes-bitmap` | 17.45% | 15.00% | 21.61% | 19.32% |
 | `costumes-vector-select` | 17.07% | 14.62% | 21.19% | 18.89% |
@@ -146,20 +148,20 @@ Two scenarios were also checked against the existing DPR 2 and Japanese referenc
 | `context-sprite` | 8.29% | 5.63% | 13.28% | 10.86% |
 | `context-costume` | 17.11% | 14.62% | 21.45% | 19.10% |
 | `context-sound` | — | — | — | — |
-| `context-workspace` | 8.34% | 5.91% | 14.75% | 12.49% |
-| `context-block` | 8.74% | 6.32% | 13.96% | 11.69% |
-| `modal-variable` | 94.26% | 3.13% | 94.37% | 35.26% |
-| `modal-list` | 96.36% | 2.75% | 96.40% | 35.65% |
-| `modal-make-a-block` | 83.87% | 24.67% | 84.00% | 46.35% |
+| `context-workspace` | 8.34% | 3.70% | 14.75% | 7.52% |
+| `context-block` | 8.74% | 3.83% | 13.96% | 7.71% |
+| `modal-variable` | 94.26% | 2.55% | 94.37% | 34.65% |
+| `modal-list` | 96.36% | 2.52% | 96.40% | 35.34% |
+| `modal-make-a-block` | 83.87% | 1.26% | 84.00% | 24.07% |
 | `loading-project` | 2.73% | 0.01% | 3.08% | 0.49% |
 | `alert-saving` | 8.12% | 5.71% | 12.93% | 10.69% |
 | `alert-saved` | 8.14% | 5.72% | 12.95% | 10.70% |
 | `alert-warning` | 12.58% | 6.03% | 17.33% | 11.08% |
 | `alert-success` | 11.92% | 5.64% | 16.85% | 10.64% |
 | `alert-importing` | 11.96% | 5.76% | 16.87% | 10.74% |
-| `theme-dark` | 7.84% | 5.51% | 12.19% | 9.09% |
-| `accent-red` | 8.05% | 5.62% | 12.84% | 10.58% |
-| `accent-purple` | 8.04% | 5.62% | 13.18% | 11.00% |
-| `accent-blue` | 8.05% | 5.64% | 18.57% | 16.76% |
-| `accent-rainbow` | 13.48% | 5.62% | 18.21% | 14.41% |
+| `theme-dark` | 7.84% | 3.46% | 12.19% | 7.95% |
+| `accent-red` | 8.05% | 3.71% | 12.84% | 7.53% |
+| `accent-purple` | 8.04% | 3.70% | 13.18% | 7.96% |
+| `accent-blue` | 8.05% | 3.73% | 18.57% | 13.71% |
+| `accent-rainbow` | 13.48% | 3.70% | 18.21% | 11.37% |
 | `addon-pause` | 7.99% | 5.57% | 12.79% | 10.52% |
