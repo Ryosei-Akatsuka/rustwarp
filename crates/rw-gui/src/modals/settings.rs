@@ -278,11 +278,7 @@ fn set_value(settings: &mut SettingsState, kind: SettingKind, on: bool, rt: &mut
         }
         SettingKind::HighQualityPen => {
             settings.high_quality_pen = on;
-            raw(
-                rt,
-                "renderer.setUseHighQualityRender",
-                serde_json::json!([on]),
-            );
+            rt.send(Command::SetHighQualityPen { enabled: on });
         }
         SettingKind::WarpTimer => {
             settings.warp_timer = on;
@@ -672,11 +668,10 @@ fn custom_stage_size(
 }
 
 fn send_stage_size(settings: &SettingsState, rt: &mut dyn Runtime) {
-    raw(
-        rt,
-        "setStageSize",
-        serde_json::json!([settings.stage_width, settings.stage_height]),
-    );
+    rt.send(Command::SetStageSize {
+        width: settings.stage_width.max(1) as u32,
+        height: settings.stage_height.max(1) as u32,
+    });
 }
 
 /// `components/forms/input.css` の丸い数値入力。Enter / フォーカス喪失で確定する。

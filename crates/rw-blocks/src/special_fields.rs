@@ -82,7 +82,7 @@ pub(crate) fn edit_matrix(
         .collect();
 }
 
-pub(crate) fn edit_note(ui: &mut egui::Ui, value: &mut String) {
+pub(crate) fn edit_note(ui: &mut egui::Ui, value: &mut String) -> Option<i32> {
     const MAX: i32 = 130;
     const PITCH: [&str; 12] = [
         "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "G♯", "A", "B♭", "B",
@@ -134,6 +134,7 @@ pub(crate) fn edit_note(ui: &mut egui::Ui, value: &mut String) {
             )
         })
         .collect();
+    let mut played = None;
     if let Some(pointer) = response
         .interact_pointer_pos()
         .filter(|_| response.clicked())
@@ -143,6 +144,7 @@ pub(crate) fn edit_note(ui: &mut egui::Ui, value: &mut String) {
             .find(|(key, _)| key.contains(pointer))
     {
         note = (*pitch).min(MAX);
+        played = Some(note);
     }
     for (index, (key, pitch)) in white_keys.iter().chain(&black_keys).enumerate() {
         let color = if note == *pitch {
@@ -174,4 +176,5 @@ pub(crate) fn edit_note(ui: &mut egui::Ui, value: &mut String) {
     if note != old_note {
         *value = note.to_string();
     }
+    played
 }
