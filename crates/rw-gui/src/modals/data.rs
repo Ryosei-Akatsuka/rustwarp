@@ -223,6 +223,13 @@ pub struct SoundData {
     pub sample_count: u32,
 }
 
+/// 拡張機能のクレジット 1 件（リンク付きに対応）。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Credit {
+    pub name: String,
+    pub link: Option<String>,
+}
+
 /// ライブラリのグリッドに並ぶ 1 件。
 #[derive(Clone, Debug, Default)]
 pub struct Item {
@@ -231,6 +238,8 @@ pub struct Item {
     pub tags: Vec<String>,
     /// サムネイルの `md5ext`（Scratch CDN の URL に使う）。
     pub md5ext: Option<String>,
+    /// 外部サムネイル URL（拡張機能ギャラリーの `iconURL` など）。
+    pub icon_url: Option<String>,
     /// ホバー中に 300ms ごとに切り替えるコスチュームの `md5ext`。
     pub icons: Vec<String>,
     pub raw_icon: Option<&'static ImageAsset>,
@@ -240,13 +249,13 @@ pub struct Item {
     pub incompatible_with_scratch: bool,
     pub bluetooth_required: bool,
     pub internet_required: bool,
-    pub collaborator: Option<&'static str>,
-    pub credits: Vec<&'static str>,
-    pub docs_uri: Option<&'static str>,
-    pub samples: Vec<(&'static str, &'static str)>,
-    pub extension_id: Option<&'static str>,
-    pub extension_url: Option<&'static str>,
-    pub href: Option<&'static str>,
+    pub collaborator: Option<String>,
+    pub credits: Vec<Credit>,
+    pub docs_uri: Option<String>,
+    pub samples: Vec<(String, String)>,
+    pub extension_id: Option<String>,
+    pub extension_url: Option<String>,
+    pub href: Option<String>,
     pub coming_soon: bool,
     /// グリッド内の区切り線（favorites セクションと拡張機能ギャラリーの境目）。
     pub separator: bool,
@@ -257,11 +266,14 @@ pub struct Item {
 }
 
 impl Item {
-    /// Scratch CDN のサムネイル URL。
+    /// サムネイル URL（外部 `icon_url` があれば優先、無ければ Scratch CDN）。
     ///
     /// egui の SVG ローダーは URI の拡張子で形式を判定するため、実際のリクエストには
     /// 影響しない `?x=.svg`（または `.png`）を付けて拡張子を伝える。
     pub fn thumbnail_url(&self) -> Option<String> {
+        if let Some(url) = &self.icon_url {
+            return Some(url.clone());
+        }
         self.md5ext.as_ref().map(|md5| {
             let ext = md5.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("png");
             format!("https://cdn.assets.scratch.mit.edu/internalapi/asset/{md5}/get/?x=.{ext}")
@@ -510,14 +522,14 @@ fn ext(
         raw_icon: Some(icon),
         inset_icon: inset,
         featured: true,
-        extension_id: Some(extension_id),
+        extension_id: Some(extension_id.to_owned()),
         ..Default::default()
     }
 }
 
-/// 組み込み拡張機能 + TurboWarp 独自の項目 + ギャラリーへのリンク。
-pub fn extensions() -> Vec<Item> {
-    let mut items = vec![
+/// 組み込み拡張機能（ギャラリーセクションを含まない）。
+pub fn builtin_extensions() -> Vec<Item> {
+    vec![
         ext(
             "gui.extension.music.name",
             "Music",
@@ -549,7 +561,7 @@ pub fn extensions() -> Vec<Item> {
             &["scratch"],
         ),
         Item {
-            extension_url: Some("https://extensions.turbowarp.org/lab/face-sensing.js"),
+            extension_url: Some("https://extensions.turbowarp.org/lab/face-sensing.js".into()),
             ..ext(
                 "tw.extension.faceSensing.name",
                 "Face Sensing",
@@ -562,7 +574,7 @@ pub fn extensions() -> Vec<Item> {
             )
         },
         Item {
-            collaborator: Some("Amazon Web Services"),
+            collaborator: Some("Amazon Web Services".into()),
             internet_required: true,
             ..ext(
                 "gui.extension.text2speech.name",
@@ -576,7 +588,7 @@ pub fn extensions() -> Vec<Item> {
             )
         },
         Item {
-            collaborator: Some("Google"),
+            collaborator: Some("Google".into()),
             internet_required: true,
             ..ext(
                 "gui.extension.translate.name",
@@ -590,7 +602,7 @@ pub fn extensions() -> Vec<Item> {
             )
         },
         Item {
-            collaborator: Some("JoyLabz"),
+            collaborator: Some("JoyLabz".into()),
             ..ext(
                 "gui.extension.makeymakey.name",
                 "Makey Makey",
@@ -603,7 +615,7 @@ pub fn extensions() -> Vec<Item> {
             )
         },
         Item {
-            collaborator: Some("micro:bit"),
+            collaborator: Some("micro:bit".into()),
             bluetooth_required: true,
             internet_required: true,
             ..ext(
@@ -618,7 +630,7 @@ pub fn extensions() -> Vec<Item> {
             )
         },
         Item {
-            collaborator: Some("LEGO"),
+            collaborator: Some("LEGO".into()),
             bluetooth_required: true,
             internet_required: true,
             ..ext(
@@ -633,7 +645,7 @@ pub fn extensions() -> Vec<Item> {
             )
         },
         Item {
-            collaborator: Some("LEGO"),
+            collaborator: Some("LEGO".into()),
             bluetooth_required: true,
             internet_required: true,
             ..ext(
@@ -648,7 +660,7 @@ pub fn extensions() -> Vec<Item> {
             )
         },
         Item {
-            collaborator: Some("LEGO"),
+            collaborator: Some("LEGO".into()),
             bluetooth_required: true,
             internet_required: true,
             ..ext(
@@ -663,7 +675,7 @@ pub fn extensions() -> Vec<Item> {
             )
         },
         Item {
-            collaborator: Some("Vernier"),
+            collaborator: Some("Vernier".into()),
             bluetooth_required: true,
             internet_required: true,
             ..ext(
@@ -715,21 +727,52 @@ pub fn extensions() -> Vec<Item> {
                 &["tw"],
             )
         },
-    ];
-    items.push(Item::separator_item());
-    items.push(Item {
-        name: rw_i18n::t("tw.extensionGallery.name", "TurboWarp Extension Gallery"),
-        description: rw_i18n::t(
-            "tw.extensionGallery.more",
-            "Learn more about extensions at extensions.turbowarp.org.",
+    ]
+}
+
+fn gallery_card(description_id: &'static str, description_default: &'static str) -> Item {
+    Item {
+        name: rw_i18n::t_args(
+            "tw.extensionGallery.name",
+            "{APP_NAME} Extension Gallery",
+            &[("APP_NAME", "TurboWarp")],
         ),
+        description: rw_i18n::t(description_id, description_default),
         tags: vec!["tw".into()],
         raw_icon: Some(&GALLERY_SVG),
         featured: true,
-        href: Some("https://extensions.turbowarp.org/"),
-        extension_id: Some("gallery"),
+        href: Some("https://extensions.turbowarp.org/".into()),
+        extension_id: Some("gallery".into()),
         ..Default::default()
-    });
+    }
+}
+
+pub fn gallery_more_item() -> Item {
+    gallery_card(
+        "tw.extensionGallery.more",
+        "Learn more about extensions at extensions.turbowarp.org.",
+    )
+}
+
+pub fn gallery_loading_item() -> Item {
+    gallery_card(
+        "tw.extensionGallery.loading",
+        "Loading extension gallery...",
+    )
+}
+
+pub fn gallery_error_item() -> Item {
+    gallery_card(
+        "tw.extensionGallery.error",
+        "Error loading extension gallery. Visit extensions.turbowarp.org to find more extensions.",
+    )
+}
+
+/// 組み込み拡張機能 + TurboWarp 独自の項目 + ギャラリーへのリンク。
+pub fn extensions() -> Vec<Item> {
+    let mut items = builtin_extensions();
+    items.push(Item::separator_item());
+    items.push(gallery_more_item());
     items
 }
 

@@ -203,53 +203,109 @@ pub fn modal<R>(
                 pal.header_foreground,
             );
 
+            let rtl = rw_i18n::is_rtl();
             if fullscreen {
-                // 左に「← Back」
-                let button = Rect::from_min_size(
-                    pos2(header.left() + 16.0, header.top()),
-                    vec2(140.0, HEADER_HEIGHT),
-                );
+                // LTR: 左に「← Back」、RTL: 右に「Back →」（アイコン反転）
+                let button = if rtl {
+                    Rect::from_min_size(
+                        pos2(header.right() - 16.0 - 140.0, header.top()),
+                        vec2(140.0, HEADER_HEIGHT),
+                    )
+                } else {
+                    Rect::from_min_size(
+                        pos2(header.left() + 16.0, header.top()),
+                        vec2(140.0, HEADER_HEIGHT),
+                    )
+                };
                 let resp = ui.interact(button, ui.scope_id().with("modal-back"), Sense::click());
-                let icon_rect = Rect::from_center_size(
-                    pos2(button.left() + 12.0, button.center().y),
-                    vec2(24.0, 24.0),
-                );
-                egui::Image::new(rw_theme::gui_asset!("lib/assets/icon--back.svg"))
-                    .paint_at(ui, icon_rect);
-                text::paint_aligned(
-                    ui.painter(),
-                    pos2(icon_rect.right() + 8.0, button.center().y),
-                    Align2::LEFT_CENTER,
-                    rw_i18n::t("gui.modal.back", "Back"),
-                    TextStyle::gui(16.0),
-                    pal.header_foreground,
-                );
+                if rtl {
+                    let icon_rect = Rect::from_center_size(
+                        pos2(button.right() - 12.0, button.center().y),
+                        vec2(24.0, 24.0),
+                    );
+                    crate::stage_header::icons::paint_image_flipped(
+                        ui,
+                        egui::Image::new(rw_theme::gui_asset!("lib/assets/icon--back.svg")),
+                        icon_rect,
+                        Color32::WHITE,
+                    );
+                    text::paint_aligned(
+                        ui.painter(),
+                        pos2(icon_rect.left() - 8.0, button.center().y),
+                        Align2::RIGHT_CENTER,
+                        rw_i18n::t("gui.modal.back", "Back"),
+                        TextStyle::gui(16.0),
+                        pal.header_foreground,
+                    );
+                } else {
+                    let icon_rect = Rect::from_center_size(
+                        pos2(button.left() + 12.0, button.center().y),
+                        vec2(24.0, 24.0),
+                    );
+                    egui::Image::new(rw_theme::gui_asset!("lib/assets/icon--back.svg"))
+                        .paint_at(ui, icon_rect);
+                    text::paint_aligned(
+                        ui.painter(),
+                        pos2(icon_rect.right() + 8.0, button.center().y),
+                        Align2::LEFT_CENTER,
+                        rw_i18n::t("gui.modal.back", "Back"),
+                        TextStyle::gui(16.0),
+                        pal.header_foreground,
+                    );
+                }
                 if resp.clicked() {
                     close = true;
                 }
             } else {
                 if spec.help {
-                    let help_rect = Rect::from_min_size(
-                        pos2(header.left() + 12.0, header.center().y - 12.0),
-                        vec2(76.0, 24.0),
-                    );
+                    let help_rect = if rtl {
+                        Rect::from_min_size(
+                            pos2(header.right() - 12.0 - 76.0, header.center().y - 12.0),
+                            vec2(76.0, 24.0),
+                        )
+                    } else {
+                        Rect::from_min_size(
+                            pos2(header.left() + 12.0, header.center().y - 12.0),
+                            vec2(76.0, 24.0),
+                        )
+                    };
                     let resp =
                         ui.interact(help_rect, ui.scope_id().with("modal-help"), Sense::click());
-                    egui::Image::new(rw_theme::gui_asset!("lib/assets/icon--help.svg")).paint_at(
-                        ui,
-                        Rect::from_center_size(
-                            pos2(help_rect.left() + 12.0, help_rect.center().y),
-                            vec2(24.0, 24.0),
-                        ),
-                    );
-                    text::paint_aligned(
-                        ui.painter(),
-                        pos2(help_rect.left() + 24.0, help_rect.center().y),
-                        Align2::LEFT_CENTER,
-                        rw_i18n::t("gui.modal.help", "Help"),
-                        TextStyle::gui(12.0),
-                        pal.header_foreground,
-                    );
+                    if rtl {
+                        egui::Image::new(rw_theme::gui_asset!("lib/assets/icon--help.svg"))
+                            .paint_at(
+                                ui,
+                                Rect::from_center_size(
+                                    pos2(help_rect.right() - 12.0, help_rect.center().y),
+                                    vec2(24.0, 24.0),
+                                ),
+                            );
+                        text::paint_aligned(
+                            ui.painter(),
+                            pos2(help_rect.right() - 24.0, help_rect.center().y),
+                            Align2::RIGHT_CENTER,
+                            rw_i18n::t("gui.modal.help", "Help"),
+                            TextStyle::gui(12.0),
+                            pal.header_foreground,
+                        );
+                    } else {
+                        egui::Image::new(rw_theme::gui_asset!("lib/assets/icon--help.svg"))
+                            .paint_at(
+                                ui,
+                                Rect::from_center_size(
+                                    pos2(help_rect.left() + 12.0, help_rect.center().y),
+                                    vec2(24.0, 24.0),
+                                ),
+                            );
+                        text::paint_aligned(
+                            ui.painter(),
+                            pos2(help_rect.left() + 24.0, help_rect.center().y),
+                            Align2::LEFT_CENTER,
+                            rw_i18n::t("gui.modal.help", "Help"),
+                            TextStyle::gui(12.0),
+                            pal.header_foreground,
+                        );
+                    }
                     if resp.clicked() {
                         help_clicked = true;
                     }
@@ -278,12 +334,14 @@ pub fn modal<R>(
     }
 }
 
-/// 右上の × ボタン。`components/close-button/close-button.css` の `large`。
+/// 右上（RTL では左上）の × ボタン。`components/close-button/close-button.css` の `large`。
 pub fn close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str) -> bool {
-    let button = Rect::from_center_size(
-        pos2(header.right() - 16.0 - 14.0, header.center().y),
-        vec2(36.0, 36.0),
-    );
+    let cx = if rw_i18n::is_rtl() {
+        header.left() + 16.0 + 14.0
+    } else {
+        header.right() - 16.0 - 14.0
+    };
+    let button = Rect::from_center_size(pos2(cx, header.center().y), vec2(36.0, 36.0));
     let resp = ui.interact(button, ui.scope_id().with(id), Sense::click());
     let hovered = resp.hovered();
     let size = if hovered { 30.0 } else { 28.0 };

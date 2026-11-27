@@ -20,8 +20,9 @@ const svgText = svg.toString();
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jMioAAAAASUVORK5CYII=', 'base64');
 
 const browser = await chromium.launch({
+    channel: 'chromium',
     executablePath: process.env.CHROMIUM_PATH,
-    args: ['--enable-unsafe-webgpu', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+    args: ['--enable-unsafe-swiftshader', '--enable-unsafe-webgpu', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
 });
 try {
     const page = await browser.newPage({

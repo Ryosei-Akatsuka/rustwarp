@@ -135,17 +135,27 @@ pub(crate) fn accent_color(accent: Accent) -> Color32 {
     }
 }
 
-/// サブメニューの右向き矢印。`dropdown-caret.svg`（下向き 8×5）を -90° 回転したもの。
-pub(crate) fn paint_submenu_caret(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+/// サブメニューの矢印。LTR は右向き、RTL は左向き（`[dir="rtl"] .expand-caret { transform: rotate(90deg) }`）。
+pub(crate) fn paint_submenu_caret(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    color: Color32,
+    rtl: bool,
+) {
     let half_w = 2.5;
     let half_h = 4.0;
-    painter.add(egui::Shape::convex_polygon(
+    let pts = if rtl {
+        vec![
+            egui::pos2(center.x + half_w, center.y - half_h),
+            egui::pos2(center.x + half_w, center.y + half_h),
+            egui::pos2(center.x - half_w, center.y),
+        ]
+    } else {
         vec![
             egui::pos2(center.x - half_w, center.y - half_h),
             egui::pos2(center.x - half_w, center.y + half_h),
             egui::pos2(center.x + half_w, center.y),
-        ],
-        color,
-        egui::Stroke::NONE,
-    ));
+        ]
+    };
+    painter.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
 }

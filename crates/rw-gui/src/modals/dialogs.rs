@@ -1,8 +1,10 @@
 //! 確認ダイアログ、Invalid project、Restore Points、About。
 
-use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use rw_bridge::Runtime;
-use rw_core::{AppState, Command, ModalKind};
+use rw_core::{
+    AppState, Command, ConfirmRequest, ModalKind, RestorePointPendingAction, RestorePointThumbnail,
+};
 use rw_theme::{
     TextInput, Theme,
     text::{self, Overflow, TextStyle},
@@ -57,14 +59,27 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
                 galley.paint(ui.painter(), content.min, pal.text_primary);
                 let y = content.top() + height + 24.0;
 
+                let rtl = rw_i18n::is_rtl();
                 let ok_width = 80.0;
                 let cancel_width = 80.0;
-                let ok =
-                    Rect::from_min_size(pos2(content.right() - ok_width, y), vec2(ok_width, 44.0));
-                let cancel = Rect::from_min_size(
-                    pos2(ok.left() - 8.0 - cancel_width, y),
-                    vec2(cancel_width, 44.0),
-                );
+                let (ok, cancel) = if rtl {
+                    let ok = Rect::from_min_size(pos2(content.left(), y), vec2(ok_width, 44.0));
+                    let cancel = Rect::from_min_size(
+                        pos2(ok.right() + 8.0, y),
+                        vec2(cancel_width, 44.0),
+                    );
+                    (ok, cancel)
+                } else {
+                    let ok = Rect::from_min_size(
+                        pos2(content.right() - ok_width, y),
+                        vec2(ok_width, 44.0),
+                    );
+                    let cancel = Rect::from_min_size(
+                        pos2(ok.left() - 8.0 - cancel_width, y),
+                        vec2(cancel_width, 44.0),
+                    );
+                    (ok, cancel)
+                };
                 let ok_resp = ui.interact(ok, ui.scope_id().with("confirm-ok"), Sense::click());
                 let fill = if request.danger {
                     pal.data_primary
@@ -225,234 +240,915 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
     }
     if restore {
         state.modals.close();
+        state.modals.restore_points.loading = true;
+        state.modals.restore_points.error = None;
         state.modals.open(ModalKind::RestorePoints);
+        send(rt, "restorePoints.list", serde_json::json!([]));
     } else if close {
         state.modals.close();
     }
-    let _ = rt;
 }
 
 // ---------------------------------------------------------------------------
 // Restore points
 // ---------------------------------------------------------------------------
 
+const RESTORE_INTERVAL_POPUP_ID: &str = "rw_restore_point_interval_open";
+
 fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
+    // Handle pending confirmation outcome first (Load / Delete / DeleteAll).
+    if let Some((confirm_id, pending)) = state.modals.restore_points.pending_confirm {
+        if let Some(outcome) = state.modals.take_confirm_result() {
+            if outcome.id == confirm_id {
+                state.modals.restore_points.pending_confirm = None;
+                if outcome.confirmed {
+                    match pending {
+                        RestorePointPendingAction::Load(id) => {
+                            send(rt, "restorePoints.load", serde_json::json!([id]));
+                            state.modals.close();
+                            return;
+                        }
+                        RestorePointPendingAction::Delete(id) => {
+                            state.modals.restore_points.loading = true;
+                            state.modals.restore_points.error = None;
+                            send(rt, "restorePoints.delete", serde_json::json!([id]));
+                        }
+                        RestorePointPendingAction::DeleteAll => {
+                            state.modals.restore_points.loading = true;
+                            state.modals.restore_points.error = None;
+                            send(rt, "restorePoints.deleteAll", serde_json::json!([]));
+                        }
+                    }
+                }
+            }
+        } else if !state.modals.is_open(ModalKind::Confirm) {
+            state.modals.restore_points.pending_confirm = None;
+        }
+    }
+
+    // Request thumbnails for any loaded restore points that don't have one yet.
+    {
+        let rp = &mut state.modals.restore_points;
+        let missing: Vec<u64> = rp
+            .points
+            .iter()
+            .map(|p| p.id)
+            .filter(|id| !rp.thumbnails.contains_key(id))
+            .collect();
+        for id in missing {
+            rp.thumbnails.insert(id, RestorePointThumbnail::Loading);
+            send(rt, "restorePoints.getThumbnail", serde_json::json!([id]));
+        }
+    }
+
     let pal = frame::palette(theme);
+    let rtl = rw_i18n::is_rtl();
     let spec = frame::ModalSpec::new(rw_i18n::t("tw.restorePoints.title", "Restore Points"))
         .width(600.0)
         .top(50.0);
     let mut close = false;
-    let mut create = false;
     let mut new_interval = state.modals.restore_points.interval_minutes;
     let mut delete_all = false;
-    let mut load_index: Option<usize> = None;
-    let mut delete_index: Option<usize> = None;
-    let mut export_index: Option<usize> = None;
+    let mut load_id: Option<u64> = None;
+    let mut delete_target: Option<(u64, String)> = None;
+    let mut export_id: Option<u64> = None;
+    let mut dropdown_anchor: Option<Rect> = None;
+
+    let popup_id = egui::Id::unique(RESTORE_INTERVAL_POPUP_ID);
+    let mut dropdown_open = ctx.data(|d| d.get_temp::<bool>(popup_id)).unwrap_or(false);
+    let was_dropdown_open = dropdown_open;
+
     {
-        let points = state.modals.restore_points.clone();
-        let frame = frame::modal(ctx, theme, "restore-points-modal", &spec, |ui, body| {
-            let content = Rect::from_min_size(
-                pos2(body.left() + 36.0, body.top() + 24.0),
-                vec2(body.width() - 72.0, body.height() - 48.0),
-            );
-            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
-                egui::ScrollArea::vertical()
-                    .max_height((body.height() - 48.0).max(100.0))
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.set_width(content.width());
-                        let mut y = content.top();
-                        y += paragraph(
-                            ui,
-                            content,
-                            y,
-                            &rw_i18n::t(
-                                "tw.restorePoints.description",
-                                "TurboWarp periodically saves restore points on your computer to help recover your project if you forget to save. This is intended as a last resort for recovery. Your computer may silently delete these restore points at any time. DO NOT rely on this feature.",
+        let rp = state.modals.restore_points.clone();
+        let frame_res = frame::modal(ctx, theme, "restore-points-modal", &spec, |ui, body| {
+            let max_body_h = (ctx.content_rect().height() - 150.0).max(160.0);
+            let max_scroll_h = (max_body_h - 48.0).max(100.0);
+            let height_id = egui::Id::unique("restore-points-content-h");
+            let remembered_h = ctx
+                .data(|d| d.get_temp::<f32>(height_id))
+                .unwrap_or(max_scroll_h)
+                .clamp(64.0, max_scroll_h);
+            let content_w = (body.width() - 72.0).max(120.0);
+            let mut measured_h = remembered_h;
+            egui::Frame::NONE
+                .inner_margin(egui::Margin {
+                    left: 36,
+                    right: 36,
+                    top: 24,
+                    bottom: 24,
+                })
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .min_scrolled_height(remembered_h)
+                        .max_height(max_scroll_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width(content_w);
+                            let origin = ui.min_rect().min;
+                            let area = Rect::from_min_size(origin, vec2(content_w, 0.0));
+                            let mut y = origin.y;
+
+                        let description = rw_i18n::t_args(
+                            "tw.restorePoints.description",
+                            "{APP_NAME} periodically saves restore points on your computer to help recover your project if you forget to save. This is intended as a last resort for recovery. Your computer may silently delete these restore points at any time. DO NOT rely on this feature.",
+                            &[("APP_NAME", "TurboWarp")],
+                        );
+                        y += paragraph_aligned(ui, area, y, &description, &pal, rtl);
+
+                        // Interval selector line: "Restore points are created [dropdown]."
+                        let template = rw_i18n::t_args(
+                            "tw.restorePoints.intervalOption",
+                            "Restore points are created {time}.",
+                            &[("time", "\u{0000}")],
+                        );
+                        let (prefix, suffix) = template
+                            .split_once('\u{0000}')
+                            .unwrap_or((template.as_str(), ""));
+                        let text_style = TextStyle::gui(16.0);
+                        let select_style = TextStyle::gui(13.5);
+                        let selected_label = restore_interval_label(new_interval);
+                        let prefix_w = text::measure(ui.ctx(), prefix, text_style).x;
+                        let suffix_w = text::measure(ui.ctx(), suffix, text_style).x;
+                        let select_w =
+                            (text::measure(ui.ctx(), &selected_label, select_style).x + 30.0)
+                                .max(96.0);
+                        let row_h = 26.0;
+                        let row_cy = y + row_h / 2.0;
+
+                        let (prefix_x, select_x, suffix_x) = if rtl {
+                            let px = area.right() - prefix_w;
+                            let sx = px - select_w - 4.0;
+                            let sfx = sx - suffix_w - 4.0;
+                            (px, sx, sfx)
+                        } else {
+                            let px = area.left();
+                            let sx = px + prefix_w + 4.0;
+                            let sfx = sx + select_w + 4.0;
+                            (px, sx, sfx)
+                        };
+
+                        if !prefix.is_empty() {
+                            text::paint_aligned(
+                                ui.painter(),
+                                pos2(prefix_x, row_cy),
+                                Align2::LEFT_CENTER,
+                                prefix,
+                                text_style,
+                                pal.text_primary,
+                            );
+                        }
+                        let select_rect =
+                            Rect::from_min_size(pos2(select_x, y), vec2(select_w, row_h));
+                        let select_resp = ui
+                            .interact(
+                                select_rect,
+                                ui.scope_id().with("restore-interval-select"),
+                                Sense::click(),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand);
+                        ui.painter().rect(
+                            select_rect,
+                            CornerRadius::same(4),
+                            theme.input_background,
+                            Stroke::new(
+                                1.0,
+                                if select_resp.hovered() || dropdown_open {
+                                    pal.looks_secondary
+                                } else {
+                                    pal.ui_black_transparent
+                                },
                             ),
-                            &pal,
+                            StrokeKind::Inside,
                         );
-                        let interval_rect = Rect::from_min_size(
-                            pos2(content.left(), y),
-                            vec2(content.width(), 32.0),
+                        text::paint_aligned(
+                            ui.painter(),
+                            pos2(
+                                if rtl {
+                                    select_rect.right() - 8.0
+                                } else {
+                                    select_rect.left() + 8.0
+                                },
+                                select_rect.center().y,
+                            ),
+                            if rtl {
+                                Align2::RIGHT_CENTER
+                            } else {
+                                Align2::LEFT_CENTER
+                            },
+                            &selected_label,
+                            select_style,
+                            pal.text_primary,
                         );
-                        ui.scope_builder(egui::UiBuilder::new().max_rect(interval_rect), |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(rw_i18n::t("tw.restorePoints.intervalOption", "Restore points are created"));
-                                egui::ComboBox::from_id_salt("restore-point-interval")
-                                    .selected_text(restore_interval_label(new_interval))
-                                    .show_ui(ui, |ui| {
-                                        for minutes in [1, 5, 10, 15, 30, 0] {
-                                            ui.selectable_value(&mut new_interval, minutes, restore_interval_label(minutes));
-                                        }
-                                    });
-                            });
-                        });
-                        y += 40.0;
+                        // Small down caret inside select box
+                        let caret_x = if rtl {
+                            select_rect.left() + 10.0
+                        } else {
+                            select_rect.right() - 10.0
+                        };
+                        let caret_y = select_rect.center().y;
+                        ui.painter().add(egui::Shape::convex_polygon(
+                            vec![
+                                pos2(caret_x - 4.0, caret_y - 2.0),
+                                pos2(caret_x + 4.0, caret_y - 2.0),
+                                pos2(caret_x, caret_y + 3.0),
+                            ],
+                            pal.text_primary,
+                            Stroke::NONE,
+                        ));
+                        if select_resp.clicked() {
+                            dropdown_open = !dropdown_open;
+                        }
+                        dropdown_anchor = Some(select_rect);
 
-                        let create_rect = Rect::from_min_size(
-                            pos2(content.left(), y),
-                            vec2(160.0, 32.0),
-                        );
-                        create = ui.put(
-                            create_rect,
-                            egui::Button::new(rw_i18n::t("tw.restorePoints.create", "Create Restore Point")),
-                        ).clicked();
-                        y += 44.0;
+                        if !suffix.is_empty() {
+                            text::paint_aligned(
+                                ui.painter(),
+                                pos2(suffix_x, row_cy),
+                                Align2::LEFT_CENTER,
+                                suffix,
+                                text_style,
+                                pal.text_primary,
+                            );
+                        }
+                        y += row_h + 16.0;
 
-                        if points.points.is_empty() {
-                            let _ = paragraph(
+                        // Warning banner when disabled (`interval < 0` / `0` minutes).
+                        if new_interval == 0 {
+                            let warn_text = rw_i18n::t(
+                                "tw.restorePoints.off",
+                                "Disabling restore points is dangerous.",
+                            );
+                            let warn_galley = text::layout(
+                                ui.ctx(),
+                                &warn_text,
+                                TextStyle::gui(16.0).bold(),
+                                Overflow::Wrap((area.width() - 20.0).max(40.0)),
+                            );
+                            let box_h = warn_galley.size.y + 16.0;
+                            let warn_rect =
+                                Rect::from_min_size(pos2(area.left(), y), vec2(area.width(), box_h));
+                            ui.painter().rect(
+                                warn_rect,
+                                CornerRadius::same(8),
+                                Color32::from_rgba_unmultiplied(255, 0, 0, 46),
+                                Stroke::new(2.0, Color32::from_rgba_unmultiplied(255, 0, 0, 145)),
+                                StrokeKind::Inside,
+                            );
+                            let tx = if rtl {
+                                warn_rect.right() - 8.0 - warn_galley.size.x
+                            } else {
+                                warn_rect.left() + 8.0
+                            };
+                            warn_galley.paint(ui.painter(), pos2(tx, warn_rect.top() + 8.0), pal.text_primary);
+                            y += box_h + 16.0;
+                        }
+
+                        if let Some(error_msg) = &rp.error {
+                            let heading = rw_i18n::t_args(
+                                "tw.restorePoints.error",
+                                "Restore points are not available due to an error:",
+                                &[("error", error_msg)],
+                            );
+                            y += paragraph_aligned(ui, area, y, &heading, &pal, rtl);
+                            let err_galley = text::layout(
+                                ui.ctx(),
+                                error_msg,
+                                TextStyle::new(text::Font::Monospace, 14.0),
+                                Overflow::Wrap(area.width()),
+                            );
+                            err_galley.paint(ui.painter(), pos2(area.left(), y), pal.text_primary);
+                            y += err_galley.size.y + 16.0;
+                        } else if rp.loading {
+                            y += paragraph_aligned(
                                 ui,
-                                content,
+                                area,
+                                y,
+                                &rw_i18n::t("tw.restorePoints.loading", "Loading..."),
+                                &pal,
+                                rtl,
+                            );
+                        } else if rp.points.is_empty() {
+                            y += paragraph_aligned(
+                                ui,
+                                area,
                                 y,
                                 &rw_i18n::t("tw.restorePoints.empty", "No restore points found."),
                                 &pal,
+                                rtl,
                             );
                         } else {
-                            for (index, point) in points.points.iter().enumerate() {
-                                let row = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), 91.0));
+                            for (index, point) in rp.points.iter().enumerate() {
+                                let row = Rect::from_min_size(
+                                    pos2(area.left(), y),
+                                    vec2(area.width(), 91.0),
+                                );
+                                let is_exporting = rp.exporting.contains(&point.id);
                                 let hovered = ui.rect_contains_pointer(row);
                                 ui.painter().rect(
                                     row,
                                     CornerRadius::same(8),
-                                    pal.ui_white,
+                                    pal.modal_background,
                                     Stroke::new(
                                         2.0,
-                                        if hovered { pal.looks_secondary } else { pal.ui_black_transparent },
+                                        if hovered {
+                                            pal.looks_secondary
+                                        } else {
+                                            pal.ui_black_transparent
+                                        },
                                     ),
                                     StrokeKind::Inside,
                                 );
-                                // サムネイル（4:3 のプレースホルダ）
-                                let thumb = Rect::from_min_size(
-                                    pos2(row.left() + 8.0, row.top() + 8.0),
-                                    vec2(100.0, 75.0),
-                                );
-                                ui.painter().rect_filled(thumb, CornerRadius::same(4), pal.ui_tertiary);
-                                text::paint_aligned(ui.painter(),
-                                    thumb.center(),
-                                    Align2::CENTER_CENTER,
-                                    "🐱",
-                                    TextStyle::gui(32.0),
-                                    pal.text_primary,
-                                );
-                                let title = Rect::from_min_size(
-                                    pos2(thumb.right() + 8.0, row.top() + 8.0),
-                                    vec2(row.width() - 124.0, 24.0),
-                                );
-                                frame::text_left(ui, title, &point.label, 16.0, pal.text_primary);
-                                let size = Rect::from_min_size(
-                                    pos2(title.left(), title.bottom() + 4.0),
-                                    vec2(title.width(), 20.0),
-                                );
-                                frame::text_left(ui, size, &format_bytes(point.size_bytes), 12.0, pal.text_primary);
 
-                                // Load / Export / Delete
-                                let buttons = [
-                                    ("restore-load", "Load", pal.looks_secondary),
-                                    ("restore-export", "Export", pal.ui_tertiary),
-                                    ("restore-delete", "Delete", pal.data_primary),
-                                ];
-                                let mut bx = row.right() - 8.0 - 70.0;
-                                for (id, label, _) in buttons.iter().rev() {
-                                    let button = Rect::from_min_size(pos2(bx, row.center().y - 16.0), vec2(62.0, 32.0));
-                                    let resp = ui.interact(
-                                        button,
-                                        ui.scope_id().with((*id, index)),
+                                // Action icon buttons (Export + Delete), 32x32 circles.
+                                let btn_size = 32.0;
+                                let btn_gap = 8.0;
+                                let btn_y = row.center().y - btn_size / 2.0;
+                                let (export_rect, delete_rect) = if rtl {
+                                    let del = Rect::from_min_size(
+                                        pos2(row.left() + 8.0, btn_y),
+                                        vec2(btn_size, btn_size),
+                                    );
+                                    let exp = Rect::from_min_size(
+                                        pos2(del.right() + btn_gap, btn_y),
+                                        vec2(btn_size, btn_size),
+                                    );
+                                    (exp, del)
+                                } else {
+                                    let del = Rect::from_min_size(
+                                        pos2(row.right() - 8.0 - btn_size, btn_y),
+                                        vec2(btn_size, btn_size),
+                                    );
+                                    let exp = Rect::from_min_size(
+                                        pos2(del.left() - btn_gap - btn_size, btn_y),
+                                        vec2(btn_size, btn_size),
+                                    );
+                                    (exp, del)
+                                };
+
+                                // Whole row click loads the restore point; register before
+                                // the nested Export/Delete buttons so those sit above the row
+                                // in egui's hit-test stack.
+                                let row_resp = ui
+                                    .interact(
+                                        row,
+                                        ui.scope_id().with(("restore-row", point.id, index)),
                                         Sense::click(),
-                                    );
-                                    ui.painter().rect(
-                                        button,
-                                        CornerRadius::same(4),
-                                        pal.ui_white,
-                                        Stroke::new(1.0, pal.ui_black_transparent),
-                                        StrokeKind::Inside,
-                                    );
-                                    frame::text_center(ui, button, label, 12.0, pal.text_primary);
-                                    if resp.clicked() {
-                                        match *id {
-                                            "restore-load" => load_index = Some(index),
-                                            "restore-export" => export_index = Some(index),
-                                            _ => delete_index = Some(index),
-                                        }
-                                    }
-                                    bx -= 62.0 + 8.0;
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand);
+
+                                let exp_resp = restore_icon_button(
+                                    ui,
+                                    export_rect,
+                                    ui.scope_id().with(("restore-export", point.id, index)),
+                                    rw_theme::gui_asset!(
+                                        "components/tw-restore-point-modal/export.svg"
+                                    ),
+                                    is_exporting,
+                                    &pal,
+                                );
+                                let del_resp = restore_icon_button(
+                                    ui,
+                                    delete_rect,
+                                    ui.scope_id().with(("restore-delete", point.id, index)),
+                                    rw_theme::gui_asset!(
+                                        "components/tw-restore-point-modal/delete.svg"
+                                    ),
+                                    is_exporting,
+                                    &pal,
+                                );
+
+                                if exp_resp.clicked() && !is_exporting {
+                                    export_id = Some(point.id);
+                                } else if del_resp.clicked() && !is_exporting {
+                                    delete_target = Some((point.id, point.label.clone()));
+                                } else if row_resp.clicked()
+                                    && !exp_resp.hovered()
+                                    && !del_resp.hovered()
+                                {
+                                    load_id = Some(point.id);
                                 }
+
+                                // 4:3 Thumbnail (100 x 75)
+                                let thumb = if rtl {
+                                    Rect::from_min_size(
+                                        pos2(row.right() - 8.0 - 100.0, row.top() + 8.0),
+                                        vec2(100.0, 75.0),
+                                    )
+                                } else {
+                                    Rect::from_min_size(
+                                        pos2(row.left() + 8.0, row.top() + 8.0),
+                                        vec2(100.0, 75.0),
+                                    )
+                                };
+                                match rp.thumbnails.get(&point.id) {
+                                    Some(RestorePointThumbnail::Ready(bytes)) => {
+                                        let source = egui::ImageSource::Bytes {
+                                            uri: format!(
+                                                "bytes://restore-point-thumb/{}.png",
+                                                point.id
+                                            )
+                                            .into(),
+                                            bytes: egui::load::Bytes::Shared(
+                                                bytes.clone().into(),
+                                            ),
+                                        };
+                                        egui::Image::new(source)
+                                            .corner_radius(4.0)
+                                            .maintain_aspect_ratio(false)
+                                            .show_loading_spinner(false)
+                                            .paint_at(ui, thumb);
+                                    }
+                                    Some(RestorePointThumbnail::Error) => {
+                                        text::paint_aligned(
+                                            ui.painter(),
+                                            thumb.center(),
+                                            Align2::CENTER_CENTER,
+                                            "?",
+                                            TextStyle::gui(32.0),
+                                            pal.text_primary,
+                                        );
+                                    }
+                                    _ => {
+                                        ui.painter().rect_filled(
+                                            thumb,
+                                            CornerRadius::same(4),
+                                            pal.ui_tertiary,
+                                        );
+                                    }
+                                }
+
+                                // Text block: Title (bold), Time, Size + Asset count
+                                let (text_left, text_right) = if rtl {
+                                    (export_rect.right() + 8.0, thumb.left() - 8.0)
+                                } else {
+                                    (thumb.right() + 8.0, export_rect.left() - 8.0)
+                                };
+                                let text_w = (text_right - text_left).max(40.0);
+                                let line1 = Rect::from_min_size(
+                                    pos2(text_left, row.top() + 12.0),
+                                    vec2(text_w, 22.0),
+                                );
+                                let line2 = Rect::from_min_size(
+                                    pos2(text_left, line1.bottom() + 2.0),
+                                    vec2(text_w, 20.0),
+                                );
+                                let line3 = Rect::from_min_size(
+                                    pos2(text_left, line2.bottom() + 2.0),
+                                    vec2(text_w, 20.0),
+                                );
+
+                                paint_text_line(
+                                    ui,
+                                    line1,
+                                    &point.label,
+                                    TextStyle::gui(16.0).bold(),
+                                    pal.text_primary,
+                                    rtl,
+                                );
+                                let time_str = format_restore_time(point.created);
+                                paint_text_line(
+                                    ui,
+                                    line2,
+                                    &time_str,
+                                    TextStyle::gui(14.0),
+                                    pal.text_primary,
+                                    rtl,
+                                );
+                                let assets_str = rw_i18n::t_args(
+                                    "tw.restorePoints.assets",
+                                    "{n} assets",
+                                    &[("n", &point.asset_count.to_string())],
+                                );
+                                let size_str =
+                                    format!("{}, {}", format_bytes(point.size_bytes), assets_str);
+                                paint_text_line(
+                                    ui,
+                                    line3,
+                                    &size_str,
+                                    TextStyle::gui(14.0),
+                                    pal.text_primary,
+                                    rtl,
+                                );
+
                                 y += 91.0 + 8.0;
                             }
 
-                            let total = points.total_size;
-                            y += paragraph(
-                                ui,
-                                content,
-                                y,
-                                &format!(
-                                    "{} {}",
-                                    rw_i18n::t("tw.restorePoints.size", "Estimated storage used:"),
-                                    format_bytes(total)
-                                ),
-                                &pal,
+                            y += 8.0;
+
+                            // `.extra-container`: total size info + Delete All button
+                            let delete_all_label =
+                                rw_i18n::t("tw.restorePoints.deleteAll", "Delete All");
+                            let del_btn_style = TextStyle::gui(13.6).bold();
+                            let del_btn_w =
+                                (text::measure(ui.ctx(), &delete_all_label, del_btn_style).x
+                                    + 32.0)
+                                    .max(100.0);
+                            let del_btn_h = 42.0;
+
+                            let size_info_w = (area.width() - del_btn_w - 16.0).max(80.0);
+                            let size_heading = rw_i18n::t_args(
+                                "tw.restorePoints.size",
+                                "Estimated storage used: {size}",
+                                &[("size", &format_bytes(rp.total_size))],
                             );
-                            let delete_all_rect =
-                                Rect::from_min_size(pos2(content.right() - 110.0, y), vec2(110.0, 40.0));
-                            let resp = ui.interact(
+                            let size_sub = rw_i18n::t(
+                                "tw.restorePoints.size2",
+                                "Costumes or sounds used by multiple restore points are only stored once.",
+                            );
+                            let g1 = text::layout(
+                                ui.ctx(),
+                                &size_heading,
+                                TextStyle::gui(16.0),
+                                Overflow::Wrap(size_info_w),
+                            );
+                            let g2 = text::layout(
+                                ui.ctx(),
+                                &size_sub,
+                                TextStyle::gui(13.0),
+                                Overflow::Wrap(size_info_w),
+                            );
+                            let extra_h = (g1.size.y + 4.0 + g2.size.y).max(del_btn_h);
+                            let (info_left, del_btn_x) = if rtl {
+                                (area.left() + del_btn_w + 16.0, area.left())
+                            } else {
+                                (area.left(), area.right() - del_btn_w)
+                            };
+                            let g1_x = if rtl {
+                                area.right() - g1.size.x
+                            } else {
+                                info_left
+                            };
+                            let g2_x = if rtl {
+                                area.right() - g2.size.x
+                            } else {
+                                info_left
+                            };
+                            g1.paint(ui.painter(), pos2(g1_x, y), pal.text_primary);
+                            g2.paint(ui.painter(), pos2(g2_x, y + g1.size.y + 4.0), pal.text_primary);
+
+                            let delete_all_rect = Rect::from_min_size(
+                                pos2(del_btn_x, y + (extra_h - del_btn_h) / 2.0),
+                                vec2(del_btn_w, del_btn_h),
+                            );
+                            let resp = ui
+                                .interact(
+                                    delete_all_rect,
+                                    ui.scope_id().with("restore-delete-all"),
+                                    Sense::click(),
+                                )
+                                .on_hover_cursor(CursorIcon::PointingHand);
+                            ui.painter().rect(
                                 delete_all_rect,
-                                ui.scope_id().with("restore-delete-all"),
-                                Sense::click(),
+                                CornerRadius::same(4),
+                                pal.data_primary,
+                                Stroke::new(1.0, pal.ui_black_transparent),
+                                StrokeKind::Inside,
                             );
-                            ui.painter()
-                                .rect_filled(delete_all_rect, CornerRadius::same(4), pal.data_primary);
-                            text::paint_aligned(ui.painter(),
+                            text::paint_aligned(
+                                ui.painter(),
                                 delete_all_rect.center(),
                                 Align2::CENTER_CENTER,
-                                rw_i18n::t("tw.restorePoints.deleteAll", "Delete All"),
-                                TextStyle::gui(13.6),
-                                pal.ui_white,
+                                &delete_all_label,
+                                del_btn_style,
+                                Color32::WHITE,
                             );
                             if resp.clicked() {
                                 delete_all = true;
                             }
+                            y += extra_h;
                         }
-                        ui.allocate_rect(
-                            Rect::from_min_size(content.min, vec2(content.width(), y + 40.0 + 24.0 - content.top())),
-                            Sense::hover(),
-                        );
-                    });
-            });
+
+                            let content_h = (y - origin.y).max(0.0);
+                            measured_h = content_h;
+                            ui.allocate_exact_size(vec2(area.width(), content_h), Sense::hover());
+                        });
+                });
+            let clamped = measured_h.clamp(64.0, max_scroll_h);
+            if (clamped - remembered_h).abs() > 0.5 {
+                ctx.data_mut(|d| d.insert_temp(height_id, measured_h));
+                ctx.request_repaint();
+            }
         });
-        if frame.close {
+        if frame_res.close && !was_dropdown_open {
             close = true;
         }
     }
+
+    // Floating interval dropdown menu above the modal so it never clips.
+    if dropdown_open && let Some(anchor) = dropdown_anchor {
+        let options = [1_u32, 5, 10, 15, 30, 0];
+        let item_h = 28.0;
+        let menu_w = anchor.width().max(150.0);
+        let menu_rect = Rect::from_min_size(
+            pos2(anchor.left(), anchor.bottom() + 2.0),
+            vec2(menu_w, item_h * options.len() as f32 + 4.0),
+        );
+        let mut clicked_inside = false;
+        egui::Area::new(egui::Id::unique("restore-interval-popup"))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(menu_rect.min)
+            .show(ctx, |ui| {
+                let (rect, _) = ui.allocate_exact_size(menu_rect.size(), Sense::hover());
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(4),
+                    theme.popover_background,
+                    Stroke::new(1.0, pal.ui_black_transparent),
+                    StrokeKind::Inside,
+                );
+                for (idx, minutes) in options.iter().enumerate() {
+                    let item_rect = Rect::from_min_size(
+                        pos2(rect.left() + 2.0, rect.top() + 2.0 + idx as f32 * item_h),
+                        vec2(rect.width() - 4.0, item_h),
+                    );
+                    let resp = ui
+                        .interact(
+                            item_rect,
+                            ui.scope_id().with(("restore-interval-opt", *minutes)),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    let selected = *minutes == new_interval;
+                    if resp.hovered() || selected {
+                        ui.painter().rect_filled(
+                            item_rect,
+                            CornerRadius::same(3),
+                            if resp.hovered() {
+                                pal.looks_secondary
+                            } else {
+                                pal.looks_light_transparent
+                            },
+                        );
+                    }
+                    let color = if resp.hovered() {
+                        Color32::WHITE
+                    } else {
+                        pal.text_primary
+                    };
+                    text::paint_aligned(
+                        ui.painter(),
+                        pos2(
+                            if rtl {
+                                item_rect.right() - 8.0
+                            } else {
+                                item_rect.left() + 8.0
+                            },
+                            item_rect.center().y,
+                        ),
+                        if rtl {
+                            Align2::RIGHT_CENTER
+                        } else {
+                            Align2::LEFT_CENTER
+                        },
+                        restore_interval_label(*minutes),
+                        TextStyle::gui(13.5),
+                        color,
+                    );
+                    if resp.clicked() {
+                        new_interval = *minutes;
+                        dropdown_open = false;
+                        clicked_inside = true;
+                    }
+                }
+            });
+        if !clicked_inside && ctx.input(|i| i.pointer.any_click()) {
+            let pos = ctx.input(|i| i.pointer.interact_pos());
+            if pos.is_none_or(|p| !menu_rect.contains(p) && !anchor.contains(p)) {
+                dropdown_open = false;
+            }
+        }
+    }
+    if close {
+        dropdown_open = false;
+    }
+    ctx.data_mut(|d| d.insert_temp(popup_id, dropdown_open));
 
     if new_interval != state.modals.restore_points.interval_minutes {
         state.modals.restore_points.interval_minutes = new_interval;
         send(rt, "restorePoints.setInterval", serde_json::json!([new_interval]));
     }
-    if create {
-        send(rt, "restorePoints.create", serde_json::json!([]));
-    }
-    let action = load_index.map(|index| ("restorePoints.load", index))
-        .or_else(|| export_index.map(|index| ("restorePoints.export", index)))
-        .or_else(|| delete_index.map(|index| ("restorePoints.delete", index)));
-    if let Some((method, index)) = action
-        && let Some(point) = state.modals.restore_points.points.get(index)
+    if let Some(id) = export_id
+        && !state.modals.restore_points.exporting.contains(&id)
     {
-        send(rt, method, serde_json::json!([point.id]));
-        close |= method == "restorePoints.load";
+        state.modals.restore_points.exporting.push(id);
+        send(rt, "restorePoints.export", serde_json::json!([id]));
+    }
+    if let Some(id) = load_id {
+        if state.project_changed {
+            let msg = rw_i18n::t(
+                "tw.restorePoints.confirmLoad",
+                "You have unsaved changes. Replace existing project?",
+            );
+            let confirm_id = state.modals.request_confirm(ConfirmRequest {
+                id: 0,
+                title: rw_i18n::t("tw.restorePoints.title", "Restore Points"),
+                message: msg,
+                confirm_label: rw_i18n::t("gui.prompt.ok", "OK"),
+                danger: false,
+            });
+            state.modals.restore_points.pending_confirm =
+                Some((confirm_id, RestorePointPendingAction::Load(id)));
+        } else {
+            send(rt, "restorePoints.load", serde_json::json!([id]));
+            close = true;
+        }
+    }
+    if let Some((id, project_title)) = delete_target {
+        let msg = rw_i18n::t_args(
+            "tw.restorePoints.confirmDelete",
+            "Are you sure you want to delete \"{projectTitle}\"? This cannot be undone.",
+            &[("projectTitle", &project_title)],
+        );
+        let confirm_id = state.modals.request_confirm(ConfirmRequest {
+            id: 0,
+            title: rw_i18n::t("tw.restorePoints.title", "Restore Points"),
+            message: msg,
+            confirm_label: rw_i18n::t("gui.prompt.ok", "OK"),
+            danger: true,
+        });
+        state.modals.restore_points.pending_confirm =
+            Some((confirm_id, RestorePointPendingAction::Delete(id)));
     }
     if delete_all {
-        send(rt, "restorePoints.deleteAll", serde_json::json!([]));
+        let msg = rw_i18n::t(
+            "tw.restorePoints.confirmDeleteAll",
+            "Are you sure you want to delete ALL restore points? This cannot be undone.",
+        );
+        let confirm_id = state.modals.request_confirm(ConfirmRequest {
+            id: 0,
+            title: rw_i18n::t("tw.restorePoints.title", "Restore Points"),
+            message: msg,
+            confirm_label: rw_i18n::t("gui.prompt.ok", "OK"),
+            danger: true,
+        });
+        state.modals.restore_points.pending_confirm =
+            Some((confirm_id, RestorePointPendingAction::DeleteAll));
     }
     if close {
         state.modals.close();
     }
 }
 
+fn restore_icon_button(
+    ui: &mut Ui,
+    rect: Rect,
+    id: egui::Id,
+    source: egui::ImageSource<'static>,
+    disabled: bool,
+    pal: &Palette,
+) -> egui::Response {
+    let resp = ui
+        .interact(rect, id, if disabled { Sense::hover() } else { Sense::click() })
+        .on_hover_cursor(if disabled {
+            CursorIcon::Default
+        } else {
+            CursorIcon::PointingHand
+        });
+    if !disabled && resp.hovered() {
+        ui.painter()
+            .circle_filled(rect.center(), rect.width() / 2.0, pal.ui_black_transparent);
+    }
+    let icon_rect = Rect::from_center_size(rect.center(), rect.size() * 0.75);
+    let tint = if disabled {
+        Color32::from_white_alpha(128)
+    } else {
+        Color32::WHITE
+    };
+    egui::Image::new(source).tint(tint).paint_at(ui, icon_rect);
+    resp
+}
+
+fn paint_text_line(ui: &Ui, rect: Rect, value: &str, style: TextStyle, color: Color32, rtl: bool) {
+    let layout = text::layout(ui.ctx(), value, style, Overflow::Ellipsis(rect.width()));
+    let x = if rtl {
+        rect.right() - layout.size.x
+    } else {
+        rect.left()
+    };
+    layout.paint(ui.painter(), pos2(x, rect.center().y - layout.size.y / 2.0), color);
+}
+
+fn paragraph_aligned(ui: &Ui, content: Rect, y: f32, value: &str, pal: &Palette, rtl: bool) -> f32 {
+    let galley = text::layout(
+        ui.ctx(),
+        value,
+        TextStyle::gui(16.0),
+        Overflow::Wrap(content.width()),
+    );
+    let height = galley.size.y;
+    let x = if rtl {
+        content.right() - galley.size.x
+    } else {
+        content.left()
+    };
+    galley.paint(ui.painter(), pos2(x, y), pal.text_primary);
+    height + 16.0
+}
+
 fn restore_interval_label(minutes: u32) -> String {
     match minutes {
         0 => rw_i18n::t("tw.restorePoints.never", "never"),
         1 => rw_i18n::t("tw.restorePoints.1minute", "every minute"),
-        n => format!("every {n} minutes"),
+        n => rw_i18n::t_args(
+            "tw.restorePoints.minutes",
+            "every {n} minutes",
+            &[("n", &n.to_string())],
+        ),
+    }
+}
+
+fn format_restore_time(created_unix_secs: i64) -> String {
+    if created_unix_secs <= 0 {
+        return String::new();
+    }
+    let now = current_unix_seconds();
+    let delta = now - created_unix_secs;
+    let relative = format_relative_seconds(delta);
+    let abs = format_date_time(created_unix_secs);
+    if relative.is_empty() {
+        abs
+    } else {
+        format!("{relative} ({abs})")
+    }
+}
+
+fn current_unix_seconds() -> i64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        (js_sys::Date::now() / 1000.0).floor() as i64
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+}
+
+fn format_relative_seconds(delta_secs: i64) -> String {
+    let secs = delta_secs.max(0);
+    if secs < 45 {
+        "just now".into()
+    } else if secs < 90 {
+        "1 minute ago".into()
+    } else if secs < 45 * 60 {
+        format!("{} minutes ago", (secs + 30) / 60)
+    } else if secs < 90 * 60 {
+        "1 hour ago".into()
+    } else if secs < 22 * 3600 {
+        format!("{} hours ago", (secs + 1800) / 3600)
+    } else if secs < 36 * 3600 {
+        "yesterday".into()
+    } else if secs < 26 * 86400 {
+        format!("{} days ago", (secs + 43200) / 86400)
+    } else if secs < 45 * 86400 {
+        "1 month ago".into()
+    } else if secs < 320 * 86400 {
+        format!("{} months ago", (secs + 15 * 86400) / (30 * 86400))
+    } else if secs < 548 * 86400 {
+        "1 year ago".into()
+    } else {
+        format!("{} years ago", (secs + 182 * 86400) / (365 * 86400))
+    }
+}
+
+fn format_date_time(unix_secs: i64) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let date = js_sys::Date::new(&wasm_bindgen::JsValue::from_f64(
+            (unix_secs as f64) * 1000.0,
+        ));
+        let locale = rw_i18n::locale_code();
+        let d = date
+            .to_locale_date_string(locale, &wasm_bindgen::JsValue::UNDEFINED)
+            .as_string()
+            .unwrap_or_default();
+        let t = date
+            .to_locale_time_string(locale)
+            .as_string()
+            .unwrap_or_default();
+        format!("{d}, {t}")
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        // Civil date from Unix days (Howard Hinnant algorithm, UTC).
+        let days = unix_secs.div_euclid(86400);
+        let rem = unix_secs.rem_euclid(86400);
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = (z - era * 146_097) as u64;
+        let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+        let y = yoe as i64 + era * 400;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let d = doy - (153 * mp + 2) / 5 + 1;
+        let m = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = y + i64::from(m <= 2);
+        let hour = rem / 3600;
+        let min = (rem % 3600) / 60;
+        let sec = rem % 60;
+        format!("{m}/{d}/{year}, {hour:02}:{min:02}:{sec:02}")
     }
 }
 
@@ -562,7 +1258,7 @@ fn about(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme:
 fn paragraph(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f32 {
     let galley = text::layout(
         ui.ctx(),
-        &text,
+        text,
         TextStyle::gui(16.0),
         Overflow::Wrap(content.width()),
     );

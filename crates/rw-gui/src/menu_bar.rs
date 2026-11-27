@@ -19,7 +19,10 @@ mod settings;
 
 use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use rw_bridge::Runtime;
-use rw_core::{AddonSettingsRequest, AppState, Command, ModalKind, PromptRequest};
+use rw_core::{
+    AddonSettingsRequest, AlertIcon, AlertLevel, AlertType, AppState, Command, ModalKind,
+    PromptRequest,
+};
 use rw_theme::{
     Accent, Mode, REM, TextInput, Theme,
     blocks::BlockTheme,
@@ -165,14 +168,20 @@ pub fn show(
     show_mode(ui, state, rt, theme, false)
 }
 
-pub fn show_player(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
+pub fn show_player(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+) -> Option<Preferences> {
     let rect = Rect::from_min_size(
         ui.max_rect().min,
         Vec2::new(ui.max_rect().width(), metrics::MENU_BAR_HEIGHT),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
-        show_mode(ui, state, rt, theme, true);
-    });
+        show_mode(ui, state, rt, theme, true)
+    })
+    .inner
 }
 
 fn show_mode(
@@ -211,6 +220,7 @@ fn show_mode(
     // menu-bar.jsx の handleKeyPress と同じ（Cmd+S / Ctrl+S, Cmd+O / Ctrl+O）。
     if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::S)) {
         ms.close();
+        state.modals.show_standard_alert("saving");
         rt.send(Command::SaveProject);
     }
     if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::O)) {
@@ -218,6 +228,7 @@ fn show_mode(
         file_load::pick_and_load(rt);
     }
 
+    let rtl = rw_i18n::is_rtl();
     let font = bar_font();
     let fg = theme.menu_bar_foreground;
     use rw_addons::{Addons, theme::MenuLabels};
@@ -227,7 +238,7 @@ fn show_mode(
     let show_labels = labels_mode != MenuLabels::Icons;
     let show_feedback = settings.as_ref().is_none_or(|settings| !settings.enabled("tw-remove-feedback"));
 
-    // ---- 左側のメニュー項目 -------------------------------------------------
+    // ---- メニュー項目 -------------------------------------------------------
     let mut labels = vec![
         (
             BarKind::Settings,
@@ -258,9 +269,9 @@ fn show_mode(
         label_margin_right.insert(0, 0.0);
     }
 
-    let mut bar_items: Vec<(BarKind, Rect)> = Vec::with_capacity(5);
-    let mut x = bar_rect.left();
-    let mut labels_and_widths: Vec<(BarKind, &String, f32)> = Vec::with_capacity(5);
+    let mut bar_items: Vec<(BarKind, Rect)> = Vec::with_capacity(6);
+    let mut labels_and_widths: Vec<(BarKind, &String, f32)> = Vec::with_capacity(6);
+    let mut items_span = 0.0;
     for (index, (kind, label)) in labels.iter().enumerate() {
         let has_label = show_labels && *kind != BarKind::Compiler;
         let width = 8.0
@@ -274,22 +285,37 @@ fn show_mode(
             + if has_caret[index] { 8.0 } else { 0.0 }
             + 8.0;
         labels_and_widths.push((*kind, label, width));
-        x += width + GAP;
+        items_span += width + GAP;
     }
-    // 最初のパスは幅の計算だけ。描画は入力（ホバー）を取ってから行う。
-    let mut cursor = bar_rect.left();
-    for (kind, _label, width) in &labels_and_widths {
-        let rect = Rect::from_min_size(
-            Pos2::new(cursor, bar_rect.top()),
-            Vec2::new(*width, bar_rect.height()),
-        );
-        bar_items.push((*kind, rect));
-        cursor += *width + GAP;
+    if rtl {
+        let mut cursor = bar_rect.right();
+        for (kind, _label, width) in &labels_and_widths {
+            let rect = Rect::from_min_size(
+                Pos2::new(cursor - *width, bar_rect.top()),
+                Vec2::new(*width, bar_rect.height()),
+            );
+            bar_items.push((*kind, rect));
+            cursor -= *width + GAP;
+        }
+    } else {
+        let mut cursor = bar_rect.left();
+        for (kind, _label, width) in &labels_and_widths {
+            let rect = Rect::from_min_size(
+                Pos2::new(cursor, bar_rect.top()),
+                Vec2::new(*width, bar_rect.height()),
+            );
+            bar_items.push((*kind, rect));
+            cursor += *width + GAP;
+        }
     }
 
     // ---- 区切り線 -----------------------------------------------------------
     // `.divider { border-right: 1px dashed $ui-black-transparent }` 高さ 34px。
-    let divider_x = x;
+    let divider_x = if rtl {
+        bar_rect.right() - items_span - 1.0
+    } else {
+        bar_rect.left() + items_span
+    };
     let divider_rect = Rect::from_min_size(
         Pos2::new(divider_x, (bar_rect.height() - 34.0) / 2.0),
         Vec2::new(1.0, 34.0),
@@ -303,7 +329,7 @@ fn show_mode(
         ui.painter().add(shape);
     }
 
-    // ---- 右側の固定幅ボタンとプロジェクト名 ---------------------------------
+    // ---- 固定幅ボタンとプロジェクト名 ---------------------------------------
     let community_label = if player {
         rw_i18n::t("tw.menuBar.seeInside", "See inside")
     } else {
@@ -313,22 +339,39 @@ fn show_mode(
     let community_width = 12.0 + 20.0 + 8.0 + text_width(&ctx, &community_label) + 12.0;
     let feedback_width = 12.0 + text_width(&ctx, &feedback_label) + 12.0;
 
-    let title_x = divider_rect.right() + GAP;
     let available = bar_rect.width()
         - 8.0
-        - (title_x - bar_rect.left())
+        - (items_span + 1.0 + GAP)
         - (GAP + community_width + if show_feedback { GAP + feedback_width } else { 0.0 });
     let title_width = TITLE_MAX_WIDTH.min(available.max(32.0));
-    let title_rect = Rect::from_min_size(
-        Pos2::new(title_x, bar_rect.top()),
-        Vec2::new(title_width, bar_rect.height()),
-    );
-    let community_x = if player {
-        title_rect.left()
+    let (title_rect, community_x, feedback_x) = if rtl {
+        let title_right = divider_rect.left() - GAP;
+        let title_rect = Rect::from_min_size(
+            Pos2::new(title_right - title_width, bar_rect.top()),
+            Vec2::new(title_width, bar_rect.height()),
+        );
+        let community_right = if player {
+            title_right
+        } else {
+            title_rect.left() - GAP
+        };
+        let community_x = community_right - community_width;
+        let feedback_x = community_x - GAP - feedback_width;
+        (title_rect, community_x, feedback_x)
     } else {
-        title_rect.right() + GAP
+        let title_x = divider_rect.right() + GAP;
+        let title_rect = Rect::from_min_size(
+            Pos2::new(title_x, bar_rect.top()),
+            Vec2::new(title_width, bar_rect.height()),
+        );
+        let community_x = if player {
+            title_rect.left()
+        } else {
+            title_rect.right() + GAP
+        };
+        let feedback_x = community_x + community_width + GAP;
+        (title_rect, community_x, feedback_x)
     };
-    let feedback_x = community_x + community_width + GAP;
 
     // ---- バー項目の入力と描画 ----------------------------------------------
     let pointer = ctx.input(|input| input.pointer.hover_pos());
@@ -350,39 +393,74 @@ fn show_mode(
         }
 
         let label = labels[index].1.as_str();
-        if show_labels && !label.is_empty() {
-            text::paint_aligned(
-                ui.painter(),
-                Pos2::new(
-                    rect.left() + 8.0 + if show_icons { 20.0 + 4.0 } else { 0.0 },
-                    rect.center().y,
-                ),
-                Align2::LEFT_CENTER,
-                label,
-                font,
-                fg,
-            );
-        }
-        if show_icons {
-            icons[index].paint(
-                ui,
-                Rect::from_min_size(
-                    Pos2::new(rect.left() + 8.0, rect.center().y - 10.0),
-                    Vec2::splat(20.0),
-                ),
-                None,
-            );
-        }
-        if has_caret[index] {
-            let caret_x = rect.right() - 16.0;
-            Icon::DropdownCaret.paint(
-                ui,
-                Rect::from_min_size(
-                    Pos2::new(caret_x, rect.center().y - 2.5),
-                    Vec2::new(8.0, 5.0),
-                ),
-                None,
-            );
+        if rtl {
+            if show_icons {
+                icons[index].paint(
+                    ui,
+                    Rect::from_min_size(
+                        Pos2::new(rect.right() - 8.0 - 20.0, rect.center().y - 10.0),
+                        Vec2::splat(20.0),
+                    ),
+                    None,
+                );
+            }
+            if show_labels && !label.is_empty() {
+                let label_right = rect.right() - 8.0 - if show_icons { 20.0 + 4.0 } else { 0.0 };
+                text::paint_aligned(
+                    ui.painter(),
+                    Pos2::new(label_right, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    label,
+                    font,
+                    fg,
+                );
+            }
+            if has_caret[index] {
+                let caret_x = rect.left() + 8.0;
+                Icon::DropdownCaret.paint(
+                    ui,
+                    Rect::from_min_size(
+                        Pos2::new(caret_x, rect.center().y - 2.5),
+                        Vec2::new(8.0, 5.0),
+                    ),
+                    None,
+                );
+            }
+        } else {
+            if show_labels && !label.is_empty() {
+                text::paint_aligned(
+                    ui.painter(),
+                    Pos2::new(
+                        rect.left() + 8.0 + if show_icons { 20.0 + 4.0 } else { 0.0 },
+                        rect.center().y,
+                    ),
+                    Align2::LEFT_CENTER,
+                    label,
+                    font,
+                    fg,
+                );
+            }
+            if show_icons {
+                icons[index].paint(
+                    ui,
+                    Rect::from_min_size(
+                        Pos2::new(rect.left() + 8.0, rect.center().y - 10.0),
+                        Vec2::splat(20.0),
+                    ),
+                    None,
+                );
+            }
+            if has_caret[index] {
+                let caret_x = rect.right() - 16.0;
+                Icon::DropdownCaret.paint(
+                    ui,
+                    Rect::from_min_size(
+                        Pos2::new(caret_x, rect.center().y - 2.5),
+                        Vec2::new(8.0, 5.0),
+                    ),
+                    None,
+                );
+            }
         }
 
         if response.clicked() {
@@ -421,7 +499,10 @@ fn show_mode(
             Vec2::new(community_width, 32.0),
         ),
         &community_label,
+        player,
+        rtl,
         theme,
+        state,
         rt,
         &mut ms,
     );
@@ -434,47 +515,77 @@ fn show_mode(
         );
     }
     if let Some(count) = Addons::block_count_for(&ctx) {
+        let (pos, align) = if rtl {
+            (Pos2::new(bar_rect.left() + 8.0, bar_rect.center().y), Align2::LEFT_CENTER)
+        } else {
+            (Pos2::new(bar_rect.right() - 8.0, bar_rect.center().y), Align2::RIGHT_CENTER)
+        };
         text::paint_aligned(
             ui.painter(),
-            Pos2::new(bar_rect.right() - 8.0, bar_rect.center().y),
-            Align2::RIGHT_CENTER,
+            pos,
+            align,
             format!("Blocks: {count}"),
             font,
             fg,
         );
     }
 
-    let saving = crate::is_pixel_state(&ctx, "alert-saving");
-    if saving || crate::is_pixel_state(&ctx, "alert-saved") {
-        let label = if saving {
-            "Saving project…"
-        } else {
-            "Saved to your computer."
-        };
+    // インラインアラート（`components/alerts/inline-message.jsx`）
+    if let Some(inline) = state
+        .modals
+        .alerts
+        .iter()
+        .rev()
+        .find(|a| a.alert_type == AlertType::Inline)
+    {
+        let label = crate::modals::localized_alert_message(inline);
         let style = TextStyle::gui(13.0);
-        let text_right = bar_rect.right() - GAP;
-        let color = if saving {
-            theme.menu_bar_foreground
-        } else {
-            theme.ui_white_dim
+        let color = match inline.level {
+            AlertLevel::Success => theme.ui_white_dim,
+            AlertLevel::Info => theme.menu_bar_foreground,
+            AlertLevel::Warn => theme.error_light,
         };
-        text::paint_aligned(
-            ui.painter(),
-            Pos2::new(text_right, bar_rect.center().y),
-            Align2::RIGHT_CENTER,
-            label,
-            style,
-            color,
-        );
-        if saving {
-            let x = text_right - text::measure(&ctx, label, style).x - 15.0;
-            crate::modals::paint_spinner(
+        let has_spinner = inline.icon == Some(AlertIcon::Spinner);
+        if rtl {
+            let text_left = bar_rect.left() + GAP;
+            text::paint_aligned(
                 ui.painter(),
-                Pos2::new(x, bar_rect.center().y),
-                14.0,
-                WHITE_25,
-                Color32::WHITE,
+                Pos2::new(text_left, bar_rect.center().y),
+                Align2::LEFT_CENTER,
+                &label,
+                style,
+                color,
             );
+            if has_spinner {
+                let x = text_left + text::measure(&ctx, &label, style).x + 15.0;
+                crate::modals::paint_spinner(
+                    ui.painter(),
+                    Pos2::new(x, bar_rect.center().y),
+                    14.0,
+                    WHITE_25,
+                    Color32::WHITE,
+                );
+            }
+        } else {
+            let text_right = bar_rect.right() - GAP;
+            text::paint_aligned(
+                ui.painter(),
+                Pos2::new(text_right, bar_rect.center().y),
+                Align2::RIGHT_CENTER,
+                &label,
+                style,
+                color,
+            );
+            if has_spinner {
+                let x = text_right - text::measure(&ctx, &label, style).x - 15.0;
+                crate::modals::paint_spinner(
+                    ui.painter(),
+                    Pos2::new(x, bar_rect.center().y),
+                    14.0,
+                    WHITE_25,
+                    Color32::WHITE,
+                );
+            }
         }
     }
 
@@ -499,8 +610,8 @@ fn show_mode(
             .find(|(kind, _)| kind.menu() == Some(top))
             .map(|(_, rect)| *rect)
             .unwrap_or(bar_rect);
-        let pos = Pos2::new(anchor.left(), bar_rect.bottom());
-        let layout = dropdown::layout(&ctx, pos, &entries, style, max_height);
+        let pos = Pos2::new(if rtl { anchor.right() } else { anchor.left() }, bar_rect.bottom());
+        let layout = dropdown::layout_aligned(&ctx, pos, &entries, style, max_height, rtl);
 
         // サブメニューはホバーでも開く（menu.css の :hover ルール）。
         if style == MenuStyle::Settings {
@@ -558,12 +669,13 @@ fn show_mode(
             };
             let sub_max_height =
                 (sub_style == MenuStyle::Language).then(|| ctx.content_rect().height() - 5.0 * REM);
-            let sub_pos = Pos2::new(
-                layout.rect.right() - 1.0,
-                layout.item_rects[index].top() - 1.0,
-            );
+            let sub_pos = if rtl {
+                Pos2::new(layout.rect.left() + 1.0, layout.item_rects[index].top() - 1.0)
+            } else {
+                Pos2::new(layout.rect.right() - 1.0, layout.item_rects[index].top() - 1.0)
+            };
             let sub_layout =
-                dropdown::layout(&ctx, sub_pos, sub_entries, sub_style, sub_max_height);
+                dropdown::layout_aligned(&ctx, sub_pos, sub_entries, sub_style, sub_max_height, rtl);
 
             if ms.sub != ms.last_sub {
                 ms.last_sub = ms.sub;
@@ -713,9 +825,14 @@ fn run_action(
     match action {
         Action::NewProject => raw(rt, "tw.newProject", "[]"),
         Action::LoadFromComputer => file_load::pick_and_load(rt),
-        Action::SaveProject => rt.send(Command::SaveProject),
+        Action::SaveProject => {
+            state.modals.show_standard_alert("saving");
+            rt.send(Command::SaveProject);
+        }
         Action::PackageProject => raw(rt, "tw.openPackager", "[]"),
         Action::RestorePoints => {
+            state.modals.restore_points.loading = true;
+            state.modals.restore_points.error = None;
             state.modals.open(ModalKind::RestorePoints);
             raw(rt, "restorePoints.list", "[]");
         }
@@ -820,6 +937,31 @@ fn draw_title(
     if background_response.clicked() {
         ui.memory_mut(|memory| memory.request_focus(id));
     }
+    let rtl = rw_i18n::is_rtl();
+    if rtl && !focused {
+        let (label, style, color) = if state.project_title.is_empty() {
+            (
+                rw_i18n::t("gui.gui.projectTitlePlaceholder", "Project title here"),
+                TextStyle::gui(TITLE_FONT_SIZE),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 204),
+            )
+        } else {
+            (
+                state.project_title.clone(),
+                TextStyle::gui(TITLE_FONT_SIZE).bold(),
+                text_color,
+            )
+        };
+        text::paint_aligned(
+            &ui.painter().with_clip_rect(input_rect.shrink(1.0)),
+            Pos2::new(content.right(), content.center().y),
+            Align2::RIGHT_CENTER,
+            &label,
+            style,
+            color,
+        );
+        return;
+    }
     let response = ui.add(
         TextInput::unframed(
             &mut state.project_title,
@@ -848,33 +990,56 @@ fn draw_title(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_community(
     ui: &mut egui::Ui,
     rect: Rect,
     label: &str,
+    player: bool,
+    rtl: bool,
     theme: &Theme,
+    state: &mut AppState,
     rt: &mut dyn Runtime,
     ms: &mut MenuBarState,
 ) {
     // `.community-button { box-shadow: 0 0 0 1px $ui-black-transparent }`
     ui.painter()
         .rect_stroke(rect, 4.0, Stroke::new(1.0, BLACK_15), StrokeKind::Outside);
-    Icon::Community.paint(
-        ui,
-        Rect::from_center_size(
-            Pos2::new(rect.left() + 12.0 + 10.0, rect.center().y),
-            Vec2::new(20.0, 20.0),
-        ),
-        None,
-    );
-    text::paint_aligned(
-        ui.painter(),
-        Pos2::new(rect.left() + 12.0 + 20.0 + 8.0, rect.center().y),
-        Align2::LEFT_CENTER,
-        label,
-        bar_font(),
-        theme.menu_bar_foreground,
-    );
+    if rtl {
+        Icon::Community.paint(
+            ui,
+            Rect::from_center_size(
+                Pos2::new(rect.right() - 12.0 - 10.0, rect.center().y),
+                Vec2::new(20.0, 20.0),
+            ),
+            None,
+        );
+        text::paint_aligned(
+            ui.painter(),
+            Pos2::new(rect.right() - 12.0 - 20.0 - 8.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            label,
+            bar_font(),
+            theme.menu_bar_foreground,
+        );
+    } else {
+        Icon::Community.paint(
+            ui,
+            Rect::from_center_size(
+                Pos2::new(rect.left() + 12.0 + 10.0, rect.center().y),
+                Vec2::new(20.0, 20.0),
+            ),
+            None,
+        );
+        text::paint_aligned(
+            ui.painter(),
+            Pos2::new(rect.left() + 12.0 + 20.0 + 8.0, rect.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            bar_font(),
+            theme.menu_bar_foreground,
+        );
+    }
     let response = ui.interact(
         rect,
         ui.scope_id().with("rw_menu_bar_community"),
@@ -885,7 +1050,13 @@ fn draw_community(
     }
     if response.clicked() {
         ms.close();
-        raw(rt, "tw.openProjectPage", "[]");
+        if player {
+            state.player_only = false;
+            state.has_started = true;
+            raw(rt, "tw.setInEditor", "[true]");
+        } else {
+            raw(rt, "tw.openProjectPage", "[]");
+        }
     }
 }
 
