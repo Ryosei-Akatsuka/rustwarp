@@ -27,6 +27,9 @@ async function main() {
     document.head.append(stylesheet);
     document.querySelector('#question button img').src = enterIcon;
 
+    // Start fetching & streaming-compiling WASM immediately while JS initializes the VM/host.
+    const wasmReady = init({module_or_path: wasm});
+
     const canvas = document.getElementById('rustwarp-canvas');
     enableCanvasAlpha(canvas);
     const host = createHost(canvas);
@@ -34,7 +37,7 @@ async function main() {
 
     addons.installAddons?.(host.vm, window.rustwarpHost);
 
-    await init({module_or_path: wasm});
+    await wasmReady;
     await start(canvas.id);
     await host.start();
 }

@@ -6,7 +6,7 @@ const HtmlWebpackPlugin = require('html-webpack-plugin');
 const addons = path.join(__dirname, 'addons', 'index.js');
 const workerLoader = path.join(__dirname, 'worker-source-loader.cjs');
 
-module.exports = {
+module.exports = (_env, argv = {}) => ({
     entry: './main.js',
     output: {
         path: path.join(__dirname, 'dist'),
@@ -39,6 +39,6 @@ module.exports = {
         hot: false,
         headers: {'Document-Isolation-Policy': 'isolate-and-credentialless'},
     },
-    devtool: 'cheap-module-source-map',
+    devtool: argv.mode === 'production' ? false : 'cheap-module-source-map',
     performance: {hints: false},
-};
+});
