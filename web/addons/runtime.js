@@ -1,0 +1,222 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import * as pause from "./upstream/addons/debugger/module.js";
+import * as volume from "./upstream/addons/vol-slider/module.js";
+
+export function installEditorRuntime(vm, host) {
+    const runtime = vm.runtime;
+    let generation = 0;
+    let gamepad = null;
+    let cursor = null;
+    let connected = false;
+    let blockCount = 0;
+    let pauseReady = false;
+    let audioReady = false;
+    const logs = [];
+    const broadcastUndo = new Map();
+    let nextBroadcastUndo = 0;
+
+    runtime.on("PROJECT_LOADED", () => {
+        generation++;
+        broadcastUndo.clear();
+        logs.length = 0;
+    });
+
+    function refreshProject() {
+        for (const blocks of new Set(runtime.targets.map(target => target.blocks))) {
+            blocks.resetCache();
+        }
+        vm.emitWorkspaceUpdate();
+        runtime.emitProjectChanged();
+    }
+
+    function renameBroadcast(id, name) {
+        const stage = runtime.getTargetForStage();
+        const source = stage?.variables[id];
+        const trimmed = name.trim();
+        if (!trimmed || source?.type !== "broadcast_msg" || trimmed === source.name) return false;
+        const existing = Object.values(stage.variables).find(
+            variable => variable.id !== id && variable.type === "broadcast_msg" &&
+                variable.name.toLowerCase() === trimmed.toLowerCase()
+        );
+        const fields = [];
+        for (const blocks of new Set(runtime.targets.map(target => target.blocks))) {
+            for (const block of Object.values(blocks._blocks)) {
+                const field = block.fields?.BROADCAST_OPTION;
+                if (field?.id === id) fields.push([field, field.value]);
+            }
+        }
+        const oldName = source.name;
+        const oldValue = source.value;
+        const token = ++nextBroadcastUndo;
+        const apply = redo => {
+            if (existing) {
+                if (redo) delete stage.variables[id];
+                else stage.variables[id] = source;
+            } else {
+                source.name = redo ? trimmed : oldName;
+                source.value = redo ? trimmed : oldValue;
+            }
+            for (const [field, oldFieldValue] of fields) {
+                field.id = redo && existing ? existing.id : id;
+                field.value = redo ? existing?.name ?? trimmed : oldFieldValue;
+            }
+            refreshProject();
+        };
+        broadcastUndo.set(token, apply);
+        apply(true);
+        return token;
+    }
+
+    function invoke(method, json) {
+        const args = JSON.parse(json);
+        switch (method) {
+        case "togglePause":
+            if (pauseReady) pause.setPaused(!pause.isPaused());
+            break;
+        case "singleStep":
+            if (pauseReady && pause.isPaused()) pause.singleStep();
+            break;
+        case "toggleMute":
+            if (audioReady) volume.setMuted(!volume.isMuted());
+            break;
+        case "setVolume":
+            if (audioReady) {
+                volume.setVolume(args.value);
+                if (args.value > 0) volume.setUnmutedVolume(args.value);
+            }
+            break;
+        case "stageColor":
+            return runtime.renderer?.extractColor(args.x, args.y, 20)?.color;
+        case "renameBroadcast":
+            return renameBroadcast(args.id, args.name);
+        case "setBroadcastRedo": {
+            const undo = broadcastUndo.get(args.token);
+            if (undo) undo(args.redo);
+            return Boolean(undo);
+        }
+        case "moveAsset": {
+            const target = runtime.getTargetById(args.target);
+            if (!target) return false;
+            if (args.sound) target.reorderSound(args.index, args.end ? Infinity : 0);
+            else target.reorderCostume(args.index, args.end ? Infinity : 0);
+            vm.emitTargetsUpdate();
+            runtime.emitProjectChanged();
+            return true;
+        }
+        case "clearDebugger":
+            logs.length = 0;
+            break;
+        case "resetGamepad":
+            gamepad?.resetControls();
+            break;
+        case "clearGamepad":
+            gamepad?.clearControls();
+            break;
+        }
+    }
+
+    function state() {
+        const mouse = runtime.ioDevices.mouse;
+        return JSON.stringify({
+            generation,
+            paused: pauseReady && pause.isPaused(),
+            volume: audioReady ? volume.getVolume() : 1,
+            clones: runtime._cloneCounter || 0,
+            blockCount,
+            maxClones: Number.isFinite(runtime.runtimeOptions.maxClones) ? runtime.runtimeOptions.maxClones : null,
+            mouse: [mouse.getScratchX() || 0, mouse.getScratchY() || 0],
+            debugger: logs,
+            gamepad: { connected, cursor },
+        });
+    }
+
+    function preparePause(addon) {
+        pause.setup(addon);
+        pauseReady = true;
+    }
+
+    function prepareAudio() {
+        volume.setup(vm);
+        audioReady = true;
+    }
+
+    return {
+        invoke,
+        state,
+        setGamepad(controller) { gamepad = controller; },
+        setGamepadConnected(value) { connected = value; },
+        setCursor(value) { cursor = value; },
+        enableBlockCount(addon) {
+            let updateTimer;
+            const update = () => {
+                if (addon.self.disabled) return;
+                const sprites = new Set(runtime.targets.map(target => target.sprite.blocks));
+                blockCount = [...sprites].reduce((total, container) => total +
+                    Object.values(container._blocks).filter(block => !block.shadow).length, 0);
+            };
+            const schedule = () => {
+                clearTimeout(updateTimer);
+                updateTimer = setTimeout(update, 1000);
+            };
+            update();
+            vm.on("PROJECT_CHANGED", schedule);
+            runtime.on("PROJECT_LOADED", schedule);
+            addon.self.addEventListener("reenabled", update);
+        },
+        enablePause(addon) {
+            preparePause(addon);
+            addon.self.addEventListener("disabled", () => pause.setPaused(false));
+        },
+        enableMute(addon) {
+            prepareAudio();
+            addon.self.addEventListener("disabled", () => {
+                if (volume.isMuted()) volume.setMuted(false);
+            });
+        },
+        enableVolume(addon) {
+            prepareAudio();
+            const reset = () => volume.setVolume(addon.settings.get("defVol") / 100);
+            reset();
+            addon.self.addEventListener("disabled", () => volume.setVolume(1));
+            addon.self.addEventListener("reenabled", reset);
+        },
+        enableDebugger(addon) {
+            preparePause(addon);
+            const register = (procedureCode, kind) => {
+                const args = kind === "breakpoint" ? [] : ["content"];
+                vm.addAddonBlock({
+                    procedureCode,
+                    arguments: args,
+                    argumentDefaults: args.map(() => ""),
+                    callback(values, util) {
+                        if (addon.self.disabled) return;
+                        const thread = util.thread;
+                        if (logs.length >= 1000) logs.shift();
+                        logs.push({
+                            kind,
+                            message: String(values.content ?? ""),
+                            target: thread.target?.id || "",
+                            block: thread.peekStack() || "",
+                        });
+                        if (kind === "breakpoint") pause.setPaused(true);
+                    },
+                });
+            };
+            vm.addAddonBlock({
+                procedureCode: "sa-pause",
+                hidden: true,
+                callback(_args, util) {
+                    if (!host.playerOnly) {
+                        const thread = util.thread;
+                        logs.push({ kind: "breakpoint", message: "", target: thread.target?.id || "", block: thread.peekStack() || "" });
+                        pause.setPaused(true);
+                    }
+                },
+            });
+            register("\u200B\u200Bbreakpoint\u200B\u200B", "breakpoint");
+            register("\u200B\u200Blog\u200B\u200B %s", "log");
+            register("\u200B\u200Bwarn\u200B\u200B %s", "warn");
+            register("\u200B\u200Berror\u200B\u200B %s", "error");
+        },
+    };
+}
