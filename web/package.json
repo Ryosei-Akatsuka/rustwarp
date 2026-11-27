@@ -9,6 +9,7 @@
     "wasm:watch": "sh ./build.sh --watch"
   },
   "dependencies": {
+    "@turbowarp/jszip": "4.0.0",
     "@turbowarp/scratch-storage": "^2.2.0",
     "@turbowarp/scratch-svg-renderer": "^1.1.0",
     "scratch-audio": "https://codeload.github.com/TurboWarp/scratch-audio/tar.gz/dc47bf3bc177289531ed8a4fb616fed895dc303a",
