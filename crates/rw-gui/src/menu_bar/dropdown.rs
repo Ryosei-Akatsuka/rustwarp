@@ -1,0 +1,416 @@
+//! メニューバーのドロップダウン。`reference/scratch-gui/src/components/menu/menu.css` と
+//! `components/menu-bar/menu-bar.css` の数値をそのまま使う。
+//!
+//! すべて自前の矩形で描画する（egui のメニューウィジェットは使わない）。
+
+use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+
+use super::assets::{self, Icon};
+use super::{Action, SubMenuId};
+use rw_theme::Theme;
+
+/// `.menu { min-width: 186px }`。
+const MIN_WIDTH: f32 = 186.0;
+/// `.menu-item { line-height: 34px }`。
+const ITEM_HEIGHT: f32 = 34.0;
+/// `.menu { border: 1px solid }`。
+const BORDER: f32 = 1.0;
+/// `.menu { border-radius: 0 0 8px 8px }`。
+const RADIUS: u8 = 8;
+/// `.menu { box-shadow: 0 8px 8px 0 $shadow }`。
+const SHADOW: egui::epaint::Shadow = egui::epaint::Shadow {
+    offset: [0, 8],
+    blur: 8,
+    spread: 0,
+    color: Color32::from_rgba_premultiplied(0, 0, 0, 38),
+};
+/// `$ui-black-transparent` = hsla(0,0%,0%,0.15)。
+const BLACK_15: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 38);
+/// メニュー項目のフォントサイズ `.75rem`。
+pub(crate) fn menu_font() -> FontId {
+    FontId::proportional(12.0)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum MenuStyle {
+    /// テキストだけのメニュー（File / Edit）。
+    Plain,
+    /// 設定メニュー（アイコン + ラベル + サブメニュー矢印）。
+    Settings,
+    /// 言語一覧（チェック + 言語名）。右パディングが 16px。
+    Language,
+    /// テーマ一覧（チェック + アイコン + ラベル）。
+    Themed,
+}
+
+/// メニュー 1 行分。
+pub(crate) struct Entry {
+    pub label: String,
+    pub action: Option<Action>,
+    pub icon: Icon,
+    pub checked: bool,
+    pub disabled: bool,
+    /// MenuSection の先頭なら上に 1px の区切り線を引く。
+    pub section: bool,
+    pub submenu: Option<Vec<Entry>>,
+    pub sub_id: Option<SubMenuId>,
+    /// "Customize in Addon Settings" の外部リンクアイコン。
+    pub open_link: bool,
+}
+
+impl Entry {
+    pub fn item(label: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            action: None,
+            icon: Icon::None,
+            checked: false,
+            disabled: false,
+            section: false,
+            submenu: None,
+            sub_id: None,
+            open_link: false,
+        }
+    }
+
+    pub fn action(label: impl Into<String>, action: Action) -> Self {
+        Self {
+            action: Some(action),
+            ..Self::item(label)
+        }
+    }
+
+    pub fn with_icon(mut self, icon: Icon) -> Self {
+        self.icon = icon;
+        self
+    }
+
+    pub fn disabled(mut self) -> Self {
+        self.disabled = true;
+        self
+    }
+
+    pub fn section(mut self) -> Self {
+        self.section = true;
+        self
+    }
+
+    pub fn checked(mut self, checked: bool) -> Self {
+        self.checked = checked;
+        self
+    }
+
+    pub fn submenu(mut self, id: SubMenuId, entries: Vec<Entry>) -> Self {
+        self.sub_id = Some(id);
+        self.submenu = Some(entries);
+        self
+    }
+}
+
+pub(crate) struct MenuLayout {
+    pub rect: Rect,
+    pub inner: Rect,
+    /// 各区切り線を含めた行の矩形（スクロール前）。
+    pub item_rects: Vec<Rect>,
+    pub scrollable: bool,
+    pub max_scroll: f32,
+}
+
+fn text_width(ctx: &egui::Context, text: &str) -> f32 {
+    ctx.fonts_mut(|f| {
+        f.layout_no_wrap(text.to_owned(), menu_font(), Color32::WHITE)
+            .size()
+            .x
+    })
+}
+
+fn content_width(ctx: &egui::Context, entry: &Entry, style: MenuStyle) -> f32 {
+    let text = text_width(ctx, &entry.label);
+    match style {
+        MenuStyle::Plain => 20.0 + text,
+        MenuStyle::Settings => {
+            20.0 + 24.0
+                + 8.0
+                + text
+                + if entry.submenu.is_some() {
+                    8.0 + 8.0
+                } else {
+                    0.0
+                }
+        }
+        MenuStyle::Language => 10.0 + 15.0 + 4.0 + text + 16.0,
+        MenuStyle::Themed => {
+            20.0 + 15.0
+                + 4.0
+                + 8.0
+                + 24.0
+                + 8.0
+                + text
+                + if entry.open_link {
+                    8.0 + 8.0 + 20.0
+                } else {
+                    0.0
+                }
+        }
+    }
+}
+
+/// メニューの寸法を決める。`max_height` は枠の内側の高さ上限（言語メニューのみ）。
+pub(crate) fn layout(
+    ctx: &egui::Context,
+    pos: Pos2,
+    entries: &[Entry],
+    style: MenuStyle,
+    max_height: Option<f32>,
+) -> MenuLayout {
+    let mut width = MIN_WIDTH;
+    let mut height = 0.0;
+    for entry in entries {
+        width = width.max(content_width(ctx, entry, style));
+        height += ITEM_HEIGHT + if entry.section { 1.0 } else { 0.0 };
+    }
+    let width = width + BORDER * 2.0;
+    let inner_height = max_height.map_or(height, |max| height.min(max));
+    let rect = Rect::from_min_size(pos, Vec2::new(width, inner_height + BORDER * 2.0));
+    let inner = rect.shrink(BORDER);
+
+    let mut item_rects = Vec::with_capacity(entries.len());
+    let mut y = inner.top();
+    for entry in entries {
+        if entry.section {
+            y += 1.0;
+        }
+        item_rects.push(Rect::from_min_size(
+            Pos2::new(inner.left(), y),
+            Vec2::new(inner.width(), ITEM_HEIGHT),
+        ));
+        y += ITEM_HEIGHT;
+    }
+
+    let scrollable = inner_height < height;
+    MenuLayout {
+        rect,
+        inner,
+        item_rects,
+        scrollable,
+        max_scroll: (height - inner_height).max(0.0),
+    }
+}
+
+pub(crate) struct MenuInteraction {
+    pub clicked_item: Option<usize>,
+    pub clicked_sub: Option<usize>,
+}
+
+/// メニューを描画して入力を返す。`scroll` はスクロール可能なメニューの現在位置。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn show(
+    ctx: &egui::Context,
+    id: egui::Id,
+    layout: &MenuLayout,
+    entries: &[Entry],
+    style: MenuStyle,
+    theme: &Theme,
+    scroll: &mut f32,
+    expanded: Option<usize>,
+    top_rounded: bool,
+) -> MenuInteraction {
+    let bg = theme.menu_bar_background;
+    let fg = theme.menu_bar_foreground;
+    let hover_bg = theme.ui_black_transparent;
+
+    egui::Area::new(id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(layout.rect.min)
+        .constrain(false)
+        .show(ctx, |ui| {
+            let (rect, response) = ui.allocate_exact_size(layout.rect.size(), Sense::click());
+            let painter = ui.painter();
+            let corner = if top_rounded {
+                CornerRadius::same(RADIUS)
+            } else {
+                CornerRadius {
+                    nw: 0,
+                    ne: 0,
+                    sw: RADIUS,
+                    se: RADIUS,
+                }
+            };
+
+            painter.add(SHADOW.as_shape(rect, corner));
+            painter.rect_filled(rect, corner, bg);
+            painter.rect_stroke(
+                rect,
+                corner,
+                Stroke::new(BORDER, BLACK_15),
+                StrokeKind::Inside,
+            );
+
+            let inner = layout.inner;
+            let painter = painter.with_clip_rect(inner);
+
+            let pointer = ctx.input(|i| i.pointer.hover_pos());
+            let pointer_inside = pointer.is_some_and(|p| inner.contains(p));
+            if layout.scrollable {
+                if pointer_inside {
+                    let delta = ctx.input(|i| i.smooth_scroll_delta.y);
+                    if delta != 0.0 {
+                        *scroll = (*scroll - delta).clamp(0.0, layout.max_scroll);
+                    }
+                }
+                *scroll = scroll.clamp(0.0, layout.max_scroll);
+            }
+            let offset = if layout.scrollable { -*scroll } else { 0.0 };
+
+            let mut hovered_item = None;
+            let mut clicked_item = None;
+
+            for (index, entry) in entries.iter().enumerate() {
+                let item = layout.item_rects[index].translate(Vec2::new(0.0, offset));
+                if entry.section {
+                    let y = item.top() - 1.0;
+                    if y >= inner.top() - 1.0 && y <= inner.bottom() {
+                        painter.line_segment(
+                            [Pos2::new(inner.left(), y), Pos2::new(inner.right(), y)],
+                            Stroke::new(1.0, BLACK_15),
+                        );
+                    }
+                }
+                if !item.intersects(inner) {
+                    continue;
+                }
+                let hovered = pointer_inside && pointer.is_some_and(|p| item.contains(p));
+                if hovered {
+                    hovered_item = Some(index);
+                }
+                if hovered || expanded == Some(index) {
+                    painter.rect_filled(item.intersect(inner), 0.0, hover_bg);
+                }
+
+                let color = if entry.disabled {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 128)
+                } else {
+                    fg
+                };
+                let tint = entry.disabled.then(|| Color32::from_white_alpha(128));
+                let center_y = item.center().y;
+                paint_entry(ui, &painter, item, entry, style, color, tint, center_y);
+            }
+
+            if response.clicked()
+                && ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| inner.contains(p)))
+            {
+                clicked_item = hovered_item;
+            }
+            let clicked_sub = clicked_item.and_then(|i| entries[i].submenu.as_ref().map(|_| i));
+
+            let _ = pointer_inside;
+            MenuInteraction {
+                clicked_item,
+                clicked_sub,
+            }
+        })
+        .inner
+}
+
+/// 1 行を描画する。
+#[allow(clippy::too_many_arguments)]
+fn paint_entry(
+    ui: &egui::Ui,
+    painter: &egui::Painter,
+    item: Rect,
+    entry: &Entry,
+    style: MenuStyle,
+    color: Color32,
+    tint: Option<Color32>,
+    center_y: f32,
+) {
+    let icon_size = |icon: Icon| -> Vec2 {
+        match icon {
+            Icon::Blocks(theme) => match theme {
+                super::BlocksTheme::HighContrast => Vec2::new(24.0, 24.0),
+                _ => Vec2::new(24.0, 24.0 * 26.0 / 27.0),
+            },
+            _ => Vec2::new(24.0, 24.0),
+        }
+    };
+
+    match style {
+        MenuStyle::Plain => {
+            painter.text(
+                Pos2::new(item.left() + 10.0, center_y),
+                Align2::LEFT_CENTER,
+                &entry.label,
+                menu_font(),
+                color,
+            );
+        }
+        MenuStyle::Settings => {
+            let size = icon_size(entry.icon);
+            let icon_rect =
+                Rect::from_center_size(Pos2::new(item.left() + 10.0 + 12.0, center_y), size);
+            entry.icon.paint(ui, icon_rect, tint);
+            let label_x = item.left() + 10.0 + 24.0 + 8.0;
+            painter.text(
+                Pos2::new(label_x, center_y),
+                Align2::LEFT_CENTER,
+                &entry.label,
+                menu_font(),
+                color,
+            );
+            if entry.submenu.is_some() {
+                assets::paint_submenu_caret(
+                    painter,
+                    Pos2::new(item.right() - 14.0, center_y),
+                    color,
+                );
+            }
+        }
+        MenuStyle::Language => {
+            let check_rect = Rect::from_min_size(
+                Pos2::new(item.left() + 10.0, item.top() + 9.0),
+                Vec2::new(15.0, 12.0),
+            );
+            if entry.checked {
+                Icon::Check.paint(ui, check_rect, tint);
+            }
+            let label_x = item.left() + 10.0 + 15.0 + 4.0;
+            painter.text(
+                Pos2::new(label_x, center_y),
+                Align2::LEFT_CENTER,
+                &entry.label,
+                menu_font(),
+                color,
+            );
+        }
+        MenuStyle::Themed => {
+            let check_rect = Rect::from_center_size(
+                Pos2::new(item.left() + 10.0 + 7.5, center_y),
+                Vec2::new(15.0, 12.0),
+            );
+            if entry.checked {
+                Icon::Check.paint(ui, check_rect, tint);
+            }
+            let icon_left = item.left() + 10.0 + 15.0 + 4.0 + 8.0;
+            let size = icon_size(entry.icon);
+            let icon_rect =
+                Rect::from_min_size(Pos2::new(icon_left, center_y - size.y / 2.0), size);
+            entry.icon.paint(ui, icon_rect, tint);
+            let label_x = icon_left + 24.0 + 8.0;
+            painter.text(
+                Pos2::new(label_x, center_y),
+                Align2::LEFT_CENTER,
+                &entry.label,
+                menu_font(),
+                color,
+            );
+            if entry.open_link {
+                let open_rect = Rect::from_center_size(
+                    Pos2::new(item.right() - 10.0 - 10.0, center_y),
+                    Vec2::new(20.0, 20.0),
+                );
+                Icon::OpenLink.paint(ui, open_rect, tint);
+            }
+        }
+    }
+}
