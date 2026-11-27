@@ -271,11 +271,12 @@ impl Widget for TextInput<'_> {
             ui.painter().set(background, frame);
         }
 
-        let ink = ui.painter_at(output.text_clip_rect);
+        let clip_rect = self.rect.unwrap_or(output.text_clip_rect);
+        let ink = ui.painter_at(clip_rect);
         if output.galley.is_empty() && !self.hint.is_empty() && !focused {
             text::paint_aligned(
                 &ink,
-                pos2(output.text_clip_rect.left(), response.rect.center().y),
+                pos2(clip_rect.left(), response.rect.center().y),
                 Align2::LEFT_CENTER,
                 &self.hint,
                 style.weight(text::Weight::Regular),
@@ -286,10 +287,10 @@ impl Widget for TextInput<'_> {
                 ui.ctx(),
                 output.galley.text(),
                 style,
-                Overflow::Ellipsis(output.text_clip_rect.width()),
+                Overflow::Ellipsis(clip_rect.width()),
             );
             let position = pos2(
-                output.text_clip_rect.left(),
+                clip_rect.left(),
                 response.rect.center().y - layout.size.y / 2.0,
             );
             layout.paint(&ink, position, self.color);

@@ -80,18 +80,20 @@ impl Icon {
 
 pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, theme: &Theme) {
     let area = ui.available_rect_before_wrap();
-    if area.width() <= 0.0 || area.height() <= 0.0 {
+    if area.width() <= 1.0 || area.height() <= 0.0 {
         return;
     }
     ui.allocate_rect(area, Sense::hover());
+    // Preserve the 1px left detail-area border painted by rw-gui::asset_list.
+    let content = Rect::from_min_max(pos2(area.left() + 1.0, area.top()), area.max);
     let wide_modes = ui.ctx().content_rect().width() > 1256.0;
     let wide_fixed = ui.ctx().content_rect().width() >= 1274.0;
     let pad = if wide_modes { 12.0 } else { 4.0 };
-    let editor_rect = area.shrink2(vec2(pad, 12.0));
+    let editor_rect = content.shrink2(vec2(pad, 12.0));
     let mut body = ui.new_child(egui::UiBuilder::new().max_rect(editor_rect));
-    body.set_clip_rect(area);
+    body.set_clip_rect(content);
     body.spacing_mut().item_spacing = Vec2::ZERO;
-    body.painter().rect_filled(area, 0.0, theme.ui_white);
+    body.painter().rect_filled(content, 0.0, theme.ui_white);
     let fixed_height = if editor.document.is_bitmap() {
         SMALL_BUTTON + 1.0
     } else {
@@ -189,40 +191,86 @@ fn group(
     recolor: bool,
 ) -> Option<usize> {
     let mut clicked = None;
-    let total = Rect::from_min_size(
-        start,
-        vec2(
-            SMALL_BUTTON * buttons.len() as f32 + 1.0,
-            SMALL_BUTTON + 1.0,
-        ),
-    );
-    ui.painter().rect_stroke(
-        total,
-        4.0,
-        Stroke::new(1.0, theme.ui_black_transparent),
-        StrokeKind::Inside,
-    );
+    let height = SMALL_BUTTON + 1.0;
+    let mut cursor_x = start.x;
     for (index, spec) in buttons.iter().enumerate() {
-        let rect = Rect::from_min_size(
-            start + vec2(SMALL_BUTTON * index as f32, 0.0),
-            vec2(SMALL_BUTTON, SMALL_BUTTON),
-        );
+        let is_first = index == 0;
+        let is_last = index + 1 == buttons.len();
+        let width = if is_first {
+            SMALL_BUTTON + 1.0
+        } else {
+            SMALL_BUTTON
+        };
+        let rect = Rect::from_min_size(pos2(cursor_x, start.y), vec2(width, height));
         let response = button(ui, rect, spec, theme).on_hover_text(&spec.label);
-        if index != 0 {
-            ui.painter().line_segment(
-                [rect.left_top(), rect.left_bottom()],
-                Stroke::new(1.0, theme.ui_black_transparent),
-            );
+        let border_alpha = if spec.enabled { 1.0 } else { 0.5 };
+        let border = Stroke::new(1.0, theme.ui_black_transparent.gamma_multiply(border_alpha));
+        let corner = CornerRadius {
+            nw: if is_first { 4 } else { 0 },
+            sw: if is_first { 4 } else { 0 },
+            ne: if is_last { 4 } else { 0 },
+            se: if is_last { 4 } else { 0 },
+        };
+        if is_first && is_last {
+            ui.painter()
+                .rect_stroke(rect, corner, border, StrokeKind::Inside);
+        } else {
+            // Paint each button's own outer edges so disabled buttons fade their border too.
+            let x0 = rect.left() + 0.5;
+            let x1 = rect.right() - 0.5;
+            let y0 = rect.top() + 0.5;
+            let y1 = rect.bottom() - 0.5;
+            if is_first {
+                let left_clip = Rect::from_min_max(
+                    pos2(rect.left(), rect.top()),
+                    pos2(rect.right() - 1.0, rect.bottom()),
+                );
+                ui.painter()
+                    .with_clip_rect(left_clip)
+                    .rect_stroke(rect, corner, border, StrokeKind::Inside);
+                let next_enabled = buttons.get(index + 1).is_some_and(|next| next.enabled);
+                let div_alpha = if spec.enabled || next_enabled { 1.0 } else { 0.5 };
+                ui.painter().line_segment(
+                    [pos2(x1, rect.top()), pos2(x1, rect.bottom())],
+                    Stroke::new(1.0, theme.ui_black_transparent.gamma_multiply(div_alpha)),
+                );
+            } else if is_last {
+                let right_clip = Rect::from_min_max(
+                    pos2(rect.left() + 1.0, rect.top()),
+                    pos2(rect.right(), rect.bottom()),
+                );
+                ui.painter()
+                    .with_clip_rect(right_clip)
+                    .rect_stroke(rect, corner, border, StrokeKind::Inside);
+                ui.painter()
+                    .line_segment([pos2(rect.left(), y0), pos2(rect.left() + 1.0, y0)], border);
+                ui.painter()
+                    .line_segment([pos2(rect.left(), y1), pos2(rect.left() + 1.0, y1)], border);
+            } else {
+                ui.painter()
+                    .line_segment([pos2(rect.left(), y0), pos2(rect.right(), y0)], border);
+                ui.painter()
+                    .line_segment([pos2(rect.left(), y1), pos2(rect.right(), y1)], border);
+                let next_enabled = buttons.get(index + 1).is_some_and(|next| next.enabled);
+                let div_alpha = if spec.enabled || next_enabled { 1.0 } else { 0.5 };
+                ui.painter().line_segment(
+                    [pos2(x1, rect.top()), pos2(x1, rect.bottom())],
+                    Stroke::new(1.0, theme.ui_black_transparent.gamma_multiply(div_alpha)),
+                );
+                let _ = x0;
+            }
         }
+        let icon_left = rect.left() + if is_first { 6.59375 } else { 5.59375 };
         spec.icon.paint(
             ui,
-            Rect::from_center_size(rect.center(), Vec2::splat(20.0)),
+            Rect::from_min_size(pos2(icon_left, rect.center().y - 10.0), Vec2::splat(20.0)),
             recolor.then_some(theme.looks_secondary),
             if spec.enabled { 255 } else { 128 },
         );
         if response.clicked() && spec.enabled {
             clicked = Some(index);
         }
+        cursor_x += width;
     }
     clicked
 }
@@ -378,8 +426,10 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool)
 
 fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool) {
     let bitmap = editor.document.is_bitmap();
-    let mut x = color_indicator(editor, ui, row, row.left(), ColorField::Fill, wide, theme) + 8.0;
+    let mut x = color_indicator(editor, ui, row, row.left(), ColorField::Fill, wide, theme);
     if !bitmap {
+        // Fill has mod-margin-after (8px) plus the adjacent InputGroup margin-left (8px).
+        x += 16.0;
         x = color_indicator(editor, ui, row, x, ColorField::Stroke, wide, theme);
         x += 8.0;
         let rect = Rect::from_min_size(pos2(x, field_y(row, wide)), vec2(64.0, 32.0));
@@ -395,6 +445,9 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
             editor.outline_width(width);
         }
         x += 64.0;
+    } else {
+        // Bitmap fill still has mod-margin-after (8px) inside the dashed InputGroup.
+        x += 8.0;
     }
     x = divider(ui, row, x, theme);
     let center = row.center().y - 16.0;
@@ -432,7 +485,7 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
             .enumerate()
             {
                 if index == 2 || index == 3 {
-                    x = divider(ui, row, x, theme);
+                    x = mode_divider(ui, row, x, theme);
                 }
                 let enabled = if matches!(action, Action::Copy | Action::Delete) {
                     editor.ready()
@@ -471,9 +524,14 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                 ),
             ] {
                 if matches!(action, Action::Delete) {
-                    x = divider(ui, row, x, theme);
+                    x = mode_divider(ui, row, x, theme);
                 }
-                let spec = ButtonSpec::new(icon, label).enabled(editor.can(action));
+                let enabled = if matches!(action, Action::Delete) {
+                    editor.ready()
+                } else {
+                    editor.can(action)
+                };
+                let spec = ButtonSpec::new(icon, label).enabled(enabled);
                 let (width, chosen) = labeled(ui, pos2(x, labeled_top), &spec, theme, true);
                 x += width;
                 if chosen {
@@ -486,7 +544,7 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
             let icon = tool_icon(editor.mode, bitmap);
             icon.paint(
                 ui,
-                Rect::from_min_size(pos2(x, center), Vec2::splat(32.0)),
+                Rect::from_min_size(pos2(x, center - 1.5), Vec2::splat(32.0)),
                 None,
                 255,
             );
@@ -943,17 +1001,28 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
     let top = ui.cursor().min.y + 8.0;
     ui.set_width(166.0);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
+    let border_color = composite_over(theme.ui_black_transparent, theme.ui_white);
     let tip = pos2(left + 75.0, top - 13.0);
+    // Overlap the popover top border by 1px with white fill so there is no seam at the base.
     ui.painter().add(egui::Shape::convex_polygon(
         vec![
-            tip - vec2(7.0, 0.0),
+            tip - vec2(7.0, -1.0),
             tip - vec2(0.0, 7.0),
-            tip + vec2(7.0, 0.0),
+            tip + vec2(7.0, 1.0),
         ],
         theme.ui_white,
-        Stroke::new(1.0, theme.ui_black_transparent),
+        Stroke::NONE,
     ));
+    ui.painter().line_segment(
+        [tip - vec2(7.0, 0.0), tip - vec2(0.0, 7.0)],
+        Stroke::new(1.0, border_color),
+    );
+    ui.painter().line_segment(
+        [tip - vec2(0.0, 7.0), tip + vec2(7.0, 0.0)],
+        Stroke::new(1.0, border_color),
+    );
     let mut y = top;
+    let inactive_gradient = desaturate(theme.looks_secondary);
     if !matches!(editor.mode, Mode::Brush | Mode::Eraser)
         && !(editor.mode == Mode::Line && editor.document.is_bitmap())
     {
@@ -983,14 +1052,14 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
         .enumerate()
         {
             let rect =
-                Rect::from_min_size(pos2(left + 11.0 + i as f32 * 36.0, y), Vec2::splat(20.0));
+                Rect::from_min_size(pos2(left + 23.0 + i as f32 * 28.0, y), Vec2::splat(20.0));
             icon.paint(
                 ui,
                 rect,
                 Some(if paint.gradient == kind {
                     theme.looks_secondary
                 } else {
-                    Color32::from_gray(125)
+                    inactive_gradient
                 }),
                 255,
             );
@@ -1019,6 +1088,10 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
         if paint.gradient != Gradient::Solid {
             for (i, x) in [left + 26.0, left + 90.0].into_iter().enumerate() {
                 let rect = Rect::from_min_size(pos2(x, y), Vec2::splat(32.0));
+                if stop == i {
+                    ui.painter()
+                        .rect_filled(rect.expand(3.0), 7.0, theme.looks_transparent);
+                }
                 swatch_paint(ui, rect, Paint::solid(paint.colors[i]), 4.0, 1.0);
                 ui.painter().rect_stroke(
                     rect,
@@ -1042,7 +1115,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
             }
             let swap = asset!("color-picker/icons/swap.svg");
             let rect = Rect::from_min_size(pos2(left + 62.0, y + 4.0), Vec2::splat(24.0));
-            swap.paint(ui, rect, None, 255);
+            swap.paint(ui, rect, Some(theme.looks_secondary), 255);
             if button(ui, rect, &ButtonSpec::new(swap, "Swap colors"), theme)
                 .on_hover_text("Swap colors")
                 .clicked()
@@ -1052,14 +1125,13 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
             y += 43.0;
         }
     }
-    let active = paint.colors[stop].unwrap_or(Color32::BLACK);
-    let mut hsv = picker_hsv(active);
-    let saved_hue = id.with(("hue", field == ColorField::Stroke, stop));
-    if hsv.s == 0.0 {
-        hsv.h = ui
-            .ctx()
-            .data(|data| data.get_temp::<f32>(saved_hue).unwrap_or(hsv.h));
-    }
+    let state_id = id.with(("hsv-state", field == ColorField::Stroke, stop));
+    let mut hsv = ui
+        .ctx()
+        .data(|data| data.get_temp::<(Option<Color32>, Hsva)>(state_id))
+        .filter(|(stored, _)| *stored == paint.colors[stop])
+        .map(|(_, hsv)| hsv)
+        .unwrap_or_else(|| initial_picker_hsv(paint.colors[stop]));
     for (i, title) in [
         t("paint.paintEditor.hue", "Color"),
         t("paint.paintEditor.saturation", "Saturation"),
@@ -1105,49 +1177,17 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
             if let Ok(next) = draft.parse::<f32>()
                 && next.is_finite()
             {
-                set_channel(&mut hsv, i, (next / 100.0).clamp(0.0, 1.0));
-                paint.colors[stop] = Some(picker_color(hsv));
-                ui.ctx().data_mut(|data| data.insert_temp(saved_hue, hsv.h));
+                apply_slider_value(&mut hsv, i, (next / 100.0).clamp(0.0, 1.0), &mut paint.colors[stop]);
             }
         }
         let rect = Rect::from_min_size(pos2(left, y + 26.0), vec2(150.0, 22.0));
         let response = ui
             .interact(rect, id.with(("slider", i)), Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::PointingHand);
-        let gradient = |value| {
-            let mut next = hsv;
-            match i {
-                0 => next.h = value,
-                1 => next.s = value,
-                2 => next.v = value,
-                _ => next.a = value,
-            }
-            if i < 3 {
-                next.a = 1.0;
-            }
-            picker_color(next)
-        };
         if i == 3 {
             alpha_checker(ui, rect);
         }
-        let mut mesh = egui::Mesh::default();
-        const STEPS: usize = 36;
-        for step in 0..=STEPS {
-            let t = step as f32 / STEPS as f32;
-            let x = rect.left() + rect.width() * t;
-            let to_edge = (x - rect.left()).min(rect.right() - x);
-            let dx = (11.0 - to_edge).max(0.0);
-            let inset = 11.0 - (121.0 - dx * dx).max(0.0).sqrt();
-            let color = gradient(((x - rect.left() - 13.0) / 124.0).clamp(0.0, 1.0));
-            mesh.colored_vertex(pos2(x, rect.top() + inset), color);
-            mesh.colored_vertex(pos2(x, rect.bottom() - inset), color);
-            if step > 0 {
-                let i = (2 * step) as u32;
-                mesh.add_triangle(i - 2, i, i - 1);
-                mesh.add_triangle(i - 1, i, i + 1);
-            }
-        }
-        ui.painter().add(mesh);
+        paint_slider_track(ui, rect, hsv, i);
         let handle = pos2(
             rect.left() + 13.0 + value * (rect.width() - 26.0),
             rect.center().y,
@@ -1159,28 +1199,55 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
             && let Some(pointer) = response.interact_pointer_pos()
         {
             let value = ((pointer.x - rect.left() - 13.0) / (rect.width() - 26.0)).clamp(0.0, 1.0);
-            set_channel(&mut hsv, i, value);
-            paint.colors[stop] = Some(picker_color(hsv));
-            ui.ctx().data_mut(|data| data.insert_temp(saved_hue, hsv.h));
+            apply_slider_value(&mut hsv, i, value, &mut paint.colors[stop]);
         }
         y += 64.0;
     }
     let hex_y = y - 4.0;
-    for (i, (icon, title)) in [
-        (TRANSPARENT, "No fill"),
-        (asset!("color-picker/icons/eye-dropper.svg"), "Eyedropper"),
+    let show_transparent = !(editor.document.is_bitmap()
+        && matches!(
+            editor.mode,
+            Mode::Line | Mode::Rectangle | Mode::Oval | Mode::Text
+        ));
+    for (i, (icon, title, visible, active_swatch)) in [
+        (
+            TRANSPARENT,
+            "No fill",
+            show_transparent,
+            paint.colors[stop].is_none(),
+        ),
+        (
+            asset!("color-picker/icons/eye-dropper.svg"),
+            "Eyedropper",
+            true,
+            editor.eyedropper == Some((field, stop)),
+        ),
     ]
     .into_iter()
     .enumerate()
     {
+        if !visible {
+            continue;
+        }
         let rect = Rect::from_min_size(
             pos2(left + i as f32 * 124.0, hex_y + 48.0),
             Vec2::splat(26.0),
         );
+        if active_swatch {
+            ui.painter()
+                .rect_filled(rect.expand(3.0), 7.0, theme.looks_transparent);
+        }
         ui.painter().rect_stroke(
             rect,
             4.0,
-            Stroke::new(1.0, theme.ui_black_transparent),
+            Stroke::new(
+                1.0,
+                if active_swatch {
+                    theme.looks_secondary
+                } else {
+                    theme.ui_black_transparent
+                },
+            ),
             StrokeKind::Inside,
         );
         icon.paint(ui, rect.shrink(1.0), None, 255);
@@ -1190,6 +1257,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
         {
             if i == 0 {
                 paint.colors[stop] = None;
+                hsv = initial_picker_hsv(None);
             } else {
                 editor.eyedropper = Some((field, stop));
                 ui.close();
@@ -1197,26 +1265,31 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
         }
     }
     let hex_id = id.with(("hex", stop));
+    let hex_default = paint.colors[stop].map_or_else(|| "#00000000".to_owned(), color_css);
     let mut hex = if ui.memory(|memory| memory.focused()) == Some(hex_id) {
         ui.ctx().data(|data| {
             data.get_temp::<String>(hex_id)
-                .unwrap_or_else(|| color_css(active))
+                .unwrap_or_else(|| hex_default.clone())
         })
     } else {
-        color_css(active)
+        hex_default
     };
-    let chip = Rect::from_min_size(pos2(left, hex_y + 5.0), vec2(34.61, 22.0));
+    let chip_color = paint.colors[stop].map_or(Color32::BLACK, |color| {
+        let [r, g, b, _] = color.to_srgba_unmultiplied();
+        Color32::from_rgb(r, g, b)
+    });
+    let chip_outer = Rect::from_min_size(pos2(left, hex_y), vec2(34.61, 32.0));
+    let chip_swatch = Rect::from_min_size(pos2(left + 2.17, hex_y + 4.0), vec2(30.0, 24.0));
     ui.painter().rect(
-        chip,
+        chip_swatch,
         0.0,
-        active,
-        Stroke::new(1.0, theme.ui_black_transparent),
+        chip_color,
+        Stroke::new(1.0, Color32::from_gray(119)),
         StrokeKind::Inside,
     );
-    let [r, g, b, _] = active.to_srgba_unmultiplied();
-    let mut opaque = Color32::from_rgb(r, g, b);
+    let mut opaque = chip_color;
     let response = ui
-        .interact(chip, hex_id.with("chip"), Sense::click())
+        .interact(chip_outer, hex_id.with("chip"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     if egui::Popup::menu(&response)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
@@ -1230,8 +1303,9 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
         .is_some_and(|result| result.inner)
     {
         paint.colors[stop] = Some(opaque);
+        hsv = initial_picker_hsv(Some(opaque));
     }
-    let rect = Rect::from_min_size(pos2(chip.right(), hex_y), vec2(115.39, 32.0));
+    let rect = Rect::from_min_size(pos2(chip_outer.right(), hex_y), vec2(115.39, 32.0));
     input_frame(
         ui,
         rect,
@@ -1249,14 +1323,18 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
         ui.ctx()
             .data_mut(|data| data.insert_temp(hex_id, hex.clone()));
         if let Ok(color) = hex.parse::<svgtypes::Color>() {
-            paint.colors[stop] = Some(Color32::from_rgba_unmultiplied(
+            let parsed = Color32::from_rgba_unmultiplied(
                 color.red,
                 color.green,
                 color.blue,
                 color.alpha,
-            ));
+            );
+            paint.colors[stop] = (parsed.a() > 0).then_some(parsed);
+            hsv = initial_picker_hsv(paint.colors[stop]);
         }
     }
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(state_id, (paint.colors[stop], hsv)));
     ui.ctx().data_mut(|data| data.insert_temp(id, stop));
     ui.allocate_rect(
         Rect::from_min_max(ui.cursor().min, pos2(left + 158.0, hex_y + 82.0)),
@@ -1270,6 +1348,115 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
     if previous != paint {
         editor.style(field, paint);
     }
+}
+
+fn composite_over(foreground: Color32, background: Color32) -> Color32 {
+    let a = u16::from(foreground.a());
+    let inv = 255 - a;
+    let [fr, fg, fb, _] = foreground.to_srgba_unmultiplied();
+    let [br, bg, bb, _] = background.to_srgba_unmultiplied();
+    let mix = |f: u8, b: u8| ((u16::from(f) * a + u16::from(b) * inv + 127) / 255) as u8;
+    Color32::from_rgb(mix(fr, br), mix(fg, bg), mix(fb, bb))
+}
+
+fn desaturate(color: Color32) -> Color32 {
+    let [r, g, b, _] = color.to_srgba_unmultiplied();
+    let luma = (0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)).round() as u8;
+    Color32::from_gray(luma)
+}
+
+fn initial_picker_hsv(color: Option<Color32>) -> Hsva {
+    let Some(color) = color else {
+        return Hsva {
+            h: 0.5,
+            s: 1.0,
+            v: 1.0,
+            a: 0.0,
+        };
+    };
+    let mut hsv = picker_hsv(color);
+    // Match scratch-paint ColorPicker: black opens with saturation 100 so brightness shows color.
+    if hsv.s == 0.0 && hsv.v == 0.0 {
+        hsv.s = 1.0;
+    }
+    hsv
+}
+
+fn apply_slider_value(hsv: &mut Hsva, channel: usize, value: f32, target: &mut Option<Color32>) {
+    if channel < 3 && hsv.a == 0.0 {
+        hsv.a = 1.0;
+    }
+    set_channel(hsv, channel, value);
+    if channel == 3 && value == 0.0 {
+        *target = None;
+    } else {
+        *target = Some(picker_color(*hsv));
+    }
+}
+
+fn paint_slider_track(ui: &Ui, rect: Rect, hsv: Hsva, channel: usize) {
+    // Match scratch-paint ColorPickerComponent._makeBackground: 11 CSS linear-gradient stops
+    // placed at 0%, 10%, ..., 100% between x = 13px and x = 137px, interpolated in sRGB.
+    let stops: [[u8; 4]; 11] = std::array::from_fn(|k| {
+        let value = k as f32 / 10.0;
+        let mut next = hsv;
+        match channel {
+            0 => next.h = value,
+            1 => next.s = value,
+            2 => next.v = value,
+            _ => next.a = value,
+        }
+        if channel < 3 {
+            next.a = 1.0;
+        }
+        picker_color(next).to_srgba_unmultiplied()
+    });
+    let sample = |x: f32| -> Color32 {
+        let u = ((x - rect.left() - 13.0) / 124.0).clamp(0.0, 1.0);
+        let scaled = u * 10.0;
+        let index = (scaled.floor() as usize).min(9);
+        let frac = scaled - index as f32;
+        let a = stops[index];
+        let b = stops[index + 1];
+        let lerp = |c0: u8, c1: u8| {
+            (f32::from(c0) + (f32::from(c1) - f32::from(c0)) * frac).round() as u8
+        };
+        Color32::from_rgba_unmultiplied(
+            lerp(a[0], b[0]),
+            lerp(a[1], b[1]),
+            lerp(a[2], b[2]),
+            lerp(a[3], b[3]),
+        )
+    };
+    // Dense 1px samples on both 11px rounded caps plus exact vertices at every 10% gradient stop.
+    let mut xs = Vec::with_capacity(40);
+    for i in 0..=11 {
+        xs.push(rect.left() + i as f32);
+    }
+    for k in 0..=10 {
+        xs.push(rect.left() + 13.0 + k as f32 * 12.4);
+    }
+    for i in 0..=11 {
+        xs.push(rect.right() - 11.0 + i as f32);
+    }
+    xs.sort_by(|a, b| a.total_cmp(b));
+    xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
+
+    let mut mesh = egui::Mesh::default();
+    for (step, &x) in xs.iter().enumerate() {
+        let to_edge = (x - rect.left()).min(rect.right() - x);
+        let dx = (11.0 - to_edge).max(0.0);
+        let inset = 11.0 - (121.0 - dx * dx).max(0.0).sqrt();
+        let color = sample(x);
+        mesh.colored_vertex(pos2(x, rect.top() + inset), color);
+        mesh.colored_vertex(pos2(x, rect.bottom() - inset), color);
+        if step > 0 {
+            let i = (2 * step) as u32;
+            mesh.add_triangle(i - 2, i, i - 1);
+            mesh.add_triangle(i - 1, i, i + 1);
+        }
+    }
+    ui.painter().add(mesh);
 }
 
 fn alpha_checker(ui: &Ui, rect: Rect) {
@@ -1478,11 +1665,21 @@ fn paint_label(ui: &Ui, center_left: Pos2, value: &str, theme: &Theme, style: Te
 fn divider(ui: &Ui, row: Rect, x: f32, theme: &Theme) -> f32 {
     dashed(
         ui.painter(),
-        pos2(x + 8.5, row.top()),
-        pos2(x + 8.5, row.bottom()),
+        pos2(x + 8.5, row.top() + 1.2),
+        pos2(x + 8.5, row.bottom() - 1.2),
         theme,
     );
     x + 17.0
+}
+
+fn mode_divider(ui: &Ui, row: Rect, x: f32, theme: &Theme) -> f32 {
+    dashed(
+        ui.painter(),
+        pos2(x + 12.5, row.top() + 1.2),
+        pos2(x + 12.5, row.bottom() - 1.2),
+        theme,
+    );
+    x + 21.0
 }
 
 fn dashed(painter: &egui::Painter, from: Pos2, to: Pos2, theme: &Theme) {
@@ -1537,11 +1734,12 @@ fn triangle(ui: &Ui, pos: Pos2, color: Color32) {
 }
 
 fn popup<'a>(response: &Response, theme: &Theme, keep_open: bool) -> egui::Popup<'a> {
+    let border = composite_over(theme.ui_black_transparent, theme.ui_white);
     let frame = egui::Frame::new()
         .inner_margin(4)
         .corner_radius(CornerRadius::same(4))
         .fill(theme.ui_white)
-        .stroke(Stroke::new(1.0, theme.ui_black_transparent))
+        .stroke(Stroke::new(1.0, border))
         .shadow(egui::Shadow {
             offset: [0, 0],
             blur: 8,
