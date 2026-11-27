@@ -6,6 +6,12 @@ license.workspace = true
 
 [dependencies]
 egui.workspace = true
+# `http` feature をここで有効にすると、rw-app の install_image_loaders が
+# https:// の画像（Scratch ライブラリのサムネイル）も読めるようになる。
+egui_extras = { workspace = true, features = ["http"] }
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
 rw-core.workspace = true
 rw-theme.workspace = true
 rw-i18n.workspace = true
