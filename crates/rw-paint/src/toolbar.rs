@@ -1053,11 +1053,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
         }
     }
     let active = paint.colors[stop].unwrap_or(Color32::BLACK);
-    let [r, g, b, a] = active
-        .to_srgba_unmultiplied()
-        .map(|channel| f32::from(channel) / 255.0);
-    let (h, s, v) = hsv_from_rgb([r, g, b]);
-    let mut hsv = Hsva { h, s, v, a };
+    let mut hsv = picker_hsv(active);
     let saved_hue = id.with(("hue", field == ColorField::Stroke, stop));
     if hsv.s == 0.0 {
         hsv.h = ui
@@ -1316,6 +1312,14 @@ fn alpha_checker(ui: &Ui, rect: Rect) {
     }
 }
 
+fn picker_hsv(color: Color32) -> Hsva {
+    let [r, g, b, a] = color
+        .to_srgba_unmultiplied()
+        .map(|channel| f32::from(channel) / 255.0);
+    let (h, s, v) = hsv_from_rgb([r, g, b]);
+    Hsva { h, s, v, a }
+}
+
 fn picker_color(hsv: Hsva) -> Color32 {
     let [r, g, b] =
         rgb_from_hsv((hsv.h, hsv.s, hsv.v)).map(|channel| (channel * 255.0).round() as u8);
@@ -1335,7 +1339,7 @@ fn secondary_color(first: Option<Color32>) -> Color32 {
     let Some(first) = first.filter(|color| color.a() != 0) else {
         return Color32::from_rgb(153, 102, 255);
     };
-    let mut hsv = egui::ecolor::HsvaGamma::from(first);
+    let mut hsv = picker_hsv(first);
     let desaturated = hsv.s <= 0.15;
     if desaturated || hsv.v <= 0.4 {
         hsv.v = if hsv.v < 0.55 { 1.0 } else { 0.1 };
