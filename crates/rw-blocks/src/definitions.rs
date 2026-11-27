@@ -1,0 +1,367 @@
+use std::{collections::BTreeMap, sync::LazyLock};
+
+use egui::Color32;
+use rw_theme::{Accent, Mode, Theme};
+use serde::Deserialize;
+use serde_json::Value;
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub(crate) struct Arg {
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub name: String,
+    pub check: Value,
+    pub text: Value,
+    pub value: Value,
+    pub colour: Value,
+    pub options: Value,
+    pub dynamic_menu: String,
+    pub src: String,
+    pub width: f32,
+    pub height: f32,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub precision: Option<f64>,
+    pub variable_types: Vec<Value>,
+    pub variable: String,
+    pub matrix: String,
+}
+
+impl Arg {
+    pub fn choices(&self) -> Vec<(String, String)> {
+        self.options
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|option| {
+                let pair = option.as_array()?;
+                let label = pair.first()?.as_str()?;
+                let value = pair.get(1).map(value_text).unwrap_or_default();
+                Some((label.to_owned(), value))
+            })
+            .collect()
+    }
+
+    pub fn default_value(&self) -> String {
+        if self.kind == "field_matrix" {
+            return if self.matrix.is_empty() {
+                "0000000000000000000000000".into()
+            } else {
+                self.matrix.clone()
+            };
+        }
+        for value in [&self.value, &self.text, &self.colour] {
+            if !value.is_null() {
+                return value_text(value);
+            }
+        }
+        self.choices()
+            .into_iter()
+            .next()
+            .map(|(_, v)| v)
+            .unwrap_or_else(|| self.variable.clone())
+    }
+}
+
+pub(crate) fn value_text(value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(value) => value.clone(),
+        other => other.to_string(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Shape {
+    #[default]
+    Stack,
+    Hat,
+    Cap,
+    Round,
+    Boolean,
+    Square,
+}
+
+impl Shape {
+    pub fn previous(self) -> bool {
+        matches!(self, Self::Stack | Self::Cap)
+    }
+
+    pub fn next(self) -> bool {
+        matches!(self, Self::Stack | Self::Hat)
+    }
+
+    pub fn reporter(self) -> bool {
+        matches!(self, Self::Round | Self::Boolean | Self::Square)
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Definition {
+    pub rows: Vec<(String, Vec<Arg>)>,
+    pub category: String,
+    pub colors: [String; 3],
+    pub shape: Shape,
+    pub output: Value,
+    pub extension: bool,
+    pub checkbox: bool,
+}
+
+impl Definition {
+    fn from_json(value: &Value) -> Self {
+        let mut rows = Vec::new();
+        for i in 0.. {
+            let Some(message) = value[format!("message{i}")].as_str() else {
+                break;
+            };
+            let args =
+                serde_json::from_value(value[format!("args{i}")].clone()).unwrap_or_default();
+            rows.push((message.to_owned(), args));
+        }
+        let extensions: Vec<_> = value["extensions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        let colors = ["colour", "colourSecondary", "colourTertiary"]
+            .map(|key| value[key].as_str().unwrap_or_default().to_owned());
+        let category = extensions
+            .iter()
+            .find_map(|ext| ext.strip_prefix("colours_"))
+            .or_else(|| {
+                colors[0]
+                    .strip_prefix('$')
+                    .and_then(|color| color.split_once('.').map(|(key, _)| key))
+            })
+            .or_else(|| value["category"].as_str())
+            .unwrap_or("more")
+            .to_owned();
+        let has_output = value.get("output").is_some() && value["output"] != false
+            || extensions.iter().any(|name| name.starts_with("output_"));
+        let shape = if has_output {
+            match value["outputShape"].as_u64() {
+                Some(1) => Shape::Boolean,
+                Some(3) => Shape::Square,
+                _ if extensions.contains(&"output_boolean") || value["output"] == "Boolean" => {
+                    Shape::Boolean
+                }
+                _ => Shape::Round,
+            }
+        } else if extensions.contains(&"shape_hat")
+            || value.get("nextStatement").is_some() && value.get("previousStatement").is_none()
+        {
+            Shape::Hat
+        } else if extensions.contains(&"shape_end")
+            || value.get("previousStatement").is_some() && value.get("nextStatement").is_none()
+        {
+            Shape::Cap
+        } else {
+            Shape::Stack
+        };
+        Self {
+            rows,
+            category,
+            colors,
+            shape,
+            output: if value.get("output").is_some() {
+                value["output"].clone()
+            } else if extensions.contains(&"output_number") {
+                Value::from("Number")
+            } else if extensions.contains(&"output_string") {
+                Value::from("String")
+            } else if shape == Shape::Boolean {
+                Value::from("Boolean")
+            } else {
+                Value::Null
+            },
+            extension: extensions.contains(&"scratch_extension"),
+            checkbox: value["checkboxInFlyout"] == true,
+        }
+    }
+}
+
+static BUILTINS: LazyLock<BTreeMap<String, Definition>> = LazyLock::new(|| {
+    let raw: BTreeMap<String, Value> =
+        serde_json::from_str(include_str!("../data/definitions.json"))
+            .expect("checked-in block definitions must be valid JSON");
+    raw.into_iter()
+        .map(|(id, json)| (id, Definition::from_json(&json)))
+        .collect()
+});
+
+pub(crate) type Definitions = BTreeMap<String, Definition>;
+
+pub(crate) fn definition<'a>(extensions: &'a Definitions, opcode: &str) -> Option<&'a Definition> {
+    extensions.get(opcode).or_else(|| BUILTINS.get(opcode))
+}
+
+pub(crate) fn load_extensions(json: &str) -> Option<Definitions> {
+    let values = serde_json::from_str::<Vec<Value>>(json).ok()?;
+    Some(
+        values
+            .into_iter()
+            .filter_map(|value| {
+                let value = if let Value::String(s) = value {
+                    serde_json::from_str(&s).ok()?
+                } else {
+                    value
+                };
+                let id = value["type"].as_str()?.to_owned();
+                Some((id, Definition::from_json(&value)))
+            })
+            .collect(),
+    )
+}
+
+pub(crate) fn category_definitions(json: &str) -> Option<Definitions> {
+    let value: Value = serde_json::from_str(json).ok()?;
+    let mut definitions = Definitions::new();
+    let menus_and_blocks = ["menus", "blocks"].into_iter().flat_map(|key| {
+        value[key]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|item| &item["json"])
+    });
+    let fields = value["customFieldTypes"]
+        .as_object()
+        .into_iter()
+        .flat_map(|fields| {
+            fields
+                .values()
+                .map(|field| &field["scratchBlocksDefinition"]["json"])
+        });
+    for definition in menus_and_blocks.chain(fields) {
+        if let Some(id) = definition["type"].as_str() {
+            definitions.insert(id.to_owned(), Definition::from_json(definition));
+        }
+    }
+    Some(definitions)
+}
+
+static MESSAGES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../data/messages.json")).expect("valid block messages")
+});
+
+pub(crate) fn message(text: &str) -> String {
+    text.strip_prefix("%{BKY_")
+        .and_then(|s| s.strip_suffix('}'))
+        .and_then(|id| MESSAGES.get(id))
+        .map_or_else(|| text.to_owned(), Clone::clone)
+}
+
+static PALETTES: LazyLock<Value> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../data/palettes.json")).expect("valid block palettes")
+});
+
+#[derive(Clone, Copy)]
+pub(crate) struct Palette(&'static Value);
+
+impl Palette {
+    pub fn new(theme: &Theme, dark_blocks: bool, high_contrast: bool) -> Self {
+        let mode = if theme.mode == Mode::Dark {
+            "dark"
+        } else {
+            "light"
+        };
+        let accent = match theme.accent {
+            Accent::Red => "red",
+            Accent::Purple => "purple",
+            Accent::Blue => "blue",
+            Accent::Rainbow => "rainbow",
+        };
+        let blocks = if high_contrast {
+            "high-contrast"
+        } else if dark_blocks {
+            "dark"
+        } else {
+            "three"
+        };
+        Self(&PALETTES[format!("{mode}-{accent}-{blocks}")])
+    }
+
+    pub fn get(self, key: &str) -> Color32 {
+        self.0[key]
+            .as_str()
+            .and_then(parse_color)
+            .unwrap_or(Color32::TRANSPARENT)
+    }
+
+    pub fn category(self, category: &str) -> [Color32; 3] {
+        let category = match category {
+            "sound" => "sounds",
+            "events" => "event",
+            "variables" => "data",
+            "procedures" | "myBlocks" => "more",
+            other => other,
+        };
+        ["primary", "secondary", "tertiary"].map(|key| {
+            self.0[category][key]
+                .as_str()
+                .and_then(parse_color)
+                .or_else(|| self.0["pen"][key].as_str().and_then(parse_color))
+                .unwrap_or(Color32::GRAY)
+        })
+    }
+
+    pub fn block(self, definition: &Definition) -> [Color32; 3] {
+        let mut colors = self.category(&definition.category);
+        for (slot, token) in colors.iter_mut().zip(&definition.colors) {
+            if let Some((category, key)) = token.strip_prefix('$').and_then(|s| s.split_once('.')) {
+                if let Some(color) = self.0[category][key].as_str().and_then(parse_color) {
+                    *slot = color;
+                }
+            } else if let Some(color) = parse_color(token) {
+                *slot = color;
+            }
+        }
+        if definition.category == "textfield" {
+            colors.fill(self.get("textField"));
+        }
+        colors
+    }
+}
+
+pub(crate) fn parse_color(value: &str) -> Option<Color32> {
+    if let Some(rgb) = value.strip_prefix('#') {
+        let component = |i| u8::from_str_radix(rgb.get(i..i + 2)?, 16).ok();
+        if rgb.len() == 3 {
+            let hex = u16::from_str_radix(rgb, 16).ok()?;
+            return Some(Color32::from_rgb(
+                ((hex >> 8) as u8) * 17,
+                ((hex >> 4) as u8 & 15) * 17,
+                (hex as u8 & 15) * 17,
+            ));
+        }
+        return Some(Color32::from_rgba_unmultiplied(
+            component(0)?,
+            component(2)?,
+            component(4)?,
+            component(6).unwrap_or(255),
+        ));
+    }
+    if let Some(numbers) = value
+        .strip_prefix("rgba(")
+        .and_then(|s| s.strip_suffix(')'))
+    {
+        let values: Vec<_> = numbers
+            .split(',')
+            .filter_map(|s| s.trim().parse::<f32>().ok())
+            .collect();
+        if let [r, g, b, a] = values.as_slice() {
+            return Some(Color32::from_rgba_unmultiplied(
+                *r as u8,
+                *g as u8,
+                *b as u8,
+                (*a * 255.0).round() as u8,
+            ));
+        }
+    }
+    match value {
+        "white" => Some(Color32::WHITE),
+        "black" => Some(Color32::BLACK),
+        _ => None,
+    }
+}
