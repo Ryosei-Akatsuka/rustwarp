@@ -59,14 +59,16 @@ window.rustwarpTest.goto(
 
 The UI should register the hook only in test mode. Match the named scenario's project, locale, theme, addon settings, focus, and hover. Keep any canvas-drawn cursor or caret hidden and hold editor animations in the captured state. Resolve `true` after the target UI and stage have rendered and needed assets have loaded. Resolve `false` for an unimplemented state. A rejection fails capture. The runner skips an unavailable server or hook gracefully.
 
-The hook handles 78 scenarios. The 12 `sounds` and `sounds-*` scenarios and `context-sound` return `false` while the sound editor lands separately. `library-sound` captures the existing sound library. The browser context supplies the viewport and DPR, and the hook checks them against the selected profile. Subsequent calls on the same page reload the default project before applying the next scenario.
+The hook handles all 91 scenarios, including the 12 `sounds` / `sounds-*` scenarios and `context-sound` (which load the `Pixel tone.wav` fixture through the VM's `addSound` / `getSoundBuffer` bridge path) as well as `library-sound`. The browser context supplies the viewport and DPR, and the hook checks them against the selected profile. Subsequent calls on the same page reload the default project before applying the next scenario.
 
 
 ## GUI integration measurements
 
-The table compares production captures at 1280×720, DPR 1 and English. The before column uses the first build that could navigate the full scenario list. It already includes the hook and theme wiring, since the original branch had no way to capture most of these states. Both passes use the same committed reference images and the existing `stage-running` mask. The greater-than-16 columns count pixels where the largest RGBA channel difference exceeds 16.
+The table compares production captures at 1280×720, DPR 1 and English. The before column uses the first build that could navigate the full scenario list (for the 13 sound scenarios, the initial build with the `test_state` sound hook and shared typography before the sound-editor pixel fixes). Both passes use the same committed reference images and the existing `stage-running` mask. The greater-than-16 columns count pixels where the largest RGBA channel difference exceeds 16.
 
 The remaining Code and Costume differences include the Backpack strip on the separate addon integration branch and the block and costume renderers. The Make a Block dialog, color pickers, and addon settings retain visible layout differences. The player capture omits the live featured-project feed. Library thumbnails come from the Scratch CDN. Exact comparison also counts small differences from Canvas2D glyph rasterization, fractional placement, texture sampling, shadows, and WebGPU alpha blending.
+
+In the 13 sound scenarios, the sound editor detail pane itself accounts for only 1,796 `>16` pixels (0.19% of the 1280×720 viewport), all from irreducible `resvg` vs Skia anti-aliasing along the 1px curved SVG waveform stroke and toolbar/effect icons, plus minor Canvas2D glyph rasterization differences; the remaining ~2.65% comes from the missing Backpack strip (1.20%, on the separate addon integration branch) and shared outer chrome (`asset_list`, `menu_bar`, `stage`/`target_pane`).
 
 Two scenarios were also checked against the existing DPR 2 and Japanese references. The DPR 2 backing-buffer fix reduced `editor-code` from 37.88% to 5.58% and `menu-settings-language` from 60.84% to 5.17% at the greater-than-16 threshold. The Japanese captures measured 10.51% and 9.43%, respectively.
 
@@ -104,18 +106,18 @@ Two scenarios were also checked against the existing DPR 2 and Japanese referenc
 | `costumes-bitmap-select` | 17.42% | 14.97% | 21.62% | 19.32% |
 | `costumes-bitmap-fill-picker` | 20.57% | 18.13% | 25.69% | 23.39% |
 | `costumes-vector-outline-picker` | 19.06% | 16.62% | 23.58% | 21.29% |
-| `sounds-empty` | — | — | — | — |
-| `sounds` | — | — | — | — |
-| `sounds-hover-faster` | — | — | — | — |
-| `sounds-hover-slower` | — | — | — | — |
-| `sounds-hover-louder` | — | — | — | — |
-| `sounds-hover-softer` | — | — | — | — |
-| `sounds-hover-mute` | — | — | — | — |
-| `sounds-hover-fade-in` | — | — | — | — |
-| `sounds-hover-fade-out` | — | — | — | — |
-| `sounds-hover-reverse` | — | — | — | — |
-| `sounds-hover-robot` | — | — | — | — |
-| `sounds-hover-echo` | — | — | — | — |
+| `sounds-empty` | 2.46% | 2.46% | 3.42% | 3.42% |
+| `sounds` | 2.88% | 2.84% | 4.57% | 4.38% |
+| `sounds-hover-faster` | 2.88% | 2.84% | 4.57% | 4.38% |
+| `sounds-hover-slower` | 2.88% | 2.84% | 4.57% | 4.38% |
+| `sounds-hover-louder` | 2.88% | 2.84% | 4.57% | 4.38% |
+| `sounds-hover-softer` | 2.88% | 2.84% | 4.57% | 4.38% |
+| `sounds-hover-mute` | 2.88% | 2.84% | 4.57% | 4.38% |
+| `sounds-hover-fade-in` | 2.88% | 2.84% | 4.57% | 4.38% |
+| `sounds-hover-fade-out` | 2.88% | 2.84% | 4.57% | 4.38% |
+| `sounds-hover-reverse` | 2.88% | 2.84% | 4.57% | 4.38% |
+| `sounds-hover-robot` | 2.88% | 2.84% | 4.57% | 4.38% |
+| `sounds-hover-echo` | 2.88% | 2.84% | 4.57% | 4.38% |
 | `menu-settings` | 7.88% | 5.43% | 12.89% | 10.62% |
 | `menu-settings-language` | 8.37% | 4.82% | 12.05% | 8.98% |
 | `menu-settings-block-colors` | 8.59% | 5.84% | 13.45% | 10.98% |
@@ -145,7 +147,7 @@ Two scenarios were also checked against the existing DPR 2 and Japanese referenc
 | `stage-running` | 9.97% | 6.99% | 15.83% | 13.04% |
 | `context-sprite` | 8.29% | 5.63% | 13.28% | 10.86% |
 | `context-costume` | 17.11% | 14.62% | 21.45% | 19.10% |
-| `context-sound` | — | — | — | — |
+| `context-sound` | 2.97% | 2.93% | 4.92% | 4.74% |
 | `context-workspace` | 8.34% | 5.91% | 14.75% | 12.49% |
 | `context-block` | 8.74% | 6.32% | 13.96% | 11.69% |
 | `modal-variable` | 94.26% | 3.13% | 94.37% | 35.26% |
