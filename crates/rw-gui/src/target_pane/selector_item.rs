@@ -159,27 +159,27 @@ pub(crate) fn draw_with_thumbnail_limit(
         draw_text_truncated(painter, name_rect, options.name, 10.0, text_color, false);
     }
 
-    // 番号（アセット一覧のみ）。選択中でも白い画像領域の上なので常に text-primary。
+    let rtl = rw_i18n::is_rtl();
+    // 番号（アセット一覧のみ）。LTR は左上、RTL は右上（`[dir="rtl"] .number { right: 0.25rem }`）。
     if let Some(number) = options.number {
         let number_color = theme.text_primary;
-        draw_text(
-            painter,
-            Pos2::new(rect.left() + 4.4, rect.top() + 2.4),
-            Align2::LEFT_TOP,
-            &number.to_string(),
-            10.0,
-            number_color,
-            true,
-        );
+        let (pos, align) = if rtl {
+            (Pos2::new(rect.right() - 4.4, rect.top() + 2.4), Align2::RIGHT_TOP)
+        } else {
+            (Pos2::new(rect.left() + 4.4, rect.top() + 2.4), Align2::LEFT_TOP)
+        };
+        draw_text(painter, pos, align, &number.to_string(), 10.0, number_color, true);
     }
 
-    // 削除ボタン（選択中だけ、右上に -10px はみ出す）
+    // 削除ボタン（選択中だけ、LTR は右上、RTL は左上 `[dir="rtl"] .delete-button { left: -10px }`）
     let mut delete_clicked = false;
     if selected && options.show_delete {
-        let visible = Rect::from_min_size(
-            Pos2::new(rect.right() - 10.0 - 28.0, rect.top() - 10.0),
-            Vec2::splat(28.0),
-        );
+        let del_x = if rtl {
+            rect.left() - 10.0
+        } else {
+            rect.right() - 10.0 - 28.0
+        };
+        let visible = Rect::from_min_size(Pos2::new(del_x, rect.top() - 10.0), Vec2::splat(28.0));
         let delete_id = id.with("delete");
         let delete_response = ui.interact(visible, delete_id, Sense::click());
         if delete_response.hovered() {

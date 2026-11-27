@@ -166,6 +166,23 @@ pub enum AlertLevel {
     Warn,
 }
 
+/// `lib/alerts/index.jsx` の `AlertTypes`。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AlertType {
+    #[default]
+    Standard,
+    Extension,
+    Inline,
+}
+
+/// アラート左側のアイコン表示。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AlertIcon {
+    Success,
+    Spinner,
+    Extension(&'static str),
+}
+
 /// アラート内のボタン。
 #[derive(Clone, Debug)]
 pub struct AlertAction {
@@ -176,36 +193,307 @@ pub struct AlertAction {
 /// `components/alerts/alert.jsx` 1 件分。
 #[derive(Clone, Debug)]
 pub struct Alert {
+    pub alert_id: Option<String>,
+    pub alert_type: AlertType,
     pub level: AlertLevel,
     pub message: String,
+    pub icon: Option<AlertIcon>,
     pub close_button: bool,
+    pub show_download: bool,
+    pub show_save_now: bool,
+    pub show_reconnect: bool,
+    pub extension_id: Option<String>,
+    pub link_label: Option<String>,
+    pub link_url: Option<String>,
+    pub max_display_secs: Option<f64>,
+    pub expires_at: Option<f64>,
     pub action: Option<AlertAction>,
 }
 
 impl Alert {
     pub fn info(message: impl Into<String>) -> Self {
         Self {
+            alert_id: None,
+            alert_type: AlertType::Standard,
             level: AlertLevel::Info,
             message: message.into(),
+            icon: None,
             close_button: false,
+            show_download: false,
+            show_save_now: false,
+            show_reconnect: false,
+            extension_id: None,
+            link_label: None,
+            link_url: None,
+            max_display_secs: None,
+            expires_at: None,
             action: None,
         }
     }
 
     pub fn warn(message: impl Into<String>) -> Self {
         Self {
+            alert_id: None,
+            alert_type: AlertType::Standard,
             level: AlertLevel::Warn,
             message: message.into(),
+            icon: None,
             close_button: true,
+            show_download: false,
+            show_save_now: false,
+            show_reconnect: false,
+            extension_id: None,
+            link_label: None,
+            link_url: None,
+            max_display_secs: None,
+            expires_at: None,
             action: None,
         }
     }
 
     pub fn success(message: impl Into<String>) -> Self {
         Self {
+            alert_id: None,
+            alert_type: AlertType::Standard,
             level: AlertLevel::Success,
             message: message.into(),
+            icon: Some(AlertIcon::Success),
             close_button: true,
+            show_download: false,
+            show_save_now: false,
+            show_reconnect: false,
+            extension_id: None,
+            link_label: None,
+            link_url: None,
+            max_display_secs: None,
+            expires_at: None,
+            action: None,
+        }
+    }
+
+    /// `lib/alerts/index.jsx` に定義された ID から標準/インラインアラートを作る。
+    pub fn from_id(alert_id: &str) -> Option<(Self, &'static [&'static str])> {
+        const CREATE_SAVE_CLEAR: &[&str] = &[
+            "createSuccess",
+            "creating",
+            "createCopySuccess",
+            "creatingCopy",
+            "createRemixSuccess",
+            "creatingRemix",
+            "saveSuccess",
+            "saving",
+        ];
+        const SAVE_INLINE_CLEAR: &[&str] = &[
+            "saveSuccess",
+            "saving",
+            "savingError",
+            "twSaveToDiskSuccess",
+            "twCreatingRestorePoint",
+            "twRestorePointSuccess",
+            "twRestorePointError",
+        ];
+        const SAVE_DISK_CLEAR: &[&str] = &[
+            "saveSuccess",
+            "saving",
+            "savingError",
+            "twCreatingRestorePoint",
+            "twRestorePointSuccess",
+            "twRestorePointError",
+        ];
+        const RP_CREATING_CLEAR: &[&str] = &["twRestorePointSuccess", "twRestorePointError"];
+        const RP_SUCCESS_CLEAR: &[&str] = &["twCreatingRestorePoint", "twRestorePointError"];
+        const RP_ERROR_CLEAR: &[&str] = &["twCreatingRestorePoint", "twRestorePointSuccess"];
+        const CLOUD_CLEAR: &[&str] = &["cloudInfo"];
+
+        let base = |level: AlertLevel, alert_type: AlertType| Self {
+            alert_id: Some(alert_id.to_owned()),
+            alert_type,
+            level,
+            message: String::new(),
+            icon: None,
+            close_button: false,
+            show_download: false,
+            show_save_now: false,
+            show_reconnect: false,
+            extension_id: None,
+            link_label: None,
+            link_url: None,
+            max_display_secs: None,
+            expires_at: None,
+            action: None,
+        };
+
+        let (mut alert, clear) = match alert_id {
+            "createSuccess" => (
+                Self {
+                    message: "New project created.".into(),
+                    icon: Some(AlertIcon::Success),
+                    max_display_secs: Some(5.0),
+                    ..base(AlertLevel::Success, AlertType::Standard)
+                },
+                CREATE_SAVE_CLEAR,
+            ),
+            "createCopySuccess" => (
+                Self {
+                    message: "Project saved as a copy.".into(),
+                    icon: Some(AlertIcon::Success),
+                    max_display_secs: Some(5.0),
+                    ..base(AlertLevel::Success, AlertType::Standard)
+                },
+                CREATE_SAVE_CLEAR,
+            ),
+            "createRemixSuccess" => (
+                Self {
+                    message: "Project saved as a remix.".into(),
+                    icon: Some(AlertIcon::Success),
+                    max_display_secs: Some(5.0),
+                    ..base(AlertLevel::Success, AlertType::Standard)
+                },
+                CREATE_SAVE_CLEAR,
+            ),
+            "creating" => (
+                Self {
+                    message: "Creating new…".into(),
+                    icon: Some(AlertIcon::Spinner),
+                    ..base(AlertLevel::Success, AlertType::Standard)
+                },
+                CREATE_SAVE_CLEAR,
+            ),
+            "creatingCopy" => (
+                Self {
+                    message: "Copying project…".into(),
+                    icon: Some(AlertIcon::Spinner),
+                    ..base(AlertLevel::Success, AlertType::Standard)
+                },
+                CREATE_SAVE_CLEAR,
+            ),
+            "creatingRemix" => (
+                Self {
+                    message: "Remixing project…".into(),
+                    icon: Some(AlertIcon::Spinner),
+                    ..base(AlertLevel::Success, AlertType::Standard)
+                },
+                CREATE_SAVE_CLEAR,
+            ),
+            "creatingError" => (
+                Self {
+                    message: "Could not create the project. Please try again!".into(),
+                    close_button: true,
+                    ..base(AlertLevel::Warn, AlertType::Standard)
+                },
+                CREATE_SAVE_CLEAR,
+            ),
+            "savingError" => (
+                Self {
+                    message: "Project could not save.".into(),
+                    show_download: true,
+                    close_button: true,
+                    ..base(AlertLevel::Warn, AlertType::Standard)
+                },
+                CREATE_SAVE_CLEAR,
+            ),
+            "saveSuccess" => (
+                Self {
+                    message: "Project saved.".into(),
+                    icon: Some(AlertIcon::Success),
+                    max_display_secs: Some(3.0),
+                    ..base(AlertLevel::Success, AlertType::Inline)
+                },
+                SAVE_INLINE_CLEAR,
+            ),
+            "twSaveToDiskSuccess" => (
+                Self {
+                    message: "Saved to your computer.".into(),
+                    icon: Some(AlertIcon::Success),
+                    max_display_secs: Some(3.0),
+                    ..base(AlertLevel::Success, AlertType::Inline)
+                },
+                SAVE_DISK_CLEAR,
+            ),
+            "saving" => (
+                Self {
+                    message: "Saving project…".into(),
+                    icon: Some(AlertIcon::Spinner),
+                    ..base(AlertLevel::Info, AlertType::Inline)
+                },
+                SAVE_INLINE_CLEAR,
+            ),
+            "twCreatingRestorePoint" => (
+                Self {
+                    message: "Creating restore point…".into(),
+                    icon: Some(AlertIcon::Spinner),
+                    ..base(AlertLevel::Info, AlertType::Inline)
+                },
+                RP_CREATING_CLEAR,
+            ),
+            "twRestorePointSuccess" => (
+                Self {
+                    message: "Access restore points in \"File\"".into(),
+                    icon: Some(AlertIcon::Success),
+                    max_display_secs: Some(3.0),
+                    ..base(AlertLevel::Success, AlertType::Inline)
+                },
+                RP_SUCCESS_CLEAR,
+            ),
+            "twRestorePointError" => (
+                Self {
+                    message: "Could not create restore point".into(),
+                    icon: Some(AlertIcon::Success),
+                    max_display_secs: Some(5.0),
+                    ..base(AlertLevel::Warn, AlertType::Inline)
+                },
+                RP_ERROR_CLEAR,
+            ),
+            "cloudInfo" => (
+                Self {
+                    message: "Please note, cloud variables only support numbers, not letters or symbols.".into(),
+                    close_button: true,
+                    link_label: Some("Learn more.".into()),
+                    link_url: Some("https://scratch.mit.edu/info/faq/#clouddata".into()),
+                    max_display_secs: Some(15.0),
+                    ..base(AlertLevel::Success, AlertType::Standard)
+                },
+                CLOUD_CLEAR,
+            ),
+            "importingAsset" => (
+                Self {
+                    message: "Importing…".into(),
+                    icon: Some(AlertIcon::Spinner),
+                    ..base(AlertLevel::Success, AlertType::Standard)
+                },
+                &[] as &[&str],
+            ),
+            _ => return None,
+        };
+        alert.alert_id = Some(alert_id.to_owned());
+        Some((alert, clear))
+    }
+
+    /// ペリフェラル切断用の拡張機能アラート（`SHOW_EXTENSION_ALERT`）。
+    pub fn extension_connection_lost(extension_id: &str) -> Self {
+        let (name, icon_key): (&str, Option<&'static str>) = match extension_id {
+            "microbit" => ("micro:bit", Some("microbit")),
+            "ev3" => ("LEGO MINDSTORMS EV3", Some("ev3")),
+            "boost" => ("LEGO BOOST", Some("boost")),
+            "wedo2" => ("LEGO Education WeDo 2.0", Some("wedo2")),
+            "gdxfor" => ("Go Direct Force & Acceleration", Some("gdxfor")),
+            other => (other, None),
+        };
+        Self {
+            alert_id: Some(format!("extension:{extension_id}")),
+            alert_type: AlertType::Extension,
+            level: AlertLevel::Warn,
+            message: format!("Lost connection to {name}."),
+            icon: icon_key.map(AlertIcon::Extension),
+            close_button: true,
+            show_download: false,
+            show_save_now: false,
+            show_reconnect: true,
+            extension_id: Some(extension_id.to_owned()),
+            link_label: None,
+            link_url: None,
+            max_display_secs: None,
+            expires_at: None,
             action: None,
         }
     }
@@ -371,6 +659,28 @@ pub struct RestorePoint {
     pub id: u64,
     pub label: String,
     pub size_bytes: usize,
+    /// Unix 秒。
+    #[serde(default)]
+    pub created: i64,
+    /// アセット数（`Object.keys(assets).length`）。
+    #[serde(default)]
+    pub asset_count: usize,
+}
+
+/// 復元ポイント 1 件のサムネイル読み込み状態。
+#[derive(Clone, Debug)]
+pub enum RestorePointThumbnail {
+    Loading,
+    Ready(Vec<u8>),
+    Error,
+}
+
+/// 確認ダイアログ待ちの復元ポイント操作。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestorePointPendingAction {
+    Load(u64),
+    Delete(u64),
+    DeleteAll,
 }
 
 /// `components/tw-restore-point-modal/` の状態。
@@ -380,6 +690,11 @@ pub struct RestorePointState {
     pub total_size: usize,
     /// 自動保存の間隔（分）。`0` は「しない」。
     pub interval_minutes: u32,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub thumbnails: std::collections::HashMap<u64, RestorePointThumbnail>,
+    pub exporting: Vec<u64>,
+    pub pending_confirm: Option<(u64, RestorePointPendingAction)>,
 }
 
 impl Default for RestorePointState {
@@ -388,6 +703,11 @@ impl Default for RestorePointState {
             points: Vec::new(),
             total_size: 0,
             interval_minutes: 5,
+            loading: false,
+            error: None,
+            thumbnails: std::collections::HashMap::new(),
+            exporting: Vec::new(),
+            pending_confirm: None,
         }
     }
 }
@@ -413,8 +733,10 @@ pub struct Modals {
     /// 開いているライブラリの種類（`stack` と同期）。
     pub library_kind: Option<LibraryKind>,
     pub library: LibraryUiState,
-    /// ライブラリを閉じても保持するお気に入り（localStorage の代わりにメモリ保持）。
+    /// ライブラリを閉じても保持するお気に入り（後方互換用）。
     pub library_favorites: Vec<String>,
+    /// ライブラリ種類ごとのお気に入り。
+    pub library_favorites_by_kind: std::collections::HashMap<LibraryKind, Vec<String>>,
     pub prompt: Option<PromptRequest>,
     prompt_results: Vec<PromptOutcome>,
     pub confirm: Option<ConfirmRequest>,
@@ -440,8 +762,13 @@ impl Modals {
     /// ライブラリを開く。検索・タグ・ホバー状態はリセットされる。
     pub fn open_library(&mut self, kind: LibraryKind) {
         self.library = LibraryUiState::default();
-        self.library.favorites = self.library_favorites.clone();
-        self.library.initial_favorites = self.library_favorites.clone();
+        let saved = self
+            .library_favorites_by_kind
+            .get(&kind)
+            .cloned()
+            .unwrap_or_default();
+        self.library.favorites = saved.clone();
+        self.library.initial_favorites = saved;
         self.library_kind = Some(kind);
         self.open(ModalKind::Library(kind));
     }
@@ -461,9 +788,11 @@ impl Modals {
 
     fn on_closed(&mut self, kind: ModalKind) {
         match kind {
-            ModalKind::Library(_) => {
+            ModalKind::Library(lib_kind) => {
                 self.library_kind = None;
                 self.library_favorites = self.library.favorites.clone();
+                self.library_favorites_by_kind
+                    .insert(lib_kind, self.library.favorites.clone());
                 self.library = LibraryUiState::default();
             }
             ModalKind::Prompt => self.prompt = None,
@@ -558,6 +887,50 @@ impl Modals {
         self.alerts.push(alert);
     }
 
+    /// `lib/alerts/index.jsx` の ID でアラートを表示する（`clearList` を適用）。
+    pub fn show_standard_alert(&mut self, alert_id: &str) {
+        if let Some((alert, clear_list)) = Alert::from_id(alert_id) {
+            if !clear_list.is_empty() {
+                self.alerts.retain(|existing| {
+                    existing
+                        .alert_id
+                        .as_deref()
+                        .is_none_or(|id| !clear_list.contains(&id))
+                });
+            }
+            self.alerts.push(alert);
+        }
+    }
+
+    /// ペリフェラル切断アラートを表示する。
+    pub fn show_extension_alert(&mut self, extension_id: &str) {
+        self.alerts.push(Alert::extension_connection_lost(extension_id));
+    }
+
+    /// 指定 ID のアラートをすべて閉じる。
+    pub fn close_alerts_with_id(&mut self, alert_id: &str) {
+        self.alerts
+            .retain(|existing| existing.alert_id.as_deref() != Some(alert_id));
+    }
+
+    /// 期限付きアラートの時刻を初期化し、期限切れのものを消す。次の期限までの残り秒数を返す。
+    pub fn tick_alerts(&mut self, now: f64) -> Option<f64> {
+        let mut next_wait: Option<f64> = None;
+        for alert in &mut self.alerts {
+            if let Some(secs) = alert.max_display_secs {
+                let expires = *alert.expires_at.get_or_insert(now + secs);
+                let remaining = (expires - now).max(0.0);
+                next_wait = Some(match next_wait {
+                    Some(cur) => cur.min(remaining),
+                    None => remaining,
+                });
+            }
+        }
+        self.alerts
+            .retain(|alert| alert.expires_at.is_none_or(|expires| now < expires));
+        next_wait
+    }
+
     pub fn show_loader(&mut self, title: LoaderTitle, message: impl Into<String>, progress: f32) {
         self.loader.visible = true;
         self.loader.title = title;
@@ -637,5 +1010,32 @@ mod tests {
         assert!(modals.blocks_input());
         modals.hide_loader();
         assert!(!modals.blocks_input());
+    }
+
+    #[test]
+    fn standard_alerts_clear_list_and_auto_dismiss() {
+        let mut modals = Modals::default();
+        modals.show_standard_alert("saving");
+        assert_eq!(modals.alerts.len(), 1);
+        assert_eq!(modals.alerts[0].alert_type, AlertType::Inline);
+
+        modals.show_standard_alert("twSaveToDiskSuccess");
+        assert_eq!(modals.alerts.len(), 1);
+        assert_eq!(
+            modals.alerts[0].alert_id.as_deref(),
+            Some("twSaveToDiskSuccess")
+        );
+
+        let wait = modals.tick_alerts(10.0);
+        assert!(wait.is_some());
+        assert_eq!(modals.alerts.len(), 1);
+
+        modals.tick_alerts(13.5);
+        assert!(modals.alerts.is_empty());
+
+        modals.show_extension_alert("microbit");
+        assert_eq!(modals.alerts.len(), 1);
+        assert!(modals.alerts[0].show_reconnect);
+        assert!(modals.alerts[0].close_button);
     }
 }

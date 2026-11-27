@@ -667,6 +667,32 @@ const setInterval = interval => {
     }
 };
 
+/**
+ * @param {number} id restore point's ID
+ * @returns {Promise<Uint8Array>} Raw thumbnail bytes (PNG)
+ */
+const getThumbnailBytes = id => openDB().then(db => new Promise((resolve, reject) => {
+    if (!db) {
+        reject(new Error('IndexedDB unavailable'));
+        return;
+    }
+    const transaction = db.transaction([THUMBNAIL_STORE], 'readonly');
+    transaction.onerror = event => {
+        reject(new Error(`Getting thumbnail: ${event.target.error}`));
+    };
+
+    const thumbnailStore = transaction.objectStore(THUMBNAIL_STORE);
+    const request = thumbnailStore.get(id);
+    request.onsuccess = () => {
+        const thumbnail = request.result;
+        if (!thumbnail || !thumbnail.data) {
+            reject(new Error('No thumbnail found'));
+            return;
+        }
+        resolve(new Uint8Array(thumbnail.data));
+    };
+}));
+
 export default {
     TYPE_AUTOMATIC,
     TYPE_MANUAL,
@@ -676,6 +702,7 @@ export default {
     deleteRestorePoint,
     deleteAllRestorePoints,
     getThumbnail,
+    getThumbnailBytes,
     exportRestorePoint,
     deleteLegacyRestorePoint,
     readInterval,

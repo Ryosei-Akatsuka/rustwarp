@@ -82,10 +82,15 @@ pub fn show(
         .unwrap_or_default();
     let mut drag_from: Option<usize> = None;
 
+    let rtl = rw_i18n::is_rtl();
     for (display, &(index, sprite)) in visible.iter().enumerate() {
         let col = display % columns;
         let row = display / columns;
-        let x = list_rect.left() + 2.0 * MARGIN + col as f32 * step_x;
+        let x = if rtl {
+            list_rect.right() - 2.0 * MARGIN - tile_w - col as f32 * step_x
+        } else {
+            list_rect.left() + 2.0 * MARGIN + col as f32 * step_x
+        };
         let y = list_rect.top() + 2.0 * MARGIN + row as f32 * ROW_HEIGHT - scroll.offset;
         let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(tile_w, TILE_HEIGHT));
         if rect.bottom() < list_rect.top() || rect.top() > list_rect.bottom() {
@@ -286,7 +291,11 @@ fn index_at(pos: Pos2, list_rect: Rect, scroll: f32, tile_w: f32, count: usize) 
         return 0;
     }
     let step_x = tile_w + MARGIN * 2.0;
-    let local_x = (pos.x - list_rect.left() - MARGIN).max(0.0);
+    let local_x = if rw_i18n::is_rtl() {
+        (list_rect.right() - MARGIN - pos.x).max(0.0)
+    } else {
+        (pos.x - list_rect.left() - MARGIN).max(0.0)
+    };
     let local_y = (pos.y - list_rect.top() - MARGIN + scroll).max(0.0);
     let col = (local_x / step_x) as usize;
     let row = (local_y / ROW_HEIGHT) as usize;

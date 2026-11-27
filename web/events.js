@@ -106,9 +106,14 @@ export function connectEvents(vm, stage, emit, reportError) {
             reportError(error, `Compile error in ${target.getName()}`);
         }
     });
-    for (const name of ['error', 'RUNTIME_ERROR', 'PERIPHERAL_REQUEST_ERROR', 'PERIPHERAL_CONNECTION_LOST_ERROR']) {
+    for (const name of ['error', 'RUNTIME_ERROR', 'PERIPHERAL_REQUEST_ERROR']) {
         runtime.on(name, error => reportError(error, name));
     }
+    runtime.on('PERIPHERAL_CONNECTION_LOST_ERROR', data => {
+        const extensionId = data?.extensionId ?? '';
+        if (extensionId) emit('peripheralConnectionLost', {extension_id: extensionId});
+        else reportError(data?.message ?? data, 'PERIPHERAL_CONNECTION_LOST_ERROR');
+    });
 
     return updateToolbox;
 }

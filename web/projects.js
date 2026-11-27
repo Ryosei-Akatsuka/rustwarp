@@ -64,10 +64,19 @@ export async function loadProjectId(input) {
     return fetchProject(url);
 }
 
+export function extractProjectIdFromLocation() {
+    const hashMatch = /^#(\d+)(?:\?|\/|$)/.exec(location.hash) || /^#(?:embed|player)\/(\d+)(?:\?|$)/i.exec(location.hash);
+    if (hashMatch) return hashMatch[1];
+    const pathMatch = /\/(\d+)\/(?:embed|fullscreen|editor)\/?$/i.exec(location.pathname);
+    if (pathMatch) return pathMatch[1];
+    return null;
+}
+
 export function initialProject() {
     const url = new URLSearchParams(location.search).get('project_url');
     if (url) return loadProjectUrl(url);
-    if (/^#\d+(?:\?|$)/.test(location.hash)) return loadProjectId(location.hash);
+    const id = extractProjectIdFromLocation();
+    if (id) return loadProjectId(location.hash.startsWith(`#${id}`) ? location.hash : id);
     return defaultProject;
 }
 

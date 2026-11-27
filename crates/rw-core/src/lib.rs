@@ -142,6 +142,13 @@ pub enum Event {
     CloudVariablesChanged { enabled: bool },
     DeletionChanged { kind: Option<String> },
     RestorePointsUpdated { points: Vec<RestorePoint>, interval_minutes: u32, total_size: usize },
+    RestorePointThumbnail { id: u64, png: Option<Vec<u8>> },
+    RestorePointsError { message: String },
+    RestorePointExported { id: u64 },
+    RestorePointStatus { status: String },
+    PeripheralConnectionLost { extension_id: String },
+    ShowAlert { alert_id: String },
+    CloseAlert { alert_id: String },
     ProcedureReturnsEnabled,
     StageColorSampled { x: f32, y: f32, width: usize, height: usize, rgba: [u8; 4], pixels: Vec<u8>, selected: bool },
     StageEyedropperEnded,
@@ -249,6 +256,18 @@ pub struct AppState {
     /// プロジェクトのステージ解像度。ステージの表示倍率の計算に使う。
     pub custom_stage_size: StageSize,
     pub fullscreen: bool,
+    /// プレイヤー専用モード（`isPlayerOnly`）。埋め込みモードでも true。
+    pub player_only: bool,
+    /// 埋め込みモード（`isEmbedded`、`?embed` / `#embed` / `embed.html`）。
+    pub embedded: bool,
+    /// 埋め込みモードで設定ボタンを出すか（`?settings-button`）。
+    pub settings_button: bool,
+    /// `?fullscreen-background=` で指定された全画面背景色（RGBA）。
+    pub fullscreen_background: Option<[u8; 4]>,
+    /// プロジェクトに変更があるか（未保存確認に使う）。
+    pub project_changed: bool,
+    /// プレイヤー / 埋め込みで一度でもプロジェクトを開始したか（緑の旗オーバーレイ制御）。
+    pub has_started: bool,
     pub project_title: String,
     pub project_id: Option<String>,
     pub username: String,
@@ -289,7 +308,16 @@ impl AppState {
     /// ランタイムからの通知を状態に反映する。UI 固有の処理は各モジュールで行う。
     pub fn apply(&mut self, ev: &Event) {
         match ev {
-            Event::ProjectLoaded => self.costume_thumbnails.clear(),
+            Event::ProjectLoaded => {
+                self.costume_thumbnails.clear();
+                self.project_changed = false;
+                self.has_started = !self.player_only && !self.embedded;
+            }
+            Event::ProjectChanged => self.project_changed = true,
+            Event::ProjectSaved { .. } => {
+                self.project_changed = false;
+                self.modals.show_standard_alert("twSaveToDiskSuccess");
+            }
             Event::ProjectMetadata { title, project_id } => {
                 self.project_title.clone_from(title);
                 self.project_id.clone_from(project_id);
@@ -323,13 +351,65 @@ impl AppState {
                 }
             }
             Event::RestorePointsUpdated { points, interval_minutes, total_size } => {
-                self.modals.restore_points.points.clone_from(points);
-                self.modals.restore_points.interval_minutes = *interval_minutes;
-                self.modals.restore_points.total_size = *total_size;
+                let rp = &mut self.modals.restore_points;
+                rp.points.clone_from(points);
+                rp.interval_minutes = *interval_minutes;
+                rp.total_size = *total_size;
+                rp.loading = false;
+                rp.error = None;
+                rp.thumbnails.retain(|id, _| points.iter().any(|p| p.id == *id));
+            }
+            Event::RestorePointThumbnail { id, png } => {
+                let entry = match png {
+                    Some(bytes) if !bytes.is_empty() => RestorePointThumbnail::Ready(bytes.clone()),
+                    _ => RestorePointThumbnail::Error,
+                };
+                self.modals.restore_points.thumbnails.insert(*id, entry);
+            }
+            Event::RestorePointsError { message } => {
+                self.modals.restore_points.loading = false;
+                self.modals.restore_points.error = Some(message.clone());
+            }
+            Event::RestorePointExported { id } => {
+                self.modals.restore_points.exporting.retain(|&x| x != *id);
+            }
+            Event::RestorePointStatus { status } => match status.as_str() {
+                "creating" => self.modals.show_standard_alert("twCreatingRestorePoint"),
+                "success" => self.modals.show_standard_alert("twRestorePointSuccess"),
+                "error" => self.modals.show_standard_alert("twRestorePointError"),
+                _ => {}
+            },
+            Event::PeripheralConnectionLost { extension_id } => {
+                self.modals.show_extension_alert(extension_id);
+            }
+            Event::ShowAlert { alert_id } => {
+                self.modals.show_standard_alert(alert_id);
+            }
+            Event::CloseAlert { alert_id } => {
+                self.modals.close_alerts_with_id(alert_id);
             }
             Event::FramerateChanged { fps } => self.modals.settings.framerate = *fps as f32,
+            Event::InterpolationChanged { enabled } => {
+                self.modals.settings.interpolation = *enabled;
+            }
+            Event::HighQualityPenChanged { enabled } => {
+                self.modals.settings.high_quality_pen = *enabled;
+            }
+            Event::CompilerOptionsChanged { enabled, warp_timer } => {
+                self.modals.settings.disable_compiler = !*enabled;
+                self.modals.settings.warp_timer = *warp_timer;
+            }
+            Event::RuntimeOptionsChanged { fencing, misc_limits, max_clones } => {
+                self.modals.settings.remove_fencing = !*fencing;
+                self.modals.settings.remove_misc_limits = !*misc_limits;
+                self.modals.settings.infinite_clones = max_clones.is_none();
+            }
             Event::StageSizeChanged { width, height } => {
                 self.custom_stage_size = StageSize { width: *width as f32, height: *height as f32 };
+                self.modals.settings.stage_width = *width as i32;
+                self.modals.settings.stage_height = *height as i32;
+                self.modals.settings.stage_width_text = width.to_string();
+                self.modals.settings.stage_height_text = height.to_string();
             }
             Event::TargetsUpdate { targets, editing_target } => {
                 self.costume_thumbnails.retain(|(id, index), _| {
@@ -343,7 +423,12 @@ impl AppState {
                 self.targets = targets.clone();
                 self.editing_target = editing_target.clone();
             }
-            Event::RunningChanged { running } => self.running = *running,
+            Event::RunningChanged { running } => {
+                self.running = *running;
+                if *running {
+                    self.has_started = true;
+                }
+            }
             Event::TurboModeChanged { enabled } => self.turbo = *enabled,
             Event::CostumeThumbnail { target, index, png } => {
                 self.costume_thumbnails.insert((target.clone(), *index), png.clone());

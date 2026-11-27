@@ -9,7 +9,7 @@ import {audioMethods} from './editor-audio.js';
 import {editorActions} from './editor-actions.js';
 import {download, withExtension} from './download.js';
 import {connectEvents} from './events.js';
-import {createStorage, defaultProject, initialProject, loadProjectId, loadProjectUrl} from './projects.js';
+import {createStorage, defaultProject, extractProjectIdFromLocation, initialProject, loadProjectId, loadProjectUrl} from './projects.js';
 import {connectStage} from './stage.js';
 import {VideoProvider} from './video-provider.js';
 
@@ -95,15 +95,74 @@ export function createHost(editorCanvas) {
             selected.name.replace(/\.sb[23]?$/i, '')), 'Load project file');
     });
 
+    const urlParams = new URLSearchParams(location.search);
+    const isPixelTest = urlParams.get('pixeltest') === '1';
+    const pathLower = location.pathname.replace(/\/+$/, '').toLowerCase();
+    const hashLower = location.hash.replace(/^#/, '').split('?')[0].toLowerCase();
+    const truthyParam = name => urlParams.has(name) && !['0', 'false', 'no', 'off'].includes((urlParams.get(name) || '').toLowerCase());
+    const isEmbedded = !isPixelTest && (
+        pathLower.endsWith('/embed') || pathLower.endsWith('/embed.html') ||
+        hashLower === 'embed' || hashLower.startsWith('embed/') || hashLower.endsWith('/embed') ||
+        truthyParam('embed')
+    );
+    const isPlayerOnly = !isPixelTest && (
+        isEmbedded ||
+        pathLower.endsWith('/player') || pathLower.endsWith('/player.html') ||
+        hashLower === 'player' || hashLower.startsWith('player/') || hashLower.endsWith('/player') ||
+        truthyParam('player')
+    );
+
+    if (isEmbedded) {
+        document.documentElement.style.background = 'transparent';
+        document.body.style.background = 'transparent';
+    }
+
     vm.setFramerate(30);
     vm.setInterpolation(false);
     vm.setCompilerOptions({enabled: true, warpTimer: false});
     vm.setRuntimeOptions({maxClones: 300, miscLimits: true, fencing: true});
     renderer.setUseHighQualityRender(false);
+    vm.setInEditor(!isPlayerOnly);
+
+    if (!isPixelTest) {
+        if (urlParams.has('size')) {
+            const match = /^(\d+)x(\d+)$/i.exec(urlParams.get('size') || '');
+            if (match) {
+                const w = Math.max(1, Number(match[1]));
+                const h = Math.max(1, Number(match[2]));
+                if (Number.isFinite(w) && Number.isFinite(h)) vm.setStageSize(w, h);
+            }
+        }
+        if (urlParams.has('fps')) {
+            const fps = Number(urlParams.get('fps'));
+            if (!Number.isNaN(fps) && fps >= 0) vm.setFramerate(fps);
+        } else if (urlParams.has('60fps')) {
+            vm.setFramerate(60);
+        }
+        if (urlParams.has('interpolate')) vm.setInterpolation(true);
+        if (urlParams.has('hqpen')) renderer.setUseHighQualityRender(true);
+        if (urlParams.has('turbo')) vm.setTurboMode(true);
+        if (urlParams.has('stuck') || urlParams.has('warp_timer')) vm.setCompilerOptions({warpTimer: true});
+        if (urlParams.has('nocompile')) vm.setCompilerOptions({enabled: false});
+        if (urlParams.has('clones')) {
+            const clones = Number(urlParams.get('clones'));
+            if (!Number.isNaN(clones) && clones >= 0) vm.setRuntimeOptions({maxClones: clones});
+        }
+        if (urlParams.has('offscreen')) vm.setRuntimeOptions({fencing: false});
+        if (urlParams.has('limitless')) vm.setRuntimeOptions({miscLimits: false});
+    }
 
     const editor = editorActions(vm, stage, emit, enqueue, {
         loadProject, title: () => title, projectId: () => projectId,
+        isEmbedded,
+        urlUsername: !isPixelTest && urlParams.has('username') ? urlParams.get('username') : null,
     });
+
+    if (!isPixelTest) {
+        for (const extUrl of urlParams.getAll('extension')) {
+            enqueue(() => vm.extensionManager.loadExtensionURL(extUrl), 'Load URL extension');
+        }
+    }
 
     async function loadProject(data, nextTitle = 'Project', nextId = null) {
         stage.finishPress();
@@ -160,6 +219,16 @@ export function createHost(editorCanvas) {
         'tw.newProject': () => loadProject(defaultProject),
         'tw.setProjectTitle': title => raw.setProjectTitle(title),
         'tw.setLocale': locale => vm.setLocale(locale, {}),
+        'tw.setInEditor': inEditor => vm.setInEditor(Boolean(inEditor)),
+        'tw.setWindowFullscreen': enabled => {
+            if (enabled) {
+                if (!document.fullscreenElement) {
+                    document.documentElement.requestFullscreen?.().catch?.(() => {});
+                }
+            } else if (document.fullscreenElement) {
+                document.exitFullscreen?.().catch?.(() => {});
+            }
+        },
         setFramerate: fps => {
             if (!Number.isFinite(fps) || fps <= 0) throw new Error('Expected a positive framerate');
             return vm.setFramerate(fps);
@@ -296,11 +365,17 @@ export function createHost(editorCanvas) {
     return {
         vm,
         start() {
-            const initial = enqueue(async () => loadProject(await initialProject(), 'Project',
-                new URLSearchParams(location.search).has('project_url') ? null : scratchId(location.hash)), 'Load initial project');
+            const initial = enqueue(async () => {
+                await loadProject(await initialProject(), 'Project',
+                    urlParams.has('project_url') ? null : extractProjectIdFromLocation());
+                if (isEmbedded && truthyParam('autoplay')) {
+                    vm.greenFlag();
+                }
+            }, 'Load initial project');
             window.addEventListener('hashchange', () => {
-                if (/^#\d+(?:\?|$)/.test(location.hash)) {
-                    enqueue(async () => loadProject(await loadProjectId(location.hash), 'Project', scratchId(location.hash)), 'Load project ID');
+                const nextId = extractProjectIdFromLocation();
+                if (nextId && /^#\d+(?:\?|\/|$)/.test(location.hash)) {
+                    enqueue(async () => loadProject(await loadProjectId(location.hash), 'Project', nextId), 'Load project ID');
                 }
             });
             return initial;

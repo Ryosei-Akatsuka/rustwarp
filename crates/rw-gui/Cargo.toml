@@ -37,4 +37,6 @@ web-sys = { workspace = true, features = [
     "Blob",
     "Event",
     "EventTarget",
+    "Storage",
+    "Response",
 ] }

@@ -155,12 +155,14 @@ fn content_width(ctx: &egui::Context, entry: &Entry, style: MenuStyle) -> f32 {
 }
 
 /// メニューの寸法を決める。`max_height` は枠の内側の高さ上限（言語メニューのみ）。
-pub(crate) fn layout(
+/// `align_right` が true のときは `pos.x` をメニュー右端として配置する（RTL 用）。
+pub(crate) fn layout_aligned(
     ctx: &egui::Context,
     pos: Pos2,
     entries: &[Entry],
     style: MenuStyle,
     max_height: Option<f32>,
+    align_right: bool,
 ) -> MenuLayout {
     let mut width = MIN_WIDTH;
     let mut height = 0.0;
@@ -170,7 +172,12 @@ pub(crate) fn layout(
     }
     let width = width + BORDER * 2.0;
     let inner_height = max_height.map_or(height, |max| height.min(max));
-    let rect = Rect::from_min_size(pos, Vec2::new(width, inner_height + BORDER * 2.0));
+    let origin = if align_right {
+        Pos2::new(pos.x - width, pos.y)
+    } else {
+        pos
+    };
+    let rect = Rect::from_min_size(origin, Vec2::new(width, inner_height + BORDER * 2.0));
     let inner = rect.shrink(BORDER);
 
     let mut item_rects = Vec::with_capacity(entries.len());
@@ -334,85 +341,159 @@ fn paint_entry(
         }
     };
 
+    let rtl = rw_i18n::is_rtl();
     match style {
         MenuStyle::Plain => {
-            text::paint_aligned(
-                painter,
-                Pos2::new(item.left() + 10.0, center_y),
-                Align2::LEFT_CENTER,
-                &entry.label,
-                menu_font(),
-                color,
-            );
+            let (pos, align) = if rtl {
+                (Pos2::new(item.right() - 10.0, center_y), Align2::RIGHT_CENTER)
+            } else {
+                (Pos2::new(item.left() + 10.0, center_y), Align2::LEFT_CENTER)
+            };
+            text::paint_aligned(painter, pos, align, &entry.label, menu_font(), color);
         }
         MenuStyle::Settings => {
             let size = icon_size(entry.icon);
-            let icon_rect =
-                Rect::from_center_size(Pos2::new(item.left() + 10.0 + 12.0, center_y), size);
-            entry.icon.paint(ui, icon_rect, tint);
-            let label_x = item.left() + 10.0 + 24.0 + 8.0;
-            text::paint_aligned(
-                painter,
-                Pos2::new(label_x, center_y),
-                Align2::LEFT_CENTER,
-                &entry.label,
-                menu_font(),
-                color,
-            );
-            if entry.submenu.is_some() {
-                assets::paint_submenu_caret(
+            if rtl {
+                let icon_rect =
+                    Rect::from_center_size(Pos2::new(item.right() - 10.0 - 12.0, center_y), size);
+                entry.icon.paint(ui, icon_rect, tint);
+                let label_x = item.right() - 10.0 - 24.0 - 8.0;
+                text::paint_aligned(
                     painter,
-                    Pos2::new(item.right() - 14.0, center_y),
+                    Pos2::new(label_x, center_y),
+                    Align2::RIGHT_CENTER,
+                    &entry.label,
+                    menu_font(),
+                    color,
+                );
+                if entry.submenu.is_some() {
+                    assets::paint_submenu_caret(
+                        painter,
+                        Pos2::new(item.left() + 14.0, center_y),
+                        color,
+                        true,
+                    );
+                }
+            } else {
+                let icon_rect =
+                    Rect::from_center_size(Pos2::new(item.left() + 10.0 + 12.0, center_y), size);
+                entry.icon.paint(ui, icon_rect, tint);
+                let label_x = item.left() + 10.0 + 24.0 + 8.0;
+                text::paint_aligned(
+                    painter,
+                    Pos2::new(label_x, center_y),
+                    Align2::LEFT_CENTER,
+                    &entry.label,
+                    menu_font(),
+                    color,
+                );
+                if entry.submenu.is_some() {
+                    assets::paint_submenu_caret(
+                        painter,
+                        Pos2::new(item.right() - 14.0, center_y),
+                        color,
+                        false,
+                    );
+                }
+            }
+        }
+        MenuStyle::Language => {
+            if rtl {
+                let check_rect = Rect::from_min_size(
+                    Pos2::new(item.right() - 10.0 - 15.0, item.top() + 9.0),
+                    Vec2::new(15.0, 12.0),
+                );
+                if entry.checked {
+                    Icon::Check.paint(ui, check_rect, tint);
+                }
+                let label_x = item.right() - 10.0 - 15.0 - 4.0;
+                text::paint_aligned(
+                    painter,
+                    Pos2::new(label_x, center_y),
+                    Align2::RIGHT_CENTER,
+                    &entry.label,
+                    menu_font(),
+                    color,
+                );
+            } else {
+                let check_rect = Rect::from_min_size(
+                    Pos2::new(item.left() + 10.0, item.top() + 9.0),
+                    Vec2::new(15.0, 12.0),
+                );
+                if entry.checked {
+                    Icon::Check.paint(ui, check_rect, tint);
+                }
+                let label_x = item.left() + 10.0 + 15.0 + 4.0;
+                text::paint_aligned(
+                    painter,
+                    Pos2::new(label_x, center_y),
+                    Align2::LEFT_CENTER,
+                    &entry.label,
+                    menu_font(),
                     color,
                 );
             }
         }
-        MenuStyle::Language => {
-            let check_rect = Rect::from_min_size(
-                Pos2::new(item.left() + 10.0, item.top() + 9.0),
-                Vec2::new(15.0, 12.0),
-            );
-            if entry.checked {
-                Icon::Check.paint(ui, check_rect, tint);
-            }
-            let label_x = item.left() + 10.0 + 15.0 + 4.0;
-            text::paint_aligned(
-                painter,
-                Pos2::new(label_x, center_y),
-                Align2::LEFT_CENTER,
-                &entry.label,
-                menu_font(),
-                color,
-            );
-        }
         MenuStyle::Themed => {
-            let check_rect = Rect::from_center_size(
-                Pos2::new(item.left() + 10.0 + 7.5, center_y),
-                Vec2::new(15.0, 12.0),
-            );
-            if entry.checked {
-                Icon::Check.paint(ui, check_rect, tint);
-            }
-            let icon_left = item.left() + 10.0 + 15.0 + 4.0 + 8.0;
             let size = icon_size(entry.icon);
-            let icon_rect =
-                Rect::from_min_size(Pos2::new(icon_left, center_y - size.y / 2.0), size);
-            entry.icon.paint(ui, icon_rect, tint);
-            let label_x = icon_left + 24.0 + 8.0;
-            text::paint_aligned(
-                painter,
-                Pos2::new(label_x, center_y),
-                Align2::LEFT_CENTER,
-                &entry.label,
-                menu_font(),
-                color,
-            );
-            if entry.open_link {
-                let open_rect = Rect::from_center_size(
-                    Pos2::new(item.right() - 10.0 - 10.0, center_y),
-                    Vec2::new(20.0, 20.0),
+            if rtl {
+                let check_rect = Rect::from_center_size(
+                    Pos2::new(item.right() - 10.0 - 7.5, center_y),
+                    Vec2::new(15.0, 12.0),
                 );
-                Icon::OpenLink.paint(ui, open_rect, tint);
+                if entry.checked {
+                    Icon::Check.paint(ui, check_rect, tint);
+                }
+                let icon_right = item.right() - 10.0 - 15.0 - 4.0 - 8.0;
+                let icon_rect = Rect::from_min_size(
+                    Pos2::new(icon_right - size.x, center_y - size.y / 2.0),
+                    size,
+                );
+                entry.icon.paint(ui, icon_rect, tint);
+                let label_x = icon_right - 24.0 - 8.0;
+                text::paint_aligned(
+                    painter,
+                    Pos2::new(label_x, center_y),
+                    Align2::RIGHT_CENTER,
+                    &entry.label,
+                    menu_font(),
+                    color,
+                );
+                if entry.open_link {
+                    let open_rect = Rect::from_center_size(
+                        Pos2::new(item.left() + 10.0 + 10.0, center_y),
+                        Vec2::new(20.0, 20.0),
+                    );
+                    Icon::OpenLink.paint(ui, open_rect, tint);
+                }
+            } else {
+                let check_rect = Rect::from_center_size(
+                    Pos2::new(item.left() + 10.0 + 7.5, center_y),
+                    Vec2::new(15.0, 12.0),
+                );
+                if entry.checked {
+                    Icon::Check.paint(ui, check_rect, tint);
+                }
+                let icon_left = item.left() + 10.0 + 15.0 + 4.0 + 8.0;
+                let icon_rect =
+                    Rect::from_min_size(Pos2::new(icon_left, center_y - size.y / 2.0), size);
+                entry.icon.paint(ui, icon_rect, tint);
+                let label_x = icon_left + 24.0 + 8.0;
+                text::paint_aligned(
+                    painter,
+                    Pos2::new(label_x, center_y),
+                    Align2::LEFT_CENTER,
+                    &entry.label,
+                    menu_font(),
+                    color,
+                );
+                if entry.open_link {
+                    let open_rect = Rect::from_center_size(
+                        Pos2::new(item.right() - 10.0 - 10.0, center_y),
+                        Vec2::new(20.0, 20.0),
+                    );
+                    Icon::OpenLink.paint(ui, open_rect, tint);
+                }
             }
         }
     }

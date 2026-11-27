@@ -101,6 +101,7 @@ fn row_primary(
     rt: &mut dyn Runtime,
     theme: &Theme,
 ) {
+    let rtl = rw_i18n::is_rtl();
     let painter = ui.painter().with_clip_rect(row);
     let name_label = rw_i18n::t("gui.SpriteInfo.sprite", "Sprite");
     let name_label_w = label_width(ui, &name_label, false);
@@ -115,18 +116,36 @@ fn row_primary(
     let gap = ((row.width() - total) / 2.0).max(0.0);
 
     // 名前
-    draw_label(
-        &painter,
-        row.left() + name_label_w,
-        row.center().y,
-        &name_label,
-        theme,
-        false,
-    );
-    let name_rect = Rect::from_min_size(
-        Pos2::new(row.left() + name_label_w + LABEL_GAP, row.center().y - 16.0),
-        Vec2::new(InputStyle::NORMAL.width, 32.0),
-    );
+    let name_rect = if rtl {
+        draw_label(
+            &painter,
+            row.right(),
+            row.center().y,
+            &name_label,
+            theme,
+            false,
+        );
+        Rect::from_min_size(
+            Pos2::new(
+                row.right() - name_label_w - LABEL_GAP - InputStyle::NORMAL.width,
+                row.center().y - 16.0,
+            ),
+            Vec2::new(InputStyle::NORMAL.width, 32.0),
+        )
+    } else {
+        draw_label(
+            &painter,
+            row.left() + name_label_w,
+            row.center().y,
+            &name_label,
+            theme,
+            false,
+        );
+        Rect::from_min_size(
+            Pos2::new(row.left() + name_label_w + LABEL_GAP, row.center().y - 16.0),
+            Vec2::new(InputStyle::NORMAL.width, 32.0),
+        )
+    };
     let name = target.map(|t| t.name.as_str()).unwrap_or("");
     let events = buffered_input(
         ui,
@@ -154,7 +173,11 @@ fn row_primary(
     }
 
     // x / y（ステージが small 以外のときアイコン付き）
-    let x_left = row.left() + name_group_w + gap;
+    let (x_left, y_left) = if rtl {
+        (row.right() - name_group_w - gap - x_group_w, row.left())
+    } else {
+        (row.left() + name_group_w + gap, row.right() - y_group_w)
+    };
     position_field(
         ui,
         &painter,
@@ -167,7 +190,6 @@ fn row_primary(
         rt,
         theme,
     );
-    let y_left = row.right() - y_group_w;
     position_field(
         ui,
         &painter,
@@ -195,8 +217,32 @@ fn position_field(
     rt: &mut dyn Runtime,
     theme: &Theme,
 ) {
+    let rtl = rw_i18n::is_rtl();
+    let label_w = label_width(ui, label, false);
     // `.icon-wrapper` 34x34 + 8px パディング、アイコンは 18x18。
-    let icon_box = Rect::from_min_size(rect.min, Vec2::splat(ICON_WRAPPER));
+    let (icon_box, label_right, field) = if rtl {
+        let icon_box = Rect::from_min_size(
+            Pos2::new(rect.right() - ICON_WRAPPER, rect.top()),
+            Vec2::splat(ICON_WRAPPER),
+        );
+        let label_right = icon_box.left();
+        let field = Rect::from_min_size(
+            Pos2::new(
+                label_right - label_w - LABEL_GAP - InputStyle::SMALL.width,
+                rect.center().y - 16.0,
+            ),
+            Vec2::new(InputStyle::SMALL.width, 32.0),
+        );
+        (icon_box, label_right, field)
+    } else {
+        let icon_box = Rect::from_min_size(rect.min, Vec2::splat(ICON_WRAPPER));
+        let label_right = icon_box.right() + label_w;
+        let field = Rect::from_min_size(
+            Pos2::new(label_right + LABEL_GAP, rect.center().y - 16.0),
+            Vec2::new(InputStyle::SMALL.width, 32.0),
+        );
+        (icon_box, label_right, field)
+    };
     let icon_rect = Rect::from_center_size(icon_box.center(), Vec2::splat(18.0));
     match icon_path {
         "icon--x.svg" => widgets::paint_icon(
@@ -210,13 +256,7 @@ fn position_field(
             rw_theme::gui_asset!("components/sprite-info/icon--y.svg"),
         ),
     }
-    let label_w = label_width(ui, label, false);
-    let label_x = icon_box.right() + label_w;
-    draw_label(painter, label_x, rect.center().y, label, theme, false);
-    let field = Rect::from_min_size(
-        Pos2::new(label_x + LABEL_GAP, rect.center().y - 16.0),
-        Vec2::new(InputStyle::SMALL.width, 32.0),
-    );
+    draw_label(painter, label_right, rect.center().y, label, theme, false);
     let events = buffered_input(
         ui,
         ui.make_persistent_id(id_key),
@@ -247,37 +287,50 @@ fn row_secondary(
     rt: &mut dyn Runtime,
     theme: &Theme,
 ) {
+    let rtl = rw_i18n::is_rtl();
     let painter = ui.painter().with_clip_rect(row);
 
     let show_label = rw_i18n::t("gui.SpriteInfo.show", "Show");
     let size_label = rw_i18n::t("gui.SpriteInfo.size", "Size");
     let direction_label = rw_i18n::t("gui.SpriteInfo.direction", "Direction");
 
+    let show_lw = label_width(ui, &show_label, true);
+    let size_lw = label_width(ui, &size_label, true);
+    let dir_lw = label_width(ui, &direction_label, true);
+
     let toggle_w = TOGGLE_SIZE * 2.0;
-    let show_w = label_width(ui, &show_label, true) + LABEL_GAP + toggle_w;
-    let size_w = label_width(ui, &size_label, true) + LABEL_GAP + InputStyle::LARGER.width;
-    let direction_w =
-        label_width(ui, &direction_label, true) + LABEL_GAP + InputStyle::LARGER.width;
+    let show_w = show_lw + LABEL_GAP + toggle_w;
+    let size_w = size_lw + LABEL_GAP + InputStyle::LARGER.width;
+    let direction_w = dir_lw + LABEL_GAP + InputStyle::LARGER.width;
     let total = show_w + size_w + direction_w;
     let gap = ((row.width() - total) / 2.0).max(0.0);
 
     // 表示 / 非表示
-    let show_x = row.left();
-    draw_label(
-        &painter,
-        show_x + label_width(ui, &show_label, true),
-        row.center().y,
-        &show_label,
-        theme,
-        true,
-    );
-    let toggles = Rect::from_min_size(
-        Pos2::new(
-            show_x + label_width(ui, &show_label, true) + LABEL_GAP,
-            row.center().y - 17.0,
-        ),
-        Vec2::new(toggle_w, TOGGLE_SIZE),
-    );
+    let toggles = if rtl {
+        let show_right = row.right();
+        draw_label(&painter, show_right, row.center().y, &show_label, theme, true);
+        Rect::from_min_size(
+            Pos2::new(
+                show_right - show_lw - LABEL_GAP - toggle_w,
+                row.center().y - 17.0,
+            ),
+            Vec2::new(toggle_w, TOGGLE_SIZE),
+        )
+    } else {
+        let show_x = row.left();
+        draw_label(
+            &painter,
+            show_x + show_lw,
+            row.center().y,
+            &show_label,
+            theme,
+            true,
+        );
+        Rect::from_min_size(
+            Pos2::new(show_x + show_lw + LABEL_GAP, row.center().y - 17.0),
+            Vec2::new(toggle_w, TOGGLE_SIZE),
+        )
+    };
     let accent = theme.looks_secondary;
     let gray = grayscale(accent);
     let visible = target.map(|t| t.visible).unwrap_or(false);
@@ -292,48 +345,60 @@ fn row_secondary(
             if selected { accent } else { gray },
         )
     };
-    let buttons = [
-        ToggleButton {
-            title: rw_i18n::t("gui.SpriteInfo.showSpriteAction", "Show sprite"),
-            icon: visibility_icon(visible && !disabled, "show"),
-            selected: visible && !disabled,
-        },
-        ToggleButton {
-            title: rw_i18n::t("gui.SpriteInfo.hideSpriteAction", "Hide sprite"),
-            icon: visibility_icon(!visible && !disabled, "hide"),
-            selected: !visible && !disabled,
-        },
-    ];
+    let show_btn = ToggleButton {
+        title: rw_i18n::t("gui.SpriteInfo.showSpriteAction", "Show sprite"),
+        icon: visibility_icon(visible && !disabled, "show"),
+        selected: visible && !disabled,
+    };
+    let hide_btn = ToggleButton {
+        title: rw_i18n::t("gui.SpriteInfo.hideSpriteAction", "Hide sprite"),
+        icon: visibility_icon(!visible && !disabled, "hide"),
+        selected: !visible && !disabled,
+    };
+    let buttons = if rtl {
+        [hide_btn, show_btn]
+    } else {
+        [show_btn, hide_btn]
+    };
     let captured = if crate::take_pixel_action(ui.ctx(), "sprite-info-focus-show") {
-        Some(0)
+        Some(if rtl { 1 } else { 0 })
     } else if crate::take_pixel_action(ui.ctx(), "sprite-info-focus-hide") {
-        Some(1)
+        Some(if rtl { 0 } else { 1 })
     } else {
         None
     };
     let clicked = toggle_buttons(ui, toggles, &buttons, 18.0, disabled, theme);
     if let Some(clicked) = captured.or(clicked) {
-        let visible = clicked == 0;
+        let visible = if rtl { clicked == 1 } else { clicked == 0 };
         rt.send(raw("postSpriteInfo", format!("{{\"visible\":{visible}}}")));
     }
 
     // サイズ
-    let size_x = show_x + show_w + gap;
-    draw_label(
-        &painter,
-        size_x + label_width(ui, &size_label, true),
-        row.center().y,
-        &size_label,
-        theme,
-        true,
-    );
-    let size_field = Rect::from_min_size(
-        Pos2::new(
-            size_x + label_width(ui, &size_label, true) + LABEL_GAP,
-            row.center().y - 16.0,
-        ),
-        Vec2::new(InputStyle::LARGER.width, 32.0),
-    );
+    let size_field = if rtl {
+        let size_right = row.right() - show_w - gap;
+        draw_label(&painter, size_right, row.center().y, &size_label, theme, true);
+        Rect::from_min_size(
+            Pos2::new(
+                size_right - size_lw - LABEL_GAP - InputStyle::LARGER.width,
+                row.center().y - 16.0,
+            ),
+            Vec2::new(InputStyle::LARGER.width, 32.0),
+        )
+    } else {
+        let size_x = row.left() + show_w + gap;
+        draw_label(
+            &painter,
+            size_x + size_lw,
+            row.center().y,
+            &size_label,
+            theme,
+            true,
+        );
+        Rect::from_min_size(
+            Pos2::new(size_x + size_lw + LABEL_GAP, row.center().y - 16.0),
+            Vec2::new(InputStyle::LARGER.width, 32.0),
+        )
+    };
     let size = target.map(|t| t.size).unwrap_or(100.0);
     let events = buffered_input(
         ui,
@@ -356,22 +421,35 @@ fn row_secondary(
     }
 
     // 向き
-    let direction_x = row.right() - direction_w;
-    draw_label(
-        &painter,
-        direction_x + label_width(ui, &direction_label, true),
-        row.center().y,
-        &direction_label,
-        theme,
-        true,
-    );
-    let direction_field = Rect::from_min_size(
-        Pos2::new(
-            direction_x + label_width(ui, &direction_label, true) + LABEL_GAP,
-            row.center().y - 16.0,
-        ),
-        Vec2::new(InputStyle::LARGER.width, 32.0),
-    );
+    let direction_field = if rtl {
+        let direction_right = row.left() + direction_w;
+        draw_label(
+            &painter,
+            direction_right,
+            row.center().y,
+            &direction_label,
+            theme,
+            true,
+        );
+        Rect::from_min_size(
+            Pos2::new(row.left(), row.center().y - 16.0),
+            Vec2::new(InputStyle::LARGER.width, 32.0),
+        )
+    } else {
+        let direction_x = row.right() - direction_w;
+        draw_label(
+            &painter,
+            direction_x + dir_lw,
+            row.center().y,
+            &direction_label,
+            theme,
+            true,
+        );
+        Rect::from_min_size(
+            Pos2::new(direction_x + dir_lw + LABEL_GAP, row.center().y - 16.0),
+            Vec2::new(InputStyle::LARGER.width, 32.0),
+        )
+    };
     let direction = target.map(|t| t.direction).unwrap_or(90.0);
     let popover_id = egui::Id::unique("rw_direction_popover");
     let events = buffered_input(
