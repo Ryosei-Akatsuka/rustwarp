@@ -22,13 +22,14 @@ use egui::{
 use rw_bridge::Runtime;
 use rw_core::{AppState, EditorTab, StageSize, StageSizeMode};
 use rw_theme::{
-    Theme, metrics,
+    TextInput, Theme, metrics,
     preferences::Preferences,
     text::{self, TextStyle, Weight},
 };
 
 #[cfg(target_arch = "wasm32")]
 mod pixel_test;
+mod url_params;
 
 use rw_gui::stage_header::icons::{self, Filter, Icon};
 use rw_gui::stage_header::{HEADER_HEIGHT, StageHeaderLayout};
@@ -79,6 +80,7 @@ pub struct RustWarpApp {
     sound: rw_sound::Editor,
     addons: rw_addons::Addons,
     costume_selection: Option<(String, usize)>,
+    last_embedded_fullscreen: bool,
     #[cfg(target_arch = "wasm32")]
     pixel_test: Option<pixel_test::Driver>,
     #[cfg(target_arch = "wasm32")]
@@ -91,9 +93,20 @@ impl RustWarpApp {
         rw_i18n::set_locale(rw_i18n::detect_locale());
         let theme = Theme::detect(&cc.egui_ctx);
         theme.install(&cc.egui_ctx);
+        #[cfg(target_arch = "wasm32")]
+        let url_config = url_params::UrlConfig::from_browser();
+        #[cfg(not(target_arch = "wasm32"))]
+        let url_config = url_params::UrlConfig::default();
+
         Self {
             state: AppState {
                 project_title: "Project".into(),
+                player_only: url_config.player_only,
+                embedded: url_config.embedded,
+                fullscreen: url_config.fullscreen,
+                settings_button: url_config.settings_button,
+                fullscreen_background: url_config.fullscreen_background,
+                has_started: !url_config.player_only && !url_config.embedded,
                 ..Default::default()
             },
             rt: rw_bridge::default_runtime(),
@@ -107,6 +120,7 @@ impl RustWarpApp {
             sound: Default::default(),
             addons: Default::default(),
             costume_selection: None,
+            last_embedded_fullscreen: url_config.fullscreen,
             #[cfg(target_arch = "wasm32")]
             pixel_test: pixel_test::Driver::register(&cc.egui_ctx),
             #[cfg(target_arch = "wasm32")]
@@ -192,7 +206,12 @@ struct Layout {
 }
 
 impl Layout {
+    #[cfg(test)]
     fn new(viewport: Rect, custom: StageSize, mode: StageSizeMode) -> Self {
+        Self::new_with_rtl(viewport, custom, mode, rw_i18n::is_rtl())
+    }
+
+    fn new_with_rtl(viewport: Rect, custom: StageSize, mode: StageSizeMode, rtl: bool) -> Self {
         let custom = clamp_stage_size(custom);
         let unconstrained =
             viewport.width() >= UNCONSTRAINED_WIDTH + (custom.width - FIXED_WIDTH).max(0.0);
@@ -218,19 +237,38 @@ impl Layout {
         );
 
         // `.editor-wrapper { flex-basis: calc(1024px - 408px - (($space + 1px) * 2)) }` は
-        // flex-grow 1 で伸び、右列はステージ幅 + 左右の $space で決まる。
+        // flex-grow 1 で伸び、ステージ列はステージ幅 + 左右の $space で決まる。
+        // RTL ではステージ列が左、エディタ列が右になる（`flex-direction: row` + `dir="rtl"`）。
         let stage_outer_width = stage_width.max(min_stage_width(display)) + 2.0;
-        let right_width = stage_outer_width + metrics::SPACE * 2.0;
-        let stage_target = Rect::from_min_max(
-            pos2(body.max.x - right_width, body.min.y),
-            pos2(body.max.x, body.max.y),
-        );
-        let editor = Rect::from_min_max(body.min, pos2(stage_target.min.x, body.max.y));
+        let stage_col_width = stage_outer_width + metrics::SPACE * 2.0;
+        let (editor, stage_target) = if rtl {
+            let stage_target = Rect::from_min_max(
+                body.min,
+                pos2(body.min.x + stage_col_width, body.max.y),
+            );
+            let editor = Rect::from_min_max(
+                pos2(stage_target.max.x, body.min.y),
+                body.max,
+            );
+            (editor, stage_target)
+        } else {
+            let stage_target = Rect::from_min_max(
+                pos2(body.max.x - stage_col_width, body.min.y),
+                pos2(body.max.x, body.max.y),
+            );
+            let editor = Rect::from_min_max(body.min, pos2(stage_target.min.x, body.max.y));
+            (editor, stage_target)
+        };
 
-        let tab_list = Rect::from_min_size(
-            editor.min,
-            vec2(TAB_LIST_WIDTH.min(editor.width()), HEADER_HEIGHT),
-        );
+        let tab_list_w = TAB_LIST_WIDTH.min(editor.width());
+        let tab_list = if rtl {
+            Rect::from_min_size(
+                pos2(editor.max.x - tab_list_w, editor.min.y),
+                vec2(tab_list_w, HEADER_HEIGHT),
+            )
+        } else {
+            Rect::from_min_size(editor.min, vec2(tab_list_w, HEADER_HEIGHT))
+        };
         let tab_panel = Rect::from_min_max(
             pos2(editor.min.x, tab_list.max.y),
             pos2(editor.max.x, editor.max.y),
@@ -238,7 +276,7 @@ impl Layout {
 
         let stage_wrapper = Rect::from_min_size(
             pos2(stage_target.min.x + metrics::SPACE, body.min.y),
-            vec2(right_width - metrics::SPACE * 2.0, body.height()),
+            vec2(stage_col_width - metrics::SPACE * 2.0, body.height()),
         );
         let stage_header = Rect::from_min_size(
             stage_wrapper.min,
@@ -427,14 +465,33 @@ impl eframe::App for RustWarpApp {
             self.addons
                 .show_settings(ui, &theme, rw_i18n::locale_code());
             state.stage_rect = None;
-        } else if capture.as_deref() == Some("stage-player") && !state.fullscreen {
-            show_player(ui, state, rt, &theme, viewport);
+        } else if state.embedded {
+            show_embed(ui, state, rt, &theme, viewport);
+            if state.fullscreen != self.last_embedded_fullscreen {
+                self.last_embedded_fullscreen = state.fullscreen;
+                rt.send(rw_core::Command::Raw {
+                    method: "tw.setWindowFullscreen".into(),
+                    args_json: format!("[{}]", state.fullscreen),
+                });
+            }
+        } else if (capture.as_deref() == Some("stage-player") || state.player_only)
+            && !state.fullscreen
+        {
+            changed_theme = show_player(
+                ui,
+                state,
+                rt,
+                &theme,
+                viewport,
+                capture.as_deref() == Some("stage-player"),
+            );
         } else if state.fullscreen {
             // 全画面時は通常のエディター UI を描かない（DOM 上は後ろに残るが、
             // オーバーレイが全面を覆うので見えない）。同じ widget ID の重複も避ける。
             show_fullscreen(ui, state, rt, &theme, viewport);
         } else {
-            let layout = Layout::new(viewport, state.custom_stage_size, state.stage_size);
+            let rtl = rw_i18n::is_rtl();
+            let layout = Layout::new_with_rtl(viewport, state.custom_stage_size, state.stage_size, rtl);
 
             // メニューバー
             component_ui(ui, layout.menu_bar, |ui| {
@@ -454,6 +511,7 @@ impl eframe::App for RustWarpApp {
                     let outer = ui.max_rect();
                     asset_list::draw_wrapper(ui.painter(), outer, &theme);
                     let inner = outer.shrink(1.0);
+                    let selector_w = asset_list::selector_width(&ctx).min(inner.width());
                     let selection = self.costume_selection.as_ref().and_then(|(target, index)| {
                         (Some(target) == state.editing_target.as_ref()).then_some(*index)
                     });
@@ -461,10 +519,11 @@ impl eframe::App for RustWarpApp {
                         asset_list::show_kind(ui, state, rt, &theme, AssetKind::Costumes, selection)
                     });
                     self.costume_selection = state.editing_target.clone().zip(selected);
-                    let detail = Rect::from_min_max(
-                        inner.min + vec2(asset_list::selector_width(&ctx).min(inner.width()), 0.0),
-                        inner.max,
-                    );
+                    let detail = if rtl {
+                        Rect::from_min_max(inner.min, inner.max - vec2(selector_w, 0.0))
+                    } else {
+                        Rect::from_min_max(inner.min + vec2(selector_w, 0.0), inner.max)
+                    };
                     asset_list::draw_detail_border(ui.painter(), detail, &theme);
                     component_ui(ui, detail, |ui| {
                         self.paint.show_for_costume(ui, state, rt, &theme, selected);
@@ -475,6 +534,7 @@ impl eframe::App for RustWarpApp {
                     let outer = ui.max_rect();
                     asset_list::draw_wrapper(ui.painter(), outer, &theme);
                     let inner = outer.shrink(1.0);
+                    let selector_w = asset_list::selector_width(&ctx).min(inner.width());
                     let selected = component_ui(ui, inner, |ui| {
                         asset_list::show_kind(
                             ui,
@@ -488,10 +548,11 @@ impl eframe::App for RustWarpApp {
                     if let Some(index) = selected {
                         self.sound.set_selected_index(index);
                     }
-                    let detail = Rect::from_min_max(
-                        inner.min + vec2(asset_list::selector_width(&ctx).min(inner.width()), 0.0),
-                        inner.max,
-                    );
+                    let detail = if rtl {
+                        Rect::from_min_max(inner.min, inner.max - vec2(selector_w, 0.0))
+                    } else {
+                        Rect::from_min_max(inner.min + vec2(selector_w, 0.0), inner.max)
+                    };
                     asset_list::draw_detail_border(ui.painter(), detail, &theme);
                     // 選択範囲のハンドルは詳細エリアの外にはみ出す（TurboWarp と同じ）ので切り抜かない。
                     let mut child = ui.new_child(
@@ -560,21 +621,119 @@ impl eframe::App for RustWarpApp {
     }
 }
 
+fn effective_fullscreen_background(state: &AppState, theme: &Theme) -> Color32 {
+    if let Some([r, g, b, a]) = state.fullscreen_background {
+        Color32::from_rgba_unmultiplied(r, g, b, a)
+    } else {
+        theme.fullscreen_background
+    }
+}
+
+/// `containers/green-flag-overlay.jsx` + `components/stage/stage.css`:
+/// Shown over the stage before the project has started in player/embed/fullscreen modes.
+fn draw_green_flag_overlay(
+    ui: &mut Ui,
+    state: &mut AppState,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+    frame: Rect,
+) {
+    if state.has_started || state.running {
+        return;
+    }
+    let play = ui
+        .interact(frame, ui.scope_id().with("green-flag-overlay"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    ui.painter()
+        .rect_filled(frame, STAGE_RADIUS, Color32::from_black_alpha(64));
+    ui.painter().circle(
+        frame.center(),
+        38.5,
+        Color32::from_white_alpha(191),
+        Stroke::new(3.0, Color32::WHITE),
+    );
+    icons::paint(
+        ui,
+        Icon::GreenFlag,
+        Filter::None,
+        theme.looks_secondary,
+        Rect::from_center_size(frame.center(), vec2(42.0, 44.1875)),
+    );
+    if play.clicked() {
+        state.has_started = true;
+        rt.send(rw_core::Command::GreenFlag);
+    }
+}
+
+/// 埋め込みモード（`playground/embed.jsx`、`?embed` / `#embed`）。
+fn show_embed(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+    viewport: Rect,
+) {
+    let custom = state.custom_stage_size;
+    let (stage_width, stage_height) = fullscreen_stage_dimensions(viewport, custom);
+
+    let header_rect = Rect::from_min_size(viewport.min, vec2(viewport.width(), HEADER_HEIGHT));
+    let menu_rect = Rect::from_min_size(
+        pos2((viewport.width() - stage_width) / 2.0, viewport.min.y),
+        vec2(stage_width, HEADER_HEIGHT),
+    );
+    let wrapper = Rect::from_min_max(
+        pos2(viewport.min.x, viewport.min.y + HEADER_HEIGHT),
+        viewport.max,
+    );
+    let frame = Rect::from_min_size(
+        pos2(
+            (viewport.width() - (stage_width + STAGE_BORDER * 2.0)) / 2.0,
+            wrapper.min.y + FULLSCREEN_STAGE_PADDING,
+        ),
+        vec2(
+            stage_width + STAGE_BORDER * 2.0,
+            stage_height + STAGE_BORDER * 2.0,
+        ),
+    );
+
+    if state.fullscreen {
+        let bg = effective_fullscreen_background(state, theme);
+        ui.painter().rect_filled(header_rect, 0.0, bg);
+        paint_stage_surround(ui, wrapper, frame, bg);
+    }
+
+    let header_layout = StageHeaderLayout::embedded(menu_rect);
+    component_ui(ui, header_rect, |ui| {
+        rw_gui::stage_header::show(ui, state, rt, theme, header_layout);
+    });
+
+    draw_stage_frame(ui, frame, theme);
+    state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
+
+    draw_green_flag_overlay(ui, state, rt, theme, frame);
+
+    if state.fullscreen && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        state.fullscreen = false;
+    }
+}
+
 fn show_player(
     ui: &mut Ui,
     state: &mut AppState,
     rt: &mut dyn Runtime,
     theme: &Theme,
     viewport: Rect,
-) {
-    rw_gui::menu_bar::show_player(ui, state, rt, theme);
+    pixel_capture: bool,
+) -> Option<Preferences> {
+    let changed_theme = rw_gui::menu_bar::show_player(ui, state, rt, theme);
     let (width, height) = stage_dimensions(DisplaySize::Full, state.custom_stage_size);
+    let stage_col_w = width.max(480.0) + 2.0;
     let menu = Rect::from_min_size(
         pos2(
-            (viewport.width() - width - 2.0) / 2.0,
+            (viewport.width() - stage_col_w) / 2.0,
             metrics::MENU_BAR_HEIGHT + metrics::SPACE,
         ),
-        vec2(width + 2.0, HEADER_HEIGHT),
+        vec2(stage_col_w, HEADER_HEIGHT),
     );
     let frame = Rect::from_min_size(menu.left_bottom(), vec2(width + 2.0, height + 2.0));
     let body = Rect::from_min_max(
@@ -588,75 +747,137 @@ fn show_player(
     draw_stage_frame(ui, frame, theme);
     state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
 
-    let play = ui.interact(frame, ui.scope_id().with("player-flag"), Sense::click());
-    if play.clicked() {
-        rt.send(rw_core::Command::GreenFlag);
-    }
-    if !state.running {
-        ui.painter()
-            .rect_filled(frame, STAGE_RADIUS, Color32::from_black_alpha(64));
-        ui.painter().circle(
-            frame.center(),
-            38.5,
-            Color32::from_white_alpha(191),
-            Stroke::new(3.0, Color32::WHITE),
-        );
-        icons::paint(
-            ui,
-            Icon::GreenFlag,
-            Filter::None,
-            theme.looks_secondary,
-            Rect::from_center_size(frame.center(), vec2(42.0, 44.1875)),
-        );
-    }
+    draw_green_flag_overlay(ui, state, rt, theme, frame);
 
     let project_input = Rect::from_min_size(
         frame.left_bottom() + vec2(0.0, 8.0),
         vec2(width + 6.0, 34.0),
     );
-    ui.painter().rect_stroke(
-        project_input,
-        4,
-        Stroke::new(1.0, Color32::from_rgb(0, 95, 204)),
-        StrokeKind::Outside,
-    );
-    let tooltip = rw_i18n::t(
-        "tw.projectInput.tooltip",
-        "Copy and paste a Scratch project link here!",
-    );
-    let tooltip_style = TextStyle::gui(13.0).bold().line_height(15.0);
-    let tooltip_size = text::measure(ui.ctx(), &tooltip, tooltip_style) + vec2(32.0, 18.0);
-    let tooltip_rect = Rect::from_center_size(
-        pos2(
-            project_input.center().x,
-            project_input.top() - 12.0 - tooltip_size.y / 2.0,
-        ),
-        tooltip_size,
-    );
-    let tooltip_fill = theme.extensions_primary;
-    ui.painter().add(
-        rw_theme::shadows::FEATURED_PROJECT
-            .egui(theme.shadow)
-            .as_shape(tooltip_rect, 3),
-    );
-    ui.painter().rect_filled(tooltip_rect, 3, tooltip_fill);
-    ui.painter().add(egui::Shape::convex_polygon(
-        vec![
-            tooltip_rect.center_bottom() - vec2(6.0, 1.0),
-            tooltip_rect.center_bottom() + vec2(6.0, -1.0),
-            tooltip_rect.center_bottom() + vec2(0.0, 6.0),
-        ],
-        tooltip_fill,
-        Stroke::NONE,
-    ));
-    text::paint_aligned(
-        ui.painter(),
-        tooltip_rect.center(),
-        egui::Align2::CENTER_CENTER,
-        tooltip,
-        tooltip_style,
-        Color32::WHITE,
-    );
+    let input_id = egui::Id::unique("tw_player_project_input");
+    let input_style = TextStyle::gui(23.0).line_height(32.0);
+    let show_tooltip = if pixel_capture {
+        ui.painter().rect_stroke(
+            project_input,
+            4,
+            Stroke::new(1.0, Color32::from_rgb(0, 95, 204)),
+            StrokeKind::Outside,
+        );
+        text::paint_aligned(
+            ui.painter(),
+            pos2(project_input.left() + 2.0, project_input.center().y),
+            egui::Align2::LEFT_CENTER,
+            "https://scratch.mit.edu/projects/",
+            input_style,
+            theme.text_primary,
+        );
+        true
+    } else {
+        let mut text_val = ui
+            .ctx()
+            .data(|d| d.get_temp::<String>(input_id))
+            .unwrap_or_else(|| {
+                format!(
+                    "https://scratch.mit.edu/projects/{}",
+                    state.project_id.as_deref().unwrap_or("")
+                )
+            });
+        let bg_resp = ui
+            .interact(
+                project_input,
+                ui.scope_id().with("tw_player_project_input_bg"),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::Text);
+        if bg_resp.clicked() {
+            ui.memory_mut(|m| m.request_focus(input_id));
+        }
+        let focused = ui.memory(|m| m.has_focus(input_id));
+        if focused {
+            ui.painter().rect_stroke(
+                project_input,
+                4,
+                Stroke::new(1.0, Color32::from_rgb(0, 95, 204)),
+                StrokeKind::Outside,
+            );
+            let resp = ui.add(
+                TextInput::unframed(
+                    &mut text_val,
+                    project_input.shrink2(vec2(2.0, 1.0)),
+                    input_style,
+                    theme.text_primary,
+                )
+                .width(project_input.width() - 4.0)
+                .id(input_id),
+            );
+            let submitted =
+                resp.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if submitted {
+                let trimmed = text_val.trim();
+                if let Some(id) = extract_scratch_id(trimmed) {
+                    if state.project_id.as_deref() != Some(id.as_str()) {
+                        rt.send(rw_core::Command::LoadProjectId { id });
+                    }
+                } else if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+                    && !trimmed.starts_with("https://scratch.mit.edu/projects/")
+                {
+                    rt.send(rw_core::Command::LoadProjectUrl {
+                        url: trimmed.to_owned(),
+                    });
+                }
+            }
+        } else {
+            text::paint_aligned(
+                &ui.painter().with_clip_rect(project_input),
+                pos2(project_input.left() + 2.0, project_input.center().y),
+                egui::Align2::LEFT_CENTER,
+                &text_val,
+                input_style,
+                theme.text_primary.gamma_multiply(0.5),
+            );
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(input_id, text_val));
+        focused || state.project_id.is_none()
+    };
+
+    if show_tooltip {
+        let tooltip = rw_i18n::t(
+            "tw.input.tooltip",
+            "Copy and paste a Scratch project link here!",
+        );
+        let tooltip_style = TextStyle::gui(13.0).bold().line_height(15.0);
+        let tooltip_size = text::measure(ui.ctx(), &tooltip, tooltip_style) + vec2(32.0, 18.0);
+        let tooltip_rect = Rect::from_center_size(
+            pos2(
+                project_input.center().x,
+                project_input.top() - 12.0 - tooltip_size.y / 2.0,
+            ),
+            tooltip_size,
+        );
+        let tooltip_fill = theme.extensions_primary;
+        ui.painter().add(
+            rw_theme::shadows::FEATURED_PROJECT
+                .egui(theme.shadow)
+                .as_shape(tooltip_rect, 3),
+        );
+        ui.painter().rect_filled(tooltip_rect, 3, tooltip_fill);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![
+                tooltip_rect.center_bottom() - vec2(6.0, 1.0),
+                tooltip_rect.center_bottom() + vec2(6.0, -1.0),
+                tooltip_rect.center_bottom() + vec2(0.0, 6.0),
+            ],
+            tooltip_fill,
+            Stroke::NONE,
+        ));
+        text::paint_aligned(
+            ui.painter(),
+            tooltip_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            tooltip,
+            tooltip_style,
+            Color32::WHITE,
+        );
+    }
 
     let description = rw_i18n::t_args(
         "tw.home.description",
@@ -674,6 +895,15 @@ fn show_player(
         pos2(frame.left(), project_input.bottom() + 8.0),
         theme.page_foreground,
     );
+    changed_theme
+}
+
+fn extract_scratch_id(input: &str) -> Option<String> {
+    let digits: String = input
+        .split(|c: char| !c.is_ascii_digit())
+        .find(|s| !s.is_empty())?
+        .to_owned();
+    (!digits.is_empty()).then_some(digits)
 }
 
 /// 全画面表示を描き、`state.stage_rect` を全画面のステージに更新する。
@@ -712,7 +942,8 @@ fn show_fullscreen(
         ),
     );
     // ステージの矩形は透明のまま残す（下の canvas を見せる）。
-    paint_stage_surround(ui, wrapper, frame, theme.fullscreen_background);
+    let bg = effective_fullscreen_background(state, theme);
+    paint_stage_surround(ui, wrapper, frame, bg);
 
     let header_layout = StageHeaderLayout::overlay(menu_rect, false);
     component_ui(ui, header_rect, |ui| {
@@ -722,6 +953,10 @@ fn show_fullscreen(
     // `align-items: center` で横方向だけ中央寄せ。上は padding 3px。
     draw_stage_frame(ui, frame, theme);
     state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
+
+    if state.player_only {
+        draw_green_flag_overlay(ui, state, rt, theme, frame);
+    }
 
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         state.fullscreen = false;
@@ -940,32 +1175,48 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, theme: &Theme, list: Rect) {
     let grow = if free > 0.0 { free / 3.0 } else { 0.0 };
 
     let selected = state.tab;
+    let rtl = rw_i18n::is_rtl();
     let mut rects = [Rect::ZERO; 3];
-    let mut x = list.min.x;
-    for (index, width) in base_widths.iter().enumerate() {
-        if index > 0 {
-            x += margins[index];
+    if rtl {
+        let mut x = list.max.x;
+        for (index, width) in base_widths.iter().enumerate() {
+            if index > 0 {
+                x -= margins[index];
+            }
+            let width = width + grow;
+            let height = list.height() * if items[index].0 == selected { 0.9 } else { 0.8 };
+            let bottom = list.max.y + 1.0;
+            rects[index] = Rect::from_min_size(pos2(x - width, bottom - height), vec2(width, height));
+            x -= width;
         }
-        let width = width + grow;
-        let height = list.height() * if items[index].0 == selected { 0.9 } else { 0.8 };
-        // react-tabs の `.react-tabs__tab { bottom: -1px }`
-        let bottom = list.max.y + 1.0;
-        rects[index] = Rect::from_min_size(pos2(x, bottom - height), vec2(width, height));
-        x += width;
+    } else {
+        let mut x = list.min.x;
+        for (index, width) in base_widths.iter().enumerate() {
+            if index > 0 {
+                x += margins[index];
+            }
+            let width = width + grow;
+            let height = list.height() * if items[index].0 == selected { 0.9 } else { 0.8 };
+            // react-tabs の `.react-tabs__tab { bottom: -1px }`
+            let bottom = list.max.y + 1.0;
+            rects[index] = Rect::from_min_size(pos2(x, bottom - height), vec2(width, height));
+            x += width;
+        }
     }
 
-    // z-index: 右のタブほど下、選択中は最前面。
+    // z-index: 3番目のタブほど下、選択中は最前面。
     let order = [2_usize, 1, 0];
     for index in order {
         if items[index].0 != selected {
-            draw_tab(ui, state, &items[index], rects[index], false, theme, font);
+            draw_tab(ui, state, &items[index], rects[index], false, theme, font, rtl);
         }
     }
     if let Some(index) = items.iter().position(|item| item.0 == selected) {
-        draw_tab(ui, state, &items[index], rects[index], true, theme, font);
+        draw_tab(ui, state, &items[index], rects[index], true, theme, font, rtl);
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_tab(
     ui: &mut Ui,
     state: &mut AppState,
@@ -974,6 +1225,7 @@ fn draw_tab(
     selected: bool,
     theme: &Theme,
     font: TextStyle,
+    rtl: bool,
 ) {
     let (tab, label, icon) = (&item.0, &item.1, item.2);
     let response = ui.interact(
@@ -1016,13 +1268,29 @@ fn draw_tab(
     let group_left = content.center().x - group_width / 2.0;
     let center_y = content.center().y;
 
-    let icon_rect = Rect::from_min_size(pos2(group_left, center_y - 11.0), vec2(22.0, 22.0));
+    let (icon_rect, text_pos) = if rtl {
+        let icon_x = group_left + text_width + 2.0;
+        (
+            Rect::from_min_size(pos2(icon_x, center_y - 11.0), vec2(22.0, 22.0)),
+            pos2(group_left, center_y),
+        )
+    } else {
+        (
+            Rect::from_min_size(pos2(group_left, center_y - 11.0), vec2(22.0, 22.0)),
+            pos2(group_left + 24.0, center_y),
+        )
+    };
     let filter = if selected {
         Filter::Accent
     } else {
         Filter::Gray
     };
-    icons::paint(ui, icon, filter, theme.looks_secondary, icon_rect);
+    // `[dir="rtl"] .tab:nth-of-type(1) img, .tab:nth-of-type(3) img { transform: scaleX(-1) }`
+    if rtl && matches!(tab, EditorTab::Code | EditorTab::Sounds) {
+        icons::paint_flipped(ui, icon, filter, theme.looks_secondary, icon_rect);
+    } else {
+        icons::paint(ui, icon, filter, theme.looks_secondary, icon_rect);
+    }
 
     let text_color = if selected {
         theme.looks_secondary
@@ -1032,7 +1300,7 @@ fn draw_tab(
     };
     text::paint_aligned(
         painter,
-        pos2(group_left + 24.0, center_y),
+        text_pos,
         egui::Align2::LEFT_CENTER,
         label,
         font,
@@ -1114,6 +1382,22 @@ mod tests {
     fn fixed_large_is_only_offered_for_wide_custom_stages() {
         assert!(!show_fixed_large_size(StageSize::default()));
         assert!(show_fixed_large_size(StageSize { width: 640.0, height: 480.0 }));
+    }
+
+    #[test]
+    fn layout_1280x720_rtl_mirrors_columns_and_tabs() {
+        let layout = Layout::new_with_rtl(
+            viewport(1280.0, 720.0),
+            StageSize::default(),
+            StageSizeMode::Full,
+            true,
+        );
+        // Stage column is on the left (width 498), editor column is on the right (498..1280).
+        assert_eq!(layout.stage_header, Rect::from_min_max(pos2(8.0, 48.0), pos2(490.0, 92.0)));
+        assert_eq!(layout.stage_frame, Rect::from_min_size(pos2(8.0, 92.0), vec2(482.0, 362.0)));
+        assert_eq!(layout.stage_rect, Rect::from_min_size(pos2(9.0, 93.0), vec2(480.0, 360.0)));
+        assert_eq!(layout.tab_panel, Rect::from_min_max(pos2(498.0, 92.0), pos2(1280.0, 720.0)));
+        assert_eq!(layout.tab_list, Rect::from_min_max(pos2(1030.0, 48.0), pos2(1280.0, 92.0)));
     }
 }
 

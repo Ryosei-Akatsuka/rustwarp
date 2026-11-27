@@ -5,8 +5,8 @@ use std::{cell::RefCell, rc::Rc};
 use egui::{Context, Stroke};
 use js_sys::{JsString, Object, Promise, Reflect};
 use rw_core::{
-    Alert, AlertAction, AppState, Command, EditorTab, LibraryKind, LoaderTitle, ModalKind,
-    PromptKind, PromptRequest, StageSize, StageSizeMode,
+    AppState, Command, EditorTab, LibraryKind, LoaderTitle, ModalKind, PromptKind, PromptRequest,
+    StageSize, StageSizeMode,
 };
 use rw_theme::{Accent, Mode, preferences::Preferences};
 use wasm_bindgen::{JsValue, closure::Closure};
@@ -201,6 +201,9 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     let previous_size = state.custom_stage_size;
     state.custom_stage_size = StageSize::default();
     state.fullscreen = name == "stage-fullscreen";
+    state.player_only = name == "stage-player";
+    state.embedded = false;
+    state.has_started = name != "stage-player";
     state.tab =
         if name.starts_with("costumes-") || matches!(name, "library-costume" | "context-costume") {
             EditorTab::Costumes
@@ -274,22 +277,26 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
                 .modals
                 .show_loader(LoaderTitle::LoadingProject, "Loading project …", 0.0)
         }
-        "alert-warning" => {
-            let mut alert = Alert::warn("Project could not save.");
-            alert.action = Some(AlertAction {
-                label: "Download".into(),
-                command: Some(Command::SaveProject),
-            });
-            state.modals.alert(alert);
+        "alert-saving" => {
+            state.modals.show_standard_alert("saving");
         }
-        "alert-success" | "alert-importing" => {
-            let mut alert = Alert::success(if name == "alert-success" {
-                "New project created."
-            } else {
-                "Importing…"
-            });
-            alert.close_button = false;
-            state.modals.alert(alert);
+        "alert-saved" => {
+            state.modals.show_standard_alert("twSaveToDiskSuccess");
+            if let Some(alert) = state.modals.alerts.last_mut() {
+                alert.max_display_secs = None;
+            }
+        }
+        "alert-warning" => {
+            state.modals.show_standard_alert("savingError");
+        }
+        "alert-success" => {
+            state.modals.show_standard_alert("createSuccess");
+            if let Some(alert) = state.modals.alerts.last_mut() {
+                alert.max_display_secs = None;
+            }
+        }
+        "alert-importing" => {
+            state.modals.show_standard_alert("importingAsset");
         }
         _ => {}
     }
