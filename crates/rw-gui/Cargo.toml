@@ -6,7 +6,30 @@ license.workspace = true
 
 [dependencies]
 egui.workspace = true
+log.workspace = true
+serde_json.workspace = true
 rw-core.workspace = true
 rw-theme.workspace = true
 rw-i18n.workspace = true
 rw-bridge.workspace = true
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rfd = "0.17"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true
+wasm-bindgen-futures.workspace = true
+js-sys.workspace = true
+web-sys = { workspace = true, features = [
+    "Window",
+    "Document",
+    "HtmlElement",
+    "HtmlInputElement",
+    "Element",
+    "Node",
+    "FileList",
+    "File",
+    "Blob",
+    "Event",
+    "EventTarget",
+] }
