@@ -5,7 +5,7 @@ use egui::{Color32, Rect, Ui};
 
 use rw_theme::Accent;
 
-use super::BlocksTheme;
+use super::BlockTheme;
 
 /// メニューの行に置くアイコン。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -13,6 +13,7 @@ pub(crate) enum Icon {
     None,
     /// メニューバー左上の各メニュー（設定・ファイル・編集など）。
     Settings,
+    Compiler,
     File,
     Edit,
     Addons,
@@ -24,7 +25,7 @@ pub(crate) enum Icon {
     Sun,
     Moon,
     /// ブロックの配色（丸いアイコン）。
-    Blocks(BlocksTheme),
+    Blocks(BlockTheme),
     /// 「Addon Settings でカスタマイズ」の鉛筆アイコン。
     BlocksCustom,
     /// アクセントカラー（白いリング付きの丸）。
@@ -55,6 +56,7 @@ impl Icon {
         use rw_theme::gui_asset;
         Some(match self {
             Icon::None | Icon::Accent(_) => return None,
+            Icon::Compiler => Image::new(gui_asset!("components/menu-bar/tw-error.svg")),
             Icon::Settings => Image::new(gui_asset!("components/menu-bar/icon--settings.svg")),
             Icon::File => Image::new(gui_asset!("components/menu-bar/icon--file.svg")),
             Icon::Edit => Image::new(gui_asset!("components/menu-bar/icon--edit.svg")),
@@ -69,13 +71,13 @@ impl Icon {
             }
             Icon::Sun => Image::new(gui_asset!("components/menu-bar/tw-sun.svg")),
             Icon::Moon => Image::new(gui_asset!("components/menu-bar/tw-moon.svg")),
-            Icon::Blocks(BlocksTheme::Original) => {
+            Icon::Blocks(BlockTheme::Three | BlockTheme::Custom) => {
                 Image::new(gui_asset!("components/menu-bar/tw-blocks-three.svg"))
             }
-            Icon::Blocks(BlocksTheme::HighContrast) => Image::new(gui_asset!(
+            Icon::Blocks(BlockTheme::HighContrast) => Image::new(gui_asset!(
                 "components/menu-bar/tw-blocks-high-contrast.svg"
             )),
-            Icon::Blocks(BlocksTheme::Dark) => {
+            Icon::Blocks(BlockTheme::Dark) => {
                 Image::new(gui_asset!("components/menu-bar/tw-blocks-dark.svg"))
             }
             Icon::BlocksCustom => {

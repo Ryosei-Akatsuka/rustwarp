@@ -1,0 +1,369 @@
+//! Browser-only driver for the committed pixel comparison scenarios.
+
+use std::{cell::RefCell, rc::Rc};
+
+use egui::{Context, Stroke};
+use js_sys::{JsString, Object, Promise, Reflect};
+use rw_core::{
+    Alert, AlertAction, AppState, Command, EditorTab, LibraryKind, LoaderTitle, ModalKind,
+    PromptKind, PromptRequest, StageSize, StageSizeMode,
+};
+use rw_theme::{Accent, Mode, preferences::Preferences};
+use wasm_bindgen::{JsValue, closure::Closure};
+use wasm_bindgen_futures::{JsFuture, future_to_promise};
+
+use super::RustWarpApp;
+
+const SCENARIOS: &str = include_str!("../../../tools/pixeldiff/scenarios.json");
+
+struct Request {
+    name: String,
+    locale: String,
+    generation: u64,
+}
+
+#[derive(Default)]
+struct Queue {
+    request: Option<Request>,
+    submitted: u64,
+    rendered: u64,
+}
+
+pub(super) struct Driver {
+    queue: Rc<RefCell<Queue>>,
+    _goto: Closure<dyn FnMut(JsValue, JsValue) -> Promise>,
+    active: Option<Request>,
+    reloading: bool,
+    project_loaded: bool,
+    ready_frames: u8,
+}
+
+impl Driver {
+    pub(super) fn register(ctx: &Context) -> Option<Self> {
+        let window = web_sys::window()?;
+        let search = window.location().search().ok()?;
+        if !search
+            .trim_start_matches('?')
+            .split('&')
+            .any(|value| value == "pixeltest=1")
+        {
+            return None;
+        }
+        let catalog: serde_json::Value = serde_json::from_str(SCENARIOS).ok()?;
+        let names: Vec<_> = catalog
+            .as_array()?
+            .iter()
+            .filter_map(|scenario| scenario["name"].as_str().map(str::to_owned))
+            .collect();
+
+        let queue = Rc::new(RefCell::new(Queue::default()));
+        let goto = {
+            let queue = Rc::clone(&queue);
+            let ctx = ctx.clone();
+            Closure::<dyn FnMut(JsValue, JsValue) -> Promise>::new(
+                move |name: JsValue, options: JsValue| {
+                    let Some(name) = name.as_string().filter(|name| names.contains(name)) else {
+                        return Promise::resolve(&JsValue::FALSE);
+                    };
+                    if name == "sounds" || name.starts_with("sounds-") || name == "context-sound" {
+                        return Promise::resolve(&JsValue::FALSE);
+                    }
+                    let Some(locale) = capture_locale(&options) else {
+                        return Promise::reject(&JsValue::from_str(
+                            "Invalid capture profile or browser viewport",
+                        ));
+                    };
+                    let generation = {
+                        let mut queue = queue.borrow_mut();
+                        queue.submitted += 1;
+                        let generation = queue.submitted;
+                        queue.request = Some(Request {
+                            name,
+                            locale,
+                            generation,
+                        });
+                        generation
+                    };
+                    ctx.request_repaint();
+                    let queue = Rc::clone(&queue);
+                    let ctx = ctx.clone();
+                    future_to_promise(async move {
+                        let deadline = js_sys::Date::now() + 9_000.0;
+                        loop {
+                            {
+                                let queue = queue.borrow();
+                                if queue.submitted != generation {
+                                    return Ok(JsValue::FALSE);
+                                }
+                                if queue.rendered == generation {
+                                    break;
+                                }
+                            }
+                            if js_sys::Date::now() >= deadline {
+                                return Err(JsValue::from_str(
+                                    "Timed out waiting for the RustWarp editor or its assets",
+                                ));
+                            }
+                            next_frame().await?;
+                            ctx.request_repaint();
+                        }
+                        // egui records paint commands during the UI pass, then presents them.
+                        next_frame().await?;
+                        next_frame().await?;
+                        Ok(JsValue::from_bool(queue.borrow().submitted == generation))
+                    })
+                },
+            )
+        };
+        let hook = Object::new();
+        Reflect::set(&hook, &JsString::from("goto"), goto.as_ref()).ok()?;
+        Reflect::set(window.as_ref(), &JsString::from("rustwarpTest"), &hook).ok()?;
+        Some(Self {
+            queue,
+            _goto: goto,
+            active: None,
+            reloading: false,
+            project_loaded: false,
+            ready_frames: 0,
+        })
+    }
+
+    pub(super) fn project_loaded(&mut self) {
+        self.project_loaded = true;
+    }
+}
+
+fn capture_locale(options: &JsValue) -> Option<String> {
+    let field = |object: &JsValue, name: &str| Reflect::get(object, &JsString::from(name)).ok();
+    let profile = field(options, "profile")?.as_string()?;
+    let (locale, dpr) = match profile.as_str() {
+        "canonical" => ("en", 1.0),
+        "dpr2" => ("en", 2.0),
+        "ja" => ("ja", 1.0),
+        _ => return None,
+    };
+    let window = web_sys::window()?;
+    let viewport = field(options, "viewport")?;
+    (field(options, "locale")?.as_string()?.as_str() == locale
+        && field(options, "devicePixelRatio")?.as_f64()? == dpr
+        && (window.device_pixel_ratio() - dpr).abs() < 0.001
+        && field(&viewport, "width")?.as_f64()? == window.inner_width().ok()?.as_f64()?
+        && field(&viewport, "height")?.as_f64()? == window.inner_height().ok()?.as_f64()?)
+    .then(|| locale.to_owned())
+}
+
+async fn next_frame() -> Result<(), JsValue> {
+    JsFuture::from(Promise::new(&mut |resolve, reject| {
+        if let Some(window) = web_sys::window()
+            && window.request_animation_frame(&resolve).is_ok()
+        {
+            return;
+        }
+        let _ = reject.call1(
+            &JsValue::UNDEFINED,
+            &JsValue::from_str("Animation frame unavailable"),
+        );
+    }))
+    .await?;
+    Ok(())
+}
+
+pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
+    let driver = app.pixel_test.as_mut()?;
+    if driver.active.is_some() && !driver.reloading && driver.queue.borrow().request.is_some() {
+        driver.project_loaded = false;
+        driver.reloading = true;
+        driver.active = None;
+        app.rt.send(Command::StopAll);
+        app.rt.send(Command::Raw {
+            method: "loadDefaultProject".into(),
+            args_json: "[]".into(),
+        });
+    }
+    if !driver.project_loaded {
+        return None;
+    }
+    driver.reloading = false;
+    let requested = driver.queue.borrow_mut().request.take();
+    let Some(request) = requested else {
+        return driver.active.as_ref().map(|request| request.name.clone());
+    };
+    let name = request.name.as_str();
+    let _ = rw_i18n::set_locale_code(&request.locale);
+    app.rt.send(Command::Raw {
+        method: "tw.setLocale".into(),
+        args_json: serde_json::json!({"locale": request.locale}).to_string(),
+    });
+
+    let state = &mut app.state;
+    state.modals = Default::default();
+    state.stage_size = StageSizeMode::Full;
+    let previous_size = state.custom_stage_size;
+    state.custom_stage_size = StageSize::default();
+    state.fullscreen = name == "stage-fullscreen";
+    state.tab =
+        if name.starts_with("costumes-") || matches!(name, "library-costume" | "context-costume") {
+            EditorTab::Costumes
+        } else if name == "library-sound" {
+            EditorTab::Sounds
+        } else {
+            EditorTab::Code
+        };
+    if name == "stage-large" {
+        let size = StageSize {
+            width: 640.0,
+            height: 360.0,
+        };
+        state.stage_size = StageSizeMode::Large;
+        state.custom_stage_size = size;
+    } else if name == "stage-small" {
+        state.stage_size = StageSizeMode::Small;
+    }
+
+    if previous_size.width != state.custom_stage_size.width
+        || previous_size.height != state.custom_stage_size.height
+    {
+        app.rt.send(Command::SetStageSize {
+            width: state.custom_stage_size.width as u32,
+            height: state.custom_stage_size.height as u32,
+        });
+    }
+
+    let library = match name {
+        "library-sprite" => Some(LibraryKind::Sprite),
+        "library-backdrop" => Some(LibraryKind::Backdrop),
+        "library-costume" => Some(LibraryKind::Costume),
+        "library-sound" => Some(LibraryKind::Sound),
+        "library-extension" => Some(LibraryKind::Extension),
+        _ => None,
+    };
+    if let Some(library) = library {
+        state.modals.open_library(library);
+    }
+    match name {
+        "modal-advanced-settings" => state.modals.open(ModalKind::Settings),
+        "modal-variable" | "modal-list" => {
+            let list = name == "modal-list";
+            let (title, label) = if list {
+                (
+                    rw_i18n::t("gui.gui.listPromptTitle", "New List"),
+                    rw_i18n::t("gui.gui.listPrompt", "New list name:"),
+                )
+            } else {
+                (
+                    rw_i18n::t("gui.gui.variablePromptTitle", "New Variable"),
+                    rw_i18n::t("gui.gui.variablePrompt", "New variable name:"),
+                )
+            };
+            let mut prompt = PromptRequest::variable(0, title, label);
+            if let PromptKind::Variable {
+                show_cloud_option, ..
+            } = &mut prompt.kind
+            {
+                *show_cloud_option = !list;
+            }
+            state.modals.request_prompt(prompt);
+        }
+        "stage-running" => {
+            app.rt.send(Command::GreenFlag);
+            // The default empty project halts immediately; retain the pressed capture state.
+            state.running = true;
+        }
+        "loading-project" => {
+            state
+                .modals
+                .show_loader(LoaderTitle::LoadingProject, "Loading project …", 0.0)
+        }
+        "alert-warning" => {
+            let mut alert = Alert::warn("Project could not save.");
+            alert.action = Some(AlertAction {
+                label: "Download".into(),
+                command: Some(Command::SaveProject),
+            });
+            state.modals.alert(alert);
+        }
+        "alert-success" | "alert-importing" => {
+            let mut alert = Alert::success(if name == "alert-success" {
+                "New project created."
+            } else {
+                "Importing…"
+            });
+            alert.close_button = false;
+            state.modals.alert(alert);
+        }
+        _ => {}
+    }
+
+    rw_gui::test_state(ctx, name);
+    app.blocks.test_state(name);
+    app.paint.test_state(name);
+    app.addons.test_state(name == "addon-pause");
+    let preferences = Preferences {
+        mode: if name == "theme-dark" {
+            Mode::Dark
+        } else {
+            Mode::Light
+        },
+        accent: match name {
+            "accent-purple" => Accent::Purple,
+            "accent-blue" => Accent::Blue,
+            "accent-rainbow" => Accent::Rainbow,
+            _ => Accent::Red,
+        },
+        ..Default::default()
+    };
+    let name = name.to_owned();
+    driver.ready_frames = 0;
+    driver.active = Some(request);
+    app.apply_theme(ctx, preferences);
+    ctx.style_mut_of(ctx.theme(), |style| {
+        style.animation_time = 0.0;
+        style.visuals.text_cursor.stroke = Stroke::NONE;
+        style.visuals.text_cursor.blink = false;
+    });
+    Some(name)
+}
+
+pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
+    let Some(driver) = &mut app.pixel_test else {
+        return;
+    };
+    let Some(request) = &driver.active else {
+        return;
+    };
+    if driver.queue.borrow().rendered == request.generation {
+        return;
+    }
+    let name = request.name.as_str();
+    let needs_costume = app.state.tab == EditorTab::Costumes;
+    let needs_thumbnails = !matches!(
+        name,
+        "stage-fullscreen" | "stage-player" | "addon-settings" | "loading-project"
+    );
+    let ready = !ctx.has_pending_images()
+        && (!needs_costume || app.paint.test_ready())
+        && (!needs_thumbnails || thumbnails_ready(&app.state, needs_costume));
+    driver.ready_frames = if ready {
+        driver.ready_frames.saturating_add(1)
+    } else {
+        0
+    };
+    if driver.ready_frames >= 3 {
+        driver.queue.borrow_mut().rendered = request.generation;
+    }
+}
+
+fn thumbnails_ready(state: &AppState, all_costumes: bool) -> bool {
+    state.targets.iter().all(|target| {
+        let ready = |index| {
+            state
+                .costume_thumbnails
+                .contains_key(&(target.id.clone(), index))
+        };
+        if all_costumes && Some(&target.id) == state.editing_target.as_ref() {
+            (0..target.costumes.len()).all(ready)
+        } else {
+            target.costumes.is_empty() || ready(target.current_costume)
+        }
+    })
+}

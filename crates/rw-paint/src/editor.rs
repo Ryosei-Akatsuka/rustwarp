@@ -259,6 +259,8 @@ pub struct Editor {
     floating: Option<FloatingBitmap>,
     dirty: bool,
     fit_next: bool,
+    capture_state: Option<(bool, Mode)>,
+    pub(crate) capture_picker: Option<ColorField>,
 }
 
 impl Default for Editor {
@@ -298,11 +300,47 @@ impl Default for Editor {
             floating: None,
             dirty: false,
             fit_next: false,
+            capture_state: None,
+            capture_picker: None,
         }
     }
 }
 
 impl Editor {
+    /// Select the costume format, tool, and optional color picker for a capture.
+    pub fn test_state(&mut self, name: &str) {
+        self.capture_state = None;
+        self.capture_picker = None;
+        let Some(value) = name.strip_prefix("costumes-") else {
+            return;
+        };
+        let (format, tool) = value.split_once('-').unwrap_or((value, ""));
+        let bitmap = format == "bitmap";
+        let mode = match tool {
+            "reshape" => Mode::Reshape,
+            "brush" => Mode::Brush,
+            "eraser" => Mode::Eraser,
+            "fill" => Mode::Fill,
+            "text" => Mode::Text,
+            "line" => Mode::Line,
+            "circle" => Mode::Oval,
+            "rectangle" => Mode::Rectangle,
+            _ if bitmap && tool.is_empty() => Mode::Brush,
+            _ => Mode::Select,
+        };
+        self.capture_picker = match tool {
+            "fill-picker" => Some(ColorField::Fill),
+            "outline-picker" => Some(ColorField::Stroke),
+            _ => None,
+        };
+        self.capture_state = Some((bitmap, mode));
+    }
+
+    /// The selected costume is decoded and the requested tool is active.
+    pub fn test_ready(&self) -> bool {
+        self.active.as_ref().is_some_and(|active| active.loaded) && self.capture_state.is_none()
+    }
+
     pub fn show(
         &mut self,
         ui: &mut Ui,
@@ -332,6 +370,16 @@ impl Editor {
                 .map(|costume| (target.id.as_str(), index, costume))
         });
         self.sync(costume, runtime);
+        if self.active.as_ref().is_some_and(|active| active.loaded)
+            && let Some((bitmap, mode)) = self.capture_state.take()
+        {
+            if self.document.is_bitmap() != bitmap {
+                self.action(Action::Convert);
+                // Keep the reference project unchanged. Only this editor view uses the conversion.
+                self.dirty = false;
+            }
+            self.mode = mode;
+        }
         toolbar::show(self, ui, theme);
         if let Some(active) = &mut self.active
             && active.loaded

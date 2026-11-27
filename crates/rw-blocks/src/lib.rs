@@ -211,6 +211,8 @@ pub struct Editor {
     selected_block: Option<Id>,
     context_at: Pos2,
     context_block: Option<Id>,
+    capture_state: Option<String>,
+    capture_context: Option<Pos2>,
     drag: Option<Drag>,
     press: Option<Press>,
     field: Option<FieldEdit>,
@@ -271,6 +273,8 @@ impl Editor {
             selected_block: None,
             context_at: Pos2::ZERO,
             context_block: None,
+            capture_state: None,
+            capture_context: None,
             drag: None,
             press: None,
             field: None,
@@ -487,6 +491,76 @@ impl Editor {
         }
     }
 
+    /// Select the toolbox category, dialog, or context menu for a capture.
+    pub fn test_state(&mut self, name: &str) {
+        self.capture_state = Some(name.to_owned());
+        self.capture_context = None;
+        self.dialog = None;
+        self.field = None;
+        self.flyout_scroll = 0.0;
+        self.category_scroll = 0.0;
+    }
+
+    fn apply_capture_state(&mut self, workspace: Rect, flyout: Rect, rt: &mut dyn Runtime) {
+        let Some(name) = self.capture_state.take() else {
+            return;
+        };
+        let category = match name.as_str() {
+            "modal-variable" | "modal-list" => Some("variables"),
+            "modal-make-a-block" => Some("my-blocks"),
+            name => name.strip_prefix("code-"),
+        };
+        if let Some(index) = category.and_then(|category| {
+            [
+                "motion",
+                "looks",
+                "sound",
+                "events",
+                "control",
+                "sensing",
+                "operators",
+                "variables",
+                "my-blocks",
+            ]
+            .iter()
+            .position(|name| *name == category)
+        }) && let Some(category) = self.flyout.categories.get(index)
+        {
+            self.flyout_scroll = (category.y * START_SCALE).min(self.flyout_limit(flyout));
+        }
+        self.dialog = match name.as_str() {
+            "modal-make-a-block" => Some(widgets::Dialog::Procedure(Default::default())),
+            _ => None,
+        };
+        match name.as_str() {
+            "context-workspace" => {
+                let point = pos2(workspace.left() + 61.0, workspace.top() + 61.0);
+                self.context_at = self.view(workspace).world(point);
+                self.context_block = None;
+                self.capture_context = Some(point);
+            }
+            "context-block" => {
+                if let Some(source) = self.flyout.workspace.roots.first().cloned() {
+                    let before = self.workspace.clone();
+                    let point = pos2(workspace.right() - 137.0, workspace.top() + 158.0);
+                    let at = self.view(workspace).world(point - vec2(38.0, 9.0));
+                    let seed = self.new_id();
+                    let mut index = 0;
+                    self.context_block =
+                        self.workspace
+                            .import(&self.flyout.workspace, &source, at, true, || {
+                                index += 1;
+                                format!("{seed}-{index}")
+                            });
+                    self.finish(before, rt);
+                    self.context_at = at;
+                    self.capture_context = Some(point);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -528,6 +602,7 @@ impl Editor {
         );
         self.synchronize(state, rt);
         self.rebuild(ui.ctx(), state, theme, palette);
+        self.apply_capture_state(workspace, flyout, rt);
         self.input(
             ui, &response, workspace, flyout, categories, state, rt, palette,
         );

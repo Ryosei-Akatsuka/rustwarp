@@ -1,9 +1,12 @@
 //! `components/alerts/` の再現。画面上部（メニューバーの下）に通知を積む。
 
-use egui::{Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use rw_bridge::Runtime;
 use rw_core::{Alert, AlertLevel, AppState};
-use rw_theme::Theme;
+use rw_theme::{
+    Theme,
+    text::{self, Overflow, TextStyle},
+};
 
 use super::frame::{self, Palette};
 
@@ -14,17 +17,32 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     }
     let pal = frame::palette(theme);
     let screen = ctx.content_rect();
-    let center_x = state
-        .stage_rect
-        .map(|r| r[0] + r[2] / 2.0)
-        .unwrap_or(screen.center().x);
-    let width = screen.width().clamp(200.0, 548.0);
+    let center_x = screen.center().x + 17.0;
+    let width = state
+        .modals
+        .alerts
+        .iter()
+        .map(|alert| {
+            let message = text::measure(ctx, &alert.message, TextStyle::gui(13.0).bold()).x;
+            let icon = if crate::is_pixel_state(ctx, "alert-importing") {
+                42.0
+            } else if alert.level == AlertLevel::Success {
+                36.0
+            } else {
+                0.0
+            };
+            let close = if alert.close_button { 30.0 } else { 0.0 };
+            let action = if alert.action.is_some() { 117.0 } else { 0.0 };
+            (message + icon + close + action + 76.0).clamp(234.0, 548.0)
+        })
+        .fold(234.0, f32::max)
+        .min(screen.width());
     let pos = pos2(center_x - width / 2.0, 53.0);
 
     let mut close_index: Option<usize> = None;
     let mut clicked_action: Option<usize> = None;
 
-    egui::Area::new(egui::Id::new("alerts-bar"))
+    egui::Area::new(egui::Id::unique("alerts-bar"))
         .fixed_pos(pos)
         .order(egui::Order::Foreground)
         .interactable(true)
@@ -72,15 +90,17 @@ fn alert_height(ui: &egui::Ui, width: f32, alert: &Alert) -> f32 {
         - 32.0
         - if alert.close_button { 38.0 } else { 0.0 }
         - if has_button { 118.0 } else { 0.0 };
-    let galley = ui.ctx().fonts_mut(|f| {
-        f.layout(
-            alert.message.clone(),
-            FontId::proportional(13.0),
-            Color32::WHITE,
-            text_width,
-        )
-    });
-    (galley.size().y + 28.0).max(44.0)
+    let galley = text::layout(
+        ui.ctx(),
+        &alert.message,
+        TextStyle::gui(13.0).bold().line_height(14.0),
+        Overflow::Wrap(text_width),
+    );
+    (galley.size.y + 30.0).max(if alert.action.is_some() {
+        62.59375
+    } else {
+        54.0
+    })
 }
 
 fn alert_card(
@@ -106,7 +126,7 @@ fn alert_card(
         AlertLevel::Info => (pal.ui_white, pal.ui_tertiary, pal.ui_tertiary),
     };
     ui.painter().rect_stroke(
-        rect.expand(2.0),
+        rect,
         CornerRadius::same(8),
         Stroke::new(2.0, shadow),
         StrokeKind::Outside,
@@ -119,21 +139,47 @@ fn alert_card(
         StrokeKind::Inside,
     );
 
-    let message_rect = Rect::from_min_size(
-        pos2(rect.left() + 16.0, rect.top() + 14.0),
-        vec2(rect.width() - 32.0 - 38.0, rect.height() - 28.0),
+    let mut message_left = rect.left() + 17.0;
+    if alert.level == AlertLevel::Success {
+        let icon =
+            Rect::from_min_size(pos2(message_left, rect.center().y - 12.0), vec2(24.0, 24.0));
+        if crate::is_pixel_state(ui.ctx(), "alert-importing") {
+            super::paint_spinner(
+                ui.painter(),
+                icon.center() + vec2(1.0, 0.0),
+                26.0,
+                pal.extensions_light,
+                pal.extensions_tertiary,
+            );
+            message_left += 42.0;
+        } else {
+            frame::image_fit(
+                ui,
+                icon,
+                rw_theme::gui_asset!("lib/assets/icon--success.svg"),
+            );
+            message_left += 36.0;
+        }
+    }
+    let message_rect = Rect::from_min_max(
+        pos2(message_left, rect.top() + 15.0),
+        pos2(
+            rect.right()
+                - 24.0
+                - if alert.close_button { 30.0 } else { 0.0 }
+                - if alert.action.is_some() { 117.0 } else { 0.0 },
+            rect.bottom() - 15.0,
+        ),
     );
-    let galley = ui.ctx().fonts_mut(|f| {
-        f.layout(
-            alert.message.clone(),
-            FontId::proportional(13.0),
-            Color32::WHITE,
-            message_rect.width(),
-        )
-    });
-    ui.painter().galley(
-        pos2(message_rect.left(), rect.center().y - galley.size().y / 2.0),
-        galley,
+    let galley = text::layout(
+        ui.ctx(),
+        &alert.message,
+        TextStyle::gui(13.0).bold().line_height(14.0),
+        Overflow::Wrap(message_rect.width()),
+    );
+    galley.paint(
+        ui.painter(),
+        pos2(message_rect.left(), rect.center().y - galley.size.y / 2.0),
         Color32::from_rgb(0x55, 0x55, 0x55),
     );
 
@@ -142,7 +188,11 @@ fn alert_card(
             pos2(rect.right() - 16.0 - 15.0, rect.center().y),
             vec2(30.0, 30.0),
         );
-        let resp = ui.interact(button, ui.id().with(("alert-close", index)), Sense::click());
+        let resp = ui.interact(
+            button,
+            ui.scope_id().with(("alert-close", index)),
+            Sense::click(),
+        );
         let color = match alert.level {
             AlertLevel::Warn => Color32::from_rgba_unmultiplied(255, 140, 26, 51),
             _ => pal.ui_black_transparent,
@@ -162,12 +212,12 @@ fn alert_card(
 
     if let Some(action) = &alert.action {
         let button = Rect::from_min_size(
-            pos2(rect.right() - 16.0 - 104.0, rect.center().y - 16.0),
+            pos2(rect.right() - 17.0 - 147.0, rect.center().y - 16.0),
             vec2(104.0, 32.0),
         );
         let resp = ui.interact(
             button,
-            ui.id().with(("alert-action", index)),
+            ui.scope_id().with(("alert-action", index)),
             Sense::click(),
         );
         ui.painter().rect_filled(
@@ -175,11 +225,12 @@ fn alert_card(
             CornerRadius::same(6),
             Color32::from_rgb(0xFF, 0x8C, 0x1A),
         );
-        ui.painter().text(
+        text::paint_aligned(
+            ui.painter(),
             button.center(),
             Align2::CENTER_CENTER,
             &action.label,
-            FontId::proportional(12.3),
+            TextStyle::gui(12.32).bold(),
             pal.ui_white,
         );
         if resp.clicked() {

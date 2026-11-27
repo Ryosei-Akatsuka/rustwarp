@@ -71,6 +71,20 @@ pub fn show(ui: &mut Ui, rect: Rect, target: Option<&Target>, rt: &mut dyn Runti
     let disabled = target.is_none();
     let id = target.map(|t| t.id.as_str()).unwrap_or("");
 
+    if !disabled {
+        for (scenario, field) in [
+            ("sprite-info-focus-name", "sprite_name"),
+            ("sprite-info-focus-x", "sprite_x"),
+            ("sprite-info-focus-y", "sprite_y"),
+            ("sprite-info-focus-size", "sprite_size"),
+            ("sprite-info-focus-direction", "sprite_direction"),
+        ] {
+            if crate::take_pixel_action(ui.ctx(), scenario) {
+                let field_id = ui.make_persistent_id((field, id));
+                ui.memory_mut(|memory| memory.request_focus(field_id));
+            }
+        }
+    }
     row_primary(ui, row1, target, disabled, id, rt, theme);
     row_secondary(ui, row2, target, disabled, id, rt, theme);
 
@@ -290,7 +304,15 @@ fn row_secondary(
             selected: !visible && !disabled,
         },
     ];
-    if let Some(clicked) = toggle_buttons(ui, toggles, &buttons, 18.0, disabled, theme) {
+    let captured = if crate::take_pixel_action(ui.ctx(), "sprite-info-focus-show") {
+        Some(0)
+    } else if crate::take_pixel_action(ui.ctx(), "sprite-info-focus-hide") {
+        Some(1)
+    } else {
+        None
+    };
+    let clicked = toggle_buttons(ui, toggles, &buttons, 18.0, disabled, theme);
+    if let Some(clicked) = captured.or(clicked) {
         let visible = clicked == 0;
         rt.send(raw("postSpriteInfo", format!("{{\"visible\":{visible}}}")));
     }

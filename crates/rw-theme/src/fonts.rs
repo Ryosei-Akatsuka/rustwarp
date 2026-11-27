@@ -11,6 +11,7 @@ pub enum Font {
     #[default]
     Gui,
     Blocks,
+    Monospace,
     Costume(CostumeFont),
 }
 
@@ -39,6 +40,7 @@ impl Font {
         match self {
             Self::Gui => GUI_FONT_STACK,
             Self::Blocks => BLOCK_FONT_STACK,
+            Self::Monospace => "monospace",
             Self::Costume(font) => font.name(),
         }
     }
@@ -47,6 +49,7 @@ impl Font {
     pub fn egui_id(self, size: f32, weight: Weight) -> FontId {
         let family = match self {
             Self::Costume(font) => FontFamily::Name(font.name().into()),
+            Self::Monospace => FontFamily::Monospace,
             _ => match weight {
                 Weight::Regular => FontFamily::Proportional,
                 Weight::Medium => FontFamily::Name(MEDIUM.into()),

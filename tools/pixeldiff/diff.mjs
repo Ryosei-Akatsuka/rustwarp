@@ -29,6 +29,7 @@ function compare(reference, rustwarp, masks, dpr) {
     const r = reference.data;
     const w = rustwarp.data;
     let mismatched = 0;
+    let above16 = 0;
     let masked = 0;
     for (let pixel = 0; pixel < width * height; pixel++) {
         const index = pixel * 4;
@@ -43,6 +44,9 @@ function compare(reference, rustwarp, masks, dpr) {
         if (r[index] !== w[index] || r[index + 1] !== w[index + 1] ||
             r[index + 2] !== w[index + 2] || r[index + 3] !== w[index + 3]) {
             mismatched++;
+            if ([0, 1, 2, 3].some(channel => Math.abs(r[index + channel] - w[index + channel]) > 16)) {
+                above16++;
+            }
             heatmap.data[index] = 255;
             heatmap.data[index + 1] = 20;
             heatmap.data[index + 2] = 50;
@@ -54,7 +58,11 @@ function compare(reference, rustwarp, masks, dpr) {
         }
     }
     const compared = width * height - masked;
-    return {heatmap, masked, compared, mismatched, percentage: compared ? mismatched * 100 / compared : null};
+    return {
+        heatmap, masked, compared, mismatched, above16,
+        percentage: compared ? mismatched * 100 / compared : null,
+        percentageAbove16: compared ? above16 * 100 / compared : null
+    };
 }
 
 async function diffState(profile, {name}) {

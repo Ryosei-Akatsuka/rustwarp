@@ -3,11 +3,14 @@
 //!
 //! すべて自前の矩形で描画する（egui のメニューウィジェットは使わない）。
 
-use egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 use super::assets::{self, Icon};
 use super::{Action, SubMenuId};
-use rw_theme::Theme;
+use rw_theme::{
+    Theme,
+    text::{self, TextStyle},
+};
 
 /// `.menu { min-width: 186px }`。
 const MIN_WIDTH: f32 = 186.0;
@@ -27,8 +30,8 @@ const SHADOW: egui::epaint::Shadow = egui::epaint::Shadow {
 /// `$ui-black-transparent` = hsla(0,0%,0%,0.15)。
 const BLACK_15: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 38);
 /// メニュー項目のフォントサイズ `.75rem`。
-pub(crate) fn menu_font() -> FontId {
-    FontId::proportional(12.0)
+pub(crate) fn menu_font() -> TextStyle {
+    TextStyle::gui(12.0).bold()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,11 +120,7 @@ pub(crate) struct MenuLayout {
 }
 
 fn text_width(ctx: &egui::Context, text: &str) -> f32 {
-    ctx.fonts_mut(|f| {
-        f.layout_no_wrap(text.to_owned(), menu_font(), Color32::WHITE)
-            .size()
-            .x
-    })
+    text::measure(ctx, text, menu_font()).x
 }
 
 fn content_width(ctx: &egui::Context, entry: &Entry, style: MenuStyle) -> f32 {
@@ -328,7 +327,7 @@ fn paint_entry(
     let icon_size = |icon: Icon| -> Vec2 {
         match icon {
             Icon::Blocks(theme) => match theme {
-                super::BlocksTheme::HighContrast => Vec2::new(24.0, 24.0),
+                super::BlockTheme::HighContrast => Vec2::new(24.0, 24.0),
                 _ => Vec2::new(24.0, 24.0 * 26.0 / 27.0),
             },
             _ => Vec2::new(24.0, 24.0),
@@ -337,7 +336,8 @@ fn paint_entry(
 
     match style {
         MenuStyle::Plain => {
-            painter.text(
+            text::paint_aligned(
+                painter,
                 Pos2::new(item.left() + 10.0, center_y),
                 Align2::LEFT_CENTER,
                 &entry.label,
@@ -351,7 +351,8 @@ fn paint_entry(
                 Rect::from_center_size(Pos2::new(item.left() + 10.0 + 12.0, center_y), size);
             entry.icon.paint(ui, icon_rect, tint);
             let label_x = item.left() + 10.0 + 24.0 + 8.0;
-            painter.text(
+            text::paint_aligned(
+                painter,
                 Pos2::new(label_x, center_y),
                 Align2::LEFT_CENTER,
                 &entry.label,
@@ -375,7 +376,8 @@ fn paint_entry(
                 Icon::Check.paint(ui, check_rect, tint);
             }
             let label_x = item.left() + 10.0 + 15.0 + 4.0;
-            painter.text(
+            text::paint_aligned(
+                painter,
                 Pos2::new(label_x, center_y),
                 Align2::LEFT_CENTER,
                 &entry.label,
@@ -397,7 +399,8 @@ fn paint_entry(
                 Rect::from_min_size(Pos2::new(icon_left, center_y - size.y / 2.0), size);
             entry.icon.paint(ui, icon_rect, tint);
             let label_x = icon_left + 24.0 + 8.0;
-            painter.text(
+            text::paint_aligned(
+                painter,
                 Pos2::new(label_x, center_y),
                 Align2::LEFT_CENTER,
                 &entry.label,

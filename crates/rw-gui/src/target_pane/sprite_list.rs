@@ -74,8 +74,8 @@ pub fn show(
     for (index, sprite) in sprites.iter().enumerate() {
         let col = index % columns;
         let row = index / columns;
-        let x = list_rect.left() + MARGIN + col as f32 * step_x;
-        let y = list_rect.top() + MARGIN + row as f32 * ROW_HEIGHT - scroll.offset;
+        let x = list_rect.left() + 2.0 * MARGIN + col as f32 * step_x;
+        let y = list_rect.top() + 2.0 * MARGIN + row as f32 * ROW_HEIGHT - scroll.offset;
         let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(tile_w, TILE_HEIGHT));
         if rect.bottom() < list_rect.top() || rect.top() > list_rect.bottom() {
             continue;
@@ -100,9 +100,14 @@ pub fn show(
             ));
             continue;
         }
-        if item.response.secondary_clicked()
-            && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos())
-        {
+        let menu_position = if index == 0 && crate::take_pixel_action(ui.ctx(), "context-sprite") {
+            Some(rect.center())
+        } else if item.response.secondary_clicked() {
+            ui.ctx().pointer_interact_pos()
+        } else {
+            None
+        };
+        if let Some(pos) = menu_position {
             let id = sprite.id.clone();
             super::widgets::open_context_menu(
                 ui,
@@ -116,28 +121,19 @@ pub fn show(
                         ),
                         dangerous: false,
                         bordered: false,
-                        command: raw(
-                            "duplicateSprite",
-                            format!("[{}]", json_string(&id)),
-                        ),
+                        command: raw("duplicateSprite", format!("[{}]", json_string(&id))),
                     },
                     ContextMenuItem {
                         label: rw_i18n::t("gui.spriteSelectorItem.contextMenuExport", "export"),
                         dangerous: false,
                         bordered: false,
-                        command: raw(
-                            "exportSprite",
-                            format!("[{}]", json_string(&id)),
-                        ),
+                        command: raw("exportSprite", format!("[{}]", json_string(&id))),
                     },
                     ContextMenuItem {
                         label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDelete", "delete"),
                         dangerous: true,
                         bordered: true,
-                        command: raw(
-                            "deleteSprite",
-                            format!("[{}]", json_string(&id)),
-                        ),
+                        command: raw("deleteSprite", format!("[{}]", json_string(&id))),
                     },
                 ],
             );

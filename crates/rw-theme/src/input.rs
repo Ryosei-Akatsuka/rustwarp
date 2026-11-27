@@ -1,6 +1,6 @@
 use egui::{
-    Align2, CornerRadius, Frame, Margin, Response, Shape, Stroke, StrokeKind, TextEdit, Ui, Widget,
-    epaint::RectShape, pos2, vec2,
+    Align2, Color32, CornerRadius, Frame, Id, Margin, Rect, Response, Shape, Stroke, StrokeKind,
+    TextEdit, Ui, Widget, epaint::RectShape, pos2, vec2,
 };
 
 use crate::{
@@ -29,32 +29,67 @@ const SMALL_PADDING: i8 = (0.5 * REM) as i8;
 /// # }).drop_without_applying_deltas();
 /// ```
 pub struct TextInput<'a> {
-    value: &'a mut String,
-    theme: &'a Theme,
+    value: &'a mut dyn egui::TextBuffer,
+    theme: Option<&'a Theme>,
+    rect: Option<Rect>,
+    id: Option<Id>,
+    style: TextStyle,
+    color: Color32,
+    hint: String,
     width: Option<f32>,
     rows: usize,
+    char_limit: usize,
     multiline: bool,
-    small: bool,
+    centered: bool,
+    interactive: bool,
 }
 
 impl<'a> TextInput<'a> {
-    pub fn singleline(value: &'a mut String, theme: &'a Theme) -> Self {
+    pub fn singleline(value: &'a mut dyn egui::TextBuffer, theme: &'a Theme) -> Self {
         Self {
-            value,
-            theme,
+            theme: Some(theme),
+            rect: None,
             width: None,
-            rows: 1,
-            multiline: false,
-            small: false,
+            ..Self::unframed(
+                value,
+                Rect::ZERO,
+                TextStyle::gui(INPUT_SIZE).bold(),
+                theme.text_primary,
+            )
         }
     }
 
-    pub fn multiline(value: &'a mut String, theme: &'a Theme) -> Self {
+    /// Use this inside a compound control that paints its own frame.
+    pub fn unframed(
+        value: &'a mut dyn egui::TextBuffer,
+        rect: Rect,
+        style: TextStyle,
+        color: Color32,
+    ) -> Self {
         Self {
-            multiline: true,
-            rows: 3,
-            ..Self::singleline(value, theme)
+            value,
+            theme: None,
+            rect: Some(rect),
+            id: None,
+            style,
+            color,
+            hint: String::new(),
+            width: Some(rect.width()),
+            rows: 1,
+            char_limit: usize::MAX,
+            multiline: false,
+            centered: false,
+            interactive: true,
         }
+    }
+
+    pub fn multiline(value: &'a mut dyn egui::TextBuffer, theme: &'a Theme) -> Self {
+        Self::singleline(value, theme).multiline_rows(3)
+    }
+
+    pub fn multiline_rows(mut self, rows: usize) -> Self {
+        self.multiline = true;
+        self.rows(rows)
     }
 
     /// The total width including the padding and border.
@@ -69,19 +104,42 @@ impl<'a> TextInput<'a> {
     }
 
     /// Use the narrow, centered input used for sprite coordinates and other numbers.
-    pub fn small(mut self) -> Self {
-        self.width = Some(SMALL_WIDTH);
-        self.small = true;
+    pub fn small(self) -> Self {
+        self.width(SMALL_WIDTH).centered(true)
+    }
+
+    pub fn centered(mut self, centered: bool) -> Self {
+        self.centered = centered;
+        self
+    }
+
+    pub fn interactive(mut self, interactive: bool) -> Self {
+        self.interactive = interactive;
+        self
+    }
+
+    pub fn id(mut self, id: Id) -> Self {
+        self.id = Some(id);
+        self
+    }
+
+    pub fn hint_text(mut self, hint: impl Into<String>) -> Self {
+        self.hint = hint.into();
+        self
+    }
+
+    pub fn char_limit(mut self, limit: usize) -> Self {
+        self.char_limit = limit;
         self
     }
 }
 
 impl Widget for TextInput<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        let style = TextStyle::gui(INPUT_SIZE).bold();
+        let style = self.style;
         let face = style.egui_id();
         let theme = self.theme;
-        let horizontal = if self.small {
+        let horizontal = if self.centered {
             SMALL_PADDING
         } else {
             INPUT_PADDING
@@ -97,7 +155,7 @@ impl Widget for TextInput<'_> {
             INPUT_HEIGHT as u8
         });
 
-        let background = ui.painter().add(Shape::Noop);
+        let background = theme.map(|_| ui.painter().add(Shape::Noop));
         let mut edit = if self.multiline {
             TextEdit::multiline(self.value)
         } else {
@@ -105,7 +163,7 @@ impl Widget for TextInput<'_> {
         };
         let align = if self.multiline {
             Align2::LEFT_TOP
-        } else if self.small {
+        } else if self.centered {
             Align2::CENTER_CENTER
         } else {
             Align2::LEFT_CENTER
@@ -118,7 +176,7 @@ impl Widget for TextInput<'_> {
                 egui::text::LayoutJob::simple(
                     value.as_str().to_owned(),
                     face.clone(),
-                    theme.text_primary,
+                    self.color,
                     if cfg!(target_arch = "wasm32") {
                         f32::INFINITY
                     } else {
@@ -129,7 +187,7 @@ impl Widget for TextInput<'_> {
                 egui::text::LayoutJob::simple_singleline(
                     value.as_str().to_owned(),
                     face.clone(),
-                    theme.text_primary,
+                    self.color,
                 )
             };
             job.keep_trailing_whitespace = true;
@@ -154,41 +212,76 @@ impl Widget for TextInput<'_> {
         };
         edit = edit
             .font(face.clone())
-            .text_color(theme.text_primary)
+            .text_color(self.color)
             .desired_rows(self.rows)
-            .min_size(vec2(0.0, INPUT_HEIGHT))
-            .frame(Frame::new().inner_margin(Margin::symmetric(horizontal + 1, vertical + 1)))
+            .min_size(
+                self.rect
+                    .map_or(vec2(self.width.unwrap_or(0.0), INPUT_HEIGHT), |rect| {
+                        rect.size()
+                    }),
+            )
+            .frame(if theme.is_some() {
+                Frame::new().inner_margin(Margin::symmetric(horizontal + 1, vertical + 1))
+            } else {
+                Frame::NONE
+            })
+            .interactive(self.interactive)
+            .char_limit(self.char_limit)
             .align(align)
             .layouter(&mut layouter);
         if let Some(width) = self.width {
             edit = edit.desired_width(width);
         }
-        let output = edit.show(ui);
+        if let Some(id) = self.id {
+            edit = edit.id(id);
+        }
+        let output = if let Some(rect) = self.rect {
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(rect)
+                    .layout(egui::Layout::top_down(egui::Align::Min)),
+                |ui| edit.show(ui),
+            )
+            .inner
+        } else {
+            edit.show(ui)
+        };
         let response = output.response.response;
         let focused = response.has_focus();
 
-        let border = if focused || response.hovered() {
-            theme.looks_secondary
-        } else {
-            theme.ui_black_transparent
-        };
-        let fill = Shape::Rect(RectShape::new(
-            response.rect,
-            corner,
-            theme.input_background,
-            Stroke::new(1.0, border),
-            StrokeKind::Inside,
-        ));
-        let frame = if focused {
-            let shadow = theme.focus_shadow().as_shape(response.rect, corner);
-            Shape::Vec(vec![Shape::Rect(shadow), fill])
-        } else {
-            fill
-        };
-        ui.painter().set(background, frame);
+        if let (Some(theme), Some(background)) = (theme, background) {
+            let border = if focused || response.hovered() {
+                theme.looks_secondary
+            } else {
+                theme.ui_black_transparent
+            };
+            let fill = Shape::Rect(RectShape::new(
+                response.rect,
+                corner,
+                theme.input_background,
+                Stroke::new(1.0, border),
+                StrokeKind::Inside,
+            ));
+            let frame = if focused {
+                let shadow = theme.focus_shadow().as_shape(response.rect, corner);
+                Shape::Vec(vec![Shape::Rect(shadow), fill])
+            } else {
+                fill
+            };
+            ui.painter().set(background, frame);
+        }
 
         let ink = ui.painter_at(output.text_clip_rect);
-        if overlay && !self.multiline && !self.small && !focused {
+        if output.galley.is_empty() && !self.hint.is_empty() && !focused {
+            text::paint_aligned(
+                &ink,
+                pos2(output.text_clip_rect.left(), response.rect.center().y),
+                Align2::LEFT_CENTER,
+                &self.hint,
+                style.weight(text::Weight::Regular),
+                self.color.gamma_multiply(0.65),
+            );
+        } else if overlay && !self.multiline && !self.centered && !focused {
             let layout = text::layout(
                 ui.ctx(),
                 output.galley.text(),
@@ -199,13 +292,13 @@ impl Widget for TextInput<'_> {
                 output.text_clip_rect.left(),
                 response.rect.center().y - layout.size.y / 2.0,
             );
-            layout.paint(&ink, position, theme.text_primary);
+            layout.paint(&ink, position, self.color);
         } else if overlay {
             let origin = output.galley_pos - vec2(output.galley.rect.left(), 0.0);
             for row in &output.galley.rows {
                 if let Some(glyph) = row.glyphs.first() {
                     let baseline = origin + row.pos.to_vec2() + vec2(0.0, glyph.pos.y);
-                    text::paint_baseline(&ink, baseline, &row.text(), style, theme.text_primary);
+                    text::paint_baseline(&ink, baseline, &row.text(), style, self.color);
                 }
             }
         }

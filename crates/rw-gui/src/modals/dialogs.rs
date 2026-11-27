@@ -1,11 +1,12 @@
 //! 確認ダイアログ、Invalid project、Restore Points、About。
 
-use egui::{
-    Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
-};
+use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, ModalKind};
-use rw_theme::Theme;
+use rw_theme::{
+    TextInput, Theme,
+    text::{self, Overflow, TextStyle},
+};
 
 use super::frame::{self, Palette};
 
@@ -46,16 +47,14 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
                 ui.set_width(content.width());
-                let galley = ui.ctx().fonts_mut(|f| {
-                    f.layout(
-                        request.message.clone(),
-                        FontId::proportional(16.0),
-                        Color32::WHITE,
-                        content.width(),
-                    )
-                });
-                let height = galley.size().y;
-                ui.painter().galley(content.min, galley, pal.text_primary);
+                let galley = text::layout(
+                    ui.ctx(),
+                    &request.message,
+                    TextStyle::gui(16.0),
+                    Overflow::Wrap(content.width()),
+                );
+                let height = galley.size.y;
+                galley.paint(ui.painter(), content.min, pal.text_primary);
                 let y = content.top() + height + 24.0;
 
                 let ok_width = 80.0;
@@ -66,22 +65,23 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
                     pos2(ok.left() - 8.0 - cancel_width, y),
                     vec2(cancel_width, 44.0),
                 );
-                let ok_resp = ui.interact(ok, ui.id().with("confirm-ok"), Sense::click());
+                let ok_resp = ui.interact(ok, ui.scope_id().with("confirm-ok"), Sense::click());
                 let fill = if request.danger {
                     pal.data_primary
                 } else {
                     pal.looks_secondary
                 };
                 ui.painter().rect_filled(ok, CornerRadius::same(4), fill);
-                ui.painter().text(
+                text::paint_aligned(
+                    ui.painter(),
                     ok.center(),
                     Align2::CENTER_CENTER,
                     &request.confirm_label,
-                    FontId::proportional(13.6),
+                    TextStyle::gui(13.6),
                     pal.ui_white,
                 );
                 let cancel_resp =
-                    ui.interact(cancel, ui.id().with("confirm-cancel"), Sense::click());
+                    ui.interact(cancel, ui.scope_id().with("confirm-cancel"), Sense::click());
                 ui.painter().rect(
                     cancel,
                     CornerRadius::same(4),
@@ -89,11 +89,12 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
                     Stroke::new(1.0, pal.ui_black_transparent),
                     StrokeKind::Inside,
                 );
-                ui.painter().text(
+                text::paint_aligned(
+                    ui.painter(),
                     cancel.center(),
                     Align2::CENTER_CENTER,
                     rw_i18n::t("gui.prompt.cancel", "Cancel"),
-                    FontId::proportional(13.6),
+                    TextStyle::gui(13.6),
                     pal.text_primary,
                 );
                 if ok_resp.clicked() {
@@ -160,16 +161,8 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
                 if error_text.len() > 4000 {
                     error_text.truncate(4000);
                 }
-                ui.put(
-                    error_rect.shrink(8.0),
-                    egui::TextEdit::multiline(&mut error_text.as_str())
-                        .id(egui::Id::new("invalid-project-error"))
-                        .frame(egui::Frame::NONE)
-                        .font(FontId::monospace(14.0))
-                        .text_color(pal.text_primary)
-                        .interactive(false)
-                        .margin(egui::Margin::ZERO),
-                );
+                ui.add(TextInput::unframed(&mut error_text.as_str(), error_rect.shrink(8.0), TextStyle::new(text::Font::Monospace, 14.0), pal.text_primary)
+            .id(egui::Id::unique("invalid-project-error")).multiline_rows(5).interactive(false));
                 y += 125.0 + 16.0;
 
                 if message.contains("Corrupted zip") || message.contains("uncompressed data size mismatch") {
@@ -208,13 +201,13 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
                 );
 
                 let button = Rect::from_min_size(pos2(content.left(), y), vec2(190.0, 44.0));
-                let resp = ui.interact(button, ui.id().with("view-restore-points"), Sense::click());
+                let resp = ui.interact(button, ui.scope_id().with("view-restore-points"), Sense::click());
                 ui.painter().rect_filled(button, CornerRadius::same(4), pal.looks_secondary);
-                ui.painter().text(
+                text::paint_aligned(ui.painter(),
                     button.center(),
                     Align2::CENTER_CENTER,
                     rw_i18n::t("tw.invalidProject.restorePoints", "View Restore Points"),
-                    FontId::proportional(13.6),
+                    TextStyle::gui(13.6),
                     pal.ui_white,
                 );
                 if resp.clicked() {
@@ -328,11 +321,11 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                     vec2(100.0, 75.0),
                                 );
                                 ui.painter().rect_filled(thumb, CornerRadius::same(4), pal.ui_tertiary);
-                                ui.painter().text(
+                                text::paint_aligned(ui.painter(),
                                     thumb.center(),
                                     Align2::CENTER_CENTER,
                                     "🐱",
-                                    FontId::proportional(32.0),
+                                    TextStyle::gui(32.0),
                                     pal.text_primary,
                                 );
                                 let title = Rect::from_min_size(
@@ -357,7 +350,7 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                     let button = Rect::from_min_size(pos2(bx, row.center().y - 16.0), vec2(62.0, 32.0));
                                     let resp = ui.interact(
                                         button,
-                                        ui.id().with((*id, index)),
+                                        ui.scope_id().with((*id, index)),
                                         Sense::click(),
                                     );
                                     ui.painter().rect(
@@ -396,16 +389,16 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                 Rect::from_min_size(pos2(content.right() - 110.0, y), vec2(110.0, 40.0));
                             let resp = ui.interact(
                                 delete_all_rect,
-                                ui.id().with("restore-delete-all"),
+                                ui.scope_id().with("restore-delete-all"),
                                 Sense::click(),
                             );
                             ui.painter()
                                 .rect_filled(delete_all_rect, CornerRadius::same(4), pal.data_primary);
-                            ui.painter().text(
+                            text::paint_aligned(ui.painter(),
                                 delete_all_rect.center(),
                                 Align2::CENTER_CENTER,
                                 rw_i18n::t("tw.restorePoints.deleteAll", "Delete All"),
-                                FontId::proportional(13.6),
+                                TextStyle::gui(13.6),
                                 pal.ui_white,
                             );
                             if resp.clicked() {
@@ -526,7 +519,7 @@ fn about(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme:
                     ("scratch.mit.edu", "https://scratch.mit.edu/"),
                 ] {
                     let rect = Rect::from_min_size(pos2(content.left() + 16.0, y), vec2(content.width() - 16.0, 22.0));
-                    let resp = ui.interact(rect, ui.id().with(("about-link", url)), Sense::click());
+                    let resp = ui.interact(rect, ui.scope_id().with(("about-link", url)), Sense::click());
                     frame::text_left(ui, rect, label, 16.0, Color32::from_rgb(0x22, 0x55, 0xDD));
                     if resp.clicked() {
                         open = Some(url);
@@ -552,17 +545,14 @@ fn about(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme:
 }
 
 fn paragraph(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f32 {
-    let galley = ui.ctx().fonts_mut(|f| {
-        f.layout(
-            text.to_owned(),
-            FontId::proportional(16.0),
-            pal.text_primary,
-            content.width(),
-        )
-    });
-    let height = galley.size().y;
-    ui.painter()
-        .galley(pos2(content.left(), y), galley, pal.text_primary);
+    let galley = text::layout(
+        ui.ctx(),
+        &text,
+        TextStyle::gui(16.0),
+        Overflow::Wrap(content.width()),
+    );
+    let height = galley.size.y;
+    galley.paint(ui.painter(), pos2(content.left(), y), pal.text_primary);
     height + 16.0
 }
 

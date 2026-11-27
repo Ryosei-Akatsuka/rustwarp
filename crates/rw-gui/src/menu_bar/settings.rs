@@ -5,8 +5,8 @@
 
 use super::assets::Icon;
 use super::dropdown::Entry;
-use super::{Action, BlocksTheme, GuiTheme, MenuBarState, SubMenuId};
-use rw_theme::Accent;
+use super::{Action, BlockTheme, MenuBarState, SubMenuId};
+use rw_theme::{Accent, Mode};
 
 /// `@turbowarp/scratch-l10n` の言語一覧（並び順も同じ）。
 /// 文字列は各言語の自称。i18n 本体は L6 担当が持つ。
@@ -94,18 +94,14 @@ pub(crate) const LOCALES: &[(&str, &str)] = &[
 ];
 
 pub(crate) fn entries(state: &MenuBarState) -> Vec<Entry> {
-    let dark = state.gui_theme == GuiTheme::Dark;
+    let dark = state.preferences.mode == Mode::Dark;
     let theme_label = if dark {
         rw_i18n::t("tw.darkMode", "Switch To Light Mode")
     } else {
         rw_i18n::t("tw.lightMode", "Switch To Dark Mode")
     };
     let theme_icon = if dark { Icon::Sun } else { Icon::Moon };
-    let next_theme = if dark {
-        GuiTheme::Light
-    } else {
-        GuiTheme::Dark
-    };
+    let next_theme = if dark { Mode::Light } else { Mode::Dark };
 
     vec![
         Entry::item(rw_i18n::t("gui.menuBar.language", "Language"))
@@ -113,11 +109,11 @@ pub(crate) fn entries(state: &MenuBarState) -> Vec<Entry> {
             .submenu(SubMenuId::Language, language_entries(state.locale)),
         Entry::action(theme_label, Action::SetGuiTheme(next_theme)).with_icon(theme_icon),
         Entry::item(rw_i18n::t("tw.menuBar.blockColors", "Block Colors"))
-            .with_icon(Icon::Blocks(state.blocks_theme))
-            .submenu(SubMenuId::Blocks, blocks_entries(state.blocks_theme)),
+            .with_icon(Icon::Blocks(state.preferences.blocks))
+            .submenu(SubMenuId::Blocks, blocks_entries(state.preferences.blocks)),
         Entry::item(rw_i18n::t("tw.menuBar.accent", "Accent"))
-            .with_icon(Icon::Accent(state.accent))
-            .submenu(SubMenuId::Accent, accent_entries(state.accent)),
+            .with_icon(Icon::Accent(state.preferences.accent))
+            .submenu(SubMenuId::Accent, accent_entries(state.preferences.accent)),
     ]
 }
 
@@ -130,25 +126,25 @@ fn language_entries(current: &str) -> Vec<Entry> {
         .collect()
 }
 
-fn blocks_entries(current: BlocksTheme) -> Vec<Entry> {
+fn blocks_entries(current: BlockTheme) -> Vec<Entry> {
     let original = Entry::action(
         rw_i18n::t("tw.blockColors.three", "Original"),
-        Action::SetBlocksTheme(BlocksTheme::Original),
+        Action::SetBlocksTheme(BlockTheme::Three),
     )
-    .with_icon(Icon::Blocks(BlocksTheme::Original))
-    .checked(current == BlocksTheme::Original);
+    .with_icon(Icon::Blocks(BlockTheme::Three))
+    .checked(current == BlockTheme::Three);
     let high_contrast = Entry::action(
         rw_i18n::t("tw.blockColors.highContrast", "High Contrast"),
-        Action::SetBlocksTheme(BlocksTheme::HighContrast),
+        Action::SetBlocksTheme(BlockTheme::HighContrast),
     )
-    .with_icon(Icon::Blocks(BlocksTheme::HighContrast))
-    .checked(current == BlocksTheme::HighContrast);
+    .with_icon(Icon::Blocks(BlockTheme::HighContrast))
+    .checked(current == BlockTheme::HighContrast);
     let dark = Entry::action(
         rw_i18n::t("tw.blockColors.dark", "Dark (Beta)"),
-        Action::SetBlocksTheme(BlocksTheme::Dark),
+        Action::SetBlocksTheme(BlockTheme::Dark),
     )
-    .with_icon(Icon::Blocks(BlocksTheme::Dark))
-    .checked(current == BlocksTheme::Dark);
+    .with_icon(Icon::Blocks(BlockTheme::Dark))
+    .checked(current == BlockTheme::Dark);
     let custom = Entry::action(
         rw_i18n::t("tw.blockColors.custom", "Customize in Addon Settings"),
         Action::OpenAddonSettings("editor-theme3"),

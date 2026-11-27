@@ -27,7 +27,7 @@ Run `npm run capture-reference -- --profile canonical` to regenerate only the co
 - `out/reference/{dpr2,ja}/<state>/` contains the secondary captures and layout dumps.
 - `out/<profile>/<state>/` contains the comparison inputs, `diff.png` and `result.json`. Open `out/index.html` to browse the report. `out/results.json` contains the same counts in machine-readable form.
 
-The diff compares RGBA bytes at device resolution. It counts a pixel once if any channel differs and divides that count by the unmasked pixel count. Red marks mismatches, blue marks the mask, and gray shows the reference where the two images agree. The command exits with status 1 on a mismatch or a comparison error. Missing captures appear in the report as missing. Two captures of the default editor in separate Chromium sessions differed by 66 pixels along rounded edges on this host. The runner includes those pixels in the exact count.
+The diff compares RGBA bytes at device resolution. It counts a pixel once if any channel differs and divides that count by the unmasked pixel count. The JSON also records how many pixels differ by more than 16 in at least one channel and the corresponding percentage. Red marks mismatches, blue marks the mask, and gray shows the reference where the two images agree. The command exits with status 1 on a mismatch or a comparison error. Missing captures appear in the report as missing. Two captures of the default editor in separate Chromium sessions differed by 66 pixels along rounded edges on this host. The runner includes those pixels in the exact count.
 
 The layout dump uses CSS pixels. Each element has an `[x, y, width, height]` rectangle and a `style` index into the shared `styles` table. `styleProperties` gives the column names for that table. `clippedRect` records the intersection with the viewport and scrolling ancestor bounds when it differs from the original rectangle. Text, focus, classes, and field values help identify controls. A canvas is represented by its element rectangle. The image contains its rendered pixels.
 
@@ -41,7 +41,9 @@ The reference was recorded on arm64 macOS 27.2.1 with Chromium 159.0.8154.6. CDP
 
 ## RustWarp test hook
 
-With the `web/` dev server running, set `RUSTWARP_URL` if it uses a different address from `http://127.0.0.1:5173/`. The runner adds `?pixeltest=1` and calls this hook after the canvas starts.
+Build the production site with `npm run build` in `web/`. Then run `npm run capture-rustwarp` and `npm run diff` in `tools/pixeldiff/`. The capture serves `web/dist/` on loopback for the duration of the run. Use `RUSTWARP_BUILD` for another production directory or `RUSTWARP_URL` for a running server. If the production directory is absent, the runner tries the dev server at `http://127.0.0.1:5173/`.
+
+The runner adds `?pixeltest=1` and calls this hook after the canvas starts.
 
 ```ts
 window.rustwarpTest.goto(
@@ -55,4 +57,109 @@ window.rustwarpTest.goto(
 ): Promise<boolean>;
 ```
 
-The UI should register the hook only in test mode. Match the named scenario's project, locale, theme, addon settings, focus, and hover. Keep any canvas-drawn cursor or caret hidden and hold editor animations in the captured state. Resolve `true` after the target UI and stage have rendered and needed assets have loaded. Resolve `false` for an unimplemented state. A rejection fails capture. The runner skips an unavailable dev server or hook gracefully.
+The UI should register the hook only in test mode. Match the named scenario's project, locale, theme, addon settings, focus, and hover. Keep any canvas-drawn cursor or caret hidden and hold editor animations in the captured state. Resolve `true` after the target UI and stage have rendered and needed assets have loaded. Resolve `false` for an unimplemented state. A rejection fails capture. The runner skips an unavailable server or hook gracefully.
+
+The hook handles 78 scenarios. The 12 `sounds` and `sounds-*` scenarios and `context-sound` return `false` while the sound editor lands separately. `library-sound` captures the existing sound library. The browser context supplies the viewport and DPR, and the hook checks them against the selected profile. Subsequent calls on the same page reload the default project before applying the next scenario.
+
+
+## GUI integration measurements
+
+The table compares production captures at 1280×720, DPR 1 and English. The before column uses the first build that could navigate the full scenario list. It already includes the hook and theme wiring, since the original branch had no way to capture most of these states. Both passes use the same committed reference images and the existing `stage-running` mask. The greater-than-16 columns count pixels where the largest RGBA channel difference exceeds 16.
+
+The remaining Code and Costume differences include the Backpack strip on the separate addon integration branch and the block and costume renderers. The Make a Block dialog, color pickers, and addon settings retain visible layout differences. The player capture omits the live featured-project feed. Library thumbnails come from the Scratch CDN. Exact comparison also counts small differences from Canvas2D glyph rasterization, fractional placement, texture sampling, shadows, and WebGPU alpha blending.
+
+Two scenarios were also checked against the existing DPR 2 and Japanese references. The DPR 2 backing-buffer fix reduced `editor-code` from 37.88% to 5.58% and `menu-settings-language` from 60.84% to 5.17% at the greater-than-16 threshold. The Japanese captures measured 10.51% and 9.43%, respectively.
+
+| Scenario | Before >16 | After >16 | Before exact | After exact |
+| --- | ---: | ---: | ---: | ---: |
+| `editor-code` | 8.05% | 5.62% | 12.84% | 10.58% |
+| `code-motion` | 8.12% | 5.70% | 12.96% | 10.69% |
+| `code-looks` | 8.60% | 6.17% | 13.23% | 10.96% |
+| `code-sound` | 8.44% | 6.02% | 13.29% | 11.03% |
+| `code-events` | 8.11% | 5.69% | 13.01% | 10.75% |
+| `code-control` | 7.43% | 5.01% | 12.31% | 10.05% |
+| `code-sensing` | 8.14% | 5.72% | 13.22% | 10.95% |
+| `code-operators` | 7.86% | 5.44% | 12.78% | 10.51% |
+| `code-variables` | 8.89% | 6.47% | 14.34% | 12.07% |
+| `code-my-blocks` | 6.29% | 3.87% | 12.12% | 9.86% |
+| `costumes-vector` | 17.07% | 14.62% | 21.19% | 18.89% |
+| `costumes-bitmap` | 17.45% | 15.00% | 21.61% | 19.32% |
+| `costumes-vector-select` | 17.07% | 14.62% | 21.19% | 18.89% |
+| `costumes-vector-reshape` | 16.91% | 14.46% | 21.01% | 18.71% |
+| `costumes-vector-brush` | 16.77% | 14.32% | 20.91% | 18.61% |
+| `costumes-vector-eraser` | 16.90% | 14.45% | 21.00% | 18.71% |
+| `costumes-vector-fill` | 16.67% | 14.22% | 20.80% | 18.50% |
+| `costumes-vector-text` | 16.80% | 14.35% | 20.95% | 18.65% |
+| `costumes-vector-line` | 16.80% | 14.36% | 20.88% | 18.59% |
+| `costumes-vector-circle` | 16.73% | 14.28% | 20.80% | 18.51% |
+| `costumes-vector-rectangle` | 16.73% | 14.28% | 20.80% | 18.51% |
+| `costumes-vector-fill-picker` | 21.44% | 18.99% | 26.70% | 24.41% |
+| `costumes-bitmap-brush` | 17.11% | 14.66% | 21.26% | 18.96% |
+| `costumes-bitmap-line` | 17.10% | 14.66% | 21.26% | 18.96% |
+| `costumes-bitmap-circle` | 17.32% | 14.88% | 21.47% | 19.17% |
+| `costumes-bitmap-rectangle` | 17.33% | 14.89% | 21.48% | 19.18% |
+| `costumes-bitmap-text` | 17.15% | 14.70% | 21.30% | 19.01% |
+| `costumes-bitmap-fill` | 17.02% | 14.57% | 21.15% | 18.86% |
+| `costumes-bitmap-eraser` | 17.17% | 14.73% | 21.34% | 19.04% |
+| `costumes-bitmap-select` | 17.42% | 14.97% | 21.62% | 19.32% |
+| `costumes-bitmap-fill-picker` | 20.57% | 18.13% | 25.69% | 23.39% |
+| `costumes-vector-outline-picker` | 19.06% | 16.62% | 23.58% | 21.29% |
+| `sounds-empty` | — | — | — | — |
+| `sounds` | — | — | — | — |
+| `sounds-hover-faster` | — | — | — | — |
+| `sounds-hover-slower` | — | — | — | — |
+| `sounds-hover-louder` | — | — | — | — |
+| `sounds-hover-softer` | — | — | — | — |
+| `sounds-hover-mute` | — | — | — | — |
+| `sounds-hover-fade-in` | — | — | — | — |
+| `sounds-hover-fade-out` | — | — | — | — |
+| `sounds-hover-reverse` | — | — | — | — |
+| `sounds-hover-robot` | — | — | — | — |
+| `sounds-hover-echo` | — | — | — | — |
+| `menu-settings` | 7.88% | 5.43% | 12.89% | 10.62% |
+| `menu-settings-language` | 8.37% | 4.82% | 12.05% | 8.98% |
+| `menu-settings-block-colors` | 8.59% | 5.84% | 13.45% | 10.98% |
+| `menu-settings-accent` | 8.08% | 5.59% | 12.94% | 10.64% |
+| `menu-file` | 9.16% | 6.60% | 13.75% | 11.43% |
+| `menu-edit` | 8.99% | 5.78% | 13.98% | 11.13% |
+| `menu-compiler-errors` | 8.52% | 6.28% | 13.50% | 11.46% |
+| `modal-advanced-settings` | 9.54% | 9.23% | 31.96% | 30.76% |
+| `addon-settings` | 18.74% | 18.74% | 31.94% | 31.94% |
+| `library-sprite` | 18.86% | 3.30% | 23.51% | 9.79% |
+| `library-backdrop` | 17.67% | 5.31% | 31.81% | 23.90% |
+| `library-costume` | 18.63% | 4.07% | 24.47% | 11.88% |
+| `library-sound` | 8.75% | 3.36% | 13.71% | 8.58% |
+| `library-extension` | 16.43% | 2.90% | 26.06% | 13.74% |
+| `sprite-info-focus-name` | 8.29% | 5.62% | 13.09% | 10.59% |
+| `sprite-info-focus-x` | 8.17% | 5.62% | 12.96% | 10.59% |
+| `sprite-info-focus-y` | 8.16% | 5.62% | 12.96% | 10.59% |
+| `sprite-info-focus-size` | 8.19% | 5.62% | 12.99% | 10.59% |
+| `sprite-info-focus-direction` | 9.49% | 6.71% | 14.97% | 12.42% |
+| `sprite-info-focus-show` | 8.13% | 5.71% | 12.93% | 10.67% |
+| `sprite-info-focus-hide` | 8.12% | 5.70% | 12.93% | 10.67% |
+| `stage-small` | 8.02% | 6.64% | 13.38% | 12.01% |
+| `stage-full` | 8.01% | 5.58% | 12.78% | 10.52% |
+| `stage-large` | 8.09% | 5.65% | 12.94% | 10.63% |
+| `stage-fullscreen` | 0.16% | 0.16% | 0.19% | 0.19% |
+| `stage-player` | 93.39% | 6.08% | 93.79% | 7.01% |
+| `stage-running` | 9.97% | 6.99% | 15.83% | 13.04% |
+| `context-sprite` | 8.29% | 5.63% | 13.28% | 10.86% |
+| `context-costume` | 17.11% | 14.62% | 21.45% | 19.10% |
+| `context-sound` | — | — | — | — |
+| `context-workspace` | 8.34% | 5.91% | 14.75% | 12.49% |
+| `context-block` | 8.74% | 6.32% | 13.96% | 11.69% |
+| `modal-variable` | 94.26% | 3.13% | 94.37% | 35.26% |
+| `modal-list` | 96.36% | 2.75% | 96.40% | 35.65% |
+| `modal-make-a-block` | 83.87% | 24.67% | 84.00% | 46.35% |
+| `loading-project` | 2.73% | 0.01% | 3.08% | 0.49% |
+| `alert-saving` | 8.12% | 5.71% | 12.93% | 10.69% |
+| `alert-saved` | 8.14% | 5.72% | 12.95% | 10.70% |
+| `alert-warning` | 12.58% | 6.03% | 17.33% | 11.08% |
+| `alert-success` | 11.92% | 5.64% | 16.85% | 10.64% |
+| `alert-importing` | 11.96% | 5.76% | 16.87% | 10.74% |
+| `theme-dark` | 7.84% | 5.51% | 12.19% | 9.09% |
+| `accent-red` | 8.05% | 5.62% | 12.84% | 10.58% |
+| `accent-purple` | 8.04% | 5.62% | 13.18% | 11.00% |
+| `accent-blue` | 8.05% | 5.64% | 18.57% | 16.76% |
+| `accent-rainbow` | 13.48% | 5.62% | 18.21% | 14.41% |
+| `addon-pause` | 7.99% | 5.57% | 12.79% | 10.52% |

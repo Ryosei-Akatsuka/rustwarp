@@ -17,15 +17,21 @@
 //! ```
 
 use egui::{
-    pos2, vec2, Align, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui,
-    UiBuilder,
+    Align, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
 use rw_bridge::Runtime;
 use rw_core::{AppState, EditorTab, StageSize, StageSizeMode};
-use rw_theme::{metrics, Theme};
+use rw_theme::{
+    Theme, metrics,
+    preferences::Preferences,
+    text::{self, TextStyle, Weight},
+};
+
+#[cfg(target_arch = "wasm32")]
+mod pixel_test;
 
 use rw_gui::stage_header::icons::{self, Filter, Icon};
-use rw_gui::stage_header::{StageHeaderLayout, HEADER_HEIGHT};
+use rw_gui::stage_header::{HEADER_HEIGHT, StageHeaderLayout};
 
 /// `STAGE_DISPLAY_SCALE_METADATA[constrained].scale`
 const CONSTRAINED_SCALE: f32 = 0.85;
@@ -72,8 +78,11 @@ pub struct RustWarpApp {
     paint: rw_paint::Editor,
     sound: rw_sound::Editor,
     addons: rw_addons::Addons,
-    /// コスチュームタブで選んでいるコスチューム（None なら editing target の現在のコスチューム）
-    costume_selection: Option<usize>,
+    costume_selection: Option<(String, usize)>,
+    #[cfg(target_arch = "wasm32")]
+    pixel_test: Option<pixel_test::Driver>,
+    #[cfg(target_arch = "wasm32")]
+    canvas: Option<web_sys::HtmlCanvasElement>,
 }
 
 impl RustWarpApp {
@@ -89,16 +98,45 @@ impl RustWarpApp {
             },
             rt: rw_bridge::default_runtime(),
             theme,
-            blocks: rw_blocks::Editor::new(cc.wgpu_render_state.as_ref().map(|render| render.target_format)),
+            blocks: rw_blocks::Editor::new(
+                cc.wgpu_render_state
+                    .as_ref()
+                    .map(|render| render.target_format),
+            ),
             paint: Default::default(),
             sound: Default::default(),
             addons: Default::default(),
             costume_selection: None,
+            #[cfg(target_arch = "wasm32")]
+            pixel_test: pixel_test::Driver::register(&cc.egui_ctx),
+            #[cfg(target_arch = "wasm32")]
+            canvas: None,
+        }
+    }
+
+    fn apply_theme(&mut self, ctx: &egui::Context, preferences: Preferences) {
+        if Preferences::from(&self.theme) != preferences {
+            self.theme = preferences.theme();
+            self.theme.apply(ctx);
+            ctx.request_repaint();
         }
     }
 
     fn pump_events(&mut self) {
         for ev in self.rt.poll() {
+            if matches!(ev, rw_core::Event::ProjectLoaded) {
+                self.costume_selection = None;
+                #[cfg(target_arch = "wasm32")]
+                if let Some(driver) = &mut self.pixel_test {
+                    driver.project_loaded();
+                }
+            }
+            if let rw_core::Event::StageSizeChanged { width, height } = ev {
+                self.state.custom_stage_size = StageSize {
+                    width: width as f32,
+                    height: height as f32,
+                };
+            }
             self.state.apply(&ev);
             self.blocks.on_event(&ev);
             self.paint.on_event(&ev);
@@ -289,6 +327,30 @@ fn fullscreen_stage_dimensions(viewport: Rect, custom: StageSize) -> (f32, f32) 
 }
 
 impl eframe::App for RustWarpApp {
+    #[cfg(target_arch = "wasm32")]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        let (Some(canvas), Some(window)) = (&self.canvas, web_sys::window()) else {
+            return;
+        };
+        // Chromium can report CSS pixels in devicePixelContentBoxSize under DPR emulation.
+        // The backing store and egui's viewport must both use the browser's actual DPR.
+        let dpr = window.device_pixel_ratio();
+        let width = (f64::from(canvas.client_width()) * dpr).round() as u32;
+        let height = (f64::from(canvas.client_height()) * dpr).round() as u32;
+        if width == 0 || height == 0 {
+            return;
+        }
+        if width.abs_diff(canvas.width()) > 1 || height.abs_diff(canvas.height()) > 1 {
+            canvas.set_width(width);
+            canvas.set_height(height);
+            let pixels_per_point = dpr as f32 * ctx.zoom_factor();
+            input.screen_rect = Some(Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(width as f32, height as f32) / pixels_per_point,
+            ));
+        }
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         if cfg!(target_arch = "wasm32") {
             [0.0; 4]
@@ -300,9 +362,17 @@ impl eframe::App for RustWarpApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.pump_events();
+        #[cfg(target_arch = "wasm32")]
+        let capture = pixel_test::prepare(self, &ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        let capture: Option<String> = None;
         self.addons
             .before_frame(&ctx, &mut self.state, self.rt.as_mut());
+        if capture.as_deref() == Some("stage-running") {
+            self.state.running = true;
+        }
         let theme = self.theme.clone();
+        let mut changed_theme = None;
         let rt = self.rt.as_mut();
         let state = &mut self.state;
 
@@ -315,7 +385,13 @@ impl eframe::App for RustWarpApp {
 
         let viewport = ui.max_rect();
 
-        if state.fullscreen {
+        if capture.as_deref() == Some("addon-settings") || self.addons.is_settings_page() {
+            self.addons
+                .show_settings(ui, &theme, rw_i18n::locale_code());
+            state.stage_rect = None;
+        } else if capture.as_deref() == Some("stage-player") && !state.fullscreen {
+            show_player(ui, state, rt, &theme, viewport);
+        } else if state.fullscreen {
             // 全画面時は通常のエディター UI を描かない（DOM 上は後ろに残るが、
             // オーバーレイが全面を覆うので見えない）。同じ widget ID の重複も避ける。
             show_fullscreen(ui, state, rt, &theme, viewport);
@@ -324,7 +400,7 @@ impl eframe::App for RustWarpApp {
 
             // メニューバー
             component_ui(ui, layout.menu_bar, |ui| {
-                rw_gui::menu_bar::show(ui, state, rt, &theme);
+                changed_theme = rw_gui::menu_bar::show(ui, state, rt, &theme);
             });
 
             // `.body-wrapper { background-color: $ui-primary }`。
@@ -336,37 +412,49 @@ impl eframe::App for RustWarpApp {
             component_ui(ui, tab_panel, |ui| match state.tab {
                 EditorTab::Code => self.blocks.show(ui, state, rt, &theme),
                 EditorTab::Costumes => {
-                    let (list, detail) = asset_panel_split(ui, &theme);
-                    self.costume_selection = component_ui(ui, list, |ui| {
-                        rw_gui::asset_list::show_kind(
-                            ui,
-                            state,
-                            rt,
-                            &theme,
-                            rw_gui::asset_list::AssetKind::Costumes,
-                            self.costume_selection,
-                        )
+                    use rw_gui::asset_list::{self, AssetKind};
+                    let outer = ui.max_rect();
+                    asset_list::draw_wrapper(ui.painter(), outer, &theme);
+                    let inner = outer.shrink(1.0);
+                    let selection = self.costume_selection.as_ref().and_then(|(target, index)| {
+                        (Some(target) == state.editing_target.as_ref()).then_some(*index)
                     });
-                    let selected = self.costume_selection;
+                    let selected = component_ui(ui, inner, |ui| {
+                        asset_list::show_kind(ui, state, rt, &theme, AssetKind::Costumes, selection)
+                    });
+                    self.costume_selection = state.editing_target.clone().zip(selected);
+                    let detail = Rect::from_min_max(
+                        inner.min + vec2(asset_list::selector_width(&ctx).min(inner.width()), 0.0),
+                        inner.max,
+                    );
+                    asset_list::draw_detail_border(ui.painter(), detail, &theme);
                     component_ui(ui, detail, |ui| {
-                        self.paint.show_for_costume(ui, state, rt, &theme, selected)
+                        self.paint.show_for_costume(ui, state, rt, &theme, selected);
                     });
                 }
                 EditorTab::Sounds => {
-                    let (list, detail) = asset_panel_split(ui, &theme);
-                    let selected = component_ui(ui, list, |ui| {
-                        rw_gui::asset_list::show_kind(
+                    use rw_gui::asset_list::{self, AssetKind};
+                    let outer = ui.max_rect();
+                    asset_list::draw_wrapper(ui.painter(), outer, &theme);
+                    let inner = outer.shrink(1.0);
+                    let selected = component_ui(ui, inner, |ui| {
+                        asset_list::show_kind(
                             ui,
                             state,
                             rt,
                             &theme,
-                            rw_gui::asset_list::AssetKind::Sounds,
+                            AssetKind::Sounds,
                             Some(self.sound.selected_index()),
                         )
                     });
                     if let Some(index) = selected {
                         self.sound.set_selected_index(index);
                     }
+                    let detail = Rect::from_min_max(
+                        inner.min + vec2(asset_list::selector_width(&ctx).min(inner.width()), 0.0),
+                        inner.max,
+                    );
+                    asset_list::draw_detail_border(ui.painter(), detail, &theme);
                     // 選択範囲のハンドルは詳細エリアの外にはみ出す（TurboWarp と同じ）ので切り抜かない。
                     let mut child = ui.new_child(
                         UiBuilder::new()
@@ -376,11 +464,6 @@ impl eframe::App for RustWarpApp {
                     self.sound.show(&mut child, state, rt, &theme);
                 }
             });
-
-            // `.extension-button-container`（コードタブの左下）
-            if state.tab == EditorTab::Code {
-                paint_extension_button(ui, tab_panel, &theme);
-            }
 
             // タブ（パネルの上に 1px 重なる）
             show_tabs(ui, state, &theme, layout.tab_list);
@@ -392,7 +475,19 @@ impl eframe::App for RustWarpApp {
                 layout.show_fixed_large(),
             );
             component_ui(ui, layout.stage_header, |ui| {
-                rw_gui::stage_header::show(ui, state, rt, &theme, header_layout);
+                rw_gui::stage_header::show_with_pause(
+                    ui,
+                    state,
+                    rt,
+                    &theme,
+                    header_layout,
+                    self.addons
+                        .active()
+                        .enabled("pause")
+                        .then_some(|ui: &mut Ui| {
+                            self.addons.show_pause_button(ui, &theme);
+                        }),
+                );
             });
 
             // ステージ枠（透明な stage_rect の周りだけを塗る）
@@ -411,7 +506,132 @@ impl eframe::App for RustWarpApp {
 
         rw_gui::modals::show(&ctx, state, rt, &theme);
         rt.set_stage_rect(state.stage_rect);
+        if let Some(preferences) = changed_theme {
+            #[cfg(target_arch = "wasm32")]
+            if capture.is_none() {
+                preferences.persist();
+            }
+            self.apply_theme(&ctx, preferences);
+        }
+        #[cfg(target_arch = "wasm32")]
+        pixel_test::finish_frame(self, &ctx);
     }
+}
+
+fn show_player(
+    ui: &mut Ui,
+    state: &mut AppState,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+    viewport: Rect,
+) {
+    rw_gui::menu_bar::show_player(ui, state, rt, theme);
+    let (width, height) = stage_dimensions(DisplaySize::Full, state.custom_stage_size);
+    let menu = Rect::from_min_size(
+        pos2(
+            (viewport.width() - width - 2.0) / 2.0,
+            metrics::MENU_BAR_HEIGHT + metrics::SPACE,
+        ),
+        vec2(width + 2.0, HEADER_HEIGHT),
+    );
+    let frame = Rect::from_min_size(menu.left_bottom(), vec2(width + 2.0, height + 2.0));
+    let body = Rect::from_min_max(
+        viewport.min + vec2(0.0, metrics::MENU_BAR_HEIGHT),
+        viewport.max,
+    );
+    paint_stage_surround(ui, body, frame, theme.page_background);
+    component_ui(ui, menu, |ui| {
+        rw_gui::stage_header::show_player(ui, state, rt, theme, menu)
+    });
+    draw_stage_frame(ui, frame, theme);
+    state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
+
+    let play = ui.interact(frame, ui.scope_id().with("player-flag"), Sense::click());
+    if play.clicked() {
+        rt.send(rw_core::Command::GreenFlag);
+    }
+    if !state.running {
+        ui.painter()
+            .rect_filled(frame, STAGE_RADIUS, Color32::from_black_alpha(64));
+        ui.painter().circle(
+            frame.center(),
+            38.5,
+            Color32::from_white_alpha(191),
+            Stroke::new(3.0, Color32::WHITE),
+        );
+        icons::paint(
+            ui,
+            Icon::GreenFlag,
+            Filter::None,
+            theme.looks_secondary,
+            Rect::from_center_size(frame.center(), vec2(42.0, 44.1875)),
+        );
+    }
+
+    let project_input = Rect::from_min_size(
+        frame.left_bottom() + vec2(0.0, 8.0),
+        vec2(width + 6.0, 34.0),
+    );
+    ui.painter().rect_stroke(
+        project_input,
+        4,
+        Stroke::new(1.0, Color32::from_rgb(0, 95, 204)),
+        StrokeKind::Outside,
+    );
+    let tooltip = rw_i18n::t(
+        "tw.projectInput.tooltip",
+        "Copy and paste a Scratch project link here!",
+    );
+    let tooltip_style = TextStyle::gui(13.0).bold().line_height(15.0);
+    let tooltip_size = text::measure(ui.ctx(), &tooltip, tooltip_style) + vec2(32.0, 18.0);
+    let tooltip_rect = Rect::from_center_size(
+        pos2(
+            project_input.center().x,
+            project_input.top() - 12.0 - tooltip_size.y / 2.0,
+        ),
+        tooltip_size,
+    );
+    let tooltip_fill = theme.extensions_primary;
+    ui.painter().add(
+        rw_theme::shadows::FEATURED_PROJECT
+            .egui(theme.shadow)
+            .as_shape(tooltip_rect, 3),
+    );
+    ui.painter().rect_filled(tooltip_rect, 3, tooltip_fill);
+    ui.painter().add(egui::Shape::convex_polygon(
+        vec![
+            tooltip_rect.center_bottom() - vec2(6.0, 1.0),
+            tooltip_rect.center_bottom() + vec2(6.0, -1.0),
+            tooltip_rect.center_bottom() + vec2(0.0, 6.0),
+        ],
+        tooltip_fill,
+        Stroke::NONE,
+    ));
+    text::paint_aligned(
+        ui.painter(),
+        tooltip_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        tooltip,
+        tooltip_style,
+        Color32::WHITE,
+    );
+
+    let description = rw_i18n::t_args(
+        "tw.home.description",
+        "{APP_NAME} is a Scratch mod that compiles projects to JavaScript to make them run really fast. Try it out by inputting a project ID or URL above or choosing a featured project below.",
+        &[("APP_NAME", "TurboWarp")],
+    );
+    let description = text::layout(
+        ui.ctx(),
+        &description,
+        TextStyle::gui(16.0).line_height(24.0),
+        text::Overflow::Wrap(width + 2.0),
+    );
+    description.paint(
+        ui.painter(),
+        pos2(frame.left(), project_input.bottom() + 8.0),
+        theme.page_foreground,
+    );
 }
 
 /// 全画面表示を描き、`state.stage_rect` を全画面のステージに更新する。
@@ -450,7 +670,7 @@ fn show_fullscreen(
         ),
     );
     // ステージの矩形は透明のまま残す（下の canvas を見せる）。
-    paint_stage_surround(ui, wrapper, frame, theme.ui_white);
+    paint_stage_surround(ui, wrapper, frame, theme.fullscreen_background);
 
     let header_layout = StageHeaderLayout::overlay(menu_rect, false);
     component_ui(ui, header_rect, |ui| {
@@ -471,17 +691,6 @@ fn rect_to_array(rect: Rect) -> [f32; 4] {
 }
 
 /// 子 UI を `rect` に固定して描く。クリップも `rect` に合わせる。
-/// コスチューム / 音タブの `asset-panel`。外枠を描き、(一覧の列, 詳細エリア) を返す。
-fn asset_panel_split(ui: &egui::Ui, theme: &Theme) -> (Rect, Rect) {
-    let rect = ui.max_rect();
-    let width = rw_gui::asset_list::selector_width(ui.ctx());
-    let list = Rect::from_min_max(rect.min, pos2(rect.min.x + width, rect.max.y));
-    let detail = Rect::from_min_max(pos2(list.max.x, rect.min.y), rect.max);
-    rw_gui::asset_list::draw_wrapper(ui.painter(), rect, theme);
-    rw_gui::asset_list::draw_detail_border(ui.painter(), detail, theme);
-    (list, detail)
-}
-
 fn component_ui<R>(ui: &mut egui::Ui, rect: Rect, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     let mut child = ui.new_child(
         UiBuilder::new()
@@ -529,13 +738,7 @@ fn paint_stage_surround(ui: &Ui, area: Rect, frame: Rect, color: Color32) {
 }
 
 /// 角丸矩形の外周と、そこから `width` 内側の角丸矩形の間のリングを塗る。
-fn paint_stage_ring(
-    painter: &egui::Painter,
-    rect: Rect,
-    radius: f32,
-    width: f32,
-    color: Color32,
-) {
+fn paint_stage_ring(painter: &egui::Painter, rect: Rect, radius: f32, width: f32, color: Color32) {
     const SEGMENTS: usize = 8;
     let inner_radius = (radius - width).max(0.0);
     let mut mesh = egui::epaint::Mesh::default();
@@ -649,50 +852,6 @@ fn draw_stage_frame(ui: &Ui, frame: Rect, theme: &Theme) {
     );
 }
 
-/// `gui.css` の `.extension-button-container` / `.extension-button`。
-/// ブロックタブの左下に出る「拡張機能を追加」ボタン。
-fn paint_extension_button(ui: &Ui, panel: Rect, theme: &Theme) {
-    // width: 3.75rem; height: 3.25rem; border: 1px; box-sizing: content-box
-    const WIDTH: f32 = 3.75 * 16.0;
-    const HEIGHT: f32 = 3.25 * 16.0;
-    let rect = Rect::from_min_size(
-        pos2(panel.min.x, panel.max.y - (HEIGHT + 2.0)),
-        vec2(WIDTH + 2.0, HEIGHT + 2.0),
-    );
-    let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, theme.looks_secondary);
-    painter.rect_stroke(
-        rect,
-        0.0,
-        Stroke::new(1.0, theme.looks_secondary),
-        StrokeKind::Inside,
-    );
-
-    // `:before` の 15px のフェード（上は透明、下は rgba(0,0,0,0.15)）
-    let fade = Rect::from_min_max(
-        pos2(rect.min.x, rect.min.y - 15.0),
-        pos2(rect.min.x + WIDTH + 0.5, rect.min.y),
-    );
-    let transparent = Color32::TRANSPARENT;
-    let dark = Color32::from_rgba_unmultiplied(0, 0, 0, 38);
-    let mut mesh = egui::epaint::Mesh::default();
-    mesh.colored_vertex(fade.left_top(), transparent);
-    mesh.colored_vertex(fade.right_top(), transparent);
-    mesh.colored_vertex(fade.left_bottom(), dark);
-    mesh.colored_vertex(fade.right_bottom(), dark);
-    mesh.add_triangle(0, 1, 2);
-    mesh.add_triangle(2, 1, 3);
-    painter.add(egui::Shape::mesh(mesh));
-
-    icons::paint(
-        ui,
-        Icon::Extensions,
-        Filter::None,
-        theme.looks_secondary,
-        Rect::from_center_size(rect.center(), vec2(28.0, 28.0)),
-    );
-}
-
 /// Code / Costumes / Sounds のタブ。react-tabs + gui.css の見た目を再現する。
 fn show_tabs(ui: &mut Ui, state: &mut AppState, theme: &Theme, list: Rect) {
     let target_is_stage = state
@@ -720,15 +879,11 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, theme: &Theme, list: Rect) {
 
     // `.tab-list` の幅に対して flex-grow:1 で等分する。ただし nowrap の
     // 最小幅よりは縮まないので、だいたい内容幅で並ぶ。
-    let font = FontId::proportional(12.0);
+    let font = TextStyle::gui(12.0).weight(Weight::Medium);
     let base_widths: Vec<f32> = items
         .iter()
         .map(|(_, label, _)| {
-            let text_width = ui
-                .painter()
-                .layout_no_wrap(label.clone(), font.clone(), Color32::WHITE)
-                .size()
-                .x;
+            let text_width = text::measure(ui.ctx(), label, font).x;
             // 左右 padding 20px + 左右 border 1px + アイコン 22px + margin 2px
             42.0 + 22.0 + 2.0 + text_width
         })
@@ -761,11 +916,11 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, theme: &Theme, list: Rect) {
     let order = [2_usize, 1, 0];
     for index in order {
         if items[index].0 != selected {
-            draw_tab(ui, state, &items[index], rects[index], false, theme, &font);
+            draw_tab(ui, state, &items[index], rects[index], false, theme, font);
         }
     }
     if let Some(index) = items.iter().position(|item| item.0 == selected) {
-        draw_tab(ui, state, &items[index], rects[index], true, theme, &font);
+        draw_tab(ui, state, &items[index], rects[index], true, theme, font);
     }
 }
 
@@ -776,7 +931,7 @@ fn draw_tab(
     rect: Rect,
     selected: bool,
     theme: &Theme,
-    font: &FontId,
+    font: TextStyle,
 ) {
     let (tab, label, icon) = (&item.0, &item.1, item.2);
     let response = ui.interact(
@@ -814,10 +969,7 @@ fn draw_tab(
         pos2(rect.min.x + 1.0 + 20.0, rect.min.y + 1.0 + 2.0),
         pos2(rect.max.x - 1.0 - 20.0, rect.max.y - 1.0),
     );
-    let text_width = painter
-        .layout_no_wrap(label.clone(), font.clone(), Color32::WHITE)
-        .size()
-        .x;
+    let text_width = text::measure(ui.ctx(), label, font).x;
     let group_width = 22.0 + 2.0 + text_width;
     let group_left = content.center().x - group_width / 2.0;
     let center_y = content.center().y;
@@ -836,11 +988,12 @@ fn draw_tab(
         let c = theme.text_primary;
         Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 191)
     };
-    painter.text(
+    text::paint_aligned(
+        painter,
         pos2(group_left + 24.0, center_y),
         egui::Align2::LEFT_CENTER,
         label,
-        font.clone(),
+        font,
         text_color,
     );
 
@@ -934,12 +1087,14 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
         .dyn_into::<web_sys::HtmlCanvasElement>()?;
     eframe::WebRunner::new()
         .start(
-            canvas,
+            canvas.clone(),
             eframe::WebOptions::default(),
-            Box::new(|cc| {
+            Box::new(move |cc| {
                 let context = cc.egui_ctx.clone();
                 rw_bridge::web::wake_on_events(move || context.request_repaint());
-                Ok(Box::new(RustWarpApp::new(cc)))
+                let mut app = RustWarpApp::new(cc);
+                app.canvas = Some(canvas);
+                Ok(Box::new(app))
             }),
         )
         .await
