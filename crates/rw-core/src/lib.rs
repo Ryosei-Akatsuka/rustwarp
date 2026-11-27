@@ -91,6 +91,19 @@ pub enum Event {
     TurboModeChanged { enabled: bool },
     ProjectSaved { bytes: Vec<u8> },
     Error { message: String },
+    /// サウンド編集用の PCM データ。`getSoundBuffer` 要求への応答。
+    /// samples はモノラル（scratch-vm の AudioBuffer の 0 チャンネル）。
+    SoundData {
+        target: TargetId,
+        index: usize,
+        name: String,
+        samples: Vec<f32>,
+        rate: u32,
+        /// AudioBuffer.numberOfChannels（1 = モノラル、2 = ステレオ）
+        channels: u32,
+        /// サウンドアセットのバイト数（WAV ファイル全体）
+        size: usize,
+    },
 }
 
 /// エディタの状態。各 UI モジュールはこれを読み書きする。
