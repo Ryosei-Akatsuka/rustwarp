@@ -1,7 +1,9 @@
 // LED matrix and piano layouts derived from Scratch Blocks.
 // Copyright 2016 Massachusetts Institute of Technology. Apache License, Version 2.0.
 
-use egui::{Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, vec2};
+use egui::{
+    Align2, Color32, FontId, Painter, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2,
+};
 
 pub(crate) const MATRIX_WIDTH: f32 = 50.0;
 const GRID_X: usize = 5;
@@ -227,14 +229,35 @@ pub(crate) fn edit_keypad(
             Stroke::new(1.0, colors[2]),
             StrokeKind::Inside,
         );
-        crate::render::paint_text(
-            ui.painter(),
-            rect.center(),
-            Align2::CENTER_CENTER,
-            label,
-            rw_theme::text::TextStyle::gui(16.0).weight(rw_theme::text::Weight::SemiBold),
-            text_color,
-        );
+        if label == "⌫" {
+            let c = rect.center();
+            let outline = vec![
+                pos2(c.x - 10.0, c.y),
+                pos2(c.x - 4.0, c.y - 6.0),
+                pos2(c.x + 9.0, c.y - 6.0),
+                pos2(c.x + 9.0, c.y + 6.0),
+                pos2(c.x - 4.0, c.y + 6.0),
+            ];
+            ui.painter()
+                .add(egui::Shape::closed_line(outline, Stroke::new(1.5, text_color)));
+            ui.painter().line_segment(
+                [pos2(c.x - 1.0, c.y - 3.0), pos2(c.x + 5.0, c.y + 3.0)],
+                Stroke::new(1.5, text_color),
+            );
+            ui.painter().line_segment(
+                [pos2(c.x + 5.0, c.y - 3.0), pos2(c.x - 1.0, c.y + 3.0)],
+                Stroke::new(1.5, text_color),
+            );
+        } else {
+            crate::render::paint_text(
+                ui.painter(),
+                rect.center(),
+                Align2::CENTER_CENTER,
+                label,
+                rw_theme::text::TextStyle::gui(16.0).weight(rw_theme::text::Weight::SemiBold),
+                text_color,
+            );
+        }
         if response.clicked()
             && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), text_id)
         {
@@ -262,11 +285,11 @@ pub(crate) fn edit_keypad(
                 .nth(selection.end)
                 .map_or(value.len(), |(byte, _)| byte);
             value.replace_range(start..end, replacement);
+            crate::widgets::restrict_number_input(value, arg);
+            let next_pos = (selection.start + replacement.chars().count()).min(value.chars().count());
             state
                 .cursor
-                .set_char_range(Some(CCursorRange::one(CCursor::new(
-                    selection.start + replacement.chars().count(),
-                ))));
+                .set_char_range(Some(CCursorRange::one(CCursor::new(next_pos))));
             egui::TextEdit::store_state(ui.ctx(), text_id, state);
             ui.memory_mut(|memory| memory.request_focus(text_id));
             ui.ctx().request_repaint();

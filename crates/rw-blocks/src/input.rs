@@ -51,12 +51,27 @@ impl Editor {
                 .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
         });
         if inside
-            && workspace.contains(pointer)
+            && (workspace.contains(pointer) || in_flyout)
             && (wheel_event || zoom != 1.0)
             && (self.drag.is_some() || self.press.is_some())
         {
-            // Blockly cancels the current workspace gesture before processing a wheel event.
-            self.cancel_drag();
+            // Blockly ends the active gesture on wheel events (dropping a dragged
+            // block in place rather than reverting it) before scrolling/zooming.
+            if self.drag.is_some() {
+                self.finish_drag(
+                    ui.ctx(),
+                    pointer,
+                    workspace,
+                    in_flyout,
+                    categories,
+                    response,
+                    state,
+                    rt,
+                    palette,
+                );
+            } else {
+                self.press = None;
+            }
         }
         if inside && self.drag.is_none() {
             if categories.contains(pointer) {
@@ -335,46 +350,18 @@ impl Editor {
             drag.snap = snap;
         }
         if released {
-            if let Some(drag) = &self.drag
-                && !workspace.contains(pointer)
-                && !(response.rect.contains(pointer)
-                    && (in_flyout || categories.contains(pointer))
-                    && drag.workspace.blocks.get(&drag.root).is_some_and(|block| {
-                        block
-                            .attrs
-                            .get("deletable")
-                            .is_none_or(|value| value != "false")
-                    }))
-            {
-                self.cancel_drag();
-                return;
-            }
-            if let Some(drag) = self.drag.take() {
-                let before = drag.before.unwrap_or_else(|| self.workspace.clone());
-                if workspace.contains(pointer) {
-                    let delta = drag.snap.as_ref().map_or(drag.at, |snap| snap.at)
-                        - before
-                            .blocks
-                            .get(&drag.root)
-                            .map_or(drag.at, |block| block.at);
-                    let mut moving = drag.workspace;
-                    for comment in moving.comments.values_mut() {
-                        comment.at += delta;
-                    }
-                    connect::drop(
-                        &mut self.workspace,
-                        moving,
-                        &drag.root,
-                        drag.at,
-                        drag.snap,
-                        &self.layout,
-                        &self.definitions,
-                    );
-                    self.selected_block = Some(drag.root);
-                } else {
-                    self.selected_block = None;
-                }
-                self.finish(before, rt);
+            if self.drag.is_some() {
+                self.finish_drag(
+                    ui.ctx(),
+                    pointer,
+                    workspace,
+                    in_flyout,
+                    categories,
+                    response,
+                    state,
+                    rt,
+                    palette,
+                );
             } else {
                 let press = self.press.take();
                 match press {
@@ -445,6 +432,80 @@ impl Editor {
             self.shortcuts(ui, rt);
         }
         self.clamp_scroll(workspace, flyout, categories);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_drag(
+        &mut self,
+        ctx: &Context,
+        pointer: Pos2,
+        workspace: Rect,
+        in_flyout: bool,
+        categories: Rect,
+        response: &Response,
+        state: &AppState,
+        rt: &mut dyn Runtime,
+        palette: Palette,
+    ) {
+        if let Some(drag) = &self.drag
+            && !workspace.contains(pointer)
+        {
+            let over_delete =
+                response.rect.contains(pointer) && (in_flyout || categories.contains(pointer));
+            let deletable = drag.before.as_ref().map_or_else(
+                || self.can_delete_stack(&drag.workspace, &drag.root, false),
+                |before| self.can_delete_stack(before, &drag.root, false),
+            );
+            if !(over_delete && deletable) {
+                self.cancel_drag();
+                return;
+            }
+        }
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        let before = drag.before.unwrap_or_else(|| self.workspace.clone());
+        if workspace.contains(pointer) {
+            let delta = drag.snap.as_ref().map_or(drag.at, |snap| snap.at)
+                - before
+                    .blocks
+                    .get(&drag.root)
+                    .map_or(drag.at, |block| block.at);
+            let mut moving = drag.workspace;
+            for comment in moving.comments.values_mut() {
+                comment.at += delta;
+            }
+            connect::drop(
+                &mut self.workspace,
+                moving,
+                &drag.root,
+                drag.at,
+                drag.snap,
+                &self.layout,
+                &self.definitions,
+            );
+            let target_root = {
+                let parents = self.workspace.parents();
+                let mut cur = drag.root.as_str();
+                while let Some(parent) = parents.get(cur) {
+                    cur = parent.parent().as_str();
+                }
+                cur.to_owned()
+            };
+            let layout = Layout::build(
+                ctx,
+                &self.workspace,
+                &self.definitions,
+                palette,
+                |b, a| toolbox::menu_options(&self.workspace, state, b, a),
+            );
+            connect::bump_neighbours(&mut self.workspace, &layout, &self.definitions, &target_root);
+            self.selected_block = Some(drag.root);
+        } else {
+            self.selected_block = None;
+        }
+        self.finish(before, rt);
+        self.press = None;
     }
 
     fn drag_target(&self, mut id: Id, from_flyout: bool) -> Option<Id> {
@@ -620,13 +681,7 @@ impl Editor {
                     .get("movable")
                     .is_none_or(|value| value != "false")
             });
-            let deletable = self.workspace.blocks.get(&id).is_some_and(|block| {
-                !block.shadow
-                    && block
-                        .attrs
-                        .get("deletable")
-                        .is_none_or(|value| value != "false")
-            });
+            let deletable = self.can_delete_stack(&self.workspace, &id, true);
             if (copy || cut)
                 && movable
                 && deletable

@@ -396,7 +396,7 @@ impl Editor {
                         .collect();
                     wp.add(egui::Shape::closed_line(
                         points,
-                        Stroke::new(2.0 * view.zoom, palette.get("replacementGlow")),
+                        Stroke::new(4.0 * view.zoom, palette.get("replacementGlow")),
                     ));
                 }
             }
@@ -709,7 +709,11 @@ impl Editor {
                     },
                     MenuAction::ToggleComment(id.clone()),
                 );
-                entry(true, "Delete Block", MenuAction::Delete(id.clone()));
+                entry(
+                    self.can_delete_stack(&self.workspace, id, false),
+                    "Delete Block",
+                    MenuAction::Delete(id.clone()),
+                );
             }
             if matches!(block.opcode.as_str(), "data_variable" | "data_listcontents")
                 && let Some(var) = block.fields.values().find_map(|f| f.id.clone())
@@ -918,6 +922,8 @@ impl Editor {
     pub(super) fn show_field(
         &mut self,
         ui: &egui::Ui,
+        workspace: Rect,
+        flyout: Rect,
         state: &AppState,
         rt: &mut dyn Runtime,
         palette: Palette,
@@ -931,7 +937,7 @@ impl Editor {
                     let [r, g, b, _] = sample.rgba;
                     let color = format!("#{r:02x}{g:02x}{b:02x}");
                     self.stage_color = None;
-                    self.commit_field(edit, color.clone(), color, rt);
+                    self.commit_field(ui.ctx(), state, palette, edit, color.clone(), color, rt);
                     return;
                 }
                 let texture = ui.ctx().load_texture(
@@ -1047,12 +1053,51 @@ impl Editor {
             .map_or([primary, primary, tertiary], |definition| {
                 palette.block(definition)
             });
+        // Highlight an open non-shadow boxed dropdown on the block itself (FieldDropdown active state).
+        if menu && !block.shadow {
+            let view = if edit.from_flyout {
+                self.flyout_view(flyout)
+            } else {
+                self.view(workspace)
+            };
+            let active_clip = if edit.from_flyout { flyout } else { workspace };
+            let active_painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(active_clip));
+            active_painter.rect_stroke(
+                edit.anchor.shrink2(vec2(2.0 * view.zoom, 0.0)),
+                4.0 * view.zoom,
+                Stroke::new(2.0 * view.zoom, tertiary),
+                StrokeKind::Inside,
+            );
+        }
+        let (dd_fill, dd_border, dd_text) = if color {
+            (
+                palette.get("valueReportBackground"),
+                palette.get("valueReportBorder"),
+                palette.get("valueReportForeground"),
+            )
+        } else {
+            (keypad_colors[0], keypad_colors[2], palette.get("text"))
+        };
         let style = if dropdown {
             theme_frame(palette)
-                .fill(keypad_colors[0])
-                .stroke(Stroke::new(1.0, keypad_colors[2]))
+                .fill(dd_fill)
+                .stroke(Stroke::new(1.0, dd_border))
         } else {
             theme_frame(palette)
+        };
+        // Consume Tab before egui focus navigation steals it while editing an inline text/number field.
+        let tab_dir = if !menu || numeric || note {
+            ui.input_mut(|input| {
+                if input.consume_key(egui::Modifiers::SHIFT, Key::Tab) {
+                    Some(false)
+                } else if input.consume_key(egui::Modifiers::NONE, Key::Tab) {
+                    Some(true)
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
         };
         let area = egui::Area::new(WidgetId::unique((&self.instance_key, "field")))
             .order(egui::Order::Foreground)
@@ -1062,11 +1107,12 @@ impl Editor {
             .show(ui.ctx(), |ui| {
                 if dropdown {
                     ui.multiply_opacity(progress);
-                    // Scratch Blocks uses a 16 px square rotated by 45 degrees.
+                    // Scratch Blocks uses a 16 px square rotated by 45 degrees with 12 px edge padding.
                     let half_diagonal = 8.0 * std::f32::consts::SQRT_2;
+                    let pad = 12.0 + half_diagonal;
                     let x = edit.anchor.center().x.clamp(
-                        anchor.x + 20.0,
-                        (anchor.x + size.x - 20.0).max(anchor.x + 20.0),
+                        anchor.x + pad,
+                        (anchor.x + size.x - pad).max(anchor.x + pad),
                     );
                     let edge = anchor.y + if above { size.y } else { 0.0 };
                     let direction = if above { 1.0 } else { -1.0 };
@@ -1078,10 +1124,10 @@ impl Editor {
                     ];
                     ui.painter().add(egui::Shape::convex_polygon(
                         points,
-                        keypad_colors[0],
-                        Stroke::new(1.0, keypad_colors[2]),
+                        dd_fill,
+                        Stroke::new(1.0, dd_border),
                     ));
-                    ui.visuals_mut().override_text_color = Some(palette.get("text"));
+                    ui.visuals_mut().override_text_color = Some(dd_text);
                 }
                 style.show(ui, |ui| {
                     if menu {
@@ -1160,7 +1206,28 @@ impl Editor {
                             edit.value = format!("#{r:02x}{g:02x}{b:02x}");
                             edit.hsv = Some(hsv);
                         }
-                        if ui.button("Pick color from stage").clicked() {
+                        ui.add_space(4.0);
+                        let (btn_rect, btn) = ui.allocate_exact_size(
+                            vec2(ui.available_width().max(150.0), 28.0),
+                            Sense::click(),
+                        );
+                        ui.painter().rect(
+                            btn_rect,
+                            4.0,
+                            if btn.hovered() {
+                                Color32::from_black_alpha(18)
+                            } else {
+                                Color32::TRANSPARENT
+                            },
+                            Stroke::new(1.0, dd_border),
+                            StrokeKind::Inside,
+                        );
+                        let icon_rect = Rect::from_center_size(
+                            btn_rect.center(),
+                            Vec2::splat(20.0),
+                        );
+                        render::paint_media(ui.painter(), "eyedropper.svg", icon_rect);
+                        if btn.on_hover_text("Pick color from stage").clicked() {
                             edit.eyedropper = true;
                             raw(rt, "stageEyedropper.start", json!([]));
                         }
@@ -1174,6 +1241,9 @@ impl Editor {
                                 }))
                                 .font(FontId::proportional(12.0)),
                         );
+                        if numeric && response.changed() {
+                            restrict_number_input(&mut edit.value, arg);
+                        }
                         if edit.fresh {
                             response.request_focus();
                             if let Some(mut edit_state) =
@@ -1226,14 +1296,21 @@ impl Editor {
                 })
             });
         edit.popup_size = Some(area.response.rect.size());
-        let (escape, enter, clicked_out) = ui.input(|input| {
+        let (escape, enter, clicked_out, wheel_out) = ui.input(|input| {
+            let pos = input.pointer.interact_pos();
+            let outside_popup = pos.is_some_and(|p| !area.response.rect.contains(p));
+            let wheel_event = input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::MouseWheel { .. }));
             (
                 input.key_pressed(Key::Escape),
                 input.key_pressed(Key::Enter),
                 input.pointer.button_pressed(PointerButton::Primary)
-                    && input.pointer.interact_pos().is_some_and(|p| {
+                    && pos.is_some_and(|p| {
                         !area.response.rect.contains(p) && !edit.anchor.contains(p)
                     }),
+                wheel_event && outside_popup,
             )
         });
         if let Some(action) = action {
@@ -1243,7 +1320,8 @@ impl Editor {
         if escape || close {
             return;
         }
-        if selected.is_none() && (enter || clicked_out) && (!menu || numeric) {
+        let commit_now = enter || clicked_out || wheel_out || tab_dir.is_some();
+        if selected.is_none() && commit_now && (!menu || numeric) {
             let valid = if numeric {
                 normalize_number(&edit.value, arg)
             } else if note {
@@ -1261,16 +1339,114 @@ impl Editor {
                 selected = Some((value.clone(), value));
             }
         }
+        let from_flyout = edit.from_flyout;
+        let current_block = edit.block.clone();
+        let current_field_name = edit.field.arg.name.clone();
+        let touch_mode = edit.touch;
         if let Some((label, value)) = selected {
-            self.commit_field(edit, label, value, rt);
-        } else if !clicked_out && !enter {
+            self.commit_field(ui.ctx(), state, palette, edit, label, value, rt);
+        } else if !commit_now {
             edit.fresh = false;
             self.field = Some(edit);
         }
+        if let Some(forward) = tab_dir {
+            self.open_tab_neighbour(
+                ui.ctx(),
+                workspace,
+                flyout,
+                from_flyout,
+                &current_block,
+                &current_field_name,
+                forward,
+                touch_mode,
+                state,
+                palette,
+            );
+        }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn open_tab_neighbour(
+        &mut self,
+        ctx: &Context,
+        workspace: Rect,
+        flyout: Rect,
+        from_flyout: bool,
+        block_id: &str,
+        field_name: &str,
+        forward: bool,
+        touch: bool,
+        state: &AppState,
+        palette: Palette,
+    ) {
+        if !from_flyout && self.layout_dirty {
+            let choices = |b: &model::Block, arg: &definitions::Arg| {
+                toolbox::menu_options(&self.workspace, state, b, arg)
+            };
+            self.layout = Layout::build(ctx, &self.workspace, &self.definitions, palette, choices);
+            self.layout_dirty = false;
+        }
+        let (model, layout, view) = if from_flyout {
+            (
+                &self.flyout.workspace,
+                &self.flyout.layout,
+                self.flyout_view(flyout),
+            )
+        } else {
+            (&self.workspace, &self.layout, self.view(workspace))
+        };
+        let Some(script) = layout
+            .scripts
+            .iter()
+            .find(|s| s.blocks.iter().any(|b| b.id == block_id))
+        else {
+            return;
+        };
+        let list = tab_fields(model, layout, &script.root);
+        let Some(idx) = list
+            .iter()
+            .position(|(id, hit)| id == block_id && hit.arg.name == field_name)
+        else {
+            return;
+        };
+        let next_idx = if forward {
+            idx.checked_add(1).filter(|&i| i < list.len())
+        } else {
+            idx.checked_sub(1)
+        };
+        let Some((next_block_id, next_field)) = next_idx.map(|i| list[i].clone()) else {
+            return;
+        };
+        let Some(placed) = layout.block(&next_block_id) else {
+            return;
+        };
+        let value = model.blocks[&next_block_id]
+            .fields
+            .get(&next_field.arg.name)
+            .map(|f| f.id.as_ref().unwrap_or(&f.text).clone())
+            .unwrap_or_else(|| next_field.arg.default_value());
+        self.field = Some(FieldEdit {
+            block: next_block_id,
+            from_flyout,
+            field: next_field.clone(),
+            value,
+            anchor: view.rect(next_field.rect.translate(placed.at.to_vec2())),
+            fresh: true,
+            touch,
+            popup_size: None,
+            opened_at: None,
+            hsv: None,
+            eyedropper: false,
+            matrix_painting: None,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn commit_field(
         &mut self,
+        ctx: &Context,
+        state: &AppState,
+        palette: Palette,
         edit: FieldEdit,
         label: String,
         value: String,
@@ -1316,6 +1492,22 @@ impl Editor {
                 .fields
                 .insert(name, field);
         }
+        let target_root = {
+            let parents = self.workspace.parents();
+            let mut cur = edit.block.as_str();
+            while let Some(parent) = parents.get(cur) {
+                cur = parent.parent().as_str();
+            }
+            cur.to_owned()
+        };
+        let layout = Layout::build(
+            ctx,
+            &self.workspace,
+            &self.definitions,
+            palette,
+            |b, a| toolbox::menu_options(&self.workspace, state, b, a),
+        );
+        connect::bump_neighbours(&mut self.workspace, &layout, &self.definitions, &target_root);
         self.finish(previous, rt);
     }
 
@@ -1860,6 +2052,99 @@ fn normalize_number(value: &str, arg: &definitions::Arg) -> Option<String> {
     } else {
         number.to_string()
     })
+}
+
+pub(crate) fn restrict_number_input(value: &mut String, arg: &definitions::Arg) {
+    let negative = arg.min.is_none_or(|min| min < 0.0);
+    let decimal = arg.precision.is_none_or(|precision| precision < 1.0);
+    let mut out = String::with_capacity(value.len());
+    let mut seen_decimal = false;
+    let mut seen_exp = false;
+    for ch in value.chars() {
+        let ch = if ch == ',' && decimal { '.' } else { ch };
+        match ch {
+            '0'..='9' => out.push(ch),
+            '-' if negative => {
+                if out.is_empty() || out.ends_with(['e', 'E']) {
+                    out.push(ch);
+                }
+            }
+            '+' if decimal && out.ends_with(['e', 'E']) => out.push(ch),
+            '.' if decimal && !seen_decimal && !seen_exp => {
+                seen_decimal = true;
+                out.push(ch);
+            }
+            'e' | 'E' if decimal && !seen_exp && !out.is_empty() => {
+                seen_exp = true;
+                out.push(ch);
+            }
+            _ => {}
+        }
+    }
+    *value = out;
+}
+
+fn is_tab_field(arg: &definitions::Arg) -> bool {
+    matches!(
+        arg.kind.as_str(),
+        "field_input" | "field_number" | "field_numberdropdown" | "field_angle" | "field_note"
+    )
+}
+
+pub(crate) fn tab_fields(
+    workspace: &Workspace,
+    layout: &Layout,
+    root_id: &str,
+) -> Vec<(Id, layout::FieldHit)> {
+    fn visit(
+        workspace: &Workspace,
+        layout: &Layout,
+        id: &str,
+        out: &mut Vec<(Id, layout::FieldHit)>,
+    ) {
+        let Some(placed) = layout.block(id) else {
+            return;
+        };
+        let Some(block) = workspace.blocks.get(id) else {
+            return;
+        };
+        // Collect this block's inline text/number fields and value-input children sorted left-to-right.
+        let mut items: Vec<(f32, Result<layout::FieldHit, Id>)> = Vec::new();
+        for field in &placed.measure.fields {
+            if is_tab_field(&field.arg) {
+                items.push((field.rect.left(), Ok(field.clone())));
+            }
+        }
+        for port in &placed.measure.ports {
+            if !port.statement
+                && let model::Socket::Input(_, name) = &port.socket
+                && let Some(child) = block.inputs.get(name).and_then(Input::visible)
+            {
+                items.push((port.at.x, Err(child.clone())));
+            }
+        }
+        items.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, item) in items {
+            match item {
+                Ok(hit) => out.push((id.to_owned(), hit)),
+                Err(child) => visit(workspace, layout, &child, out),
+            }
+        }
+        for port in &placed.measure.ports {
+            if port.statement
+                && let model::Socket::Input(_, name) = &port.socket
+                && let Some(child) = block.inputs.get(name).and_then(Input::visible)
+            {
+                visit(workspace, layout, child, out);
+            }
+        }
+        if let Some(next) = block.next.as_deref() {
+            visit(workspace, layout, next, out);
+        }
+    }
+    let mut out = Vec::new();
+    visit(workspace, layout, root_id, &mut out);
+    out
 }
 
 fn image(painter: &Painter, asset: egui::ImageSource<'static>, rect: Rect) {
