@@ -767,11 +767,9 @@ impl Editor {
             self.cancel_font_preview();
             self.commit_text();
             let single_text = (mode == Mode::Text)
-                .then(|| {
-                    let items = self.selection.items();
-                    (items.len() == 1).then_some(items[0]).filter(|&idx| {
-                        matches!(&self.document, Document::Vector(v) if v.items.get(idx).and_then(|item| item.editable_text()).is_some())
-                    })
+                .then(|| match self.selection.items() {
+                    &[idx] => Some(idx).filter(|&idx| self.is_editable_text(idx)),
+                    _ => None,
                 })
                 .flatten();
             let keep_selection = mode == Mode::Eraser && !self.document.is_bitmap();
@@ -2196,5 +2194,13 @@ mod tests {
         editor.sync(Some(("sprite", 2, &meta)), &mut runtime);
         assert_eq!(runtime.0.len(), 2);
         assert!(editor.can(Action::Undo));
+    }
+
+    #[test]
+    fn switching_to_text_mode_with_empty_selection_does_not_panic() {
+        let mut editor = Editor::default();
+        editor.set_mode(Mode::Text);
+        assert!(editor.mode == Mode::Text);
+        assert!(editor.text.is_none());
     }
 }
