@@ -507,6 +507,10 @@ impl eframe::App for RustWarpApp {
                 rw_gui::target_pane::show_watermark(ui, state, tab_panel);
             }
 
+            if state.tab == EditorTab::Code {
+                rw_gui::target_pane::paint_costume_watermark(ui, state, tab_panel);
+            }
+
             // タブ（パネルの上に 1px 重なる）
             show_tabs(ui, state, &theme, layout.tab_list);
 

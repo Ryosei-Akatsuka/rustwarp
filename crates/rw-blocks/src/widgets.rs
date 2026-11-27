@@ -41,6 +41,7 @@ pub(super) struct Procedure {
     editing: Option<String>,
     return_kind: Option<String>,
     focus_part: Option<usize>,
+    pan: Vec2,
 }
 
 impl Default for Procedure {
@@ -51,6 +52,7 @@ impl Default for Procedure {
             editing: None,
             return_kind: None,
             focus_part: Some(0),
+            pan: Vec2::ZERO,
         }
     }
 }
@@ -91,6 +93,7 @@ impl Procedure {
         Self {
             parts,
             focus_part,
+            pan: Vec2::ZERO,
             warp: mutation.attr("warp") == Some("true"),
             editing: Some(code.to_owned()),
             return_kind: mutation.attr("return").map(str::to_owned),
@@ -175,16 +178,21 @@ impl Editor {
             let grid_painter = painter.with_clip_rect(painter.clip_rect().intersect(grid_rect));
             grid(&grid_painter, grid_rect, view, palette.get("gridColor"));
         }
+        let layout = self
+            .drag
+            .as_ref()
+            .and_then(|drag| drag.preview.as_ref())
+            .unwrap_or(&self.layout);
         render::draw(
             painter,
-            &self.layout,
+            layout,
             workspace,
             view,
             self.format,
             WidgetId::unique((&self.instance_key, "workspace")),
         );
         for id in &self.highlights {
-            if let Some(b) = self.layout.block(id) {
+            if let Some(b) = layout.block(id) {
                 let outline = b
                     .measure
                     .path
@@ -355,41 +363,38 @@ impl Editor {
             }
         }
         if let Some(drag) = &self.drag {
-            if let Some(snap) = &drag.snap
-                && let Some(root) = drag.layout.block(&drag.root)
+            if drag.preview.is_none()
+                && let Some(connect::Dock::At(socket, _)) =
+                    drag.snap.as_ref().map(|snap| &snap.dock)
             {
-                let occupied_reporter =
-                    if let connect::Dock::At(model::Socket::Input(id, name), false) = &snap.dock {
-                        self.workspace.blocks[id]
-                            .inputs
-                            .get(name)
-                            .and_then(Input::visible)
-                            .and_then(|id| self.layout.block(id))
-                    } else {
-                        None
-                    };
-                if let Some(reporter) = occupied_reporter {
-                    let path = reporter
-                        .measure
-                        .path
-                        .iter()
-                        .map(|p| view.point(reporter.at + p.to_vec2()))
+                let outline = if let Some(block) =
+                    connect::occupant(&self.workspace, socket).and_then(|id| self.layout.block(id))
+                {
+                    Some((block.measure.path.clone(), block.at))
+                } else {
+                    self.layout.block(socket.parent()).and_then(|block| {
+                        let port = block
+                            .measure
+                            .ports
+                            .iter()
+                            .find(|port| port.socket == *socket)?;
+                        let (shape, offset) =
+                            block.measure.empty.iter().find(|(shape, offset)| {
+                                pos2(offset.x, offset.y + shape.size.y / 2.0).distance(port.at)
+                                    < 0.01
+                            })?;
+                        Some((shape.points(), block.at + *offset))
+                    })
+                };
+                if let Some((points, at)) = outline {
+                    let points = points
+                        .into_iter()
+                        .map(|point| view.point(at + point.to_vec2()))
                         .collect();
                     wp.add(egui::Shape::closed_line(
-                        path,
+                        points,
                         Stroke::new(2.0 * view.zoom, palette.get("replacementGlow")),
                     ));
-                } else {
-                    let color = palette.get("insertionMarker").gamma_multiply(0.2);
-                    let mut mesh = egui::Mesh::default();
-                    let path: Vec<_> = root
-                        .measure
-                        .path
-                        .iter()
-                        .map(|p| view.point(snap.at + p.to_vec2()))
-                        .collect();
-                    layout::tessellate(&mut mesh, &path, Vec2::ZERO, color, Stroke::NONE);
-                    wp.add(egui::Shape::mesh(mesh));
                 }
             }
             let editor_rect = category_rect.union(workspace);
@@ -761,6 +766,7 @@ impl Editor {
         let frame = Frame::NONE
             .inner_margin(Margin::symmetric(0, 4))
             .fill(palette.get("contextMenuBackground"))
+            .corner_radius(4)
             .stroke(Stroke::new(1.0, palette.get("contextMenuBorder")));
         popup.frame(frame).width(width).show(|ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -797,7 +803,9 @@ impl Editor {
         });
         match chosen {
             Some(MenuAction::Duplicate(id)) => {
-                self.duplicate(&id, self.context_at + vec2(16.0, 16.0), true, rt)
+                if let Some(block) = self.layout.block(&id) {
+                    self.paste_blocks(&self.workspace.clone(), &id, block.at, rt);
+                }
             }
             Some(MenuAction::Delete(id)) => self.remove_block(&id, true, rt),
             Some(MenuAction::ToggleComment(id)) => {
@@ -931,21 +939,29 @@ impl Editor {
                     egui::Order::Tooltip,
                     egui::Id::unique("stage-eyedropper"),
                 ));
-                let rect = Rect::from_center_size(sample.point + vec2(56.0, -56.0), vec2(80.0, 80.0));
+                let rect =
+                    Rect::from_center_size(sample.point + vec2(56.0, -56.0), vec2(80.0, 80.0));
                 painter.image(
                     texture.id(),
                     rect,
                     Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
-                painter.rect_stroke(rect, 0.0, Stroke::new(2.0, Color32::BLACK), StrokeKind::Outside);
+                painter.rect_stroke(
+                    rect,
+                    0.0,
+                    Stroke::new(2.0, Color32::BLACK),
+                    StrokeKind::Outside,
+                );
                 painter.rect_stroke(
                     Rect::from_center_size(rect.center(), vec2(6.0, 6.0)),
                     0.0,
                     Stroke::new(1.0, Color32::BLACK),
                     StrokeKind::Outside,
                 );
-                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("stage-eyedropper-texture"), texture));
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(egui::Id::unique("stage-eyedropper-texture"), texture)
+                });
             }
             self.field = Some(edit);
             return;
@@ -961,7 +977,6 @@ impl Editor {
         let arg = &edit.field.arg;
         let mut selected = None;
         let mut close = false;
-        let mut commit = false;
         let mut action = None;
         let menu = layout::is_menu(arg);
         let color = arg.kind == "field_colour_slider";
@@ -990,25 +1005,92 @@ impl Editor {
         } else {
             Vec::new()
         };
-        let anchor = if menu || color || matrix {
-            edit.anchor.left_bottom()
+        let dropdown = menu || color || matrix || note || touch;
+        let bounds = ui.max_rect().intersect(ui.ctx().content_rect());
+        let now = ui.input(|input| input.time);
+        let opened_at = *edit.opened_at.get_or_insert(now);
+        let animation = ((now - opened_at) / 0.25).clamp(0.0, 1.0) as f32;
+        let progress = 1.0 - (1.0 - animation).powi(3);
+        if dropdown && animation < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let size = edit
+            .popup_size
+            .unwrap_or(vec2(170.0, if touch { 320.0 } else { 200.0 }));
+        let above = dropdown
+            && edit.anchor.bottom() + size.y > bounds.bottom()
+            && edit.anchor.top() - size.y >= bounds.top();
+        let anchor = if dropdown {
+            let x = (edit.anchor.center().x - size.x / 2.0)
+                .clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left()));
+            let y = if above {
+                edit.anchor.top() - size.y - 20.0 * progress
+            } else {
+                edit.anchor.bottom() + 20.0 * progress
+            };
+            pos2(x, y)
         } else {
             edit.anchor.left_top()
         };
-        let style = theme_frame(palette);
+        let [primary, _, tertiary] = definitions::definition(&self.definitions, &block.opcode)
+            .map(|definition| palette.block(definition))
+            .unwrap_or_else(|| palette.category("more"));
+        let keypad_colors = model
+            .parents()
+            .get(edit.block.as_str())
+            .and_then(|parent| model.blocks.get(parent.parent()))
+            .and_then(|parent| definitions::definition(&self.definitions, &parent.opcode))
+            .map_or([primary, primary, tertiary], |definition| {
+                palette.block(definition)
+            });
+        let style = if dropdown {
+            theme_frame(palette)
+                .fill(keypad_colors[0])
+                .stroke(Stroke::new(1.0, keypad_colors[2]))
+        } else {
+            theme_frame(palette)
+        };
         let area = egui::Area::new(WidgetId::unique((&self.instance_key, "field")))
             .order(egui::Order::Foreground)
             .fixed_pos(anchor)
+            .fade_in(false)
             .constrain(true)
             .show(ui.ctx(), |ui| {
+                if dropdown {
+                    ui.multiply_opacity(progress);
+                    // Scratch Blocks uses a 16 px square rotated by 45 degrees.
+                    let half_diagonal = 8.0 * std::f32::consts::SQRT_2;
+                    let x = edit.anchor.center().x.clamp(
+                        anchor.x + 20.0,
+                        (anchor.x + size.x - 20.0).max(anchor.x + 20.0),
+                    );
+                    let edge = anchor.y + if above { size.y } else { 0.0 };
+                    let direction = if above { 1.0 } else { -1.0 };
+                    let points = vec![
+                        pos2(x - half_diagonal, edge),
+                        pos2(x, edge + direction * half_diagonal),
+                        pos2(x + half_diagonal, edge),
+                        pos2(x, edge - direction),
+                    ];
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        points,
+                        keypad_colors[0],
+                        Stroke::new(1.0, keypad_colors[2]),
+                    ));
+                    ui.visuals_mut().override_text_color = Some(palette.get("text"));
+                }
                 style.show(ui, |ui| {
                     if menu {
                         egui::ScrollArea::vertical()
                             .max_height(240.0)
                             .show(ui, |ui| {
                                 for (label, value) in options {
-                                    let record = sound_menu && value.is_empty() && label == "record...";
-                                    if ui.selectable_label(!record && edit.value == value, &label).clicked() {
+                                    let record =
+                                        sound_menu && value.is_empty() && label == "record...";
+                                    if ui
+                                        .selectable_label(!record && edit.value == value, &label)
+                                        .clicked()
+                                    {
                                         if record {
                                             raw(rt, "recordSound", json!([]));
                                             close = true;
@@ -1087,7 +1169,7 @@ impl Editor {
                                 }))
                                 .font(FontId::proportional(12.0)),
                         );
-                        if edit.fresh && !touch {
+                        if edit.fresh {
                             response.request_focus();
                             if let Some(mut edit_state) =
                                 egui::TextEdit::load_state(ui.ctx(), response.id)
@@ -1126,55 +1208,19 @@ impl Editor {
                             }
                         }
                         if touch {
-                            for keys in [
-                                ["7", "8", "9"],
-                                ["4", "5", "6"],
-                                ["1", "2", "3"],
-                                ["-", "0", "."],
-                            ] {
-                                ui.horizontal(|ui| {
-                                    for key in keys {
-                                        let enabled = match key {
-                                            "." => arg
-                                                .precision
-                                                .is_none_or(|precision| precision < 1.0),
-                                            "-" => arg.min.is_none_or(|min| min < 0.0),
-                                            _ => true,
-                                        };
-                                        if ui
-                                            .add_enabled(
-                                                enabled,
-                                                egui::Button::new(key).min_size(vec2(48.0, 40.0)),
-                                            )
-                                            .clicked()
-                                        {
-                                            if !edit.keypad_started {
-                                                edit.value.clear();
-                                                edit.keypad_started = true;
-                                            }
-                                            if key == "-" {
-                                                if edit.value.starts_with('-') {
-                                                    edit.value.remove(0);
-                                                } else {
-                                                    edit.value.insert(0, '-');
-                                                }
-                                            } else if key != "." || !edit.value.contains('.') {
-                                                edit.value.push_str(key);
-                                            }
-                                        }
-                                    }
-                                });
-                            }
-                            ui.horizontal(|ui| {
-                                if ui.button("⌫").clicked() {
-                                    edit.value.pop();
-                                }
-                                commit |= ui.button("OK").clicked();
-                            });
+                            crate::special_fields::edit_keypad(
+                                ui,
+                                &mut edit.value,
+                                response.id,
+                                arg,
+                                keypad_colors,
+                                palette.get("numPadText"),
+                            );
                         }
                     }
                 })
             });
+        edit.popup_size = Some(area.response.rect.size());
         let (escape, enter, clicked_out) = ui.input(|input| {
             (
                 input.key_pressed(Key::Escape),
@@ -1192,7 +1238,7 @@ impl Editor {
         if escape || close {
             return;
         }
-        if selected.is_none() && (commit || enter || clicked_out) && (!menu || numeric) {
+        if selected.is_none() && (enter || clicked_out) && (!menu || numeric) {
             let valid = if numeric {
                 normalize_number(&edit.value, arg)
             } else if note {
@@ -1212,7 +1258,7 @@ impl Editor {
         }
         if let Some((label, value)) = selected {
             self.commit_field(edit, label, value, rt);
-        } else if !clicked_out && !enter && !commit {
+        } else if !clicked_out && !enter {
             edit.fresh = false;
             self.field = Some(edit);
         }

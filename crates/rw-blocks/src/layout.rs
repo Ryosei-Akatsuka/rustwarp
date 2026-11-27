@@ -96,6 +96,17 @@ impl Layout {
         palette: Palette,
         choices: impl Fn(&Block, &Arg) -> Vec<(String, String)>,
     ) -> Self {
+        Self::build_with_marker(ctx, workspace, definitions, palette, choices, None)
+    }
+
+    pub fn build_with_marker(
+        ctx: &Context,
+        workspace: &Workspace,
+        definitions: &Definitions,
+        palette: Palette,
+        choices: impl Fn(&Block, &Arg) -> Vec<(String, String)>,
+        marker: Option<(&str, f32)>,
+    ) -> Self {
         let mut result = Self::default();
         let mut measures = BTreeMap::new();
         for root in &workspace.roots {
@@ -111,7 +122,7 @@ impl Layout {
                     let home = definition(definitions, &block.opcode)
                         .cloned()
                         .unwrap_or_default();
-                    let measure = Measure::new(
+                    let mut measure = Measure::new(
                         ctx,
                         id,
                         block,
@@ -121,6 +132,15 @@ impl Layout {
                         &measures,
                         &choices,
                     );
+                    if let Some((marker_id, width)) = marker
+                        && id == marker_id
+                    {
+                        measure.outline.size.x = measure.outline.size.x.max(width);
+                        measure.stack_width = measure.stack_width.max(width);
+                        measure.path = measure.outline.points();
+                        measure.decorations.clear();
+                        measure.empty.clear();
+                    }
                     measures.insert(id.clone(), Arc::new(measure));
                     continue;
                 }
@@ -164,12 +184,21 @@ impl Layout {
                 } else {
                     measure.colors[2]
                 };
+                let is_marker = marker.is_some_and(|(marker_id, _)| id == marker_id);
                 tessellate(
                     &mut mesh,
                     &measure.path,
                     at.to_vec2(),
-                    measure.colors[0],
-                    Stroke::new(1.0, stroke),
+                    if is_marker {
+                        palette.get("insertionMarker").gamma_multiply(0.2)
+                    } else {
+                        measure.colors[0]
+                    },
+                    if is_marker {
+                        Stroke::NONE
+                    } else {
+                        Stroke::new(1.0, stroke)
+                    },
                 );
                 for (empty, offset) in &measure.empty {
                     tessellate(

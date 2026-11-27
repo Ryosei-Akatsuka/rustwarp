@@ -48,11 +48,18 @@ impl Editor {
                 let close_center = header.right_center() - vec2(30.0, 0.0);
                 let close_rect = Rect::from_center_size(close_center, Vec2::splat(28.0));
                 let close = ui.interact(close_rect, id.with("close"), Sense::click());
+                let shadow = if close.hovered() { 4.0 } else { 2.0 };
+                let radius = if close.hovered() { 15.4 } else { 14.0 };
                 ui.painter()
-                    .circle_filled(close_center, 14.0, theme.ui_black_transparent);
-                let cross = Stroke::new(2.0, theme.ui_modal_header_foreground);
-                for y in [-4.0, 4.0] {
-                    let offset = vec2(4.0, y);
+                    .circle_filled(close_center, radius, theme.ui_black_transparent);
+                ui.painter().circle_stroke(
+                    close_center,
+                    radius + shadow / 2.0,
+                    Stroke::new(shadow, theme.ui_black_transparent),
+                );
+                let cross = Stroke::new(2.5, theme.ui_modal_header_foreground);
+                for y in [-3.0, 3.0] {
+                    let offset = vec2(3.0, y);
                     ui.painter()
                         .line_segment([close_center - offset, close_center + offset], cross);
                 }
@@ -133,6 +140,16 @@ impl Editor {
                             vec2(48.0 * 50.0 / 43.0, 48.0),
                         ),
                     );
+                    if i == 2 {
+                        // The SVG loader lacks the browser's Helvetica Neue.
+                        dialog_text(
+                            ui,
+                            card.center_top() + vec2(0.0, 41.0),
+                            "text",
+                            TextStyle::gui(12.0 * 48.0 / 49.0).bold(),
+                            Color32::WHITE,
+                        );
+                    }
                     dialog_text(
                         ui,
                         card.center_top() + vec2(0.0, 86.5),
@@ -294,7 +311,10 @@ impl Editor {
         let painter = ui.painter().with_clip_rect(preview);
         // The declaration editor uses Scratch Blocks' 0.9 workspace scale.
         let start = preview.min + (preview.size() * scale - scaled_size) / 2.0;
-        let origin = pos2(start.x.min(preview.right() - scaled_size.x - 12.0), start.y);
+        let start = pos2(start.x.min(preview.right() - scaled_size.x - 12.0), start.y);
+        let content = Rect::from_min_size((start - preview.min).to_pos2(), scaled_size);
+        procedure.pan = preview_scrollbars(ui, id, preview, content, procedure.pan, palette);
+        let origin = start + procedure.pan;
         let view = View {
             origin,
             zoom: scale,
@@ -345,6 +365,14 @@ impl Editor {
                 4.0 * scale
             };
             if focused || shape != Some(Shape::Boolean) {
+                if focused {
+                    painter.rect_stroke(
+                        field.expand(3.0 * scale),
+                        radius + 2.0 * scale,
+                        Stroke::new(2.0 * scale, colors[2]),
+                        StrokeKind::Middle,
+                    );
+                }
                 painter.rect(
                     field,
                     radius,
@@ -385,6 +413,7 @@ impl Editor {
                 let response = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(preview), |ui| {
                         ui.set_clip_rect(preview);
+                        ui.visuals_mut().selection.bg_fill = Color32::from_rgb(179, 215, 255);
                         ui.add(edit)
                     })
                     .inner;
@@ -404,7 +433,7 @@ impl Editor {
                 enter |= response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
             }
             let delete = Rect::from_center_size(
-                field.center_top() - vec2(0.0, 28.7),
+                field.center_top() - vec2(0.0, 24.75),
                 Vec2::splat(24.0 * scale),
             );
             if part_count > 1 || focused {
@@ -422,6 +451,58 @@ impl Editor {
         }
         enter
     }
+}
+
+fn preview_scrollbars(
+    ui: &egui::Ui,
+    id: WidgetId,
+    preview: Rect,
+    content: Rect,
+    mut pan: Vec2,
+    palette: Palette,
+) -> Vec2 {
+    if preview.width() <= 12.0 {
+        return pan;
+    }
+    let (min, max) = input::scroll_limits(content, preview.size());
+    pan = pan.clamp(min, max);
+    for horizontal in [true, false] {
+        let axis = usize::from(!horizontal);
+        let track = if horizontal {
+            Rect::from_min_max(
+                preview.left_bottom() + vec2(0.5, -11.5),
+                preview.right_bottom() - vec2(11.5, 0.5),
+            )
+        } else {
+            Rect::from_min_max(
+                preview.right_top() + vec2(-11.5, 0.5),
+                preview.right_bottom() - vec2(0.5, 11.5),
+            )
+        };
+        let limit = max[axis] - min[axis];
+        let bar = input::Scrollbar::new(
+            track,
+            horizontal,
+            false,
+            limit,
+            preview.size()[axis],
+            max[axis] - pan[axis],
+        );
+        let handle = ui.interact(bar.handle, id.with(("scroll-handle", axis)), Sense::drag());
+        if handle.dragged() {
+            let travel = (bar.track.size()[axis] - bar.handle.size()[axis]).max(1.0);
+            pan[axis] = (pan[axis]
+                - ui.input(|input| input.pointer.delta()[axis]) * limit / travel)
+                .clamp(min[axis], max[axis]);
+        }
+        let color = palette.get(if handle.hovered() {
+            "scrollbarHover"
+        } else {
+            "scrollbar"
+        });
+        ui.painter().rect_filled(bar.handle, 3.0, color);
+    }
+    pan
 }
 
 fn dialog_text(ui: &egui::Ui, center: Pos2, value: &str, style: TextStyle, color: Color32) {

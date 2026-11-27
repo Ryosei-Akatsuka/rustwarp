@@ -47,6 +47,25 @@ pub(crate) mod widgets;
 
 pub(crate) use widgets::ContextMenuItem;
 
+/// Paint the active costume in the Code panel using the shared thumbnail cache.
+pub fn paint_costume_watermark(ui: &Ui, state: &AppState, panel: Rect) {
+    let Some(target) = state.editing() else {
+        return;
+    };
+    let Some(source) = thumbnails::source(state, &target.id, target.current_costume) else {
+        return;
+    };
+    let image = egui::Image::new(source);
+    let limit = egui::Vec2::splat(48.0);
+    let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), limit)
+    else {
+        return;
+    };
+    let size = texture.size * (48.0 / texture.size.max_elem()).min(1.0);
+    let rect = Rect::from_min_size(panel.right_top() + egui::vec2(-20.0 - size.x, 20.0), size);
+    image.tint(egui::Color32::from_white_alpha(89)).paint_at(ui, rect);
+}
+
 pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
     debug_fill(state);
 

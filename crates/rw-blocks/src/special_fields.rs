@@ -178,3 +178,98 @@ pub(crate) fn edit_note(ui: &mut egui::Ui, value: &mut String) -> Option<i32> {
     }
     played
 }
+
+/// Scratch Blocks' numeric keypad edits the same selection as the inline input.
+pub(crate) fn edit_keypad(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    text_id: egui::Id,
+    arg: &crate::definitions::Arg,
+    colors: [Color32; 3],
+    text_color: Color32,
+) {
+    let negative = arg.min.is_none_or(|min| min < 0.0);
+    let decimal = arg.precision.is_none_or(|precision| precision < 1.0);
+    let rows = if negative { 5.0 } else { 4.0 };
+    let (board, _) = ui.allocate_exact_size(vec2(168.0, rows * 56.0), Sense::hover());
+    for (index, label) in [
+        "7", "8", "9", "4", "5", "6", "1", "2", "3", ".", "0", "-", "", "⌫",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if label.is_empty() || (label == "." && !decimal) || (label == "-" && !negative) {
+            continue;
+        }
+        let slot = if label == "⌫" && !negative {
+            11
+        } else {
+            index
+        };
+        let rect = Rect::from_min_size(
+            board.min
+                + vec2(
+                    (slot % 3) as f32 * 56.0 + 4.0,
+                    (slot / 3) as f32 * 56.0 + 4.0,
+                ),
+            Vec2::splat(48.0),
+        );
+        let response = ui.interact(rect, text_id.with(("key", label)), Sense::click());
+        let fill = if response.is_pointer_button_down_on() {
+            colors[1]
+        } else {
+            colors[0]
+        };
+        ui.painter().rect(
+            rect,
+            4.0,
+            fill,
+            Stroke::new(1.0, colors[2]),
+            StrokeKind::Inside,
+        );
+        crate::render::paint_text(
+            ui.painter(),
+            rect.center(),
+            Align2::CENTER_CENTER,
+            label,
+            rw_theme::text::TextStyle::gui(16.0).weight(rw_theme::text::Weight::SemiBold),
+            text_color,
+        );
+        if response.clicked()
+            && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), text_id)
+        {
+            use egui::text::{CCursor, CCursorRange};
+
+            let length = value.chars().count();
+            let mut selection = state.cursor.char_range().map_or(length..length, |range| {
+                let range = range.as_sorted_char_range();
+                range.start.0.min(length)..range.end.0.min(length)
+            });
+            let replacement = if label == "⌫" {
+                if selection.is_empty() {
+                    selection.start = selection.start.saturating_sub(1);
+                }
+                ""
+            } else {
+                label
+            };
+            let start = value
+                .char_indices()
+                .nth(selection.start)
+                .map_or(value.len(), |(byte, _)| byte);
+            let end = value
+                .char_indices()
+                .nth(selection.end)
+                .map_or(value.len(), |(byte, _)| byte);
+            value.replace_range(start..end, replacement);
+            state
+                .cursor
+                .set_char_range(Some(CCursorRange::one(CCursor::new(
+                    selection.start + replacement.chars().count(),
+                ))));
+            egui::TextEdit::store_state(ui.ctx(), text_id, state);
+            ui.memory_mut(|memory| memory.request_focus(text_id));
+            ui.ctx().request_repaint();
+        }
+    }
+}

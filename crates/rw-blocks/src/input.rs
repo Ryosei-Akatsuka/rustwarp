@@ -304,7 +304,7 @@ impl Editor {
         let drag_at = self.view(workspace).world(pointer);
         if let Some(drag) = &mut self.drag {
             drag.at = drag_at - drag.offset;
-            drag.snap = if workspace.contains(pointer) {
+            let snap = if workspace.contains(pointer) {
                 connect::find(
                     &self.layout,
                     &drag.layout,
@@ -318,6 +318,21 @@ impl Editor {
             } else {
                 None
             };
+            if drag.snap.as_ref().map(|snap| &snap.dock) != snap.as_ref().map(|snap| &snap.dock) {
+                drag.preview = snap.as_ref().and_then(|snap| {
+                    connect::preview(
+                        ui.ctx(),
+                        &self.workspace,
+                        &self.layout,
+                        drag,
+                        snap,
+                        &self.definitions,
+                        palette,
+                        state,
+                    )
+                });
+            }
+            drag.snap = snap;
         }
         if released {
             if let Some(drag) = &self.drag
@@ -427,7 +442,7 @@ impl Editor {
         if self.drag.is_none()
             && (response.has_focus() || (inside && ui.memory(|memory| memory.focused().is_none())))
         {
-            self.shortcuts(ui, drag_at, rt);
+            self.shortcuts(ui, rt);
         }
         self.clamp_scroll(workspace, flyout, categories);
     }
@@ -442,7 +457,7 @@ impl Editor {
                 .then_some(id);
         }
         let block = self.workspace.blocks.get(&id)?;
-        if block.shadow {
+        if block.shadow && !block.opcode.starts_with("argument_reporter_") {
             id = self.workspace.parents().get(id.as_str())?.parent().clone();
         }
         self.workspace.blocks[&id]
@@ -492,7 +507,8 @@ impl Editor {
                 anchor: view.rect(field.rect.translate(block.at.to_vec2())),
                 fresh: true,
                 touch,
-                keypad_started: false,
+                popup_size: None,
+                opened_at: None,
                 hsv: None,
                 eyedropper: false,
                 matrix_painting: None,
@@ -579,7 +595,7 @@ impl Editor {
         }
     }
 
-    fn shortcuts(&mut self, ui: &egui::Ui, at: Pos2, rt: &mut dyn Runtime) {
+    fn shortcuts(&mut self, ui: &egui::Ui, rt: &mut dyn Runtime) {
         let (undo, redo, copy, cut, paste, delete) = ui.input_mut(|input| {
             let command = egui::Modifiers::COMMAND;
             let shift_command = command | egui::Modifiers::SHIFT;
@@ -611,20 +627,20 @@ impl Editor {
                         .get("deletable")
                         .is_none_or(|value| value != "false")
             });
-            if (copy || cut) && movable && deletable {
-                self.clipboard = Some((self.workspace.clone(), id.clone()));
+            if (copy || cut)
+                && movable
+                && deletable
+                && let Some(block) = self.layout.block(&id)
+            {
+                self.clipboard = Some((self.workspace.clone(), id.clone(), block.at));
             }
             if (delete || cut && movable) && deletable {
                 self.remove_block(&id, true, rt);
             }
         }
-        if paste && let Some((source, id)) = self.clipboard.take() {
-            let old = self.workspace.clone();
-            let mut target = std::mem::take(&mut self.workspace);
-            self.selected_block = target.import(&source, &id, at, true, || self.new_id());
-            self.workspace = target;
-            self.clipboard = Some((source, id));
-            self.finish(old, rt);
+        if paste && let Some((source, id, at)) = self.clipboard.take() {
+            self.paste_blocks(&source, &id, at, rt);
+            self.clipboard = Some((source, id, at));
         }
     }
 
@@ -659,15 +675,8 @@ impl Editor {
     }
 
     fn pan_limits(&self, rect: Rect) -> (Vec2, Vec2) {
-        // Scratch Blocks bounds the content by at least half a visible workspace
-        // on each side. The opposite edge can scroll all the way into view.
         let bounds = self.layout.bounds.unwrap_or(Rect::from_pos(Pos2::ZERO));
-        let view = rect.size();
-        let lo = bounds.min.to_vec2() * self.zoom;
-        let hi = bounds.max.to_vec2() * self.zoom;
-        let content_lo = (lo - view / 2.0).min(hi - view);
-        let content_hi = (hi + view / 2.0).max(lo + view);
-        (view - content_hi, -content_lo)
+        scroll_limits(bounds * self.zoom, rect.size())
     }
 
     pub(super) fn scrollbars(&self, workspace: Rect, flyout: Rect) -> Vec<Scrollbar> {
@@ -721,6 +730,15 @@ impl Editor {
     }
 }
 
+/// Reserve at least half a viewport around the blocks, as Scratch Blocks does.
+pub(super) fn scroll_limits(bounds: Rect, view: Vec2) -> (Vec2, Vec2) {
+    let lo = bounds.min.to_vec2();
+    let hi = bounds.max.to_vec2();
+    let content_lo = (lo - view / 2.0).min(hi - view);
+    let content_hi = (hi + view / 2.0).max(lo + view);
+    (view - content_hi, -content_lo)
+}
+
 pub(super) const EXTENSION_HEIGHT: f32 = 54.0;
 pub(super) const CATEGORY_ROW: f32 = 46.0;
 
@@ -732,7 +750,7 @@ pub(super) struct Scrollbar {
 }
 
 impl Scrollbar {
-    fn new(
+    pub(super) fn new(
         track: Rect,
         horizontal: bool,
         flyout: bool,

@@ -115,6 +115,7 @@ struct Drag {
     offset: Vec2,
     at: Pos2,
     snap: Option<Snap>,
+    preview: Option<Layout>,
 }
 
 enum Press {
@@ -158,7 +159,8 @@ struct FieldEdit {
     anchor: Rect,
     fresh: bool,
     touch: bool,
-    keypad_started: bool,
+    popup_size: Option<Vec2>,
+    opened_at: Option<f64>,
     hsv: Option<egui::ecolor::Hsva>,
     eyedropper: bool,
     matrix_painting: Option<bool>,
@@ -229,7 +231,7 @@ pub struct Editor {
     dialog: Option<widgets::Dialog>,
     sequence: u64,
     instance_key: String,
-    clipboard: Option<(Workspace, Id)>,
+    clipboard: Option<(Workspace, Id, Pos2)>,
     highlights: BTreeSet<Id>,
     report: Option<(Id, String)>,
 }
@@ -338,9 +340,20 @@ impl Editor {
 
     pub fn on_event(&mut self, event: &Event) {
         match event {
-            Event::StageColorSampled { x, y, width, height, rgba, pixels, selected } => {
+            Event::StageColorSampled {
+                x,
+                y,
+                width,
+                height,
+                rgba,
+                pixels,
+                selected,
+            } => {
                 if self.field.as_ref().is_some_and(|field| field.eyedropper)
-                    && width.checked_mul(*height).and_then(|area| area.checked_mul(4)) == Some(pixels.len())
+                    && width
+                        .checked_mul(*height)
+                        .and_then(|area| area.checked_mul(4))
+                        == Some(pixels.len())
                 {
                     self.stage_color = Some(StageColor {
                         point: pos2(*x, *y),
@@ -351,7 +364,11 @@ impl Editor {
                 }
             }
             Event::StageEyedropperEnded => {
-                if !self.stage_color.as_ref().is_some_and(|sample| sample.selected) {
+                if !self
+                    .stage_color
+                    .as_ref()
+                    .is_some_and(|sample| sample.selected)
+                {
                     self.stage_color = None;
                     if let Some(field) = &mut self.field {
                         field.eyedropper = false;
@@ -436,6 +453,7 @@ impl Editor {
     fn synchronize(&mut self, state: &AppState, rt: &mut dyn Runtime) {
         if self.target != state.editing_target {
             self.cancel_drag();
+            self.cancel_field(rt);
             if let Some(old) = self.target.take() {
                 self.positions.insert(old.clone(), (self.pan, self.zoom));
             }
@@ -474,8 +492,15 @@ impl Editor {
             self.workspace = next;
             self.layout_dirty = true;
             self.flyout_dirty = true;
-            self.field = None;
+            self.cancel_field(rt);
         }
+    }
+
+    fn cancel_field(&mut self, rt: &mut dyn Runtime) {
+        if self.field.take().is_some_and(|edit| edit.eyedropper) {
+            raw(rt, "stageEyedropper.cancel", json!([]));
+        }
+        self.stage_color = None;
     }
 
     fn highlight_reset(&mut self) {
@@ -588,10 +613,15 @@ impl Editor {
                 self.capture_context = Some(point);
             }
             "context-block" => {
-                if let Some(source) = self.flyout.workspace.roots.first().cloned() {
+                if let Some(source) = self.flyout.workspace.roots.first().cloned()
+                    && let Some(block) = self.flyout.layout.block(&source)
+                {
                     let before = self.workspace.clone();
                     let point = pos2(workspace.right() - 138.0, workspace.top() + 157.0);
-                    let at = self.view(workspace).world(point - vec2(38.0, 9.0));
+                    let view = self.flyout_view(flyout);
+                    let picked = view.rect(block.bounds).center().floor();
+                    let offset = picked - view.point(block.at);
+                    let at = self.view(workspace).world(point - offset);
                     let seed = self.new_id();
                     let mut index = 0;
                     self.context_block =
@@ -823,11 +853,19 @@ impl Editor {
         let at = self.view(workspace).world(start) - offset;
         let source = source.clone();
         let mut floating = Workspace::default();
-        let (root, before) = if from_flyout {
+        // Scratch duplicates the shadow arguments on a custom block definition.
+        let duplicate_argument = source.blocks[&id].shadow
+            && source.blocks[&id].opcode.starts_with("argument_reporter_");
+        let (root, before) = if from_flyout || duplicate_argument {
             let Some(root) = floating.import(&source, &id, Pos2::ZERO, true, || self.new_id())
             else {
                 return;
             };
+            if duplicate_argument {
+                if let Some(block) = floating.blocks.get_mut(&root) {
+                    block.shadow = false;
+                }
+            }
             (root, None)
         } else {
             let ids = source.descendants(&id);
@@ -860,6 +898,7 @@ impl Editor {
             offset,
             at,
             snap: None,
+            preview: None,
         });
     }
 
@@ -871,10 +910,23 @@ impl Editor {
         self.press = None;
     }
 
-    fn duplicate(&mut self, id: &str, at: Pos2, include_next: bool, rt: &mut dyn Runtime) {
+    fn paste_blocks(&mut self, source: &Workspace, id: &str, mut at: Pos2, rt: &mut dyn Runtime) {
+        // Place a duplicate at the copied coordinates unless a block is already there.
+        while self
+            .layout
+            .scripts
+            .iter()
+            .flat_map(|script| &script.blocks)
+            .any(|block| {
+                self.workspace.blocks.contains_key(&block.id)
+                    && (at - block.at).abs().max_elem() <= 1.0
+            })
+        {
+            at += vec2(connect::SNAP_RADIUS, connect::SNAP_RADIUS * 2.0);
+        }
         let old = self.workspace.clone();
         let mut target = std::mem::take(&mut self.workspace);
-        self.selected_block = target.import(&old, id, at, include_next, || self.new_id());
+        self.selected_block = target.import(source, id, at, true, || self.new_id());
         self.workspace = target;
         self.finish(old, rt);
     }
