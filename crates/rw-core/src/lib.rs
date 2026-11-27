@@ -20,8 +20,23 @@ pub enum StageSizeMode {
     Small,
     #[default]
     Large,
-    /// TurboWarp 独自の「ステージを大きく」モードはなく、全画面は別フラグで扱う
+    /// ステージを原寸で表示する（`STAGE_SIZE_MODES.full`）
+    Full,
+    /// 幅が足りないときに `Full` が解決される表示サイズ。トグルからは選ばない
     Constrained,
+}
+
+/// プロジェクトのステージ解像度（`state.scratchGui.customStageSize`）。既定は 480x360。
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct StageSize {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Default for StageSize {
+    fn default() -> Self {
+        Self { width: 480.0, height: 360.0 }
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -205,6 +220,8 @@ pub enum Event {
 pub struct AppState {
     pub tab: EditorTab,
     pub stage_size: StageSizeMode,
+    /// プロジェクトのステージ解像度。ステージの表示倍率の計算に使う。
+    pub custom_stage_size: StageSize,
     pub fullscreen: bool,
     pub project_title: String,
     pub running: bool,
