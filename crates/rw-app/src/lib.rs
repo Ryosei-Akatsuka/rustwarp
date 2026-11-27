@@ -24,6 +24,8 @@ use rw_bridge::Runtime;
 use rw_core::{AppState, EditorTab, StageSize, StageSizeMode};
 use rw_theme::{metrics, Theme};
 
+use rw_gui::asset_list::{self, AssetKind};
+use rw_gui::backpack::{self, Backpack, Kind as BackpackKind};
 use rw_gui::stage_header::icons::{self, Filter, Icon};
 use rw_gui::stage_header::{StageHeaderLayout, HEADER_HEIGHT};
 
@@ -72,6 +74,8 @@ pub struct RustWarpApp {
     paint: rw_paint::Editor,
     sound: rw_sound::Editor,
     addons: rw_addons::Addons,
+    backpack: Backpack,
+    asset_selection: Option<(EditorTab, String, usize)>,
 }
 
 impl RustWarpApp {
@@ -91,6 +95,8 @@ impl RustWarpApp {
             paint: Default::default(),
             sound: Default::default(),
             addons: Default::default(),
+            backpack: Backpack::default(),
+            asset_selection: None,
         }
     }
 
@@ -318,6 +324,7 @@ impl eframe::App for RustWarpApp {
         let viewport = ui.max_rect();
 
         if state.fullscreen {
+            self.backpack.layout(&ctx, Rect::NOTHING, self.addons.active(), false);
             // 全画面時は通常のエディター UI を描かない（DOM 上は後ろに残るが、
             // オーバーレイが全面を覆うので見えない）。同じ widget ID の重複も避ける。
             show_fullscreen(ui, state, rt, &theme, viewport);
@@ -334,11 +341,49 @@ impl eframe::App for RustWarpApp {
             paint_stage_surround(ui, layout.body, layout.stage_frame, theme.ui_primary);
 
             // タブパネル（ブロック / コスチューム / 音）
-            let tab_panel = layout.tab_panel;
+            let strip = self.backpack.layout(&ctx, layout.tab_panel, self.addons.active(), self.addons.show_backpack());
+            let tab_panel = Rect::from_min_max(layout.tab_panel.min, strip.right_top());
             component_ui(ui, tab_panel, |ui| match state.tab {
-                EditorTab::Code => self.blocks.show(ui, state, rt, &theme),
-                EditorTab::Costumes => self.paint.show(ui, state, rt, &theme),
-                EditorTab::Sounds => self.sound.show(ui, state, rt, &theme),
+                EditorTab::Code => {
+                    self.blocks.set_script_drop_zone(self.backpack.script_drop_zone(&ctx));
+                    self.blocks.show(ui, state, rt, &theme);
+                    if let Some(target) = state.editing_target.as_deref()
+                        && let Some(script) = self.blocks.take_script_drop()
+                    {
+                        self.backpack.save_script(&ctx, target, script.block, script.thumbnail);
+                    }
+                    if let Some(pointer) = ctx.input(|input| input.pointer.interact_pos())
+                        && let Some((rect, position)) = self.blocks.workspace_drop(pointer)
+                    {
+                        backpack::accept(&ctx, rect, state.editing_target.as_deref(), &[BackpackKind::Script], Some(position));
+                    }
+                }
+                EditorTab::Costumes | EditorTab::Sounds => {
+                    let kind = if state.tab == EditorTab::Costumes { AssetKind::Costumes } else { AssetKind::Sounds };
+                    let outer = ui.max_rect();
+                    asset_list::draw_wrapper(ui.painter(), outer, &theme);
+                    let inner = outer.shrink(1.0);
+                    let selected = self.asset_selection.as_ref().and_then(|(tab, id, index)| {
+                        (*tab == state.tab && Some(id) == state.editing_target.as_ref()).then_some(*index)
+                    });
+                    let selected = component_ui(ui, inner, |ui| {
+                        asset_list::show_kind(ui, state, rt, &theme, kind, selected)
+                    });
+                    self.asset_selection = state.editing_target.clone().zip(selected).map(|(id, index)| (state.tab, id, index));
+                    let split = (inner.left() + asset_list::selector_width(&ctx)).min(inner.right());
+                    let detail = Rect::from_min_max(pos2(split, inner.top()), inner.max);
+                    if let Some(restored) = backpack::accept(
+                        &ctx, Rect::from_min_max(inner.min, detail.left_bottom()),
+                        state.editing_target.as_deref(), &[BackpackKind::Costume, BackpackKind::Sound], None,
+                    ) {
+                        state.tab = if restored == BackpackKind::Sound { EditorTab::Sounds } else { EditorTab::Costumes };
+                    }
+                    asset_list::draw_detail_border(ui.painter(), detail, &theme);
+                    component_ui(ui, detail, |ui| match kind {
+                        AssetKind::Costumes => self.paint.show_for_costume(ui, state, rt, &theme, selected),
+                        AssetKind::Sounds => self.sound.show(ui, state, rt, &theme),
+                    });
+                }
             });
 
             // `.extension-button-container`（コードタブの左下）
@@ -369,6 +414,7 @@ impl eframe::App for RustWarpApp {
                     rw_gui::target_pane::show(ui, state, rt, &theme);
                 });
             }
+            self.backpack.show(ui, strip, &theme, self.addons.active(), state.tab == EditorTab::Code && self.blocks.dragging_script());
 
             state.stage_rect = Some(rect_to_array(layout.stage_rect));
         }

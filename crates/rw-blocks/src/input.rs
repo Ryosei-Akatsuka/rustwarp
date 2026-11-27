@@ -286,6 +286,18 @@ impl Editor {
             };
         }
         if released {
+            if self.script_drop_zone.is_some_and(|zone| zone.contains(pointer))
+                && let Some(drag) = &self.drag
+            {
+                if drag.before.is_some() && let Some(script) = drag.layout.scripts.first() {
+                    self.script_drop = Some(ScriptDrop {
+                        block: drag.root.clone(),
+                        thumbnail: export::script_svg(script),
+                    });
+                }
+                self.cancel_drag();
+                return;
+            }
             if let Some(drag) = self.drag.take() {
                 let before = drag.before.unwrap_or_else(|| self.workspace.clone());
                 if workspace.contains(pointer) || !(in_flyout || categories.contains(pointer)) {

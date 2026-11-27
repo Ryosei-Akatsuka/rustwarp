@@ -6,6 +6,7 @@ import disableVibration from "./upstream/addons/tw-disable-vibration/userscript.
 import disableCompiler from "./upstream/addons/tw-disable-compiler/userscript.js";
 import { installEditorRuntime } from "./runtime.js";
 import { startGamepad } from "./gamepad.js";
+import { installBackpack } from "./backpack.js";
 
 const storageKey = "tw:addons";
 const upstreamScripts = new Map([
@@ -200,6 +201,7 @@ export function installAddons(vm, host) {
     };
     installed.set(vm, controller);
     host.addons = controller;
+    host.backpack = installBackpack(vm);
 
     // The URL override starts from manifest settings, without reading localStorage.
     const initial = query === null ? readStore() : Object.fromEntries(

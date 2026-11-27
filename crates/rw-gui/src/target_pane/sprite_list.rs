@@ -143,6 +143,7 @@ pub fn show(
             );
         }
         if item.response.drag_started() {
+            crate::backpack::drag_sprite(ui.ctx(), &sprite.id);
             drag = DragState {
                 from: index,
                 active: true,
@@ -162,7 +163,7 @@ pub fn show(
             && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
         {
             let target = index_at(p, list_rect, scroll.offset, tile_w, sprites.len());
-            if target != drag.from {
+            if !crate::backpack::is_drop_area(ui.ctx(), p) && target != drag.from {
                 // scratch-gui: ステージを数えないよう +1 した 1 始まりの index。
                 rt.send(raw(
                     "reorderTarget",
@@ -180,6 +181,11 @@ pub fn show(
                 id: sprite.id.clone(),
             });
         }
+        crate::backpack::accept(
+            ui.ctx(), rect.intersect(list_rect), Some(&sprite.id),
+            &[crate::backpack::Kind::Costume, crate::backpack::Kind::Sound, crate::backpack::Kind::Script],
+            Some(egui::pos2(30.0 / 0.675, 30.0 / 0.675)),
+        );
 
         // ドラッグ中のドロップ先ハイライト
         if drag.active && drag_from.is_some() {

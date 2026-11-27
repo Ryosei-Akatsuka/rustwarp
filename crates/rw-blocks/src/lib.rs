@@ -2,6 +2,7 @@
 
 mod connect;
 mod definitions;
+mod export;
 mod geometry;
 mod input;
 mod layout;
@@ -105,6 +106,12 @@ pub struct AddonAction {
     pub id: String,
     pub block_id: Option<String>,
     pub position: Pos2,
+}
+
+/// A script copied from the workspace to an external drop zone.
+pub struct ScriptDrop {
+    pub block: String,
+    pub thumbnail: String,
 }
 
 struct Drag {
@@ -212,6 +219,9 @@ pub struct Editor {
     context_at: Pos2,
     context_block: Option<Id>,
     drag: Option<Drag>,
+    script_drop_zone: Option<Rect>,
+    script_drop: Option<ScriptDrop>,
+    workspace_rect: Rect,
     press: Option<Press>,
     field: Option<FieldEdit>,
     dialog: Option<widgets::Dialog>,
@@ -272,6 +282,9 @@ impl Editor {
             context_at: Pos2::ZERO,
             context_block: None,
             drag: None,
+            script_drop_zone: None,
+            script_drop: None,
+            workspace_rect: Rect::NOTHING,
             press: None,
             field: None,
             dialog: None,
@@ -298,6 +311,24 @@ impl Editor {
 
     pub fn take_addon_actions(&mut self) -> Vec<AddonAction> {
         std::mem::take(&mut self.addon_actions)
+    }
+
+    pub fn set_script_drop_zone(&mut self, rect: Option<Rect>) {
+        self.script_drop_zone = rect;
+    }
+
+    pub fn take_script_drop(&mut self) -> Option<ScriptDrop> {
+        self.script_drop.take()
+    }
+
+    pub fn dragging_script(&self) -> bool {
+        self.drag.as_ref().is_some_and(|drag| drag.before.is_some())
+    }
+
+    pub fn workspace_drop(&self, pointer: Pos2) -> Option<(Rect, Pos2)> {
+        self.workspace_rect.contains(pointer).then(|| {
+            (self.workspace_rect, self.view(self.workspace_rect).world(pointer))
+        })
     }
 
     /// Mark a running block or script with the Scratch stack-glow color.
@@ -521,6 +552,7 @@ impl Editor {
             },
             rect.max,
         );
+        self.workspace_rect = workspace;
         let palette = Palette::new(
             theme,
             self.options.dark_blocks || theme.blocks == BlockTheme::Dark,

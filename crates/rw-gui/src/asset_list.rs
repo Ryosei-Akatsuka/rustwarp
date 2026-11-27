@@ -247,6 +247,11 @@ pub fn show_kind(
             open_item_menu(ui, menu_id, pos, kind, index, count > 1);
         }
         if item.response.drag_started() {
+            let (backpack_kind, asset_id) = match kind {
+                AssetKind::Costumes => (crate::backpack::Kind::Costume, &target.costumes[index].asset_id),
+                AssetKind::Sounds => (crate::backpack::Kind::Sound, &target.sounds[index].asset_id),
+            };
+            crate::backpack::drag_asset(ui.ctx(), backpack_kind, &target.id, index, asset_id);
             drag = DragState {
                 from: index,
                 active: true,
@@ -264,7 +269,7 @@ pub fn show_kind(
             && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
         {
             let new_index = index_at(p, rect, scroll.offset, count);
-            if new_index != drag.from {
+            if !crate::backpack::is_drop_area(ui.ctx(), p) && new_index != drag.from {
                 let method = match kind {
                     AssetKind::Costumes => "reorderCostume",
                     AssetKind::Sounds => "reorderSound",

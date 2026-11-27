@@ -131,6 +131,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         rt,
         theme,
     );
+    crate::backpack::accept(ui.ctx(), selector_rect, None, &[crate::backpack::Kind::Sprite], None);
 
     // 追加ボタン（`.add-button { bottom: .75rem; right: 1rem; }`）
     let main_rect = Rect::from_center_size(
@@ -190,6 +191,13 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         rt,
         theme,
     );
+    if let Some(stage) = stage.as_ref() {
+        crate::backpack::accept(
+            ui.ctx(), stage_rect, Some(&stage.id),
+            &[crate::backpack::Kind::Costume, crate::backpack::Kind::Sound, crate::backpack::Kind::Script],
+            Some(egui::pos2(30.0 / 0.675, 30.0 / 0.675)),
+        );
+    }
 }
 
 /// 開発用。`RUSTWARP_DEBUG_TARGETS=1` のときだけ偽のスプライトを入れる（既定では無効）。
