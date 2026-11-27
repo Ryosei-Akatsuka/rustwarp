@@ -25,11 +25,15 @@ impl Editor {
                 input.key_pressed(Key::Escape),
             )
         });
-        if escape && self.drag.is_some() {
+        if escape && (self.drag.is_some() || self.press.is_some()) {
             self.cancel_drag();
             return;
         }
-        if self.dialog.is_some() || self.field.is_some() || response.context_menu_opened() {
+        if self.dialog.is_some()
+            || self.field.is_some()
+            || response.context_menu_opened()
+            || state.modals.blocks_input()
+        {
             return;
         }
         let Some(pointer) = pointer else {
@@ -40,11 +44,28 @@ impl Editor {
         };
         let inside = response.rect.contains(pointer) && ui.rect_contains_pointer(response.rect);
         let in_flyout = self.options.show_flyout && flyout.contains(pointer);
+        let wheel_event = ui.input(|input| {
+            input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+        });
+        if inside
+            && workspace.contains(pointer)
+            && (wheel_event || zoom != 1.0)
+            && (self.drag.is_some() || self.press.is_some())
+        {
+            // Blockly cancels the current workspace gesture before processing a wheel event.
+            self.cancel_drag();
+        }
         if inside && self.drag.is_none() {
             if categories.contains(pointer) {
                 self.category_scroll -= wheel.y;
             } else if in_flyout {
-                self.flyout_scroll -= wheel.y;
+                if wheel.y != 0.0 {
+                    self.flyout_scroll_target = None;
+                    self.flyout_scroll -= wheel.y;
+                }
             } else if workspace.contains(pointer) {
                 if zoom != 1.0 {
                     self.zoom_to(pointer, workspace, self.zoom * zoom);
@@ -53,8 +74,20 @@ impl Editor {
                 }
             }
         }
+        if let Some(target) = self.flyout_scroll_target {
+            let target = target.min(self.flyout_limit(flyout));
+            let remaining = target - self.flyout_scroll;
+            if remaining.abs() < 1.0 {
+                self.flyout_scroll = target;
+                self.flyout_scroll_target = None;
+            } else {
+                self.flyout_scroll += remaining * 0.3;
+                ui.ctx().request_repaint();
+            }
+        }
         self.clamp_scroll(workspace, flyout, categories);
         if pressed && inside {
+            self.flyout_scroll_target = None;
             response.request_focus();
             if self.options.show_zoom_controls {
                 let buttons = zoom_buttons(workspace);
@@ -102,7 +135,8 @@ impl Editor {
                 if pointer.y < categories.bottom() - EXTENSION_HEIGHT
                     && let Some(category) = self.flyout.categories.get(index)
                 {
-                    self.flyout_scroll = category.y * START_SCALE;
+                    self.flyout_scroll_target = Some(category.y * START_SCALE);
+                    ui.ctx().request_repaint();
                 }
             } else if in_flyout {
                 let at = self.flyout_view(flyout).world(pointer);
@@ -178,22 +212,22 @@ impl Editor {
                 } => {
                     let delta = pointer - at;
                     let threshold = if from_flyout { 10.0 } else { 3.0 };
-                    if delta.length() < threshold {
+                    if delta.length() <= threshold {
                         self.press = Some(Press::Block {
                             id,
                             from_flyout,
                             at,
                         });
-                    } else if from_flyout && delta.x.abs() < delta.y.abs() && in_flyout {
+                    } else if from_flyout
+                        && self.flyout_limit(flyout) > 0.0
+                        && delta.y.atan2(delta.x).to_degrees().abs() >= 70.0
+                    {
+                        self.flyout_scroll -= delta.y;
                         self.press = Some(Press::FlyoutScroll {
                             start: at.y,
-                            scroll: self.flyout_scroll,
+                            scroll: self.flyout_scroll + delta.y,
                         });
-                    } else if !from_flyout
-                        && self.workspace.blocks.get(&id).is_some_and(|b| b.shadow)
-                    {
-                        // Editable shadow inputs stay connected when dragged.
-                    } else {
+                    } else if let Some(id) = self.drag_target(id, from_flyout) {
                         self.start_drag(
                             ui.ctx(),
                             id,
@@ -286,9 +320,23 @@ impl Editor {
             };
         }
         if released {
+            if let Some(drag) = &self.drag
+                && !workspace.contains(pointer)
+                && !(response.rect.contains(pointer)
+                    && (in_flyout || categories.contains(pointer))
+                    && drag.workspace.blocks.get(&drag.root).is_some_and(|block| {
+                        block
+                            .attrs
+                            .get("deletable")
+                            .is_none_or(|value| value != "false")
+                    }))
+            {
+                self.cancel_drag();
+                return;
+            }
             if let Some(drag) = self.drag.take() {
                 let before = drag.before.unwrap_or_else(|| self.workspace.clone());
-                if workspace.contains(pointer) || !(in_flyout || categories.contains(pointer)) {
+                if workspace.contains(pointer) {
                     let delta = drag.snap.as_ref().map_or(drag.at, |snap| snap.at)
                         - before
                             .blocks
@@ -317,7 +365,7 @@ impl Editor {
                 match press {
                     Some(Press::Block {
                         from_flyout, at, ..
-                    }) if (pointer - at).length() <= 5.0 => {
+                    }) if (pointer - at).length() <= if from_flyout { 10.0 } else { 3.0 } => {
                         let touch = ui.input(|input| {
                             input.any_touches()
                                 || input
@@ -376,10 +424,32 @@ impl Editor {
             }
             self.press = None;
         }
-        if self.drag.is_none() && (response.has_focus() || inside) {
+        if self.drag.is_none()
+            && (response.has_focus() || (inside && ui.memory(|memory| memory.focused().is_none())))
+        {
             self.shortcuts(ui, drag_at, rt);
         }
         self.clamp_scroll(workspace, flyout, categories);
+    }
+
+    fn drag_target(&self, mut id: Id, from_flyout: bool) -> Option<Id> {
+        if from_flyout {
+            let block = self.flyout.workspace.blocks.get(&id)?;
+            return block
+                .attrs
+                .get("disabled")
+                .is_none_or(|value| value != "true")
+                .then_some(id);
+        }
+        let block = self.workspace.blocks.get(&id)?;
+        if block.shadow {
+            id = self.workspace.parents().get(id.as_str())?.parent().clone();
+        }
+        self.workspace.blocks[&id]
+            .attrs
+            .get("movable")
+            .is_none_or(|value| value != "false")
+            .then_some(id)
     }
 
     fn click_block(
@@ -447,6 +517,7 @@ impl Editor {
             match action {
                 toolbox::FlyoutAction::Variable(kind) => {
                     self.dialog = Some(widgets::Dialog::Variable {
+                        request: None,
                         kind,
                         id: None,
                         value: String::new(),
@@ -526,10 +597,23 @@ impl Editor {
         if redo || undo {
             self.history(redo, rt);
         } else if let Some(id) = self.selected_block.clone() {
-            if (copy || cut) && self.workspace.blocks.get(&id).is_some_and(|b| !b.shadow) {
+            let movable = self.workspace.blocks.get(&id).is_some_and(|block| {
+                block
+                    .attrs
+                    .get("movable")
+                    .is_none_or(|value| value != "false")
+            });
+            let deletable = self.workspace.blocks.get(&id).is_some_and(|block| {
+                !block.shadow
+                    && block
+                        .attrs
+                        .get("deletable")
+                        .is_none_or(|value| value != "false")
+            });
+            if (copy || cut) && movable && deletable {
                 self.clipboard = Some((self.workspace.clone(), id.clone()));
             }
-            if (delete || cut) && self.workspace.blocks.get(&id).is_some_and(|b| !b.shadow) {
+            if (delete || cut && movable) && deletable {
                 self.remove_block(&id, true, rt);
             }
         }
@@ -665,9 +749,9 @@ impl Scrollbar {
             .min(extent);
         let start = (extent - size) * (scroll / limit.max(1.0)).clamp(0.0, 1.0);
         let handle = if horizontal {
-            Rect::from_min_size(track.min + vec2(start, 2.0), vec2(size, 8.0))
+            Rect::from_min_size(track.min + vec2(start, 2.5), vec2(size, 6.0))
         } else {
-            Rect::from_min_size(track.min + vec2(2.0, start), vec2(8.0, size))
+            Rect::from_min_size(track.min + vec2(2.5, start), vec2(6.0, size))
         };
         Self {
             track,

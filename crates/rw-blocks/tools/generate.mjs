@@ -154,6 +154,18 @@ const media = ['comment-arrow-down.svg', 'comment-arrow-up.svg', 'delete-x.svg',
     'dropdown-arrow-dark.svg', 'dropdown-arrow.svg', 'eyedropper.svg', 'green-flag.svg', 'repeat.svg',
     'rotate-left.svg', 'rotate-right.svg', 'status-not-ready.svg', 'status-ready.svg',
     'zoom-in.svg', 'zoom-out.svg', 'zoom-reset.svg', 'extensions/microbit-block-icon.svg',
-    'extensions/music-block-icon.svg', 'extensions/pen-block-icon.svg', 'extensions/wedo2-block-icon.svg'];
+    'extensions/music-block-icon.svg', 'extensions/pen-block-icon.svg', 'extensions/wedo2-block-icon.svg',
+    'icons/remove.svg'];
 mkdirSync(join(out, 'media/extensions'), {recursive: true});
+mkdirSync(join(out, 'media/icons'), {recursive: true});
 for (const file of media) cpSync(join(root, 'scratch-blocks/media', file), join(out, 'media', file));
+
+// The dark GUI applies invert(100%) to the zoom control images.
+for (const name of ['zoom-in', 'zoom-out', 'zoom-reset']) {
+    const svg = read(`scratch-blocks/media/${name}.svg`);
+    const inverted = svg.replace(/#([0-9a-f]{6}|[0-9a-f]{3})\b/gi, (_, color) => {
+        const rgb = color.length === 3 ? [...color].map(ch => ch.repeat(2)).join('') : color;
+        return `#${(0xffffff ^ parseInt(rgb, 16)).toString(16).padStart(6, '0')}`;
+    });
+    writeFileSync(join(out, 'media', `${name}-dark.svg`), inverted);
+}

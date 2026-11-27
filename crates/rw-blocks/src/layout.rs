@@ -794,8 +794,8 @@ pub(crate) fn tessellate(
     stroke: Stroke,
 ) {
     use lyon_tessellation::{
-        BuffersBuilder, FillOptions, FillTessellator, FillVertex, StrokeOptions, StrokeTessellator,
-        StrokeVertex, VertexBuffers, math::point, path::Path,
+        BuffersBuilder, FillOptions, FillTessellator, FillVertex, VertexBuffers, math::point,
+        path::Path,
     };
     let Some(first) = path.first() else { return };
     let mut builder = Path::builder();
@@ -804,7 +804,7 @@ pub(crate) fn tessellate(
         builder.line_to(point(p.x, p.y));
     }
     builder.close();
-    let path = builder.build();
+    let fill_path = builder.build();
     let vertex = |x, y, color| egui::epaint::Vertex {
         pos: pos2(x, y) + offset,
         uv: egui::epaint::WHITE_UV,
@@ -815,16 +815,9 @@ pub(crate) fn tessellate(
         let mut buffers = BuffersBuilder::new(&mut geometry, |v: FillVertex<'_>| {
             vertex(v.position().x, v.position().y, fill)
         });
-        let _ =
-            FillTessellator::new().tessellate_path(&path, &FillOptions::default(), &mut buffers);
-    }
-    if !stroke.is_empty() {
-        let mut buffers = BuffersBuilder::new(&mut geometry, |v: StrokeVertex<'_, '_>| {
-            vertex(v.position().x, v.position().y, stroke.color)
-        });
-        let _ = StrokeTessellator::new().tessellate_path(
-            &path,
-            &StrokeOptions::default().with_line_width(stroke.width),
+        let _ = FillTessellator::new().tessellate_path(
+            &fill_path,
+            &FillOptions::default(),
             &mut buffers,
         );
     }
@@ -832,4 +825,10 @@ pub(crate) fn tessellate(
     mesh.vertices.extend(geometry.vertices);
     mesh.indices
         .extend(geometry.indices.into_iter().map(|index| base + index));
+    if !stroke.is_empty() && path.len() >= 3 {
+        let points: Vec<_> = path.iter().map(|point| *point + offset).collect();
+        let mut outline = egui::epaint::tessellator::Path::default();
+        outline.add_line_loop(&points);
+        outline.stroke_closed(1.0, &stroke.into(), mesh);
+    }
 }

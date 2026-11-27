@@ -22,7 +22,7 @@ struct VertexOutput {
     if view.srgb == 0u {
         return input.color;
     }
-    let rgb = input.color.rgb;
+    let rgb = input.color.rgb / max(input.color.a, 0.0001);
     let linear = select(pow((rgb + 0.055) / 1.055, vec3<f32>(2.4)), rgb / 12.92, rgb <= vec3<f32>(0.04045));
-    return vec4<f32>(linear, input.color.a);
+    return vec4<f32>(linear * input.color.a, input.color.a);
 }

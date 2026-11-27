@@ -207,6 +207,7 @@ pub struct Editor {
     zoom: f32,
     positions: BTreeMap<Id, (Vec2, f32)>,
     flyout_scroll: f32,
+    flyout_scroll_target: Option<f32>,
     category_scroll: f32,
     selected_block: Option<Id>,
     context_at: Pos2,
@@ -269,6 +270,7 @@ impl Editor {
             zoom: START_SCALE,
             positions: BTreeMap::new(),
             flyout_scroll: 0.0,
+            flyout_scroll_target: None,
             category_scroll: 0.0,
             selected_block: None,
             context_at: Pos2::ZERO,
@@ -339,6 +341,7 @@ impl Editor {
                     .clamp(self.min_zoom(), self.max_zoom());
                 self.pan = Vec2::ZERO;
                 self.flyout_scroll = 0.0;
+                self.flyout_scroll_target = None;
                 self.field = None;
                 self.dialog = None;
                 self.highlights.clear();
@@ -498,6 +501,7 @@ impl Editor {
         self.dialog = None;
         self.field = None;
         self.flyout_scroll = 0.0;
+        self.flyout_scroll_target = None;
         self.category_scroll = 0.0;
     }
 
@@ -529,12 +533,25 @@ impl Editor {
             self.flyout_scroll = (category.y * START_SCALE).min(self.flyout_limit(flyout));
         }
         self.dialog = match name.as_str() {
+            "modal-variable" | "modal-list" => Some(widgets::Dialog::Variable {
+                request: None,
+                kind: if name == "modal-list" {
+                    "list".into()
+                } else {
+                    String::new()
+                },
+                id: None,
+                value: String::new(),
+                local: false,
+                cloud: false,
+                target_block: None,
+            }),
             "modal-make-a-block" => Some(widgets::Dialog::Procedure(Default::default())),
             _ => None,
         };
         match name.as_str() {
             "context-workspace" => {
-                let point = pos2(workspace.left() + 61.0, workspace.top() + 61.0);
+                let point = pos2(workspace.left() + 60.0, workspace.top() + 60.0);
                 self.context_at = self.view(workspace).world(point);
                 self.context_block = None;
                 self.capture_context = Some(point);
@@ -542,7 +559,7 @@ impl Editor {
             "context-block" => {
                 if let Some(source) = self.flyout.workspace.roots.first().cloned() {
                     let before = self.workspace.clone();
-                    let point = pos2(workspace.right() - 137.0, workspace.top() + 158.0);
+                    let point = pos2(workspace.right() - 138.0, workspace.top() + 157.0);
                     let at = self.view(workspace).world(point - vec2(38.0, 9.0));
                     let seed = self.new_id();
                     let mut index = 0;
@@ -572,7 +589,9 @@ impl Editor {
         if !size.x.is_finite() || !size.y.is_finite() || size.min_elem() <= 0.0 {
             return;
         }
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let (outer, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        // The SVG workspace sits one pixel inside the injection div's border.
+        let rect = outer.translate(Vec2::splat(1.0));
         let categories = Rect::from_min_max(
             rect.min,
             pos2(
@@ -608,7 +627,18 @@ impl Editor {
         );
         self.rebuild(ui.ctx(), state, theme, palette);
         self.draw(ui, workspace, flyout, categories, state, rt, theme, palette);
-        self.context_menu(ui, &response, workspace, rt);
+        let border = egui::Stroke::new(1.0, theme.ui_black_transparent);
+        ui.painter().rect_stroke(
+            outer,
+            egui::CornerRadius {
+                ne: 8,
+                se: 8,
+                ..Default::default()
+            },
+            border,
+            egui::StrokeKind::Inside,
+        );
+        self.context_menu(ui, &response, workspace, rt, palette);
         self.show_field(ui, state, rt, palette);
         self.show_dialog(ui, state, rt, theme);
     }
@@ -930,7 +960,7 @@ mod tests {
         // all in block units. The canvas adds the 2px scrollbar inset.
         assert_eq!(template.blocks[0].at, pos2(12.0, 64.0));
         let from = origin
-            + vec2(CATEGORY_WIDTH, 2.0)
+            + vec2(CATEGORY_WIDTH + 1.0, 3.0)
             + template.blocks[0].bounds.center().to_vec2() * START_SCALE;
         let to = origin + vec2(460.0, 180.0);
         let button = |at, pressed| egui::Event::PointerButton {

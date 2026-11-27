@@ -156,7 +156,8 @@ pub(crate) fn media(file: &str) -> Option<egui::ImageSource<'static>> {
         "comment-arrow-down.svg", "comment-arrow-up.svg", "delete-x.svg", "dropdown-arrow-dark.svg",
         "dropdown-arrow.svg", "eyedropper.svg", "green-flag.svg", "repeat.svg", "rotate-left.svg",
         "rotate-right.svg", "status-not-ready.svg", "status-ready.svg", "zoom-in.svg",
-        "zoom-out.svg", "zoom-reset.svg",
+        "zoom-out.svg", "zoom-reset.svg", "icons/remove.svg",
+        "zoom-in-dark.svg", "zoom-out-dark.svg", "zoom-reset-dark.svg",
         "extensions/pen-block-icon.svg", "extensions/music-block-icon.svg", "extensions/microbit-block-icon.svg", "extensions/wedo2-block-icon.svg"
     )
 }

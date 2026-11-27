@@ -1,3 +1,5 @@
+mod procedure_dialog;
+
 use super::*;
 use egui::{Align2, FontId, Frame, Margin, Response, Stroke, StrokeKind};
 use model::{Block, Comment, Field, Input, Variable, Xml};
@@ -5,6 +7,7 @@ use rw_theme::text::{Font, TextStyle, Weight};
 
 pub(super) enum Dialog {
     Variable {
+        request: Option<u64>,
         kind: String,
         id: Option<Id>,
         value: String,
@@ -37,6 +40,7 @@ pub(super) struct Procedure {
     warp: bool,
     editing: Option<String>,
     return_kind: Option<String>,
+    focus_part: Option<usize>,
 }
 
 impl Default for Procedure {
@@ -46,6 +50,7 @@ impl Default for Procedure {
             warp: false,
             editing: None,
             return_kind: None,
+            focus_part: Some(0),
         }
     }
 }
@@ -82,8 +87,10 @@ impl Procedure {
         if !rest.trim().is_empty() {
             parts.push(Part::Label(rest.trim().to_owned()));
         }
+        let focus_part = parts.len().checked_sub(1);
         Self {
             parts,
+            focus_part,
             warp: mutation.attr("warp") == Some("true"),
             editing: Some(code.to_owned()),
             return_kind: mutation.attr("return").map(str::to_owned),
@@ -259,7 +266,7 @@ impl Editor {
                         4.0 * view.zoom,
                         fill,
                         Stroke::new(view.zoom, palette.get("buttonBorder")),
-                        StrokeKind::Inside,
+                        StrokeKind::Middle,
                     );
                     render::paint_text(
                         &fp,
@@ -322,7 +329,7 @@ impl Editor {
         self.draw_categories(ui, category_rect, palette, theme);
         if self.options.show_flyout {
             let stroke = Stroke::new(1.0, theme.ui_black_transparent);
-            painter.vline(flyout.left() + 0.5, flyout.y_range(), stroke);
+            painter.vline(flyout.left() - 0.5, flyout.y_range(), stroke);
             painter.vline(flyout.right() + 0.5, flyout.y_range(), stroke);
         }
         for bar in self.scrollbars(workspace, flyout) {
@@ -330,19 +337,20 @@ impl Editor {
                 .ctx()
                 .pointer_hover_pos()
                 .is_some_and(|p| bar.track.contains(p));
-            let color = if bar.flyout {
-                Color32::from_gray(if hover { 170 } else { 187 })
-            } else {
-                palette.get(if hover { "scrollbarHover" } else { "scrollbar" })
-            };
-            painter.rect_filled(bar.handle, 4.0, color);
+            let color = palette.get(if hover { "scrollbarHover" } else { "scrollbar" });
+            painter.rect_filled(bar.handle, 3.0, color);
         }
         if self.options.show_zoom_controls && workspace.width() >= 72.0 {
-            for (rect, image) in input::zoom_buttons(workspace).into_iter().zip([
-                "zoom-in.svg",
-                "zoom-out.svg",
-                "zoom-reset.svg",
-            ]) {
+            let icons = if theme.mode == rw_theme::Mode::Dark {
+                [
+                    "zoom-in-dark.svg",
+                    "zoom-out-dark.svg",
+                    "zoom-reset-dark.svg",
+                ]
+            } else {
+                ["zoom-in.svg", "zoom-out.svg", "zoom-reset.svg"]
+            };
+            for (rect, image) in input::zoom_buttons(workspace).into_iter().zip(icons) {
                 render::paint_media(&wp, image, rect);
             }
         }
@@ -616,6 +624,7 @@ impl Editor {
         response: &Response,
         workspace: Rect,
         rt: &mut dyn Runtime,
+        palette: Palette,
     ) {
         if self.dialog.is_some() || self.field.is_some() || self.drag.is_some() {
             return;
@@ -665,89 +674,125 @@ impl Editor {
         } else {
             popup
         };
-        popup.show(|ui| {
-            let mut entry = |ui: &mut egui::Ui, enabled, label: &str, action| {
-                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+        let mut entries = Vec::new();
+        let mut entry = |enabled, label: &str, action| {
+            entries.push((enabled, label.to_owned(), action));
+        };
+        if let Some(id) = &self.context_block {
+            let block = &self.workspace.blocks[id];
+            if self.workspace.blocks[id]
+                .attrs
+                .get("deletable")
+                .is_none_or(|v| v != "false")
+            {
+                let attached = self
+                    .workspace
+                    .comments
+                    .values()
+                    .any(|c| c.block.as_ref() == Some(id));
+                entry(true, "Duplicate", MenuAction::Duplicate(id.clone()));
+                entry(
+                    true,
+                    if attached {
+                        "Remove Comment"
+                    } else {
+                        "Add Comment"
+                    },
+                    MenuAction::ToggleComment(id.clone()),
+                );
+                entry(true, "Delete Block", MenuAction::Delete(id.clone()));
+            }
+            if matches!(block.opcode.as_str(), "data_variable" | "data_listcontents")
+                && let Some(var) = block.fields.values().find_map(|f| f.id.clone())
+            {
+                let list = block.opcode == "data_listcontents";
+                entry(
+                    true,
+                    if list {
+                        "Rename list"
+                    } else {
+                        "Rename variable"
+                    },
+                    MenuAction::Rename(var.clone()),
+                );
+                entry(
+                    true,
+                    if list {
+                        "Delete list"
+                    } else {
+                        "Delete variable"
+                    },
+                    MenuAction::DeleteVariable(var),
+                );
+            }
+            if matches!(
+                block.opcode.as_str(),
+                "procedures_definition" | "procedures_call"
+            ) {
+                entry(true, "Edit", MenuAction::EditProcedure(id.clone()));
+            }
+        } else {
+            entry(!self.history.undo.is_empty(), "Undo", MenuAction::Undo);
+            entry(!self.history.redo.is_empty(), "Redo", MenuAction::Redo);
+            entry(
+                self.workspace.roots.len() > 1,
+                "Clean up Blocks",
+                MenuAction::Cleanup,
+            );
+            entry(true, "Add Comment", MenuAction::Comment);
+            let count = self.block_count();
+            let label = if count == 1 {
+                "Delete Block".into()
+            } else {
+                format!("Delete {count} Blocks")
+            };
+            entry(count > 0, &label, MenuAction::DeleteAll);
+        }
+        for item in items {
+            entry(item.enabled, &item.label, MenuAction::Addon(item.id));
+        }
+        let text_style = TextStyle::gui(13.0);
+        let width = entries
+            .iter()
+            .map(|(_, label, _)| rw_theme::text::measure(ui.ctx(), label, text_style).x)
+            .fold(0.0_f32, f32::max)
+            + 28.0
+            + 91.0;
+        let frame = Frame::NONE
+            .inner_margin(Margin::symmetric(0, 4))
+            .fill(palette.get("contextMenuBackground"))
+            .stroke(Stroke::new(1.0, palette.get("contextMenuBorder")));
+        popup.frame(frame).width(width).show(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            for (enabled, label, action) in entries {
+                let (rect, response) = ui.allocate_exact_size(
+                    vec2(width, 23.0),
+                    if enabled {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                );
+                if enabled && (response.hovered() || response.has_focus()) {
+                    ui.painter()
+                        .rect_filled(rect, 0.0, palette.get("contextMenuActiveBackground"));
+                }
+                render::paint_text(
+                    ui.painter(),
+                    rect.left_center() + vec2(28.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    &label,
+                    text_style,
+                    palette.get(if enabled {
+                        "contextMenuForeground"
+                    } else {
+                        "contextMenuDisabledForeground"
+                    }),
+                );
+                if response.clicked() {
                     chosen = Some(action);
                     ui.close();
                 }
-            };
-            if let Some(id) = &self.context_block {
-                let block = &self.workspace.blocks[id];
-                if self.workspace.blocks[id]
-                    .attrs
-                    .get("deletable")
-                    .is_none_or(|v| v != "false")
-                {
-                    let attached = self
-                        .workspace
-                        .comments
-                        .values()
-                        .any(|c| c.block.as_ref() == Some(id));
-                    entry(ui, true, "Duplicate", MenuAction::Duplicate(id.clone()));
-                    entry(
-                        ui,
-                        true,
-                        if attached {
-                            "Remove Comment"
-                        } else {
-                            "Add Comment"
-                        },
-                        MenuAction::ToggleComment(id.clone()),
-                    );
-                    entry(ui, true, "Delete Block", MenuAction::Delete(id.clone()));
-                }
-                if matches!(block.opcode.as_str(), "data_variable" | "data_listcontents")
-                    && let Some(var) = block.fields.values().find_map(|f| f.id.clone())
-                {
-                    let list = block.opcode == "data_listcontents";
-                    entry(
-                        ui,
-                        true,
-                        if list {
-                            "Rename list"
-                        } else {
-                            "Rename variable"
-                        },
-                        MenuAction::Rename(var.clone()),
-                    );
-                    entry(
-                        ui,
-                        true,
-                        if list {
-                            "Delete list"
-                        } else {
-                            "Delete variable"
-                        },
-                        MenuAction::DeleteVariable(var),
-                    );
-                }
-                if matches!(
-                    block.opcode.as_str(),
-                    "procedures_definition" | "procedures_call"
-                ) {
-                    entry(ui, true, "Edit", MenuAction::EditProcedure(id.clone()));
-                }
-            } else {
-                entry(ui, !self.history.undo.is_empty(), "Undo", MenuAction::Undo);
-                entry(ui, !self.history.redo.is_empty(), "Redo", MenuAction::Redo);
-                entry(
-                    ui,
-                    self.workspace.roots.len() > 1,
-                    "Clean up Blocks",
-                    MenuAction::Cleanup,
-                );
-                entry(ui, true, "Add Comment", MenuAction::Comment);
-                let count = self.block_count();
-                let label = if count == 1 {
-                    "Delete Block".into()
-                } else {
-                    format!("Delete {count} Blocks")
-                };
-                entry(ui, count > 0, &label, MenuAction::DeleteAll);
-            }
-            for item in items {
-                entry(ui, item.enabled, &item.label, MenuAction::Addon(item.id));
             }
         });
         match chosen {
@@ -847,6 +892,7 @@ impl Editor {
     fn rename_dialog(&mut self, id: Id) {
         if let Some(var) = self.workspace.variables.get(&id) {
             self.dialog = Some(Dialog::Variable {
+                request: None,
                 kind: var.kind.clone(),
                 id: Some(id),
                 value: var.name.clone(),
@@ -924,6 +970,7 @@ impl Editor {
                                     if kind == "broadcast_msg" {
                                         if ui.button("New message").clicked() {
                                             action = Some(Dialog::Variable {
+                                                request: None,
                                                 kind: kind.into(),
                                                 id: None,
                                                 value: String::new(),
@@ -1165,237 +1212,46 @@ impl Editor {
     pub(super) fn show_dialog(
         &mut self,
         ui: &egui::Ui,
-        state: &AppState,
+        state: &mut AppState,
         rt: &mut dyn Runtime,
         theme: &Theme,
     ) {
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
+        if matches!(dialog, Dialog::Variable { .. }) {
+            self.show_variable_dialog(dialog, state, rt);
+            return;
+        }
+        if let Dialog::Procedure(procedure) = &mut dialog {
+            let (accepted, cancelled) = self.show_procedure_dialog(ui, theme, procedure);
+            if !cancelled && (!accepted || !self.submit_dialog(&dialog, state, rt)) {
+                self.dialog = Some(dialog);
+            }
+            return;
+        }
         let mut accepted = false;
         let mut cancel = false;
         let mut extension_id = None;
-        let procedure_title = rw_i18n::t("gui.customProcedures.myblockModalTitle", "Make a Block");
         let title = match &dialog {
-            Dialog::Variable { kind, id, .. } => match (kind.as_str(), id.is_some()) {
-                ("broadcast_msg", _) => "New Message",
-                ("list", false) => "New List",
-                ("list", true) => "Rename List",
-                (_, false) => "New Variable",
-                (_, true) => "Rename Variable",
-            },
+            Dialog::Variable { .. } | Dialog::Procedure(_) => return,
             Dialog::DeleteVariable(_) => "Delete Variable",
-            Dialog::Procedure(_) => procedure_title.as_str(),
             Dialog::Comment { .. } => "Edit Comment",
             Dialog::DeleteAll => "Delete Blocks",
             Dialog::Extensions => "Choose an Extension",
         };
         let popup_id = WidgetId::unique((&self.instance_key, "dialog"));
-        let mut modal = egui::Modal::new(popup_id).backdrop_color(theme.ui_modal_overlay);
-        if matches!(dialog, Dialog::Procedure(_)) {
-            modal = modal.area(
-                egui::Modal::default_area(popup_id).anchor(Align2::CENTER_TOP, vec2(0.0, 50.0)),
-            );
-        }
-        let result = modal.show(
-            ui.ctx(),
-            |ui| {
-                ui.set_width(
-                    ui.ctx().content_rect().width().min(
-                        if matches!(dialog, Dialog::Procedure(_)) {
-                            700.0
-                        } else {
-                            360.0
-                        },
-                    ) - 24.0,
-                );
+        let result = egui::Modal::new(popup_id)
+            .backdrop_color(theme.ui_modal_overlay)
+            .show(ui.ctx(), |ui| {
+                ui.set_width(ui.ctx().content_rect().width().min(360.0) - 24.0);
                 ui.heading(title);
                 ui.add_space(8.0);
                 match &mut dialog {
-                    Dialog::Variable {
-                        kind,
-                        id,
-                        value,
-                        local,
-                        cloud,
-                        ..
-                    } => {
-                        ui.label(if kind == "broadcast_msg" {
-                            "New message name:"
-                        } else if kind == "list" {
-                            "List name:"
-                        } else {
-                            "Variable name:"
-                        });
-                        let response = ui.add(
-                            egui::TextEdit::singleline(value)
-                                .id(WidgetId::unique((&self.instance_key, "variable-name")))
-                                .desired_width(f32::INFINITY),
-                        );
-                        if !ui.memory(|m| m.focused().is_some_and(|focused| focused == response.id))
-                            && !ui.input(|i| i.pointer.any_pressed())
-                        {
-                            response.request_focus();
-                        }
-                        if id.is_none() && kind != "broadcast_msg" {
-                            if state.editing().is_some_and(|target| target.is_stage) {
-                                ui.label(if kind == "list" {
-                                    "This list will be available to all sprites."
-                                } else {
-                                    "This variable will be available to all sprites."
-                                });
-                            } else {
-                                ui.radio_value(local, false, "For all sprites");
-                                ui.add_enabled_ui(!*cloud, |ui| {
-                                    ui.radio_value(local, true, "For this sprite only");
-                                });
-                            }
-                            if kind.is_empty()
-                                && ui
-                                    .checkbox(cloud, "Cloud variable (stored on server)")
-                                    .changed()
-                                && *cloud
-                            {
-                                *local = false;
-                            }
-                        }
-                        accepted |=
-                            response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    }
+                    Dialog::Variable { .. } | Dialog::Procedure(_) => {}
                     Dialog::DeleteVariable(id) => {
                         let name = self.workspace.variables.get(id).map_or("", |var| &var.name);
                         ui.label(format!("Delete {name}?"));
-                    }
-                    Dialog::Procedure(procedure) => {
-                        let (preview, _) = ui
-                            .allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
-                        ui.painter().rect_filled(preview, 0.0, theme.ui_primary);
-                        ui.scope_builder(
-                            egui::UiBuilder::new().max_rect(preview.shrink(16.0)),
-                            |ui| {
-                                ui.centered_and_justified(|ui| {
-                                    Frame::new()
-                                        .fill(Color32::from_rgb(255, 102, 128))
-                                        .inner_margin(8)
-                                        .corner_radius(4)
-                                        .show(ui, |ui| {
-                                            ui.horizontal_wrapped(|ui| {
-                                                let mut remove = None;
-                                                for (index, part) in
-                                                    procedure.parts.iter_mut().enumerate()
-                                                {
-                                                    let name = match part {
-                                                        Part::Label(name)
-                                                        | Part::Input { name, .. } => name,
-                                                    };
-                                                    let width =
-                                                        layout::text_width(ui.ctx(), name, 16.0)
-                                                            .clamp(64.0, 180.0);
-                                                    ui.add(
-                                                        egui::TextEdit::singleline(name)
-                                                            .desired_width(width),
-                                                    );
-                                                    if index > 0 && ui.small_button("×").clicked()
-                                                    {
-                                                        remove = Some(index);
-                                                    }
-                                                }
-                                                if let Some(index) = remove {
-                                                    procedure.parts.remove(index);
-                                                }
-                                            });
-                                        });
-                                });
-                            },
-                        );
-                        let (card_strip, _) = ui
-                            .allocate_exact_size(vec2(ui.available_width(), 116.0), Sense::hover());
-                        let width = ((card_strip.width() - 32.0) / 3.0).max(1.0);
-                        for (i, (heading, subtitle, icon)) in [
-                            (
-                                "Add an input",
-                                "number or text",
-                                rw_theme::gui_asset!(
-                                    "components/custom-procedures/icon--text-input.svg"
-                                ),
-                            ),
-                            (
-                                "Add an input",
-                                "boolean",
-                                rw_theme::gui_asset!(
-                                    "components/custom-procedures/icon--boolean-input.svg"
-                                ),
-                            ),
-                            (
-                                "Add a label",
-                                "",
-                                rw_theme::gui_asset!(
-                                    "components/custom-procedures/icon--label.svg"
-                                ),
-                            ),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            let rect = Rect::from_min_size(
-                                card_strip.min + vec2(i as f32 * (width + 16.0), 0.0),
-                                vec2(width, 116.0),
-                            );
-                            let response = ui.interact(
-                                rect,
-                                WidgetId::unique((&self.instance_key, "procedure-card", i)),
-                                Sense::click(),
-                            );
-                            let border = if response.hovered() {
-                                theme.looks_secondary
-                            } else {
-                                theme.ui_black_transparent
-                            };
-                            ui.painter().rect(
-                                rect,
-                                8.0,
-                                theme.ui_white,
-                                Stroke::new(2.0, border),
-                                StrokeKind::Inside,
-                            );
-                            image(
-                                ui.painter(),
-                                icon,
-                                Rect::from_center_size(
-                                    rect.center_top() + vec2(0.0, 40.0),
-                                    vec2(84.0, 48.0),
-                                ),
-                            );
-                            ui.painter().text(
-                                rect.center_top() + vec2(0.0, 79.0),
-                                Align2::CENTER_CENTER,
-                                heading,
-                                FontId::proportional(16.0),
-                                theme.text_primary,
-                            );
-                            if !subtitle.is_empty() {
-                                ui.painter().text(
-                                    rect.center_top() + vec2(0.0, 99.0),
-                                    Align2::CENTER_CENTER,
-                                    subtitle,
-                                    FontId::proportional(14.0),
-                                    theme.text_primary,
-                                );
-                            }
-                            if response.clicked() {
-                                procedure.parts.push(match i {
-                                    0 | 1 => Part::Input {
-                                        kind: if i == 0 { 's' } else { 'b' },
-                                        name: if i == 0 { "number or text" } else { "boolean" }
-                                            .into(),
-                                        id: self.new_id(),
-                                    },
-                                    _ => Part::Label("label text".into()),
-                                });
-                            }
-                        }
-                        ui.add_space(16.0);
-                        ui.checkbox(&mut procedure.warp, "Run without screen refresh");
                     }
                     Dialog::Comment { value, .. } => {
                         ui.add(
@@ -1435,8 +1291,7 @@ impl Editor {
                         accepted |= ui.button("OK").clicked();
                     }
                 });
-            },
-        );
+            });
         if let Some(id) = extension_id {
             raw(rt, "loadExtensionURL", json!([id]));
             return;
@@ -1453,6 +1308,84 @@ impl Editor {
         }
     }
 
+    fn show_variable_dialog(
+        &mut self,
+        mut dialog: Dialog,
+        state: &mut AppState,
+        rt: &mut dyn Runtime,
+    ) {
+        use rw_core::{PromptKind, PromptRequest, VariableScope};
+
+        let Dialog::Variable {
+            request,
+            kind,
+            id,
+            value,
+            local,
+            cloud,
+            ..
+        } = &mut dialog
+        else {
+            return;
+        };
+        if let Some(request_id) = *request {
+            if let Some(outcome) = state.modals.take_prompt_result_matching(request_id) {
+                *request = None;
+                *value = outcome.value;
+                if id.is_none() {
+                    *local = outcome.scope == VariableScope::Local;
+                    *cloud = outcome.is_cloud;
+                }
+                if !self.submit_dialog(&dialog, state, rt) {
+                    self.dialog = Some(dialog);
+                }
+            } else if state
+                .modals
+                .prompt
+                .as_ref()
+                .is_some_and(|prompt| prompt.id == request_id)
+            {
+                self.dialog = Some(dialog);
+            }
+            return;
+        }
+
+        let (title, label) = match (kind.as_str(), id.is_some()) {
+            ("broadcast_msg", _) => ("New Message", "New message name:"),
+            ("list", true) => ("Rename List", "New list name:"),
+            ("list", false) => ("New List", "New list name:"),
+            (_, true) => ("Rename Variable", "New variable name:"),
+            (_, false) => ("New Variable", "New variable name:"),
+        };
+        let options = id.is_none() && kind != "broadcast_msg";
+        let prompt = if options {
+            let mut prompt = PromptRequest::variable(0, title, label);
+            prompt.value.clone_from(value);
+            prompt.default_value.clone_from(value);
+            prompt.global_selected = !*local;
+            prompt.cloud_selected = *cloud;
+            let cloud_count = self
+                .workspace
+                .variables
+                .values()
+                .filter(|variable| variable.cloud)
+                .count();
+            prompt.kind = PromptKind::Variable {
+                show_variable_options: true,
+                is_stage: state.editing().is_some_and(|target| target.is_stage),
+                show_list_message: kind == "list",
+                show_cloud_option: kind.is_empty(),
+                can_add_cloud_variable: true,
+                is_adding_cloud_variable_scratch_safe: cloud_count < 10,
+            };
+            prompt
+        } else {
+            PromptRequest::text(0, title, label, value.clone())
+        };
+        *request = Some(state.modals.request_prompt(prompt));
+        self.dialog = Some(dialog);
+    }
+
     fn submit_dialog(&mut self, dialog: &Dialog, state: &AppState, rt: &mut dyn Runtime) -> bool {
         let before = self.workspace.clone();
         match dialog {
@@ -1463,6 +1396,7 @@ impl Editor {
                 local,
                 cloud,
                 target_block,
+                ..
             } => {
                 let name = value.trim();
                 if name.is_empty()
