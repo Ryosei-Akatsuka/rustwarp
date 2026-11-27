@@ -1,8 +1,5 @@
-use i_overlay::{
-    core::{fill_rule::FillRule, overlay_rule::OverlayRule},
-    float::single::SingleFloatOverlay,
-};
-use kurbo::{BezPath, Cap, Ellipse, Join, PathEl, Point, Rect, Shape, Stroke, StrokeOpts, flatten};
+use kurbo::{BezPath, Cap, Ellipse, Join, PathEl, Point, Rect, Shape, Stroke, StrokeOpts};
+use linesweeper::{FillRule, topology::Topology};
 
 pub(crate) fn rectangle(a: Point, b: Point) -> BezPath {
     Rect::from_points(a, b).to_path(0.1)
@@ -38,24 +35,21 @@ pub(crate) fn stroke(path: &BezPath, width: f64) -> BezPath {
     kurbo::stroke(path, &style, &StrokeOpts::default(), 0.1)
 }
 
-fn contours(path: &BezPath) -> Vec<Vec<[f64; 2]>> {
-    let mut contours = Vec::new();
-    let mut current = Vec::new();
-    flatten(path.iter(), 0.15, |element| match element {
-        PathEl::MoveTo(point) => {
-            if current.len() >= 3 {
-                contours.push(std::mem::take(&mut current));
-            }
-            current.clear();
-            current.push([point.x, point.y]);
+// SVG fills implicitly close each subpath, including open paths with a fill.
+fn closed(path: &BezPath) -> BezPath {
+    let mut result = BezPath::new();
+    let mut open = false;
+    for element in path.iter() {
+        if matches!(element, PathEl::MoveTo(_)) && open {
+            result.close_path();
         }
-        PathEl::LineTo(point) => current.push([point.x, point.y]),
-        _ => {}
-    });
-    if current.len() >= 3 {
-        contours.push(current);
+        result.push(element);
+        open = !matches!(element, PathEl::ClosePath);
     }
-    contours
+    if open {
+        result.close_path();
+    }
+    result
 }
 
 pub(crate) fn difference(path: &BezPath, eraser: &BezPath, even_odd: bool) -> BezPath {
@@ -64,18 +58,20 @@ pub(crate) fn difference(path: &BezPath, eraser: &BezPath, even_odd: bool) -> Be
     } else {
         FillRule::NonZero
     };
-    let shapes = contours(path).overlay(&contours(eraser), OverlayRule::Difference, rule);
-    let mut result = BezPath::new();
-    for contour in shapes.iter().flatten() {
-        if let Some(([x, y], rest)) = contour.split_first() {
-            result.move_to((*x, *y));
-            for [x, y] in rest {
-                result.line_to((*x, *y));
-            }
-            result.close_path();
-        }
+    let Ok(topology) = Topology::from_paths_binary(&closed(path), &closed(eraser), 1e-5) else {
+        return path.clone();
+    };
+    // Keep untouched shapes intact, including their original SVG representation.
+    if topology.is_disjoint(FillRule::NonZero) {
+        return path.clone();
     }
-    result
+    BezPath::from_vec(
+        topology
+            .contours(|winding| rule.is_inside(winding.shape_a) && winding.shape_b == 0)
+            .into_contours()
+            .flat_map(|contour| contour.path)
+            .collect(),
+    )
 }
 
 pub(crate) fn endpoint(element: PathEl) -> Option<Point> {
@@ -196,6 +192,20 @@ pub(crate) fn set_curved(path: &BezPath, index: usize, curved: bool) -> BezPath 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn erasing_part_of_an_ellipse_keeps_curved_segments() {
+        let original = ellipse(Point::ORIGIN, Point::new(100.0, 100.0));
+        let eraser = rectangle(Point::new(50.0, -10.0), Point::new(110.0, 110.0));
+        let result = difference(&original, &eraser, false);
+        assert!(
+            result
+                .iter()
+                .any(|segment| matches!(segment, PathEl::CurveTo(..)))
+        );
+        assert!(result.winding(Point::new(25.0, 50.0)) != 0);
+        assert_eq!(result.winding(Point::new(75.0, 50.0)), 0);
+    }
 
     #[test]
     fn subtracts_a_hole_from_a_compound_path() {

@@ -57,6 +57,14 @@ pub struct Costume {
     pub size: Option<[f64; 2]>,
 }
 
+/// A font listed by the TurboWarp project's font manager.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct CostumeFont {
+    pub name: String,
+    pub family: String,
+    pub data: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Sound {
     pub name: String,
@@ -136,6 +144,7 @@ pub enum Command {
 pub enum Event {
     ProjectLoaded,
     ProjectChanged,
+    CostumeFontsChanged { fonts: Vec<CostumeFont> },
     TargetsUpdate { targets: Vec<Target>, editing_target: Option<TargetId> },
     WorkspaceUpdate { target: TargetId, xml: String },
     RunningChanged { running: bool },
