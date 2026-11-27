@@ -12,3 +12,11 @@ rw-core.workspace = true
 rw-theme.workspace = true
 rw-i18n.workspace = true
 rw-bridge.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+roxmltree = "0.20"
+lyon_tessellation = "1"
+bytemuck = { version = "1", features = ["derive"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys.workspace = true

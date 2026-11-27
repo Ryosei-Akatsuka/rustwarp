@@ -1,0 +1,790 @@
+use std::{collections::BTreeMap, sync::Arc};
+
+use egui::{Color32, Context, FontId, Pos2, Rect, Stroke, Vec2, pos2, vec2};
+use serde_json::Value;
+
+use crate::{
+    definitions::{Arg, Definition, Definitions, Palette, Shape, definition, parse_color},
+    geometry::{self, *},
+    model::{Block, Id, Socket, Workspace},
+};
+
+#[derive(Clone, Debug)]
+pub(crate) enum Visual {
+    Text {
+        text: String,
+        at: Pos2,
+        size: f32,
+        color: Color32,
+    },
+    Image {
+        source: String,
+        rect: Rect,
+    },
+    Separator {
+        rect: Rect,
+        color: Color32,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FieldHit {
+    pub arg: Arg,
+    pub rect: Rect,
+}
+
+#[derive(Clone)]
+pub(crate) struct Port {
+    pub socket: Socket,
+    pub at: Pos2,
+    pub statement: bool,
+    pub check: Value,
+}
+
+pub(crate) struct PlacedBlock {
+    pub id: Id,
+    pub at: Pos2,
+    pub bounds: Rect,
+    pub measure: Arc<Measure>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Measure {
+    pub outline: Outline,
+    pub path: Vec<Pos2>,
+    pub colors: [Color32; 3],
+    pub decorations: Vec<Visual>,
+    pub fields: Vec<FieldHit>,
+    pub ports: Vec<Port>,
+    pub children: Vec<(Id, Vec2)>,
+    pub empty: Vec<(Outline, Vec2)>,
+    pub stack_height: f32,
+    pub stack_width: f32,
+    pub tail_has_next: bool,
+}
+
+pub(crate) struct Script {
+    pub root: Id,
+    pub blocks: Vec<PlacedBlock>,
+    pub bounds: Rect,
+    pub mesh: Arc<egui::Mesh>,
+}
+
+#[derive(Default)]
+pub(crate) struct Layout {
+    pub scripts: Vec<Script>,
+    pub bounds: Option<Rect>,
+    pub(crate) block_index: BTreeMap<Id, (usize, usize)>,
+}
+
+impl Layout {
+    pub fn build(
+        ctx: &Context,
+        workspace: &Workspace,
+        definitions: &Definitions,
+        palette: Palette,
+        choices: impl Fn(&Block, &Arg) -> Vec<(String, String)>,
+    ) -> Self {
+        let mut result = Self::default();
+        let mut measures = BTreeMap::new();
+        for root in &workspace.roots {
+            let mut pending = vec![(root, false)];
+            while let Some((id, ready)) = pending.pop() {
+                if measures.contains_key(id) {
+                    continue;
+                }
+                let Some(block) = workspace.blocks.get(id) else {
+                    continue;
+                };
+                if ready {
+                    let home = definition(definitions, &block.opcode)
+                        .cloned()
+                        .unwrap_or_default();
+                    let measure = Measure::new(
+                        ctx,
+                        id,
+                        block,
+                        home,
+                        definitions,
+                        palette,
+                        &measures,
+                        &choices,
+                    );
+                    measures.insert(id.clone(), Arc::new(measure));
+                    continue;
+                }
+                pending.push((id, true));
+                pending.extend(
+                    block
+                        .inputs
+                        .values()
+                        .filter_map(|i| i.visible())
+                        .chain(block.next.iter())
+                        .map(|id| (id, false)),
+                );
+            }
+            let Some(block) = workspace.blocks.get(root) else {
+                continue;
+            };
+            let mut script = Script {
+                root: root.clone(),
+                blocks: Vec::new(),
+                bounds: Rect::NOTHING,
+                mesh: Arc::new(egui::Mesh::default()),
+            };
+            let mut mesh = egui::Mesh::default();
+            let mut pending = vec![(root, block.at, None)];
+            while let Some((id, at, parent_stroke)) = pending.pop() {
+                let Some(measure) = measures.get(id) else {
+                    continue;
+                };
+                let item = PlacedBlock {
+                    id: id.clone(),
+                    at,
+                    bounds: measure.outline.bounds().translate(at.to_vec2()),
+                    measure: measure.clone(),
+                };
+                script.bounds = script.bounds.union(item.bounds);
+                let block = &workspace.blocks[id];
+                let stroke = if block.opcode == "colour_picker" {
+                    palette.get("colourPickerStroke")
+                } else if block.shadow && !block.opcode.starts_with("argument_reporter_") {
+                    parent_stroke.unwrap_or(measure.colors[2])
+                } else {
+                    measure.colors[2]
+                };
+                tessellate(
+                    &mut mesh,
+                    &measure.path,
+                    at.to_vec2(),
+                    measure.colors[0],
+                    Stroke::new(1.0, stroke),
+                );
+                for (empty, offset) in &measure.empty {
+                    tessellate(
+                        &mut mesh,
+                        &empty.points(),
+                        at.to_vec2() + *offset,
+                        measure.colors[2],
+                        Stroke::NONE,
+                    );
+                }
+                pending.extend(
+                    measure
+                        .children
+                        .iter()
+                        .rev()
+                        .map(|(child, offset)| (child, at + *offset, Some(stroke))),
+                );
+                result
+                    .block_index
+                    .insert(item.id.clone(), (result.scripts.len(), script.blocks.len()));
+                script.blocks.push(item);
+            }
+            script.mesh = Arc::new(mesh);
+            result.bounds = Some(
+                result
+                    .bounds
+                    .map_or(script.bounds, |bounds| bounds.union(script.bounds)),
+            );
+            result.scripts.push(script);
+        }
+        result
+    }
+
+    pub fn block(&self, id: &str) -> Option<&PlacedBlock> {
+        let &(script, block) = self.block_index.get(id)?;
+        self.scripts.get(script)?.blocks.get(block)
+    }
+
+    pub fn hit(&self, at: Pos2) -> Option<&PlacedBlock> {
+        self.scripts
+            .iter()
+            .rev()
+            .filter(|script| script.bounds.contains(at))
+            .flat_map(|script| script.blocks.iter().rev())
+            .find(|b| b.bounds.contains(at) && geometry::hit(&b.measure.path, at - b.at.to_vec2()))
+    }
+}
+
+#[derive(Clone)]
+enum Token {
+    Label(String),
+    Arg(Arg),
+}
+
+#[derive(Default)]
+struct Row {
+    inline: Vec<Token>,
+    statement: Option<String>,
+}
+
+fn interpolate(message: &str, args: &[Arg]) -> Vec<Token> {
+    let mut tokens = Vec::new();
+    let mut rest = message;
+    let mut label = String::new();
+    while let Some((text, tail)) = rest.split_once('%') {
+        label.push_str(text);
+        let digits = tail.bytes().take_while(u8::is_ascii_digit).count();
+        if let Some(arg) = tail[..digits]
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| args.get(i))
+        {
+            if !label.trim().is_empty() {
+                tokens.push(Token::Label(label.trim().to_owned()));
+            }
+            label.clear();
+            tokens.push(Token::Arg(arg.clone()));
+            rest = &tail[digits..];
+        } else if let Some(tail) = tail.strip_prefix('%') {
+            label.push('%');
+            rest = tail;
+        } else {
+            label.push('%');
+            rest = tail;
+        }
+    }
+    label.push_str(rest);
+    if !label.trim().is_empty() {
+        tokens.push(Token::Label(label.trim().to_owned()));
+    }
+    tokens
+}
+
+fn rows(block: &Block, def: &Definition) -> Vec<Row> {
+    let mut rows = Vec::new();
+    let mut inline = Vec::new();
+    let mut tokens = Vec::new();
+    if matches!(
+        block.opcode.as_str(),
+        "procedures_call" | "procedures_prototype" | "procedures_declaration"
+    ) {
+        let code = block
+            .mutation
+            .as_ref()
+            .and_then(|m| m.attr("proccode"))
+            .unwrap_or("block");
+        let ids = block.argument_ids();
+        let mut args = ids.iter();
+        let mut rest = code;
+        while let Some((label, tail)) = rest.split_once('%') {
+            if !label.trim().is_empty() {
+                tokens.push(Token::Label(label.trim().to_owned()));
+            }
+            if let Some(kind) = tail.chars().next().filter(|c| matches!(c, 'n' | 's' | 'b')) {
+                if let Some(id) = args.next() {
+                    tokens.push(Token::Arg(Arg {
+                        kind: "input_value".to_owned(),
+                        name: id.clone(),
+                        check: if kind == 'b' {
+                            Value::from("Boolean")
+                        } else {
+                            Value::Null
+                        },
+                        ..Arg::default()
+                    }));
+                }
+                rest = &tail[1..];
+            } else {
+                tokens.push(Token::Label("%".into()));
+                rest = tail;
+            }
+        }
+        if !rest.trim().is_empty() {
+            tokens.push(Token::Label(rest.trim().to_owned()));
+        }
+    } else if def.rows.is_empty() {
+        tokens.push(Token::Label(block.opcode.replace('_', " ")));
+        for name in block.fields.keys() {
+            tokens.push(Token::Arg(Arg {
+                kind: "field_input".into(),
+                name: name.clone(),
+                ..Arg::default()
+            }));
+        }
+    } else {
+        for (message, args) in &def.rows {
+            tokens.extend(interpolate(message, args));
+        }
+    }
+    for name in block.inputs.keys() {
+        if !tokens
+            .iter()
+            .any(|token| matches!(token, Token::Arg(arg) if arg.name == *name))
+        {
+            tokens.push(Token::Arg(Arg {
+                name: name.clone(),
+                kind: if block.inputs[name].statement {
+                    "input_statement"
+                } else {
+                    "input_value"
+                }
+                .into(),
+                ..Arg::default()
+            }));
+        }
+    }
+    for token in tokens {
+        match token {
+            Token::Arg(arg) if arg.kind == "input_statement" => {
+                // "else %1" is the separator between the two statement inputs.
+                if !inline.is_empty() {
+                    rows.push(Row {
+                        inline: std::mem::take(&mut inline),
+                        statement: None,
+                    });
+                }
+                rows.push(Row {
+                    inline: Vec::new(),
+                    statement: Some(arg.name),
+                });
+            }
+            Token::Arg(ref arg) if arg.kind == "input_dummy" => {}
+            other => inline.push(other),
+        }
+    }
+    if !inline.is_empty() || rows.is_empty() {
+        rows.push(Row {
+            inline,
+            statement: None,
+        });
+    }
+    rows
+}
+
+fn output_padding(outer: Shape, inner: Option<Shape>, height: f32) -> f32 {
+    match (outer, inner) {
+        (Shape::Boolean, Some(Shape::Boolean)) => 8.0,
+        (Shape::Boolean, None) => 20.0,
+        (Shape::Boolean, _) => 20.0 + (height - REPORTER_HEIGHT).max(0.0) / 2.0,
+        (Shape::Round, Some(Shape::Round)) => 4.0,
+        (Shape::Round, Some(Shape::Square)) => 8.0,
+        (Shape::Round, _) => 12.0,
+        (Shape::Square, _) => 8.0,
+        _ => PADDING,
+    }
+}
+
+impl Measure {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        ctx: &Context,
+        id: &str,
+        block: &Block,
+        def: Definition,
+        definitions: &Definitions,
+        palette: Palette,
+        measured: &BTreeMap<Id, Arc<Measure>>,
+        choices: &impl Fn(&Block, &Arg) -> Vec<(String, String)>,
+    ) -> Self {
+        let shape = block.shape(definitions);
+        let shadow_field = block.shadow && !block.opcode.starts_with("argument_reporter_");
+        let input_text = block.opcode == "text" || block.opcode.starts_with("math_");
+        let define_hat = block.opcode == "procedures_definition";
+        let mut colors = palette.block(&def);
+        if input_text {
+            colors.fill(palette.get("textField"));
+        } else if block.opcode == "colour_picker" {
+            colors[0] = block
+                .fields
+                .get("COLOUR")
+                .and_then(|f| parse_color(&f.text))
+                .unwrap_or(Color32::RED);
+        } else if shadow_field {
+            colors[0] = colors[1];
+        }
+        let text_color = palette.get(if input_text { "textFieldText" } else { "text" });
+        let rows = rows(block, &def);
+        let has_mouth = rows.iter().any(|row| row.statement.is_some());
+        let mut width = if has_mouth {
+            MOUTH_WIDTH
+        } else if shape == Shape::Hat {
+            100.0
+        } else if shape.reporter() {
+            if shadow_field {
+                SHADOW_WIDTH
+            } else {
+                REPORTER_WIDTH
+            }
+        } else {
+            STACK_WIDTH
+        };
+        let mut y = 0.0;
+        let mut mouths = Vec::new();
+        let mut children = Vec::new();
+        let mut empty = Vec::new();
+        let mut ports = Vec::new();
+        let mut fields = Vec::new();
+        let mut decorations = Vec::new();
+        let mut inherited_width: f32 = 0.0;
+        for (index, row) in rows.iter().enumerate() {
+            let following = rows.get(index + 1);
+            if let Some(name) = &row.statement {
+                let child = block
+                    .inputs
+                    .get(name)
+                    .and_then(|i| i.visible())
+                    .and_then(|id| measured.get(id).map(|m| (id, m)));
+                let has_bottom_notch = child.is_none_or(|(_, m)| m.tail_has_next);
+                let height = child.map_or(MOUTH_HEIGHT, |(_, m)| {
+                    (m.stack_height - if has_bottom_notch { NOTCH_HEIGHT } else { 0.0 })
+                        .max(MOUTH_HEIGHT)
+                });
+                if let Some((child_id, m)) = child {
+                    children.push((child_id.clone(), vec2(MOUTH_EDGE, y)));
+                    inherited_width = inherited_width.max(MOUTH_EDGE + m.stack_width);
+                }
+                ports.push(Port {
+                    socket: Socket::Input(id.to_owned(), name.clone()),
+                    at: pos2(MOUTH_EDGE + NOTCH, y),
+                    statement: true,
+                    check: Value::Null,
+                });
+                if define_hat {
+                    width = if let Some((_, m)) = child {
+                        MOUTH_EDGE + m.stack_width + 8.0
+                    } else {
+                        width + 8.0
+                    };
+                    y += height + 16.0;
+                } else {
+                    mouths.push(Mouth {
+                        top: y,
+                        height,
+                        edge: MOUTH_EDGE,
+                        bottom_notch: has_bottom_notch,
+                    });
+                    y += height;
+                    if following.is_none_or(|row| row.statement.is_some()) {
+                        y += MOUTH_FOOT;
+                    }
+                }
+                continue;
+            }
+            let after_mouth = index > 0 && rows[index - 1].statement.is_some();
+            let mut height = if shape.reporter() {
+                if shadow_field {
+                    SHADOW_HEIGHT
+                } else if def.extension {
+                    REPORTER_HEIGHT + 8.0
+                } else {
+                    REPORTER_HEIGHT
+                }
+            } else if after_mouth {
+                MOUTH_FOOT
+            } else if def.extension && shape.previous() {
+                STACK_HEIGHT + 8.0
+            } else {
+                STACK_HEIGHT
+            };
+            let input = |arg: &Arg| {
+                let child = block
+                    .inputs
+                    .get(&arg.name)
+                    .and_then(|i| i.visible())
+                    .and_then(|child| measured.get(child).map(|m| (child, m)));
+                let shape = child.map_or_else(
+                    || {
+                        if permits_boolean_only(&arg.check) {
+                            Shape::Boolean
+                        } else {
+                            Shape::Round
+                        }
+                    },
+                    |(_, m)| m.outline.shape,
+                );
+                let size = child.map_or(vec2(48.0, SOCKET_HEIGHT), |(_, m)| {
+                    vec2(m.stack_width, m.stack_height)
+                });
+                (child, shape, size)
+            };
+            for token in &row.inline {
+                if let Token::Arg(arg) = token {
+                    height = height.max(if arg.kind == "input_value" {
+                        input(arg).2.y + 2.0 * GRID_UNIT
+                    } else {
+                        arg.height
+                    });
+                }
+            }
+            let padding = |token: Option<&Token>| {
+                if !shape.reporter() || shadow_field {
+                    return PADDING;
+                }
+                if let Some(Token::Arg(arg)) =
+                    token.filter(|t| matches!(t, Token::Arg(a) if a.kind == "input_value"))
+                {
+                    let (_, inner, size) = input(arg);
+                    output_padding(shape, Some(inner), size.y + 2.0 * GRID_UNIT)
+                } else {
+                    output_padding(shape, None, height)
+                }
+            };
+            let mut x = padding(row.inline.first());
+            let cy = y + height / 2.0;
+            for (i, token) in row.inline.iter().enumerate() {
+                match token {
+                    Token::Label(text) => {
+                        add_label(ctx, &mut decorations, &mut x, cy, text, text_color);
+                    }
+                    Token::Arg(arg) if arg.kind == "input_value" => {
+                        if shape.previous() {
+                            x = x.max(48.0);
+                        }
+                        let (child, slot_shape, size) = input(arg);
+                        ports.push(Port {
+                            socket: Socket::Input(id.to_owned(), arg.name.clone()),
+                            at: pos2(x, cy),
+                            statement: false,
+                            check: arg.check.clone(),
+                        });
+                        let offset = vec2(x, cy - size.y / 2.0);
+                        if let Some((child, _)) = child {
+                            children.push((child.clone(), offset));
+                        } else {
+                            empty.push((
+                                Outline {
+                                    size,
+                                    shape: slot_shape,
+                                    mouths: Vec::new(),
+                                    define_hat: false,
+                                },
+                                offset,
+                            ));
+                        }
+                        x += size.x;
+                    }
+                    Token::Arg(arg) if arg.kind == "field_image" => {
+                        let size = vec2(arg.width, arg.height);
+                        decorations.push(Visual::Image {
+                            source: arg.src.clone(),
+                            rect: Rect::from_min_size(pos2(x, cy - size.y / 2.0), size),
+                        });
+                        x += size.x;
+                    }
+                    Token::Arg(arg) if arg.kind == "field_vertical_separator" => {
+                        decorations.push(Visual::Separator {
+                            rect: Rect::from_center_size(pos2(x, cy), vec2(1.0, 24.0)),
+                            color: colors[2],
+                        });
+                        x += 1.0;
+                    }
+                    Token::Arg(arg) => {
+                        let start = x;
+                        let field = block.fields.get(&arg.name);
+                        let value = field
+                            .map(|f| f.id.as_ref().unwrap_or(&f.text).clone())
+                            .unwrap_or_else(|| arg.default_value());
+                        let menu = is_menu(arg);
+                        let options = if menu {
+                            choices(block, arg)
+                        } else {
+                            Vec::new()
+                        };
+                        let text = options
+                            .iter()
+                            .find(|(_, v)| v == &value)
+                            .map(|(s, _)| s.to_owned())
+                            .or_else(|| field.map(|f| f.text.clone()))
+                            .or_else(|| options.first().map(|(s, _)| s.to_owned()))
+                            .unwrap_or(value);
+                        let color = arg.kind == "field_colour_slider";
+                        let display = if color {
+                            String::new()
+                        } else {
+                            truncate(&text)
+                        };
+                        let text_width = text_width(ctx, &display, 16.0);
+                        let arrow = menu.then_some(20.0).unwrap_or_default();
+                        let field_width = if color {
+                            24.0
+                        } else if menu || input_text {
+                            (text_width + arrow).max(24.0)
+                        } else {
+                            text_width
+                        };
+                        if input_text && row.inline.len() == 1 {
+                            x = x.max((SHADOW_WIDTH - field_width) / 2.0);
+                        }
+                        decorations.push(Visual::Text {
+                            text: display,
+                            at: pos2(x + (field_width - text_width - arrow) / 2.0, cy),
+                            size: 16.0,
+                            color: text_color,
+                        });
+                        if menu {
+                            decorations.push(Visual::Image {
+                                source: "dropdown-arrow.svg".into(),
+                                rect: Rect::from_min_size(
+                                    pos2(x + field_width - 16.0, cy - 6.0),
+                                    vec2(12.0, 12.0),
+                                ),
+                            });
+                        }
+                        x += field_width;
+                        if arg.kind != "field_variable_getter"
+                            && arg.kind != "field_label_serializable"
+                        {
+                            fields.push(FieldHit {
+                                arg: arg.clone(),
+                                rect: Rect::from_min_max(
+                                    pos2(start - 2.0, cy - 16.0),
+                                    pos2(x + 2.0, cy + 16.0),
+                                ),
+                            });
+                        }
+                    }
+                }
+                if i + 1 != row.inline.len() {
+                    x += PADDING;
+                }
+            }
+            width = width.max(x + padding(row.inline.last()));
+            y += height;
+        }
+        if define_hat && y == 0.0 {
+            y = STACK_HEIGHT;
+        }
+        if shape.reporter() {
+            width = width.max(y + 2.0);
+        }
+        if shape.next() {
+            ports.push(Port {
+                socket: Socket::Next(id.to_owned()),
+                at: pos2(NOTCH, y),
+                statement: true,
+                check: Value::Null,
+            });
+        }
+        let mut stack_height = y + if shape.next() { NOTCH_HEIGHT } else { 0.0 };
+        let mut stack_width = width.max(inherited_width);
+        let mut tail_has_next = shape.next();
+        if let Some((next, m)) = block
+            .next
+            .as_ref()
+            .and_then(|id| measured.get(id).map(|m| (id, m)))
+        {
+            children.push((next.clone(), vec2(0.0, y)));
+            stack_height = y + m.stack_height;
+            stack_width = stack_width.max(m.stack_width);
+            tail_has_next = m.tail_has_next;
+        }
+        let outline = Outline {
+            size: vec2(width, y),
+            shape,
+            mouths,
+            define_hat,
+        };
+        let path = outline.points();
+        Self {
+            outline,
+            path,
+            colors,
+            decorations,
+            fields,
+            ports,
+            children,
+            empty,
+            stack_height,
+            stack_width,
+            tail_has_next,
+        }
+    }
+}
+
+pub(crate) fn permits_boolean_only(check: &Value) -> bool {
+    check == "Boolean"
+        || check
+            .as_array()
+            .is_some_and(|values| values.as_slice() == [Value::from("Boolean")])
+}
+
+pub(crate) fn is_menu(arg: &Arg) -> bool {
+    matches!(
+        arg.kind.as_str(),
+        "field_dropdown" | "field_numberdropdown" | "field_variable"
+    )
+}
+
+fn truncate(text: &str) -> String {
+    if text.chars().count() <= 20 {
+        return text.to_owned();
+    }
+    text.chars().take(20).chain(['…']).collect()
+}
+
+fn add_label(
+    ctx: &Context,
+    visuals: &mut Vec<Visual>,
+    x: &mut f32,
+    cy: f32,
+    text: &str,
+    color: Color32,
+) {
+    visuals.push(Visual::Text {
+        text: text.to_owned(),
+        at: pos2(*x, cy),
+        size: 16.0,
+        color,
+    });
+    *x += text_width(ctx, text, 16.0);
+}
+
+pub(crate) fn text_width(ctx: &Context, text: &str, size: f32) -> f32 {
+    ctx.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(text.to_owned(), FontId::proportional(size), Color32::WHITE)
+            .rect
+            .width()
+    })
+}
+
+pub(crate) fn tessellate(
+    mesh: &mut egui::Mesh,
+    path: &[Pos2],
+    offset: Vec2,
+    fill: Color32,
+    stroke: Stroke,
+) {
+    use lyon_tessellation::{
+        BuffersBuilder, FillOptions, FillTessellator, FillVertex, StrokeOptions, StrokeTessellator,
+        StrokeVertex, VertexBuffers, math::point, path::Path,
+    };
+    let Some(first) = path.first() else { return };
+    let mut builder = Path::builder();
+    builder.begin(point(first.x, first.y));
+    for p in &path[1..] {
+        builder.line_to(point(p.x, p.y));
+    }
+    builder.close();
+    let path = builder.build();
+    let vertex = |x, y, color| egui::epaint::Vertex {
+        pos: pos2(x, y) + offset,
+        uv: egui::epaint::WHITE_UV,
+        color,
+    };
+    let mut geometry: VertexBuffers<_, u32> = VertexBuffers::new();
+    if fill != Color32::TRANSPARENT {
+        let mut buffers = BuffersBuilder::new(&mut geometry, |v: FillVertex<'_>| {
+            vertex(v.position().x, v.position().y, fill)
+        });
+        let _ =
+            FillTessellator::new().tessellate_path(&path, &FillOptions::default(), &mut buffers);
+    }
+    if !stroke.is_empty() {
+        let mut buffers = BuffersBuilder::new(&mut geometry, |v: StrokeVertex<'_, '_>| {
+            vertex(v.position().x, v.position().y, stroke.color)
+        });
+        let _ = StrokeTessellator::new().tessellate_path(
+            &path,
+            &StrokeOptions::default().with_line_width(stroke.width),
+            &mut buffers,
+        );
+    }
+    let base = mesh.vertices.len() as u32;
+    mesh.vertices.extend(geometry.vertices);
+    mesh.indices
+        .extend(geometry.indices.into_iter().map(|index| base + index));
+}

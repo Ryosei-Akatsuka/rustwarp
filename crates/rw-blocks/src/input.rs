@@ -1,0 +1,668 @@
+use super::*;
+use egui::Response;
+
+impl Editor {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn input(
+        &mut self,
+        ui: &egui::Ui,
+        response: &Response,
+        workspace: Rect,
+        flyout: Rect,
+        categories: Rect,
+        state: &AppState,
+        rt: &mut dyn Runtime,
+        palette: Palette,
+    ) {
+        let (pointer, pressed, released, down, zoom, wheel, escape) = ui.input(|input| {
+            (
+                input.pointer.interact_pos(),
+                input.pointer.button_pressed(PointerButton::Primary),
+                input.pointer.button_released(PointerButton::Primary),
+                input.pointer.button_down(PointerButton::Primary),
+                input.zoom_delta(),
+                input.smooth_scroll_delta(),
+                input.key_pressed(Key::Escape),
+            )
+        });
+        if escape && self.drag.is_some() {
+            self.cancel_drag();
+            return;
+        }
+        if self.dialog.is_some() || self.field.is_some() || response.context_menu_opened() {
+            return;
+        }
+        let Some(pointer) = pointer else {
+            if !down {
+                self.cancel_drag();
+            }
+            return;
+        };
+        let inside = response.rect.contains(pointer) && ui.rect_contains_pointer(response.rect);
+        let in_flyout = self.options.show_flyout && flyout.contains(pointer);
+        if inside && self.drag.is_none() {
+            if categories.contains(pointer) {
+                self.category_scroll -= wheel.y;
+            } else if in_flyout {
+                self.flyout_scroll -= wheel.y;
+            } else if workspace.contains(pointer) {
+                if zoom != 1.0 {
+                    self.zoom_to(pointer, workspace, self.zoom * zoom);
+                } else {
+                    self.pan += wheel;
+                }
+            }
+        }
+        self.clamp_scroll(workspace, flyout, categories);
+        if pressed && inside {
+            response.request_focus();
+            if self.options.show_zoom_controls {
+                let buttons = zoom_buttons(workspace);
+                if let Some(index) = buttons.iter().position(|rect| rect.contains(pointer)) {
+                    let next = match index {
+                        0 => self.zoom * self.options.zoom_step,
+                        1 => self.zoom / self.options.zoom_step,
+                        _ => self.options.start_zoom,
+                    };
+                    self.zoom_to(workspace.center(), workspace, next);
+                    if index == 2 {
+                        self.center_workspace(workspace);
+                    }
+                    return;
+                }
+            }
+            if let Some(bar) = self
+                .scrollbars(workspace, flyout)
+                .into_iter()
+                .find(|bar| bar.track.contains(pointer))
+            {
+                let position = if bar.horizontal {
+                    pointer.x - bar.handle.left()
+                } else {
+                    pointer.y - bar.handle.top()
+                };
+                let length = if bar.horizontal {
+                    bar.handle.width()
+                } else {
+                    bar.handle.height()
+                };
+                self.press = Some(Press::Scrollbar {
+                    track: bar.track,
+                    horizontal: bar.horizontal,
+                    flyout: bar.flyout,
+                    grab: if (0.0..=length).contains(&position) {
+                        position
+                    } else {
+                        length / 2.0
+                    },
+                });
+            } else if categories.contains(pointer) {
+                let index = ((pointer.y - categories.top() + self.category_scroll) / CATEGORY_ROW)
+                    .floor() as usize;
+                if pointer.y < categories.bottom() - EXTENSION_HEIGHT
+                    && let Some(category) = self.flyout.categories.get(index)
+                {
+                    self.flyout_scroll = category.y * START_SCALE;
+                }
+            } else if in_flyout {
+                let at = self.flyout_view(flyout).world(pointer);
+                self.press = Some(if let Some(block) = self.flyout.layout.hit(at) {
+                    Press::Block {
+                        id: if self.flyout.workspace.blocks[&block.id].shadow {
+                            self.flyout
+                                .layout
+                                .scripts
+                                .iter()
+                                .find(|s| s.blocks.iter().any(|b| b.id == block.id))
+                                .map_or_else(|| block.id.clone(), |s| s.root.clone())
+                        } else {
+                            block.id.clone()
+                        },
+                        from_flyout: true,
+                        at: pointer,
+                    }
+                } else {
+                    Press::FlyoutScroll {
+                        start: pointer.y,
+                        scroll: self.flyout_scroll,
+                    }
+                });
+            } else if workspace.contains(pointer) {
+                let at = self.view(workspace).world(pointer);
+                self.press = Some(
+                    if let Some((id, comment)) = self
+                        .workspace
+                        .comments
+                        .iter()
+                        .rev()
+                        .find(|(_, c)| comment_header(c).contains(at))
+                    {
+                        Press::Comment {
+                            id: id.clone(),
+                            at,
+                            original: comment.at,
+                        }
+                    } else if let Some(block) = self.layout.hit(at) {
+                        Press::Block {
+                            id: block.id.clone(),
+                            from_flyout: false,
+                            at: pointer,
+                        }
+                    } else {
+                        Press::Pan {
+                            start: pointer,
+                            pan: self.pan,
+                        }
+                    },
+                );
+            }
+        }
+        if down && let Some(press) = self.press.take() {
+            match press {
+                Press::Block {
+                    id,
+                    from_flyout,
+                    at,
+                } => {
+                    let delta = pointer - at;
+                    let threshold = if from_flyout { 10.0 } else { 3.0 };
+                    if delta.length() < threshold {
+                        self.press = Some(Press::Block {
+                            id,
+                            from_flyout,
+                            at,
+                        });
+                    } else if from_flyout && delta.x.abs() < delta.y.abs() && in_flyout {
+                        self.press = Some(Press::FlyoutScroll {
+                            start: at.y,
+                            scroll: self.flyout_scroll,
+                        });
+                    } else if !from_flyout
+                        && self.workspace.blocks.get(&id).is_some_and(|b| b.shadow)
+                    {
+                        // Editable shadow inputs stay connected when dragged.
+                    } else {
+                        self.start_drag(
+                            ui.ctx(),
+                            id,
+                            from_flyout,
+                            at,
+                            workspace,
+                            flyout,
+                            state,
+                            palette,
+                        );
+                        let choices = |b: &model::Block, a: &definitions::Arg| {
+                            toolbox::menu_options(&self.workspace, state, b, a)
+                        };
+                        self.layout = Layout::build(
+                            ui.ctx(),
+                            &self.workspace,
+                            &self.definitions,
+                            palette,
+                            choices,
+                        );
+                        self.layout_dirty = false;
+                    }
+                }
+                Press::Pan { start, pan } => {
+                    self.pan = pan + (pointer - start);
+                    self.press = Some(Press::Pan { start, pan });
+                }
+                Press::FlyoutScroll { start, scroll } => {
+                    self.flyout_scroll = scroll + start - pointer.y;
+                    self.press = Some(Press::FlyoutScroll { start, scroll });
+                }
+                Press::Scrollbar {
+                    track,
+                    horizontal,
+                    flyout: is_flyout,
+                    grab,
+                } => {
+                    if let Some(bar) = self
+                        .scrollbars(workspace, flyout)
+                        .into_iter()
+                        .find(|bar| bar.horizontal == horizontal && bar.flyout == is_flyout)
+                    {
+                        let value = if horizontal {
+                            (pointer.x - track.left() - grab)
+                                / (track.width() - bar.handle.width()).max(1.0)
+                        } else {
+                            (pointer.y - track.top() - grab)
+                                / (track.height() - bar.handle.height()).max(1.0)
+                        };
+                        let t = value.clamp(0.0, 1.0);
+                        if is_flyout {
+                            self.flyout_scroll = t * self.flyout_limit(flyout);
+                        } else {
+                            let (min, max) = self.pan_limits(workspace);
+                            if horizontal {
+                                self.pan.x = egui::lerp(max.x..=min.x, t);
+                            } else {
+                                self.pan.y = egui::lerp(max.y..=min.y, t);
+                            }
+                        }
+                    }
+                    self.press = Some(Press::Scrollbar {
+                        track,
+                        horizontal,
+                        flyout: is_flyout,
+                        grab,
+                    });
+                }
+                press @ Press::Comment { .. } => self.press = Some(press),
+            }
+        }
+        let drag_at = self.view(workspace).world(pointer);
+        if let Some(drag) = &mut self.drag {
+            drag.at = drag_at - drag.offset;
+            drag.snap = if workspace.contains(pointer) {
+                connect::find(
+                    &self.layout,
+                    &drag.layout,
+                    &self.workspace,
+                    &drag.workspace,
+                    &self.definitions,
+                    &drag.root,
+                    drag.at,
+                    drag.snap.as_ref(),
+                )
+            } else {
+                None
+            };
+        }
+        if released {
+            if let Some(drag) = self.drag.take() {
+                let before = drag.before.unwrap_or_else(|| self.workspace.clone());
+                if workspace.contains(pointer) || !(in_flyout || categories.contains(pointer)) {
+                    let delta = drag.snap.as_ref().map_or(drag.at, |snap| snap.at)
+                        - before
+                            .blocks
+                            .get(&drag.root)
+                            .map_or(drag.at, |block| block.at);
+                    let mut moving = drag.workspace;
+                    for comment in moving.comments.values_mut() {
+                        comment.at += delta;
+                    }
+                    connect::drop(
+                        &mut self.workspace,
+                        moving,
+                        &drag.root,
+                        drag.at,
+                        drag.snap,
+                        &self.layout,
+                        &self.definitions,
+                    );
+                    self.selected_block = Some(drag.root);
+                } else {
+                    self.selected_block = None;
+                }
+                self.finish(before, rt);
+            } else {
+                let press = self.press.take();
+                match press {
+                    Some(Press::Block {
+                        from_flyout, at, ..
+                    }) if (pointer - at).length() <= 5.0 => {
+                        let touch = ui.input(|input| {
+                            input.any_touches()
+                                || input
+                                    .events
+                                    .iter()
+                                    .any(|event| matches!(event, egui::Event::Touch { .. }))
+                        });
+                        self.click_block(pointer, workspace, flyout, from_flyout, touch, rt);
+                    }
+                    Some(Press::FlyoutScroll { start, .. })
+                        if (pointer.y - start).abs() <= 3.0 && in_flyout =>
+                    {
+                        self.click_flyout(pointer, flyout, rt);
+                    }
+                    Some(Press::Comment { id, at, original }) => {
+                        let before = self.workspace.clone();
+                        let click = self.view(workspace).world(pointer);
+                        if let Some(comment) = self.workspace.comments.get_mut(&id) {
+                            let delta = click - at;
+                            if delta.length() >= 3.0 {
+                                comment.at = original + delta;
+                            } else if click.x > comment_header(comment).right() - 20.0 {
+                                comment.minimized = !comment.minimized;
+                            } else {
+                                self.dialog = Some(widgets::Dialog::Comment {
+                                    id,
+                                    value: comment.text.clone(),
+                                });
+                            }
+                        }
+                        self.finish(before, rt);
+                    }
+                    Some(Press::Pan { start, .. }) if (pointer - start).length() <= 3.0 => {
+                        self.selected_block = None;
+                        let at = self.view(workspace).world(pointer);
+                        if let Some((id, comment)) = self
+                            .workspace
+                            .comments
+                            .iter()
+                            .rev()
+                            .find(|(_, c)| comment_rect(c).contains(at))
+                        {
+                            self.dialog = Some(widgets::Dialog::Comment {
+                                id: id.clone(),
+                                value: comment.text.clone(),
+                            });
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            self.press = None;
+        }
+        if self.drag.is_none() && (response.has_focus() || inside) {
+            self.shortcuts(ui, drag_at, rt);
+        }
+        self.clamp_scroll(workspace, flyout, categories);
+    }
+
+    fn click_block(
+        &mut self,
+        pointer: Pos2,
+        workspace: Rect,
+        flyout: Rect,
+        from_flyout: bool,
+        touch: bool,
+        rt: &mut dyn Runtime,
+    ) {
+        let (layout, model, view) = if from_flyout {
+            (
+                &self.flyout.layout,
+                &self.flyout.workspace,
+                self.flyout_view(flyout),
+            )
+        } else {
+            (&self.layout, &self.workspace, self.view(workspace))
+        };
+        let at = view.world(pointer);
+        let Some(block) = layout.hit(at) else { return };
+        let offset = at - block.at.to_vec2();
+        if let Some(field) = block
+            .measure
+            .fields
+            .iter()
+            .find(|f| f.rect.contains(offset))
+        {
+            let value = model.blocks[&block.id]
+                .fields
+                .get(&field.arg.name)
+                .map(|f| f.id.as_ref().unwrap_or(&f.text).clone())
+                .unwrap_or_else(|| field.arg.default_value());
+            self.field = Some(FieldEdit {
+                block: block.id.clone(),
+                from_flyout,
+                field: field.clone(),
+                value,
+                anchor: view.rect(field.rect.translate(block.at.to_vec2())),
+                fresh: true,
+                touch,
+                keypad_started: false,
+            });
+        } else if !from_flyout {
+            self.selected_block = Some(block.id.clone());
+            send(
+                rt,
+                json!({"type":"ui","element":"stackclick","blockId":block.id}),
+            );
+        }
+    }
+
+    fn click_flyout(&mut self, pointer: Pos2, flyout: Rect, rt: &mut dyn Runtime) {
+        let point = self.flyout_view(flyout).world(pointer);
+        if let Some(action) = self
+            .flyout
+            .labels
+            .iter()
+            .find(|label| label.rect.contains(point))
+            .and_then(|l| l.action.clone())
+        {
+            match action {
+                toolbox::FlyoutAction::Variable(kind) => {
+                    self.dialog = Some(widgets::Dialog::Variable {
+                        kind,
+                        id: None,
+                        value: String::new(),
+                        local: false,
+                        cloud: false,
+                        target_block: None,
+                    })
+                }
+                toolbox::FlyoutAction::Procedure => {
+                    self.dialog = Some(widgets::Dialog::Procedure(widgets::Procedure::default()))
+                }
+                toolbox::FlyoutAction::Extension(key) => {
+                    raw(rt, "handleExtensionButtonPress", json!([key]))
+                }
+            }
+        } else if let Some(checkbox) = self
+            .flyout
+            .checkboxes
+            .iter()
+            .find(|c| c.rect.expand(3.0).contains(point))
+        {
+            let (id, source) = (checkbox.id.clone(), checkbox.source.clone());
+            let enabled = !self.monitors.contains(&id);
+            let flyout = &self.flyout.workspace;
+            let (xml, ids) = flyout.block_xml(&source, |_| true);
+            let mut source_attr = String::new();
+            model::escape(&mut source_attr, &source);
+            let mut id_attr = String::new();
+            model::escape(&mut id_attr, &id);
+            let (search, replace) = (format!("id=\"{source_attr}\""), format!("id=\"{id_attr}\""));
+            if self.monitor_specs.get(&id) != Some(&xml) {
+                send(
+                    rt,
+                    json!({"type":"create","listener":"flyout","blockId":id,"ids":ids,"xml":xml.replacen(&search, &replace, 1)}),
+                );
+                self.monitor_specs.insert(id.clone(), xml);
+            }
+            send(
+                rt,
+                json!({"type":"change","listener":"flyout","blockId":id,"element":"checkbox","newValue":enabled}),
+            );
+            if enabled {
+                self.monitors.insert(id);
+            } else {
+                self.monitors.remove(&id);
+            }
+        }
+    }
+
+    fn shortcuts(&mut self, ui: &egui::Ui, at: Pos2, rt: &mut dyn Runtime) {
+        let (undo, redo, copy, cut, paste, delete) = ui.input_mut(|input| {
+            let command = egui::Modifiers::COMMAND;
+            let shift_command = command | egui::Modifiers::SHIFT;
+            let redo =
+                input.consume_key(shift_command, Key::Z) || input.consume_key(command, Key::Y);
+            (
+                input.consume_key(command, Key::Z),
+                redo,
+                input.consume_key(command, Key::C),
+                input.consume_key(command, Key::X),
+                input.consume_key(command, Key::V),
+                input.consume_key(egui::Modifiers::NONE, Key::Delete)
+                    || input.consume_key(egui::Modifiers::NONE, Key::Backspace),
+            )
+        });
+        if redo || undo {
+            self.history(redo, rt);
+        } else if let Some(id) = self.selected_block.clone() {
+            if (copy || cut) && self.workspace.blocks.get(&id).is_some_and(|b| !b.shadow) {
+                self.clipboard = Some((self.workspace.clone(), id.clone()));
+            }
+            if (delete || cut) && self.workspace.blocks.get(&id).is_some_and(|b| !b.shadow) {
+                self.remove_block(&id, true, rt);
+            }
+        }
+        if paste && let Some((source, id)) = self.clipboard.take() {
+            let old = self.workspace.clone();
+            let mut target = std::mem::take(&mut self.workspace);
+            self.selected_block = target.import(&source, &id, at, true, || self.new_id());
+            self.workspace = target;
+            self.clipboard = Some((source, id));
+            self.finish(old, rt);
+        }
+    }
+
+    pub(super) fn center_workspace(&mut self, rect: Rect) {
+        self.pan = self.layout.bounds.map_or(Vec2::ZERO, |bounds| {
+            rect.size() / 2.0 - bounds.center().to_vec2() * self.zoom
+        });
+    }
+
+    pub(super) fn flyout_limit(&self, rect: Rect) -> f32 {
+        if !rect.is_positive() {
+            return 0.0;
+        }
+        (self.flyout.scroll_height * START_SCALE - rect.height()).max(0.0)
+    }
+
+    fn clamp_scroll(&mut self, workspace: Rect, flyout: Rect, categories: Rect) {
+        self.flyout_scroll = self.flyout_scroll.clamp(0.0, self.flyout_limit(flyout));
+        self.category_scroll = self.category_scroll.clamp(
+            0.0,
+            (CATEGORY_ROW * self.flyout.categories.len() as f32
+                - (categories.height() - EXTENSION_HEIGHT).max(0.0))
+            .max(0.0),
+        );
+        let (min, max) = self.pan_limits(workspace);
+        self.pan = self.pan.clamp(min, max);
+    }
+
+    fn pan_limits(&self, rect: Rect) -> (Vec2, Vec2) {
+        let bounds = self
+            .layout
+            .bounds
+            .unwrap_or(Rect::from_min_max(Pos2::ZERO, Pos2::ZERO));
+        let viewport = rect.size();
+        let min =
+            Vec2::ZERO.min(viewport / 2.0 - bounds.max.to_vec2() * self.zoom) - viewport / 2.0;
+        let max =
+            Vec2::ZERO.max(viewport / 2.0 - bounds.min.to_vec2() * self.zoom) + viewport / 2.0;
+        (min, max)
+    }
+
+    pub(super) fn scrollbars(&self, workspace: Rect, flyout: Rect) -> Vec<Scrollbar> {
+        let mut bars = Vec::new();
+        if workspace.width() >= 18.0 && workspace.height() >= 18.0 {
+            let (min, max) = self.pan_limits(workspace);
+            let range = max - min;
+            for horizontal in [true, false] {
+                let (track, length, visible, scroll) = if horizontal {
+                    (
+                        Rect::from_min_max(
+                            workspace.left_bottom() - vec2(0.0, 12.0),
+                            workspace.right_bottom() - vec2(12.0, 0.0),
+                        ),
+                        range.x,
+                        workspace.width(),
+                        max.x - self.pan.x,
+                    )
+                } else {
+                    (
+                        Rect::from_min_max(
+                            workspace.right_top() - vec2(12.0, 0.0),
+                            workspace.right_bottom() - vec2(0.0, 12.0),
+                        ),
+                        range.y,
+                        workspace.height(),
+                        max.y - self.pan.y,
+                    )
+                };
+                bars.push(Scrollbar::new(
+                    track, horizontal, false, length, visible, scroll,
+                ));
+            }
+        }
+        let limit = self.flyout_limit(flyout);
+        if self.options.show_flyout && limit > 0.0 {
+            let track = Rect::from_min_max(
+                flyout.right_top() - vec2(12.0, -2.0),
+                flyout.right_bottom() - vec2(0.0, 2.0),
+            );
+            bars.push(Scrollbar::new(
+                track,
+                false,
+                true,
+                limit,
+                flyout.height(),
+                self.flyout_scroll,
+            ));
+        }
+        bars
+    }
+}
+
+pub(super) const EXTENSION_HEIGHT: f32 = 54.0;
+pub(super) const CATEGORY_ROW: f32 = 47.0;
+
+pub(super) struct Scrollbar {
+    pub track: Rect,
+    pub handle: Rect,
+    pub horizontal: bool,
+    pub flyout: bool,
+}
+
+impl Scrollbar {
+    fn new(
+        track: Rect,
+        horizontal: bool,
+        flyout: bool,
+        limit: f32,
+        view: f32,
+        scroll: f32,
+    ) -> Self {
+        let extent = if horizontal {
+            track.width()
+        } else {
+            track.height()
+        };
+        let size = (extent * view / (view + limit)).max(12.0).min(extent);
+        let start = (extent - size) * (scroll / limit.max(1.0)).clamp(0.0, 1.0);
+        let handle = if horizontal {
+            Rect::from_min_size(track.min + vec2(start, 2.0), vec2(size, 8.0))
+        } else {
+            Rect::from_min_size(track.min + vec2(2.0, start), vec2(8.0, size))
+        };
+        Self {
+            track,
+            handle,
+            horizontal,
+            flyout,
+        }
+    }
+}
+
+pub(super) fn zoom_buttons(rect: Rect) -> [Rect; 3] {
+    core::array::from_fn(|i| {
+        Rect::from_min_size(
+            rect.right_bottom() - vec2(60.0, 148.0 - 44.0 * i as f32),
+            vec2(36.0, 36.0),
+        )
+    })
+}
+
+pub(super) fn comment_rect(comment: &model::Comment) -> Rect {
+    Rect::from_min_size(
+        comment.at,
+        vec2(
+            comment.size.x.max(48.0),
+            if comment.minimized {
+                24.0
+            } else {
+                comment.size.y.max(48.0)
+            },
+        ),
+    )
+}
+
+pub(super) fn comment_header(comment: &model::Comment) -> Rect {
+    Rect::from_min_size(comment.at, vec2(comment.size.x.max(48.0), 24.0))
+}

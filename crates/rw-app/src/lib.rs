@@ -22,7 +22,7 @@ impl RustWarpApp {
             state: AppState { project_title: "Project".into(), ..Default::default() },
             rt: rw_bridge::default_runtime(),
             theme: Theme::default(),
-            blocks: Default::default(),
+            blocks: rw_blocks::Editor::new(cc.wgpu_render_state.as_ref().map(|render| render.target_format)),
             paint: Default::default(),
             sound: Default::default(),
             addons: Default::default(),

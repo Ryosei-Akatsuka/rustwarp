@@ -1,20 +1,908 @@
-//! TODO: docs/ownership.md の担当範囲を実装する。
+//! TurboWarp's vertical block editor. See the crate README for runtime and addon integration.
 
+mod connect;
+mod definitions;
+mod geometry;
+mod input;
+mod layout;
+mod model;
+mod render;
+mod toolbox;
+mod widgets;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use egui::{
+    Color32, Context, Id as WidgetId, Key, Painter, PointerButton, Pos2, Rect, Sense, Vec2, pos2,
+    vec2,
+};
 use rw_bridge::Runtime;
-use rw_core::AppState;
+use rw_core::{AppState, Command, Event};
 use rw_theme::Theme;
+use serde_json::{Value, json};
+
+use connect::Snap;
+use definitions::{Definitions, Palette, load_extensions};
+use layout::{FieldHit, Layout};
+use model::{Id, Workspace, changes};
+use render::View;
+use toolbox::{CATEGORY_WIDTH, FLYOUT_WIDTH, Flyout, START_SCALE};
+
+/// Workspace options controlled by the application or an addon.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RenderOptions {
+    pub show_grid: bool,
+    pub show_zoom_controls: bool,
+    pub show_flyout: bool,
+    pub high_contrast_blocks: bool,
+    pub dark_blocks: bool,
+    pub min_zoom: f32,
+    pub max_zoom: f32,
+    pub start_zoom: f32,
+    pub zoom_step: f32,
+}
+
+impl Default for RenderOptions {
+    fn default() -> Self {
+        Self {
+            show_grid: true,
+            show_zoom_controls: true,
+            show_flyout: true,
+            high_contrast_blocks: false,
+            dark_blocks: false,
+            min_zoom: 0.3,
+            max_zoom: 3.0,
+            start_zoom: START_SCALE,
+            zoom_step: 1.2,
+        }
+    }
+}
+
+/// Information about the block under a workspace context menu.
+#[derive(Clone, Copy)]
+pub struct BlockView<'a> {
+    pub id: &'a str,
+    pub opcode: &'a str,
+    pub position: Pos2,
+    pub screen_rect: Rect,
+}
+
+/// Screen coordinates and camera for an addon drawing over the workspace.
+#[derive(Clone, Copy)]
+pub struct WorkspaceView {
+    pub rect: Rect,
+    pub origin: Pos2,
+    pub zoom: f32,
+}
+
+impl WorkspaceView {
+    pub fn screen(self, workspace_point: Pos2) -> Pos2 {
+        View {
+            origin: self.origin,
+            zoom: self.zoom,
+        }
+        .point(workspace_point)
+    }
+}
+
+/// Extra menu entry. IDs are returned by [Editor::take_addon_actions].
+pub struct MenuItem {
+    pub id: String,
+    pub label: String,
+    pub enabled: bool,
+}
+
+/// Addon hooks run on the editor's UI thread.
+pub trait Hooks {
+    fn context_menu(&self, _block: Option<BlockView<'_>>, _items: &mut Vec<MenuItem>) {}
+    fn overlay(&self, _workspace: WorkspaceView, _painter: &Painter) {}
+}
+
+/// An addon action selected on a workspace or block context menu.
+pub struct AddonAction {
+    pub id: String,
+    pub block_id: Option<String>,
+    pub position: Pos2,
+}
+
+struct Drag {
+    root: Id,
+    workspace: Workspace,
+    layout: Layout,
+    before: Option<Workspace>,
+    offset: Vec2,
+    at: Pos2,
+    snap: Option<Snap>,
+}
+
+enum Press {
+    Block {
+        id: Id,
+        from_flyout: bool,
+        at: Pos2,
+    },
+    Pan {
+        start: Pos2,
+        pan: Vec2,
+    },
+    FlyoutScroll {
+        start: f32,
+        scroll: f32,
+    },
+    Scrollbar {
+        track: Rect,
+        horizontal: bool,
+        flyout: bool,
+        grab: f32,
+    },
+    Comment {
+        id: Id,
+        at: Pos2,
+        original: Pos2,
+    },
+}
+
+#[derive(Clone)]
+struct FieldEdit {
+    block: Id,
+    from_flyout: bool,
+    field: FieldHit,
+    value: String,
+    anchor: Rect,
+    fresh: bool,
+    touch: bool,
+    keypad_started: bool,
+}
 
 #[derive(Default)]
-pub struct Editor {}
+struct History {
+    undo: Vec<Workspace>,
+    redo: Vec<Workspace>,
+}
+
+impl History {
+    fn record(&mut self, old: Workspace) {
+        let limit = (80_000 / old.blocks.len().max(1)).clamp(4, 64);
+        self.undo.push(old);
+        if self.undo.len() > limit {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+}
+
+/// Editable block workspace connected through [Runtime].
+pub struct Editor {
+    options: RenderOptions,
+    format: Option<wgpu::TextureFormat>,
+    hooks: Option<Arc<dyn Hooks>>,
+    addon_actions: Vec<AddonAction>,
+    target: Option<String>,
+    pending: BTreeMap<Id, Workspace>,
+    workspace: Workspace,
+    history: History,
+    definitions: Definitions,
+    extension_definitions: BTreeMap<Id, Definitions>,
+    extension_xml: String,
+    toolbox_target: Option<Id>,
+    flyout: Flyout,
+    flyout_fields: BTreeMap<(Id, String), model::Field>,
+    defaults: Option<toolbox::Defaults>,
+    layout: Layout,
+    palette_signature: Option<(rw_theme::Mode, rw_theme::Accent, bool, bool)>,
+    layout_dirty: bool,
+    flyout_dirty: bool,
+    monitor_specs: BTreeMap<Id, Id>,
+    monitors: BTreeSet<Id>,
+    pan: Vec2,
+    zoom: f32,
+    positions: BTreeMap<Id, (Vec2, f32)>,
+    flyout_scroll: f32,
+    category_scroll: f32,
+    selected_block: Option<Id>,
+    context_at: Pos2,
+    context_block: Option<Id>,
+    drag: Option<Drag>,
+    press: Option<Press>,
+    field: Option<FieldEdit>,
+    dialog: Option<widgets::Dialog>,
+    sequence: u64,
+    instance_key: String,
+    clipboard: Option<(Workspace, Id)>,
+    highlights: BTreeSet<Id>,
+    report: Option<(Id, String)>,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Self::new(None)
+    }
+}
 
 impl Editor {
-    pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
-        let _ = (state, rt);
-        ui.painter().rect_filled(ui.max_rect(), 0.0, theme.ui_white);
+    /// Pass the eframe render state's target format to enable the GPU renderer.
+    pub fn new(format: Option<wgpu::TextureFormat>) -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static EDITORS: AtomicU32 = AtomicU32::new(0);
+        let instance = EDITORS.fetch_add(1, Ordering::Relaxed);
+        #[cfg(not(target_arch = "wasm32"))]
+        let time = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_micros() as u64;
+        #[cfg(target_arch = "wasm32")]
+        let time = (js_sys::Date::now() as u64) ^ (js_sys::Math::random() * u32::MAX as f64) as u64;
+        Self {
+            options: RenderOptions::default(),
+            format,
+            hooks: None,
+            addon_actions: Vec::new(),
+            target: None,
+            pending: BTreeMap::new(),
+            workspace: Workspace::default(),
+            history: History::default(),
+            definitions: Definitions::default(),
+            extension_definitions: BTreeMap::new(),
+            extension_xml: String::new(),
+            toolbox_target: None,
+            flyout: Flyout::default(),
+            flyout_fields: BTreeMap::new(),
+            defaults: None,
+            layout: Layout::default(),
+            palette_signature: None,
+            layout_dirty: true,
+            flyout_dirty: true,
+            monitor_specs: BTreeMap::new(),
+            monitors: BTreeSet::new(),
+            pan: Vec2::ZERO,
+            zoom: START_SCALE,
+            positions: BTreeMap::new(),
+            flyout_scroll: 0.0,
+            category_scroll: 0.0,
+            selected_block: None,
+            context_at: Pos2::ZERO,
+            context_block: None,
+            drag: None,
+            press: None,
+            field: None,
+            dialog: None,
+            sequence: 0,
+            instance_key: format!("rw-{time:x}-{instance:x}"),
+            clipboard: None,
+            highlights: BTreeSet::new(),
+            report: None,
+        }
     }
 
-    /// ランタイムからの通知を受け取る。
-    pub fn on_event(&mut self, ev: &rw_core::Event) {
-        let _ = ev;
+    pub fn render_options(&self) -> &RenderOptions {
+        &self.options
+    }
+
+    pub fn set_render_options(&mut self, options: RenderOptions) {
+        self.options = options;
+        self.zoom = self.zoom.clamp(self.min_zoom(), self.max_zoom());
+    }
+
+    pub fn set_hooks(&mut self, hooks: Option<Arc<dyn Hooks>>) {
+        self.hooks = hooks;
+    }
+
+    pub fn take_addon_actions(&mut self) -> Vec<AddonAction> {
+        std::mem::take(&mut self.addon_actions)
+    }
+
+    /// Mark a running block or script with the Scratch stack-glow color.
+    pub fn set_highlight(&mut self, block_id: &str, enabled: bool) {
+        if enabled {
+            self.highlights.insert(block_id.to_owned());
+        } else {
+            self.highlights.remove(block_id);
+        }
+    }
+
+    pub fn block_count(&self) -> usize {
+        self.workspace.blocks.values().filter(|b| !b.shadow).count()
+            + self
+                .drag
+                .as_ref()
+                .filter(|drag| drag.before.is_some())
+                .map_or(0, |drag| {
+                    drag.workspace.blocks.values().filter(|b| !b.shadow).count()
+                })
+    }
+
+    pub fn on_event(&mut self, event: &Event) {
+        match event {
+            Event::ProjectLoaded => {
+                self.cancel_drag();
+                self.history = History::default();
+                self.positions.clear();
+                self.workspace = Workspace::default();
+                self.layout_dirty = true;
+                self.flyout_dirty = true;
+                self.zoom = self
+                    .options
+                    .start_zoom
+                    .clamp(self.min_zoom(), self.max_zoom());
+                self.pan = Vec2::ZERO;
+                self.flyout_scroll = 0.0;
+                self.field = None;
+                self.dialog = None;
+                self.highlights.clear();
+                self.report = None;
+                self.monitor_specs.clear();
+                self.monitors.clear();
+            }
+            Event::WorkspaceUpdate { target, xml } => {
+                if let Ok(workspace) = Workspace::parse(xml) {
+                    self.pending.insert(target.clone(), workspace);
+                }
+            }
+            Event::ToolboxUpdate {
+                target,
+                xml,
+                blocks_json,
+            } => {
+                if let Some(definitions) = load_extensions(blocks_json) {
+                    self.definitions = definitions;
+                    for extension in self.extension_definitions.values() {
+                        for (opcode, definition) in extension {
+                            self.definitions
+                                .entry(opcode.clone())
+                                .or_insert_with(|| definition.clone());
+                        }
+                    }
+                    self.layout_dirty = true;
+                }
+                self.extension_xml.clone_from(xml);
+                self.toolbox_target.clone_from(target);
+                self.flyout_dirty = true;
+                self.flyout_fields.clear();
+                self.monitor_specs.clear();
+            }
+            Event::ExtensionAdded { id, category_json }
+            | Event::BlocksInfoUpdate { id, category_json } => {
+                if let Some(definitions) = definitions::category_definitions(category_json) {
+                    self.definitions.extend(definitions.clone());
+                    self.extension_definitions.insert(id.clone(), definitions);
+                    self.layout_dirty = true;
+                    self.flyout_dirty = true;
+                }
+            }
+            Event::ScriptGlow { id, active } | Event::BlockGlow { id, active } => {
+                self.set_highlight(id, *active)
+            }
+            Event::VisualReport { id, value } => self.report = Some((id.clone(), value.clone())),
+            Event::MonitorsUpdate { monitors_json } => {
+                if let Ok(entries) = serde_json::from_str::<Vec<Value>>(monitors_json) {
+                    self.monitors = entries
+                        .iter()
+                        .filter(|m| m["visible"] == true)
+                        .filter_map(|m| m["id"].as_str().map(str::to_owned))
+                        .collect();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn synchronize(&mut self, state: &AppState, rt: &mut dyn Runtime) {
+        if self.target != state.editing_target {
+            self.cancel_drag();
+            if let Some(old) = self.target.take() {
+                self.positions.insert(old.clone(), (self.pan, self.zoom));
+            }
+            self.target.clone_from(&state.editing_target);
+            self.workspace = Workspace::default();
+            self.history = History::default();
+            self.pending
+                .retain(|id, _| self.target.as_ref() == Some(id));
+            (self.pan, self.zoom) = state
+                .editing_target
+                .as_ref()
+                .and_then(|id| self.positions.get(id))
+                .copied()
+                .unwrap_or((
+                    Vec2::ZERO,
+                    self.options
+                        .start_zoom
+                        .clamp(self.min_zoom(), self.max_zoom()),
+                ));
+            self.highlight_reset();
+            self.layout_dirty = true;
+            self.flyout_dirty = true;
+            if self.toolbox_target != self.target {
+                rt.send(Command::GetToolbox {
+                    target: self.target.clone(),
+                });
+            }
+        }
+        if let Some(next) = self
+            .target
+            .as_ref()
+            .and_then(|target| self.pending.remove(target))
+        {
+            if self.workspace != next {
+                self.cancel_drag();
+                self.workspace = next;
+                self.layout_dirty = true;
+                self.flyout_dirty = true;
+                self.field = None;
+            }
+        }
+    }
+
+    fn highlight_reset(&mut self) {
+        self.selected_block = None;
+        self.field = None;
+        self.dialog = None;
+        self.highlights.clear();
+    }
+
+    fn rebuild(&mut self, ctx: &Context, state: &AppState, theme: &Theme, palette: Palette) {
+        let signature = (
+            theme.mode,
+            theme.accent,
+            self.options.dark_blocks,
+            self.options.high_contrast_blocks,
+        );
+        if self.palette_signature != Some(signature) {
+            self.palette_signature = Some(signature);
+            self.layout_dirty = true;
+            self.flyout_dirty = true;
+        }
+        let defaults = toolbox::Defaults::new(state);
+        if self.defaults.as_ref() != Some(&defaults) {
+            self.defaults = Some(defaults);
+            self.flyout_fields.clear();
+            self.flyout_dirty = true;
+        }
+        if self.layout_dirty {
+            let choices = |b: &model::Block, arg: &definitions::Arg| {
+                toolbox::menu_options(&self.workspace, state, b, arg)
+            };
+            self.layout = Layout::build(ctx, &self.workspace, &self.definitions, palette, choices);
+            self.layout_dirty = false;
+        }
+        if self.flyout_dirty {
+            self.flyout = Flyout::build(
+                ctx,
+                self.defaults.as_ref().expect("toolbox defaults set"),
+                &self.extension_xml,
+                &self.workspace,
+                &self.definitions,
+                palette,
+                state,
+                &self.flyout_fields,
+            );
+            self.flyout_dirty = false;
+        }
+    }
+
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        state: &mut AppState,
+        rt: &mut dyn Runtime,
+        theme: &Theme,
+    ) {
+        let size = ui.available_size();
+        if !size.x.is_finite() || !size.y.is_finite() || size.min_elem() <= 0.0 {
+            return;
+        }
+        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let categories = Rect::from_min_max(
+            rect.min,
+            pos2(
+                (rect.left() + CATEGORY_WIDTH).min(rect.right()),
+                rect.bottom(),
+            ),
+        );
+        let flyout = Rect::from_min_max(
+            categories.right_top(),
+            pos2(
+                (categories.right() + FLYOUT_WIDTH).min(rect.right()),
+                rect.bottom(),
+            ),
+        );
+        let workspace = Rect::from_min_max(
+            if self.options.show_flyout {
+                flyout.right_top()
+            } else {
+                categories.right_top()
+            },
+            rect.max,
+        );
+        let palette = Palette::new(
+            theme,
+            self.options.dark_blocks,
+            self.options.high_contrast_blocks,
+        );
+        self.synchronize(state, rt);
+        self.rebuild(ui.ctx(), state, theme, palette);
+        self.input(
+            ui, &response, workspace, flyout, categories, state, rt, palette,
+        );
+        self.rebuild(ui.ctx(), state, theme, palette);
+        self.draw(ui, workspace, flyout, categories, state, rt, theme, palette);
+        self.context_menu(ui, &response, workspace, rt);
+        self.show_field(ui, state, rt, palette);
+        self.show_dialog(ui, state, rt, theme);
+    }
+
+    fn view(&self, workspace: Rect) -> View {
+        View {
+            origin: workspace.min + self.pan,
+            zoom: self.zoom,
+        }
+    }
+
+    fn flyout_view(&self, flyout: Rect) -> View {
+        View {
+            origin: flyout.min - vec2(0.0, self.flyout_scroll),
+            zoom: START_SCALE,
+        }
+    }
+
+    fn new_id(&mut self) -> Id {
+        self.sequence += 1;
+        format!("{}-{:x}", self.instance_key, self.sequence)
+    }
+
+    fn min_zoom(&self) -> f32 {
+        self.options.min_zoom.max(0.05)
+    }
+    fn max_zoom(&self) -> f32 {
+        self.options.max_zoom.max(self.min_zoom())
+    }
+
+    fn zoom_to(&mut self, point: Pos2, workspace: Rect, zoom: f32) {
+        let world = self.view(workspace).world(point);
+        self.zoom = zoom.clamp(self.min_zoom(), self.max_zoom());
+        self.pan = point - workspace.min - world.to_vec2() * self.zoom;
+    }
+
+    fn finish(&mut self, before: Workspace, rt: &mut dyn Runtime) {
+        self.create_default_broadcasts(&before);
+        if before == self.workspace {
+            return;
+        }
+        let group = self.new_id();
+        emit_changes(&before, &self.workspace, &group, rt);
+        if before.variables != self.workspace.variables
+            || procedures_changed(&before, &self.workspace)
+        {
+            self.flyout_dirty = true;
+        }
+        self.history.record(before);
+        self.layout_dirty = true;
+    }
+
+    fn create_default_broadcasts(&mut self, before: &Workspace) {
+        let broadcasts: Vec<_> = self
+            .workspace
+            .blocks
+            .iter()
+            .filter(|(id, _)| !before.blocks.contains_key(*id))
+            .filter_map(|(id, block)| {
+                let field = block.fields.get("BROADCAST_OPTION")?;
+                (field.id.is_none() && !field.text.is_empty())
+                    .then(|| (id.clone(), field.text.clone()))
+            })
+            .collect();
+        for (block_id, name) in broadcasts {
+            let existing = self
+                .workspace
+                .variables
+                .iter()
+                .find(|(_, variable)| {
+                    variable.kind == "broadcast_msg" && variable.name.eq_ignore_ascii_case(&name)
+                })
+                .map(|(id, _)| id.clone());
+            let id = existing.unwrap_or_else(|| {
+                let id = self.new_id();
+                self.workspace.variables.insert(
+                    id.clone(),
+                    model::Variable {
+                        name: name.clone(),
+                        kind: "broadcast_msg".into(),
+                        ..model::Variable::default()
+                    },
+                );
+                id
+            });
+            let field = self
+                .workspace
+                .blocks
+                .get_mut(&block_id)
+                .and_then(|b| b.fields.get_mut("BROADCAST_OPTION"))
+                .expect("broadcast field exists");
+            field.id = Some(id);
+            field.variable_type = Some("broadcast_msg".into());
+        }
+    }
+
+    fn history(&mut self, redo: bool, rt: &mut dyn Runtime) {
+        let from = if redo {
+            &mut self.history.redo
+        } else {
+            &mut self.history.undo
+        };
+        let Some(destination) = from.pop() else {
+            return;
+        };
+        let prior = std::mem::replace(&mut self.workspace, destination);
+        let group = self.new_id();
+        emit_changes(&prior, &self.workspace, &group, rt);
+        let to = if redo {
+            &mut self.history.undo
+        } else {
+            &mut self.history.redo
+        };
+        to.push(prior);
+        self.selected_block = None;
+        self.layout_dirty = true;
+        self.flyout_dirty = true;
+    }
+
+    fn start_drag(
+        &mut self,
+        ctx: &Context,
+        id: Id,
+        from_flyout: bool,
+        start: Pos2,
+        workspace: Rect,
+        flyout: Rect,
+        state: &AppState,
+        palette: Palette,
+    ) {
+        let source = if from_flyout {
+            &self.flyout.workspace
+        } else {
+            &self.workspace
+        };
+        let layout = if from_flyout {
+            &self.flyout.layout
+        } else {
+            &self.layout
+        };
+        let Some(block) = layout.block(&id) else {
+            return;
+        };
+        let view = if from_flyout {
+            self.flyout_view(flyout)
+        } else {
+            self.view(workspace)
+        };
+        let offset = view.world(start) - block.at;
+        let at = self.view(workspace).world(start) - offset;
+        let source = source.clone();
+        let mut floating = Workspace::default();
+        let (root, before) = if from_flyout {
+            let Some(root) = floating.import(&source, &id, Pos2::ZERO, true, || self.new_id())
+            else {
+                return;
+            };
+            (root, None)
+        } else {
+            let ids = source.descendants(&id);
+            floating.blocks.extend(
+                ids.iter()
+                    .map(|id| ((*id).to_owned(), source.blocks[*id].clone())),
+            );
+            floating.comments.extend(
+                source
+                    .comments
+                    .iter()
+                    .filter(|(_, c)| c.block.as_deref().is_some_and(|id| ids.contains(id)))
+                    .map(|(id, c)| (id.clone(), c.clone())),
+            );
+            floating.roots.push(id.clone());
+            floating.blocks.get_mut(&id).expect("drag root exists").at = Pos2::ZERO;
+            self.workspace.remove_tree(&id);
+            self.layout_dirty = true;
+            (id, Some(source))
+        };
+        self.field = None;
+        let layout = Layout::build(ctx, &floating, &self.definitions, palette, |b, a| {
+            toolbox::menu_options(&self.workspace, state, b, a)
+        });
+        self.drag = Some(Drag {
+            root,
+            workspace: floating,
+            layout,
+            before,
+            offset,
+            at,
+            snap: None,
+        });
+    }
+
+    fn cancel_drag(&mut self) {
+        if let Some(old) = self.drag.take().and_then(|drag| drag.before) {
+            self.workspace = old;
+            self.layout_dirty = true;
+        }
+        self.press = None;
+    }
+
+    fn duplicate(&mut self, id: &str, at: Pos2, include_next: bool, rt: &mut dyn Runtime) {
+        let old = self.workspace.clone();
+        let mut target = std::mem::take(&mut self.workspace);
+        self.selected_block = target.import(&old, id, at, include_next, || self.new_id());
+        self.workspace = target;
+        self.finish(old, rt);
+    }
+
+    fn remove_block(&mut self, id: &str, heal: bool, rt: &mut dyn Runtime) {
+        let old = self.workspace.clone();
+        if heal {
+            let parent = old.parents().get(id).cloned();
+            let at = self.layout.block(id).map_or(Pos2::ZERO, |block| block.at);
+            if let Some(next) = old.blocks.get(id).and_then(|b| b.next.clone()) {
+                self.workspace.detach(&next, at);
+                if let Some(parent) = parent {
+                    self.workspace.connect(&next, &parent, true, at);
+                }
+            }
+        }
+        self.workspace.remove_tree(id);
+        self.selected_block = None;
+        self.finish(old, rt);
+    }
+}
+
+fn send(rt: &mut dyn Runtime, event: Value) {
+    rt.send(Command::BlockEvent {
+        json: event.to_string(),
+    });
+}
+
+fn raw(rt: &mut dyn Runtime, method: &str, args: Value) {
+    rt.send(Command::Raw {
+        method: method.into(),
+        args_json: args.to_string(),
+    });
+}
+
+fn emit_changes(before: &Workspace, after: &Workspace, group: &str, rt: &mut dyn Runtime) {
+    for mut event in changes(before, after) {
+        event["group"] = json!(group);
+        send(rt, event);
+    }
+}
+
+fn procedures_changed(before: &Workspace, after: &Workspace) -> bool {
+    let prototypes = |workspace: &Workspace| {
+        workspace
+            .blocks
+            .iter()
+            .filter(|(_, block)| block.opcode == "procedures_prototype")
+            .map(|(id, block)| (id.clone(), block.mutation.clone()))
+            .collect::<Vec<_>>()
+    };
+    prototypes(before) != prototypes(after)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Default)]
+    struct RecordingRuntime(Vec<Value>);
+
+    impl Runtime for RecordingRuntime {
+        fn send(&mut self, command: Command) {
+            if let Command::BlockEvent { json } = command {
+                self.0.push(serde_json::from_str(&json).unwrap());
+            }
+        }
+
+        fn poll(&mut self) -> Vec<Event> {
+            Vec::new()
+        }
+
+        fn set_stage_rect(&mut self, _: Option<[f32; 4]>) {}
+    }
+
+    #[test]
+    fn flyout_drag_creates_a_vm_block_and_undo_deletes_it() {
+        let ctx = Context::default();
+        let theme = Theme::default();
+        let mut editor = Editor::default();
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: "<xml/>".into(),
+        });
+        editor.on_event(&Event::ProjectLoaded);
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let mut origin = Pos2::ZERO;
+        let mut frame = |editor: &mut Editor, runtime: &mut RecordingRuntime, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(rect),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run_ui(input, |ui| {
+                origin = ui.cursor().min;
+                editor.show(ui, &mut state, runtime, &theme);
+            });
+            origin
+        };
+        let origin = frame(&mut editor, &mut runtime, vec![]);
+        let template = editor.flyout.layout.scripts.first().unwrap();
+        let from = origin
+            + vec2(CATEGORY_WIDTH, 0.0)
+            + template.blocks[0].bounds.center().to_vec2() * START_SCALE;
+        let to = origin + vec2(460.0, 180.0);
+        let button = |at, pressed| egui::Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![egui::Event::PointerMoved(from), button(from, true)],
+        );
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![egui::Event::PointerMoved(to)],
+        );
+        frame(&mut editor, &mut runtime, vec![button(to, false)]);
+        assert_eq!(editor.block_count(), 1);
+        let create = &runtime.0[0];
+        assert_eq!(create["type"], "create");
+        let xml = create["xml"].as_str().unwrap();
+        assert!(xml.contains("motion_movesteps"));
+        assert!(xml.contains(">10</field>"));
+        editor.history(false, &mut runtime);
+        assert_eq!(editor.block_count(), 0);
+        assert_eq!(runtime.0[1]["type"], "delete");
+        editor.history(true, &mut runtime);
+        assert_eq!(editor.block_count(), 1);
+        assert_eq!(runtime.0[2]["blockId"], runtime.0[0]["blockId"]);
+    }
+
+    #[test]
+    fn c_and_e_blocks_use_the_vertical_row_heights() {
+        let ctx = Context::default();
+        let mut result = None;
+        let workspace = Workspace::parse(
+            r#"<xml><block id="c" type="control_forever"/>
+            <block id="e" type="control_if_else"/></xml>"#,
+        )
+        .unwrap();
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let palette = Palette::new(&Theme::default(), false, false);
+            result = Some(Layout::build(
+                ui.ctx(),
+                &workspace,
+                &Definitions::new(),
+                palette,
+                |_, _| Vec::new(),
+            ));
+        });
+        let result = result.unwrap();
+        let c = &result.block("c").unwrap().measure.outline;
+        assert_eq!(c.mouths.len(), 1);
+        assert_eq!(c.size, vec2(160.0, 104.0));
+        let e = &result.block("e").unwrap().measure.outline;
+        assert_eq!(e.mouths.len(), 2);
+        assert_eq!(e.mouths[0].top, 48.0);
+        assert_eq!(e.mouths[1].top, 104.0);
+        assert_eq!(e.size.y, 160.0);
     }
 }
