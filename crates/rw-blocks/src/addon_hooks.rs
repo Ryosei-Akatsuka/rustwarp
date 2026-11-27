@@ -367,14 +367,14 @@ impl Editor {
         self.finish(before, rt);
     }
 
-    pub(crate) fn paste_blocks(&mut self, position: Pos2, rt: &mut dyn Runtime) {
-        if let Some((source, id, include_next)) = self.clipboard.take() {
+    pub(crate) fn paste_clipboard_at(&mut self, position: Pos2, rt: &mut dyn Runtime) {
+        if let Some((source, id, orig, include_next)) = self.clipboard.take() {
             let before = self.workspace.clone();
             let mut workspace = std::mem::take(&mut self.workspace);
             self.selected_block =
                 workspace.import(&source, &id, position, include_next, || self.new_id());
             self.workspace = workspace;
-            self.clipboard = Some((source, id, include_next));
+            self.clipboard = Some((source, id, orig, include_next));
             self.finish(before, rt);
         }
     }

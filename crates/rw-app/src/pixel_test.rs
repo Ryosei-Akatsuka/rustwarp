@@ -6,7 +6,7 @@ use egui::{Context, Stroke};
 use js_sys::{JsString, Object, Promise, Reflect};
 use rw_core::{
     Alert, AlertAction, AppState, Command, EditorTab, LibraryKind, LoaderTitle, ModalKind,
-    PromptKind, PromptRequest, StageSize, StageSizeMode,
+    StageSize, StageSizeMode,
 };
 use rw_theme::{Accent, Mode, preferences::Preferences};
 use wasm_bindgen::{JsValue, closure::Closure};
@@ -242,28 +242,6 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     }
     match name {
         "modal-advanced-settings" => state.modals.open(ModalKind::Settings),
-        "modal-variable" | "modal-list" => {
-            let list = name == "modal-list";
-            let (title, label) = if list {
-                (
-                    rw_i18n::t("gui.gui.listPromptTitle", "New List"),
-                    rw_i18n::t("gui.gui.listPrompt", "New list name:"),
-                )
-            } else {
-                (
-                    rw_i18n::t("gui.gui.variablePromptTitle", "New Variable"),
-                    rw_i18n::t("gui.gui.variablePrompt", "New variable name:"),
-                )
-            };
-            let mut prompt = PromptRequest::variable(0, title, label);
-            if let PromptKind::Variable {
-                show_cloud_option, ..
-            } = &mut prompt.kind
-            {
-                *show_cloud_option = !list;
-            }
-            state.modals.request_prompt(prompt);
-        }
         "stage-running" => {
             app.rt.send(Command::GreenFlag);
             // The default empty project halts immediately; retain the pressed capture state.

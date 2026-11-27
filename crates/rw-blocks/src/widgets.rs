@@ -1,3 +1,5 @@
+mod procedure_dialog;
+
 use super::*;
 use egui::{Align2, FontId, Frame, Margin, Response, Stroke, StrokeKind};
 use model::{Block, Comment, Field, Input, Variable, Xml};
@@ -5,6 +7,7 @@ use rw_theme::text::{Font, TextStyle, Weight};
 
 pub(super) enum Dialog {
     Variable {
+        request: Option<u64>,
         kind: String,
         id: Option<Id>,
         value: String,
@@ -37,7 +40,8 @@ pub(super) struct Procedure {
     warp: bool,
     editing: Option<String>,
     return_kind: Option<String>,
-    active_part: Option<usize>,
+    focus_part: Option<usize>,
+    pan: Vec2,
 }
 
 impl Default for Procedure {
@@ -47,7 +51,8 @@ impl Default for Procedure {
             warp: false,
             editing: None,
             return_kind: None,
-            active_part: None,
+            focus_part: Some(0),
+            pan: Vec2::ZERO,
         }
     }
 }
@@ -84,12 +89,14 @@ impl Procedure {
         if !rest.trim().is_empty() {
             parts.push(Part::Label(rest.trim().to_owned()));
         }
+        let focus_part = parts.len().checked_sub(1);
         Self {
             parts,
+            focus_part,
+            pan: Vec2::ZERO,
             warp: mutation.attr("warp") == Some("true"),
             editing: Some(code.to_owned()),
             return_kind: mutation.attr("return").map(str::to_owned),
-            active_part: None,
         }
     }
 
@@ -157,33 +164,32 @@ impl Editor {
         palette: Palette,
     ) {
         let painter = ui.painter();
-        if self.options.show_flyout {
-            painter.rect_filled(workspace.union(flyout), 0.0, palette.get("workspace"));
-        } else {
-            painter.rect_filled(workspace, 0.0, palette.get("workspace"));
-        }
+        painter.rect_filled(workspace, 0.0, palette.get("workspace"));
         let view = self.view(workspace);
         let wp = painter.with_clip_rect(painter.clip_rect().intersect(workspace));
         if self.options.show_grid && workspace.is_positive() {
-            let grid_rect = if self.options.show_flyout {
-                workspace.union(flyout)
-            } else {
-                workspace
-            };
-            let grid_painter = painter.with_clip_rect(painter.clip_rect().intersect(grid_rect));
-            let grid_size = self.addon_settings.as_deref().and_then(rw_addons::SettingsStore::script_grid).unwrap_or(40.0);
-            grid(&grid_painter, grid_rect, view, palette.get("gridColor"), grid_size);
+            let grid_size = self
+                .addon_settings
+                .as_deref()
+                .and_then(rw_addons::SettingsStore::script_grid)
+                .unwrap_or(40.0);
+            grid(&wp, workspace, view, palette.get("gridColor"), grid_size);
         }
+        let layout = self
+            .drag
+            .as_ref()
+            .and_then(|drag| drag.preview.as_ref())
+            .unwrap_or(&self.layout);
         render::draw(
             painter,
-            &self.layout,
+            layout,
             workspace,
             view,
             self.format,
             WidgetId::unique((&self.instance_key, "workspace")),
         );
         for id in &self.highlights {
-            if let Some(b) = self.layout.block(id) {
+            if let Some(b) = layout.block(id) {
                 let outline = b
                     .measure
                     .path
@@ -252,7 +258,17 @@ impl Editor {
         }
         if self.options.show_flyout && flyout.is_positive() {
             let fp = painter.with_clip_rect(painter.clip_rect().intersect(flyout));
-            fp.rect_filled(flyout, 0.0, palette.get("flyout").gamma_multiply(0.8));
+            let flyout_bg = blend_srgb(palette.get("flyout"), 0.8, palette.get("workspace"));
+            fp.rect_filled(flyout, 0.0, flyout_bg);
+            if self.options.show_grid {
+                let flyout_grid = blend_srgb(palette.get("flyout"), 0.8, palette.get("gridColor"));
+                let grid_size = self
+                    .addon_settings
+                    .as_deref()
+                    .and_then(rw_addons::SettingsStore::script_grid)
+                    .unwrap_or(40.0);
+                grid(&fp, flyout, view, flyout_grid, grid_size);
+            }
             let view = self.flyout_view(flyout);
             render::draw(
                 painter,
@@ -279,7 +295,7 @@ impl Editor {
                         4.0 * view.zoom,
                         fill,
                         Stroke::new(view.zoom, palette.get("buttonBorder")),
-                        StrokeKind::Inside,
+                        StrokeKind::Middle,
                     );
                     render::paint_text(
                         &fp,
@@ -342,6 +358,14 @@ impl Editor {
         self.draw_categories(ui, category_rect, palette, theme);
         if self.options.show_flyout {
             let stroke = Stroke::new(1.0, theme.ui_black_transparent);
+            painter.rect_filled(
+                Rect::from_min_max(
+                    flyout.left_top(),
+                    pos2(flyout.left() + 1.0, flyout.bottom()),
+                ),
+                0.0,
+                palette.get("toolbox"),
+            );
             painter.vline(flyout.left() + 0.5, flyout.y_range(), stroke);
             painter.vline(flyout.right() + 0.5, flyout.y_range(), stroke);
             self.draw_flyout_lock(ui, flyout, theme);
@@ -351,58 +375,56 @@ impl Editor {
                 .ctx()
                 .pointer_hover_pos()
                 .is_some_and(|p| bar.track.contains(p));
-            let color = if bar.flyout {
-                Color32::from_gray(if hover { 170 } else { 187 })
-            } else {
-                palette.get(if hover { "scrollbarHover" } else { "scrollbar" })
-            };
-            painter.rect_filled(bar.handle, 4.0, color);
+            let color = palette.get(if hover { "scrollbarHover" } else { "scrollbar" });
+            painter.rect_filled(bar.handle, 3.0, color);
         }
         if self.options.show_zoom_controls && workspace.width() >= 72.0 {
-            for (rect, image) in input::zoom_buttons(workspace).into_iter().zip([
-                "zoom-in.svg",
-                "zoom-out.svg",
-                "zoom-reset.svg",
-            ]) {
+            let icons = if theme.mode == rw_theme::Mode::Dark {
+                [
+                    "zoom-in-dark.svg",
+                    "zoom-out-dark.svg",
+                    "zoom-reset-dark.svg",
+                ]
+            } else {
+                ["zoom-in.svg", "zoom-out.svg", "zoom-reset.svg"]
+            };
+            for (rect, image) in input::zoom_buttons(workspace).into_iter().zip(icons) {
                 render::paint_media(&wp, image, rect);
             }
         }
         if let Some(drag) = &self.drag {
-            if let Some(snap) = &drag.snap
-                && let Some(root) = drag.layout.block(&drag.root)
+            if drag.preview.is_none()
+                && let Some(connect::Dock::At(socket, _)) =
+                    drag.snap.as_ref().map(|snap| &snap.dock)
             {
-                let occupied_reporter =
-                    if let connect::Dock::At(model::Socket::Input(id, name), false) = &snap.dock {
-                        self.workspace.blocks[id]
-                            .inputs
-                            .get(name)
-                            .and_then(Input::visible)
-                            .and_then(|id| self.layout.block(id))
-                    } else {
-                        None
-                    };
-                if let Some(reporter) = occupied_reporter {
-                    let path = reporter
-                        .measure
-                        .path
-                        .iter()
-                        .map(|p| view.point(reporter.at + p.to_vec2()))
+                let outline = if let Some(block) =
+                    connect::occupant(&self.workspace, socket).and_then(|id| self.layout.block(id))
+                {
+                    Some((block.measure.path.clone(), block.at))
+                } else {
+                    self.layout.block(socket.parent()).and_then(|block| {
+                        let port = block
+                            .measure
+                            .ports
+                            .iter()
+                            .find(|port| port.socket == *socket)?;
+                        let (shape, offset) =
+                            block.measure.empty.iter().find(|(shape, offset)| {
+                                pos2(offset.x, offset.y + shape.size.y / 2.0).distance(port.at)
+                                    < 0.01
+                            })?;
+                        Some((shape.points(), block.at + *offset))
+                    })
+                };
+                if let Some((points, at)) = outline {
+                    let points = points
+                        .into_iter()
+                        .map(|point| view.point(at + point.to_vec2()))
                         .collect();
                     wp.add(egui::Shape::closed_line(
-                        path,
-                        Stroke::new(2.0 * view.zoom, palette.get("replacementGlow")),
+                        points,
+                        Stroke::new(4.0 * view.zoom, palette.get("replacementGlow")),
                     ));
-                } else {
-                    let color = palette.get("insertionMarker").gamma_multiply(0.2);
-                    let mut mesh = egui::Mesh::default();
-                    let path: Vec<_> = root
-                        .measure
-                        .path
-                        .iter()
-                        .map(|p| view.point(snap.at + p.to_vec2()))
-                        .collect();
-                    layout::tessellate(&mut mesh, &path, Vec2::ZERO, color, Stroke::NONE);
-                    wp.add(egui::Shape::mesh(mesh));
                 }
             }
             let editor_rect = category_rect.union(workspace);
@@ -476,12 +498,19 @@ impl Editor {
                 inner.rect_filled(row, 0.0, palette.get("toolboxSelected"));
             }
             let center = pos2(row.center().x, row.top() + 16.0);
-            let colors = self.addon_settings.as_deref().and_then(|settings| settings.block_colors(&category.id, None));
-            inner.circle(
-                center,
-                9.5,
+            let colors = self
+                .addon_settings
+                .as_deref()
+                .and_then(|settings| settings.block_colors(&category.id, None));
+            inner.rect(
+                Rect::from_center_size(center, Vec2::splat(20.0)),
+                10.0,
                 colors.map_or(category.color[0], |custom| custom.icon_background),
-                Stroke::new(1.0, colors.map_or(category.color[1], |custom| custom.icon_border)),
+                Stroke::new(
+                    1.0,
+                    colors.map_or(category.color[1], |custom| custom.icon_border),
+                ),
+                StrokeKind::Inside,
             );
             if let Some(icon) = self.addon_settings.as_deref().and_then(|settings| settings.palette_icon(&category.id)) {
                 egui::Image::new(icon).paint_at(ui, Rect::from_center_size(center, vec2(12.0, 12.0)));
@@ -641,6 +670,7 @@ impl Editor {
         response: &Response,
         workspace: Rect,
         rt: &mut dyn Runtime,
+        palette: Palette,
     ) {
         if self.dialog.is_some() || self.field.is_some() || self.drag.is_some() {
             return;
@@ -704,116 +734,184 @@ impl Editor {
         } else {
             popup
         };
-        popup.show(|ui| {
-            if menu_colors.is_some() {
-                ui.visuals_mut().override_text_color = Some(Color32::WHITE);
+        let mut entries = Vec::new();
+        let mut entry = |enabled, label: &str, action| {
+            entries.push((enabled, label.to_owned(), action));
+        };
+        if let Some(id) = &self.context_block {
+            let block = &self.workspace.blocks[id];
+            if self.workspace.blocks[id]
+                .attrs
+                .get("deletable")
+                .is_none_or(|v| v != "false")
+            {
+                let attached = self
+                    .workspace
+                    .comments
+                    .values()
+                    .any(|c| c.block.as_ref() == Some(id));
+                entry(true, "Duplicate", MenuAction::Duplicate(id.clone()));
+                entry(
+                    true,
+                    if attached {
+                        "Remove Comment"
+                    } else {
+                        "Add Comment"
+                    },
+                    MenuAction::ToggleComment(id.clone()),
+                );
+                entry(
+                    self.can_delete_stack(&self.workspace, id, false),
+                    "Delete Block",
+                    MenuAction::Delete(id.clone()),
+                );
             }
-            let mut entry = |ui: &mut egui::Ui, enabled, label: &str, action| {
-                if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
+            if matches!(block.opcode.as_str(), "data_variable" | "data_listcontents")
+                && let Some(var) = block.fields.values().find_map(|f| f.id.clone())
+            {
+                let list = block.opcode == "data_listcontents";
+                entry(
+                    true,
+                    if list {
+                        "Rename list"
+                    } else {
+                        "Rename variable"
+                    },
+                    MenuAction::Rename(var.clone()),
+                );
+                entry(
+                    true,
+                    if list {
+                        "Delete list"
+                    } else {
+                        "Delete variable"
+                    },
+                    MenuAction::DeleteVariable(var),
+                );
+            }
+            if matches!(
+                block.opcode.as_str(),
+                "procedures_definition" | "procedures_call"
+            ) {
+                entry(true, "Edit", MenuAction::EditProcedure(id.clone()));
+            }
+        } else {
+            entry(!self.history.undo.is_empty(), "Undo", MenuAction::Undo);
+            entry(!self.history.redo.is_empty(), "Redo", MenuAction::Redo);
+            entry(
+                self.workspace.roots.len() > 1,
+                "Clean up Blocks",
+                MenuAction::Cleanup,
+            );
+            entry(true, "Add Comment", MenuAction::Comment);
+            let count = self.block_count();
+            let label = if count == 1 {
+                "Delete Block".into()
+            } else {
+                format!("Delete {count} Blocks")
+            };
+            entry(count > 0, &label, MenuAction::DeleteAll);
+        }
+        if let Some(settings) = settings.as_deref() {
+            if let Some(block) = block.filter(|block| !block.shadow) {
+                let procedure = block
+                    .mutation
+                    .as_ref()
+                    .and_then(|mutation| mutation.attr("proccode"));
+                for rule in settings.block_switches(&block.opcode, procedure) {
+                    let label = rule.msg.clone().unwrap_or_else(|| {
+                        rule.opcode
+                            .as_deref()
+                            .and_then(|opcode| definitions::definition(&self.definitions, opcode))
+                            .and_then(|definition| definition.rows.first())
+                            .map(|(label, _, _)| label.clone())
+                            .unwrap_or_else(|| block.opcode.replace('_', " "))
+                    });
+                    entry(true, &label, MenuAction::Switch(rule));
+                }
+            }
+            for action in settings.block_menu(menu) {
+                if !matches!(
+                    action,
+                    BlockAction::CopyReporter
+                        | BlockAction::SaveImage
+                        | BlockAction::RenameMessage
+                ) {
+                    entry(true, action.label(), MenuAction::BlockAddon(action));
+                }
+            }
+        }
+        for item in items {
+            entry(item.enabled, &item.label, MenuAction::Addon(item.id));
+        }
+        let text_style = TextStyle::gui(13.0);
+        let width = entries
+            .iter()
+            .map(|(_, label, _)| rw_theme::text::measure(ui.ctx(), label, text_style).x)
+            .fold(0.0_f32, f32::max)
+            + 28.0
+            + 91.0;
+        let (menu_fill, menu_border) = menu_colors.map_or_else(
+            || {
+                (
+                    palette.get("contextMenuBackground"),
+                    palette.get("contextMenuBorder"),
+                )
+            },
+            |[fill, _, border]| (fill, border),
+        );
+        let frame = Frame::NONE
+            .inner_margin(Margin::symmetric(0, 4))
+            .fill(menu_fill)
+            .corner_radius(4)
+            .stroke(Stroke::new(1.0, menu_border));
+        popup.frame(frame).width(width).show(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            for (enabled, label, action) in entries {
+                let (rect, response) = ui.allocate_exact_size(
+                    vec2(width, 23.0),
+                    if enabled {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                );
+                if enabled && (response.hovered() || response.has_focus()) {
+                    ui.painter()
+                        .rect_filled(rect, 0.0, palette.get("contextMenuActiveBackground"));
+                }
+                let text_color = if menu_colors.is_some() {
+                    if enabled {
+                        Color32::WHITE
+                    } else {
+                        Color32::from_white_alpha(150)
+                    }
+                } else {
+                    palette.get(if enabled {
+                        "contextMenuForeground"
+                    } else {
+                        "contextMenuDisabledForeground"
+                    })
+                };
+                render::paint_text(
+                    ui.painter(),
+                    rect.left_center() + vec2(28.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    &label,
+                    text_style,
+                    text_color,
+                );
+                if response.clicked() {
                     chosen = Some(action);
                     ui.close();
                 }
-            };
-            if let Some(id) = &self.context_block {
-                let block = &self.workspace.blocks[id];
-                if self.workspace.blocks[id]
-                    .attrs
-                    .get("deletable")
-                    .is_none_or(|v| v != "false")
-                {
-                    let attached = self
-                        .workspace
-                        .comments
-                        .values()
-                        .any(|c| c.block.as_ref() == Some(id));
-                    entry(ui, true, "Duplicate", MenuAction::Duplicate(id.clone()));
-                    entry(
-                        ui,
-                        true,
-                        if attached {
-                            "Remove Comment"
-                        } else {
-                            "Add Comment"
-                        },
-                        MenuAction::ToggleComment(id.clone()),
-                    );
-                    entry(ui, true, "Delete Block", MenuAction::Delete(id.clone()));
-                }
-                if matches!(block.opcode.as_str(), "data_variable" | "data_listcontents")
-                    && let Some(var) = block.fields.values().find_map(|f| f.id.clone())
-                {
-                    let list = block.opcode == "data_listcontents";
-                    entry(
-                        ui,
-                        true,
-                        if list {
-                            "Rename list"
-                        } else {
-                            "Rename variable"
-                        },
-                        MenuAction::Rename(var.clone()),
-                    );
-                    entry(
-                        ui,
-                        true,
-                        if list {
-                            "Delete list"
-                        } else {
-                            "Delete variable"
-                        },
-                        MenuAction::DeleteVariable(var),
-                    );
-                }
-                if matches!(
-                    block.opcode.as_str(),
-                    "procedures_definition" | "procedures_call"
-                ) {
-                    entry(ui, true, "Edit", MenuAction::EditProcedure(id.clone()));
-                }
-            } else {
-                entry(ui, !self.history.undo.is_empty(), "Undo", MenuAction::Undo);
-                entry(ui, !self.history.redo.is_empty(), "Redo", MenuAction::Redo);
-                entry(
-                    ui,
-                    self.workspace.roots.len() > 1,
-                    "Clean up Blocks",
-                    MenuAction::Cleanup,
-                );
-                entry(ui, true, "Add Comment", MenuAction::Comment);
-                let count = self.block_count();
-                let label = if count == 1 {
-                    "Delete Block".into()
-                } else {
-                    format!("Delete {count} Blocks")
-                };
-                entry(ui, count > 0, &label, MenuAction::DeleteAll);
-            }
-            if let Some(settings) = settings.as_deref() {
-                if let Some(block) = block.filter(|block| !block.shadow) {
-                    let procedure = block.mutation.as_ref().and_then(|mutation| mutation.attr("proccode"));
-                    for rule in settings.block_switches(&block.opcode, procedure) {
-                        let label = rule.msg.clone().unwrap_or_else(|| {
-                            rule.opcode.as_deref().and_then(|opcode| definitions::definition(&self.definitions, opcode))
-                                .and_then(|definition| definition.rows.first())
-                                .map(|(label, _)| label.clone())
-                                .unwrap_or_else(|| block.opcode.replace('_', " "))
-                        });
-                        entry(ui, true, &label, MenuAction::Switch(rule));
-                    }
-                }
-                for action in settings.block_menu(menu) {
-                    if !matches!(action, BlockAction::CopyReporter | BlockAction::SaveImage | BlockAction::RenameMessage) {
-                        entry(ui, true, action.label(), MenuAction::BlockAddon(action));
-                    }
-                }
-            }
-            for item in items {
-                entry(ui, item.enabled, &item.label, MenuAction::Addon(item.id));
             }
         });
         match chosen {
             Some(MenuAction::Duplicate(id)) => {
-                self.duplicate(&id, self.context_at + vec2(16.0, 16.0), true, rt)
+                if let Some(block) = self.layout.block(&id) {
+                    self.paste_blocks(&self.workspace.clone(), &id, block.at, rt);
+                }
             }
             Some(MenuAction::Delete(id)) => self.remove_block(&id, true, rt),
             Some(MenuAction::ToggleComment(id)) => {
@@ -882,12 +980,23 @@ impl Editor {
             }
             Some(MenuAction::BlockAddon(action)) => {
                 match action {
-                    BlockAction::Paste => self.paste_blocks(self.context_at, rt),
+                    BlockAction::Paste => self.paste_clipboard_at(self.context_at, rt),
                     BlockAction::CleanUpPlus => self.cleanup_plus(None, rt),
-                    BlockAction::MakeSpace => self.cleanup_plus(self.context_block.clone().as_deref(), rt),
+                    BlockAction::MakeSpace => {
+                        self.cleanup_plus(self.context_block.clone().as_deref(), rt)
+                    }
                     BlockAction::CopyAll | BlockAction::CopyBlock | BlockAction::CutBlock => {
                         if let Some(id) = self.context_block.clone() {
-                            self.clipboard = Some((self.workspace.clone(), id.clone(), action == BlockAction::CopyAll));
+                            let at = self
+                                .layout
+                                .block(&id)
+                                .map_or(self.context_at, |block| block.at);
+                            self.clipboard = Some((
+                                self.workspace.clone(),
+                                id.clone(),
+                                at,
+                                action == BlockAction::CopyAll,
+                            ));
                             if action == BlockAction::CutBlock {
                                 self.remove_block(&id, true, rt);
                             }
@@ -929,6 +1038,7 @@ impl Editor {
     fn rename_dialog(&mut self, id: Id) {
         if let Some(var) = self.workspace.variables.get(&id) {
             self.dialog = Some(Dialog::Variable {
+                request: None,
                 kind: var.kind.clone(),
                 id: Some(id),
                 value: var.name.clone(),
@@ -942,6 +1052,8 @@ impl Editor {
     pub(super) fn show_field(
         &mut self,
         ui: &egui::Ui,
+        workspace: Rect,
+        flyout: Rect,
         state: &AppState,
         rt: &mut dyn Runtime,
         palette: Palette,
@@ -955,7 +1067,7 @@ impl Editor {
                     let [r, g, b, _] = sample.rgba;
                     let color = format!("#{r:02x}{g:02x}{b:02x}");
                     self.stage_color = None;
-                    self.commit_field(edit, color.clone(), color, rt);
+                    self.commit_field(ui.ctx(), state, palette, edit, color.clone(), color, rt);
                     return;
                 }
                 let texture = ui.ctx().load_texture(
@@ -967,21 +1079,29 @@ impl Editor {
                     egui::Order::Tooltip,
                     egui::Id::unique("stage-eyedropper"),
                 ));
-                let rect = Rect::from_center_size(sample.point + vec2(56.0, -56.0), vec2(80.0, 80.0));
+                let rect =
+                    Rect::from_center_size(sample.point + vec2(56.0, -56.0), vec2(80.0, 80.0));
                 painter.image(
                     texture.id(),
                     rect,
                     Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
                     Color32::WHITE,
                 );
-                painter.rect_stroke(rect, 0.0, Stroke::new(2.0, Color32::BLACK), StrokeKind::Outside);
+                painter.rect_stroke(
+                    rect,
+                    0.0,
+                    Stroke::new(2.0, Color32::BLACK),
+                    StrokeKind::Outside,
+                );
                 painter.rect_stroke(
                     Rect::from_center_size(rect.center(), vec2(6.0, 6.0)),
                     0.0,
                     Stroke::new(1.0, Color32::BLACK),
                     StrokeKind::Outside,
                 );
-                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("stage-eyedropper-texture"), texture));
+                ui.ctx().data_mut(|data| {
+                    data.insert_temp(egui::Id::unique("stage-eyedropper-texture"), texture)
+                });
             }
             self.field = Some(edit);
             return;
@@ -997,7 +1117,6 @@ impl Editor {
         let arg = &edit.field.arg;
         let mut selected = None;
         let mut close = false;
-        let mut commit = false;
         let mut action = None;
         let menu = layout::is_menu(arg);
         let color = arg.kind == "field_colour_slider";
@@ -1030,17 +1149,120 @@ impl Editor {
         if let Some(settings) = settings.as_deref() {
             settings.add_extra_keys(&block.opcode, &mut options);
         }
-        let anchor = if menu || color || matrix {
-            edit.anchor.left_bottom()
+        let dropdown = menu || color || matrix || note || touch;
+        let bounds = ui.max_rect().intersect(ui.ctx().content_rect());
+        let now = ui.input(|input| input.time);
+        let opened_at = *edit.opened_at.get_or_insert(now);
+        let animation = ((now - opened_at) / 0.25).clamp(0.0, 1.0) as f32;
+        let progress = 1.0 - (1.0 - animation).powi(3);
+        if dropdown && animation < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let size = edit
+            .popup_size
+            .unwrap_or(vec2(170.0, if touch { 320.0 } else { 200.0 }));
+        let above = dropdown
+            && edit.anchor.bottom() + size.y > bounds.bottom()
+            && edit.anchor.top() - size.y >= bounds.top();
+        let anchor = if dropdown {
+            let x = (edit.anchor.center().x - size.x / 2.0)
+                .clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left()));
+            let y = if above {
+                edit.anchor.top() - size.y - 20.0 * progress
+            } else {
+                edit.anchor.bottom() + 20.0 * progress
+            };
+            pos2(x, y)
         } else {
             edit.anchor.left_top()
         };
-        let style = theme_frame(palette);
+        let [primary, _, tertiary] = definitions::definition(&self.definitions, &block.opcode)
+            .map(|definition| palette.block(definition))
+            .unwrap_or_else(|| palette.category("more"));
+        let keypad_colors = model
+            .parents()
+            .get(edit.block.as_str())
+            .and_then(|parent| model.blocks.get(parent.parent()))
+            .and_then(|parent| definitions::definition(&self.definitions, &parent.opcode))
+            .map_or([primary, primary, tertiary], |definition| {
+                palette.block(definition)
+            });
+        // Highlight an open non-shadow boxed dropdown on the block itself (FieldDropdown active state).
+        if menu && !block.shadow {
+            let view = if edit.from_flyout {
+                self.flyout_view(flyout)
+            } else {
+                self.view(workspace)
+            };
+            let active_clip = if edit.from_flyout { flyout } else { workspace };
+            let active_painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(active_clip));
+            active_painter.rect_stroke(
+                edit.anchor.shrink2(vec2(2.0 * view.zoom, 0.0)),
+                4.0 * view.zoom,
+                Stroke::new(2.0 * view.zoom, tertiary),
+                StrokeKind::Inside,
+            );
+        }
+        let (dd_fill, dd_border, dd_text) = if color {
+            (
+                palette.get("valueReportBackground"),
+                palette.get("valueReportBorder"),
+                palette.get("valueReportForeground"),
+            )
+        } else {
+            (keypad_colors[0], keypad_colors[2], palette.get("text"))
+        };
+        let style = if dropdown {
+            theme_frame(palette)
+                .fill(dd_fill)
+                .stroke(Stroke::new(1.0, dd_border))
+        } else {
+            theme_frame(palette)
+        };
+        // Consume Tab before egui focus navigation steals it while editing an inline text/number field.
+        let tab_dir = if !menu || numeric || note {
+            ui.input_mut(|input| {
+                if input.consume_key(egui::Modifiers::SHIFT, Key::Tab) {
+                    Some(false)
+                } else if input.consume_key(egui::Modifiers::NONE, Key::Tab) {
+                    Some(true)
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
         let area = egui::Area::new(WidgetId::unique((&self.instance_key, "field")))
             .order(egui::Order::Foreground)
             .fixed_pos(anchor)
+            .fade_in(false)
             .constrain(true)
             .show(ui.ctx(), |ui| {
+                if dropdown {
+                    ui.multiply_opacity(progress);
+                    // Scratch Blocks uses a 16 px square rotated by 45 degrees with 12 px edge padding.
+                    let half_diagonal = 8.0 * std::f32::consts::SQRT_2;
+                    let pad = 12.0 + half_diagonal;
+                    let x = edit.anchor.center().x.clamp(
+                        anchor.x + pad,
+                        (anchor.x + size.x - pad).max(anchor.x + pad),
+                    );
+                    let edge = anchor.y + if above { size.y } else { 0.0 };
+                    let direction = if above { 1.0 } else { -1.0 };
+                    let points = vec![
+                        pos2(x - half_diagonal, edge),
+                        pos2(x, edge + direction * half_diagonal),
+                        pos2(x + half_diagonal, edge),
+                        pos2(x, edge - direction),
+                    ];
+                    ui.painter().add(egui::Shape::convex_polygon(
+                        points,
+                        dd_fill,
+                        Stroke::new(1.0, dd_border),
+                    ));
+                    ui.visuals_mut().override_text_color = Some(dd_text);
+                }
                 style.show(ui, |ui| {
                     if menu {
                         let options = if let Some(settings) = settings.as_deref().filter(|settings| settings.enabled("editor-searchable-dropdowns"))
@@ -1055,8 +1277,13 @@ impl Editor {
                             .max_height(240.0)
                             .show(ui, |ui| {
                                 for (label, value) in options {
-                                    let record = sound_menu && value.is_empty() && label == "record...";
-                                    if ui.selectable_label(!record && edit.value == value, &label).clicked() {
+                                    let record = sound_menu
+                                        && value == definitions::CALLBACK_OPTION_VALUE
+                                        && label == "record...";
+                                    if ui
+                                        .selectable_label(!record && edit.value == value, &label)
+                                        .clicked()
+                                    {
                                         if record {
                                             raw(rt, "recordSound", json!([]));
                                             close = true;
@@ -1071,6 +1298,7 @@ impl Editor {
                                     if kind == "broadcast_msg" {
                                         if ui.button("New message").clicked() {
                                             action = Some(Dialog::Variable {
+                                                request: None,
                                                 kind: kind.into(),
                                                 id: None,
                                                 value: String::new(),
@@ -1131,10 +1359,36 @@ impl Editor {
                             .as_deref()
                             .and_then(|settings| rw_addons::blocks::hex_color_input(ui, settings, rgb))
                         {
-                            edit.value = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
+                            edit.value = format!(
+                                "#{:02x}{:02x}{:02x}",
+                                color.r(),
+                                color.g(),
+                                color.b()
+                            );
                             edit.hsv = None;
                         }
-                        if ui.button("Pick color from stage").clicked() {
+                        ui.add_space(4.0);
+                        let (btn_rect, btn) = ui.allocate_exact_size(
+                            vec2(ui.available_width().max(150.0), 28.0),
+                            Sense::click(),
+                        );
+                        ui.painter().rect(
+                            btn_rect,
+                            4.0,
+                            if btn.hovered() {
+                                Color32::from_black_alpha(18)
+                            } else {
+                                Color32::TRANSPARENT
+                            },
+                            Stroke::new(1.0, dd_border),
+                            StrokeKind::Inside,
+                        );
+                        let icon_rect = Rect::from_center_size(
+                            btn_rect.center(),
+                            Vec2::splat(20.0),
+                        );
+                        render::paint_media(ui.painter(), "eyedropper.svg", icon_rect);
+                        if btn.on_hover_text("Pick color from stage").clicked() {
                             edit.eyedropper = true;
                             raw(rt, "stageEyedropper.start", json!([]));
                         }
@@ -1148,7 +1402,10 @@ impl Editor {
                                 }))
                                 .font(FontId::proportional(12.0)),
                         );
-                        if edit.fresh && !touch {
+                        if numeric && response.changed() {
+                            restrict_number_input(&mut edit.value, arg);
+                        }
+                        if edit.fresh {
                             response.request_focus();
                             if let Some(mut edit_state) =
                                 egui::TextEdit::load_state(ui.ctx(), response.id)
@@ -1190,63 +1447,34 @@ impl Editor {
                             }
                         }
                         if touch {
-                            for keys in [
-                                ["7", "8", "9"],
-                                ["4", "5", "6"],
-                                ["1", "2", "3"],
-                                ["-", "0", "."],
-                            ] {
-                                ui.horizontal(|ui| {
-                                    for key in keys {
-                                        let enabled = match key {
-                                            "." => arg
-                                                .precision
-                                                .is_none_or(|precision| precision < 1.0),
-                                            "-" => arg.min.is_none_or(|min| min < 0.0),
-                                            _ => true,
-                                        };
-                                        if ui
-                                            .add_enabled(
-                                                enabled,
-                                                egui::Button::new(key).min_size(vec2(48.0, 40.0)),
-                                            )
-                                            .clicked()
-                                        {
-                                            if !edit.keypad_started {
-                                                edit.value.clear();
-                                                edit.keypad_started = true;
-                                            }
-                                            if key == "-" {
-                                                if edit.value.starts_with('-') {
-                                                    edit.value.remove(0);
-                                                } else {
-                                                    edit.value.insert(0, '-');
-                                                }
-                                            } else if key != "." || !edit.value.contains('.') {
-                                                edit.value.push_str(key);
-                                            }
-                                        }
-                                    }
-                                });
-                            }
-                            ui.horizontal(|ui| {
-                                if ui.button("⌫").clicked() {
-                                    edit.value.pop();
-                                }
-                                commit |= ui.button("OK").clicked();
-                            });
+                            crate::special_fields::edit_keypad(
+                                ui,
+                                &mut edit.value,
+                                response.id,
+                                arg,
+                                keypad_colors,
+                                palette.get("numPadText"),
+                            );
                         }
                     }
                 })
             });
-        let (escape, enter, clicked_out) = ui.input(|input| {
+        edit.popup_size = Some(area.response.rect.size());
+        let (escape, enter, clicked_out, wheel_out) = ui.input(|input| {
+            let pos = input.pointer.interact_pos();
+            let outside_popup = pos.is_some_and(|p| !area.response.rect.contains(p));
+            let wheel_event = input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::MouseWheel { .. }));
             (
                 input.key_pressed(Key::Escape),
                 input.key_pressed(Key::Enter),
                 input.pointer.button_pressed(PointerButton::Primary)
-                    && input.pointer.interact_pos().is_some_and(|p| {
+                    && pos.is_some_and(|p| {
                         !area.response.rect.contains(p) && !edit.anchor.contains(p)
                     }),
+                wheel_event && outside_popup,
             )
         });
         if let Some(action) = action {
@@ -1256,7 +1484,8 @@ impl Editor {
         if escape || close {
             return;
         }
-        if selected.is_none() && (commit || enter || clicked_out) && (!menu || numeric) {
+        let commit_now = enter || clicked_out || wheel_out || tab_dir.is_some();
+        if selected.is_none() && commit_now && (!menu || numeric) {
             let valid = if numeric {
                 normalize_number(&edit.value, arg)
             } else if note {
@@ -1274,16 +1503,116 @@ impl Editor {
                 selected = Some((value.clone(), value));
             }
         }
+        let from_flyout = edit.from_flyout;
+        let current_block = edit.block.clone();
+        let current_field_name = edit.field.arg.name.clone();
+        let touch_mode = edit.touch;
         if let Some((label, value)) = selected {
-            self.commit_field(edit, label, value, rt);
-        } else if !clicked_out && !enter && !commit {
+            self.commit_field(ui.ctx(), state, palette, edit, label, value, rt);
+        } else if !commit_now {
             edit.fresh = false;
             self.field = Some(edit);
         }
+        if let Some(forward) = tab_dir {
+            self.open_tab_neighbour(
+                ui.ctx(),
+                workspace,
+                flyout,
+                from_flyout,
+                &current_block,
+                &current_field_name,
+                forward,
+                touch_mode,
+                state,
+                palette,
+            );
+        }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    fn open_tab_neighbour(
+        &mut self,
+        ctx: &Context,
+        workspace: Rect,
+        flyout: Rect,
+        from_flyout: bool,
+        block_id: &str,
+        field_name: &str,
+        forward: bool,
+        touch: bool,
+        state: &AppState,
+        palette: Palette,
+    ) {
+        if !from_flyout && self.layout_dirty {
+            let choices = |b: &model::Block, arg: &definitions::Arg| {
+                toolbox::menu_options(&self.workspace, state, b, arg)
+            };
+            self.layout =
+                Layout::build(ctx, &self.workspace, &self.definitions, palette, None, choices);
+            self.layout_dirty = false;
+        }
+        let (model, layout, view) = if from_flyout {
+            (
+                &self.flyout.workspace,
+                &self.flyout.layout,
+                self.flyout_view(flyout),
+            )
+        } else {
+            (&self.workspace, &self.layout, self.view(workspace))
+        };
+        let Some(script) = layout
+            .scripts
+            .iter()
+            .find(|s| s.blocks.iter().any(|b| b.id == block_id))
+        else {
+            return;
+        };
+        let list = tab_fields(model, layout, &script.root);
+        let Some(idx) = list
+            .iter()
+            .position(|(id, hit)| id == block_id && hit.arg.name == field_name)
+        else {
+            return;
+        };
+        let next_idx = if forward {
+            idx.checked_add(1).filter(|&i| i < list.len())
+        } else {
+            idx.checked_sub(1)
+        };
+        let Some((next_block_id, next_field)) = next_idx.map(|i| list[i].clone()) else {
+            return;
+        };
+        let Some(placed) = layout.block(&next_block_id) else {
+            return;
+        };
+        let value = model.blocks[&next_block_id]
+            .fields
+            .get(&next_field.arg.name)
+            .map(|f| f.id.as_ref().unwrap_or(&f.text).clone())
+            .unwrap_or_else(|| next_field.arg.default_value());
+        self.field = Some(FieldEdit {
+            block: next_block_id,
+            from_flyout,
+            field: next_field.clone(),
+            value,
+            search: String::new(),
+            anchor: view.rect(next_field.rect.translate(placed.at.to_vec2())),
+            fresh: true,
+            touch,
+            popup_size: None,
+            opened_at: None,
+            hsv: None,
+            eyedropper: false,
+            matrix_painting: None,
+        });
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn commit_field(
         &mut self,
+        ctx: &Context,
+        state: &AppState,
+        palette: Palette,
         edit: FieldEdit,
         label: String,
         value: String,
@@ -1329,270 +1658,69 @@ impl Editor {
                 .fields
                 .insert(name, field);
         }
+        let target_root = {
+            let parents = self.workspace.parents();
+            let mut cur = edit.block.as_str();
+            while let Some(parent) = parents.get(cur) {
+                cur = parent.parent().as_str();
+            }
+            cur.to_owned()
+        };
+        let layout = Layout::build(
+            ctx,
+            &self.workspace,
+            &self.definitions,
+            palette,
+            None,
+            |b, a| toolbox::menu_options(&self.workspace, state, b, a),
+        );
+        connect::bump_neighbours(&mut self.workspace, &layout, &self.definitions, &target_root);
         self.finish(previous, rt);
     }
 
     pub(super) fn show_dialog(
         &mut self,
         ui: &egui::Ui,
-        state: &AppState,
+        state: &mut AppState,
         rt: &mut dyn Runtime,
         theme: &Theme,
     ) {
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
+        if matches!(dialog, Dialog::Variable { .. }) {
+            self.show_variable_dialog(dialog, state, rt);
+            return;
+        }
+        if let Dialog::Procedure(procedure) = &mut dialog {
+            let (accepted, cancelled) = self.show_procedure_dialog(ui, theme, procedure);
+            if !cancelled && (!accepted || !self.submit_dialog(&dialog, state, rt)) {
+                self.dialog = Some(dialog);
+            }
+            return;
+        }
         let mut accepted = false;
         let mut cancel = false;
         let mut extension_id = None;
-        let procedure_title = rw_i18n::t("gui.customProcedures.myblockModalTitle", "Make a Block");
         let title = match &dialog {
-            Dialog::Variable { kind, id, .. } => match (kind.as_str(), id.is_some()) {
-                ("broadcast_msg", false) => "New Message",
-                ("broadcast_msg", true) => "Rename Message",
-                ("list", false) => "New List",
-                ("list", true) => "Rename List",
-                (_, false) => "New Variable",
-                (_, true) => "Rename Variable",
-            },
+            Dialog::Variable { .. } | Dialog::Procedure(_) => return,
             Dialog::DeleteVariable(_) => "Delete Variable",
-            Dialog::Procedure(_) => procedure_title.as_str(),
             Dialog::Comment { .. } => "Edit Comment",
             Dialog::DeleteAll => "Delete Blocks",
             Dialog::Extensions => "Choose an Extension",
         };
         let popup_id = WidgetId::unique((&self.instance_key, "dialog"));
-        let mut modal = egui::Modal::new(popup_id).backdrop_color(theme.ui_modal_overlay);
-        if matches!(dialog, Dialog::Procedure(_)) {
-            modal = modal.area(
-                egui::Modal::default_area(popup_id).anchor(Align2::CENTER_TOP, vec2(0.0, 50.0)),
-            );
-        }
-        let result = modal.show(
-            ui.ctx(),
-            |ui| {
-                ui.set_width(
-                    ui.ctx().content_rect().width().min(
-                        if matches!(dialog, Dialog::Procedure(_)) {
-                            700.0
-                        } else {
-                            360.0
-                        },
-                    ) - 24.0,
-                );
+        let result = egui::Modal::new(popup_id)
+            .backdrop_color(theme.ui_modal_overlay)
+            .show(ui.ctx(), |ui| {
+                ui.set_width(ui.ctx().content_rect().width().min(360.0) - 24.0);
                 ui.heading(title);
                 ui.add_space(8.0);
                 match &mut dialog {
-                    Dialog::Variable {
-                        kind,
-                        id,
-                        value,
-                        local,
-                        cloud,
-                        ..
-                    } => {
-                        ui.label(if kind == "broadcast_msg" {
-                            "New message name:"
-                        } else if kind == "list" {
-                            "List name:"
-                        } else {
-                            "Variable name:"
-                        });
-                        let response = ui.add(
-                            egui::TextEdit::singleline(value)
-                                .id(WidgetId::unique((&self.instance_key, "variable-name")))
-                                .desired_width(f32::INFINITY),
-                        );
-                        if !ui.memory(|m| m.focused().is_some_and(|focused| focused == response.id))
-                            && !ui.input(|i| i.pointer.any_pressed())
-                        {
-                            response.request_focus();
-                        }
-                        if id.is_none() && kind != "broadcast_msg" {
-                            if state.editing().is_some_and(|target| target.is_stage) {
-                                ui.label(if kind == "list" {
-                                    "This list will be available to all sprites."
-                                } else {
-                                    "This variable will be available to all sprites."
-                                });
-                            } else {
-                                ui.radio_value(local, false, "For all sprites");
-                                ui.add_enabled_ui(!*cloud, |ui| {
-                                    ui.radio_value(local, true, "For this sprite only");
-                                });
-                            }
-                            if kind.is_empty()
-                                && ui
-                                    .checkbox(cloud, "Cloud variable (stored on server)")
-                                    .changed()
-                                && *cloud
-                            {
-                                *local = false;
-                            }
-                        }
-                        accepted |=
-                            response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    }
+                    Dialog::Variable { .. } | Dialog::Procedure(_) => {}
                     Dialog::DeleteVariable(id) => {
                         let name = self.workspace.variables.get(id).map_or("", |var| &var.name);
                         ui.label(format!("Delete {name}?"));
-                    }
-                    Dialog::Procedure(procedure) => {
-                        let settings = self.addon_settings.clone();
-                        let reorder = settings.as_deref().filter(|settings| settings.enabled("reorder-custom-inputs"));
-                        let (preview, _) = ui
-                            .allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
-                        ui.painter().rect_filled(preview, 0.0, theme.ui_primary);
-                        ui.scope_builder(
-                            egui::UiBuilder::new().max_rect(preview.shrink(16.0)),
-                            |ui| {
-                                ui.centered_and_justified(|ui| {
-                                    Frame::new()
-                                        .fill(Color32::from_rgb(255, 102, 128))
-                                        .inner_margin(8)
-                                        .corner_radius(4)
-                                        .show(ui, |ui| {
-                                            ui.horizontal_wrapped(|ui| {
-                                                let mut remove = None;
-                                                let mut move_part = None;
-                                                let count = procedure.parts.len();
-                                                for (index, part) in
-                                                    procedure.parts.iter_mut().enumerate()
-                                                {
-                                                    let name = match part {
-                                                        Part::Label(name)
-                                                        | Part::Input { name, .. } => name,
-                                                    };
-                                                    let width =
-                                                        layout::text_width(ui.ctx(), name, 16.0)
-                                                            .clamp(64.0, 180.0);
-                                                    let response = ui.add(
-                                                        egui::TextEdit::singleline(name)
-                                                            .desired_width(width),
-                                                    );
-                                                    if response.has_focus() {
-                                                        procedure.active_part = Some(index);
-                                                    }
-                                                    if reorder.is_some() && procedure.active_part == Some(index) {
-                                                        if index > 0 && ui.small_button("←").clicked() {
-                                                            move_part = Some((index, index - 1));
-                                                        }
-                                                        if index + 1 < count && ui.small_button("→").clicked() {
-                                                            move_part = Some((index, index + 1));
-                                                        }
-                                                    }
-                                                    if index > 0 && ui.small_button("×").clicked()
-                                                    {
-                                                        remove = Some(index);
-                                                    }
-                                                }
-                                                if let Some(index) = remove {
-                                                    procedure.parts.remove(index);
-                                                    procedure.active_part = None;
-                                                } else if let Some(settings) = reorder
-                                                    && let Some((from, to)) = move_part
-                                                    && settings.update_procedure_order(&mut procedure.parts, from, to)
-                                                {
-                                                    procedure.active_part = Some(to);
-                                                }
-                                            });
-                                        });
-                                });
-                            },
-                        );
-                        let (card_strip, _) = ui
-                            .allocate_exact_size(vec2(ui.available_width(), 116.0), Sense::hover());
-                        let width = ((card_strip.width() - 32.0) / 3.0).max(1.0);
-                        for (i, (heading, subtitle, icon)) in [
-                            (
-                                "Add an input",
-                                "number or text",
-                                rw_theme::gui_asset!(
-                                    "components/custom-procedures/icon--text-input.svg"
-                                ),
-                            ),
-                            (
-                                "Add an input",
-                                "boolean",
-                                rw_theme::gui_asset!(
-                                    "components/custom-procedures/icon--boolean-input.svg"
-                                ),
-                            ),
-                            (
-                                "Add a label",
-                                "",
-                                rw_theme::gui_asset!(
-                                    "components/custom-procedures/icon--label.svg"
-                                ),
-                            ),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            let rect = Rect::from_min_size(
-                                card_strip.min + vec2(i as f32 * (width + 16.0), 0.0),
-                                vec2(width, 116.0),
-                            );
-                            let response = ui.interact(
-                                rect,
-                                WidgetId::unique((&self.instance_key, "procedure-card", i)),
-                                Sense::click(),
-                            );
-                            let border = if response.hovered() {
-                                theme.looks_secondary
-                            } else {
-                                theme.ui_black_transparent
-                            };
-                            ui.painter().rect(
-                                rect,
-                                8.0,
-                                theme.ui_white,
-                                Stroke::new(2.0, border),
-                                StrokeKind::Inside,
-                            );
-                            image(
-                                ui.painter(),
-                                icon,
-                                Rect::from_center_size(
-                                    rect.center_top() + vec2(0.0, 40.0),
-                                    vec2(84.0, 48.0),
-                                ),
-                            );
-                            ui.painter().text(
-                                rect.center_top() + vec2(0.0, 79.0),
-                                Align2::CENTER_CENTER,
-                                heading,
-                                FontId::proportional(16.0),
-                                theme.text_primary,
-                            );
-                            if !subtitle.is_empty() {
-                                ui.painter().text(
-                                    rect.center_top() + vec2(0.0, 99.0),
-                                    Align2::CENTER_CENTER,
-                                    subtitle,
-                                    FontId::proportional(14.0),
-                                    theme.text_primary,
-                                );
-                            }
-                            if response.clicked() {
-                                let index = reorder
-                                    .filter(|settings| settings.bool_setting("reorder-custom-inputs", "InsertInputsAfter"))
-                                    .and(procedure.active_part)
-                                    .map_or(procedure.parts.len(), |index| index + 1);
-                                procedure.parts.insert(index, match i {
-                                    0 | 1 => Part::Input {
-                                        kind: if i == 0 { 's' } else { 'b' },
-                                        name: if i == 0 { "number or text" } else { "boolean" }
-                                            .into(),
-                                        id: self.new_id(),
-                                    },
-                                    _ => Part::Label("label text".into()),
-                                });
-                                procedure.active_part = Some(index);
-                            }
-                        }
-                        ui.add_space(16.0);
-                        ui.checkbox(&mut procedure.warp, "Run without screen refresh");
                     }
                     Dialog::Comment { value, .. } => {
                         ui.add(
@@ -1632,8 +1760,7 @@ impl Editor {
                         accepted |= ui.button("OK").clicked();
                     }
                 });
-            },
-        );
+            });
         if let Some(id) = extension_id {
             raw(rt, "loadExtensionURL", json!([id]));
             return;
@@ -1650,6 +1777,84 @@ impl Editor {
         }
     }
 
+    fn show_variable_dialog(
+        &mut self,
+        mut dialog: Dialog,
+        state: &mut AppState,
+        rt: &mut dyn Runtime,
+    ) {
+        use rw_core::{PromptKind, PromptRequest, VariableScope};
+
+        let Dialog::Variable {
+            request,
+            kind,
+            id,
+            value,
+            local,
+            cloud,
+            ..
+        } = &mut dialog
+        else {
+            return;
+        };
+        if let Some(request_id) = *request {
+            if let Some(outcome) = state.modals.take_prompt_result_matching(request_id) {
+                *request = None;
+                *value = outcome.value;
+                if id.is_none() {
+                    *local = outcome.scope == VariableScope::Local;
+                    *cloud = outcome.is_cloud;
+                }
+                if !self.submit_dialog(&dialog, state, rt) {
+                    self.dialog = Some(dialog);
+                }
+            } else if state
+                .modals
+                .prompt
+                .as_ref()
+                .is_some_and(|prompt| prompt.id == request_id)
+            {
+                self.dialog = Some(dialog);
+            }
+            return;
+        }
+
+        let (title, label) = match (kind.as_str(), id.is_some()) {
+            ("broadcast_msg", _) => ("New Message", "New message name:"),
+            ("list", true) => ("Rename List", "New list name:"),
+            ("list", false) => ("New List", "New list name:"),
+            (_, true) => ("Rename Variable", "New variable name:"),
+            (_, false) => ("New Variable", "New variable name:"),
+        };
+        let options = id.is_none() && kind != "broadcast_msg";
+        let prompt = if options {
+            let mut prompt = PromptRequest::variable(0, title, label);
+            prompt.value.clone_from(value);
+            prompt.default_value.clone_from(value);
+            prompt.global_selected = !*local;
+            prompt.cloud_selected = *cloud;
+            let cloud_count = self
+                .workspace
+                .variables
+                .values()
+                .filter(|variable| variable.cloud)
+                .count();
+            prompt.kind = PromptKind::Variable {
+                show_variable_options: true,
+                is_stage: state.editing().is_some_and(|target| target.is_stage),
+                show_list_message: kind == "list",
+                show_cloud_option: kind.is_empty(),
+                can_add_cloud_variable: true,
+                is_adding_cloud_variable_scratch_safe: cloud_count < 10,
+            };
+            prompt
+        } else {
+            PromptRequest::text(0, title, label, value.clone())
+        };
+        *request = Some(state.modals.request_prompt(prompt));
+        self.dialog = Some(dialog);
+    }
+
     fn submit_dialog(&mut self, dialog: &Dialog, state: &AppState, rt: &mut dyn Runtime) -> bool {
         let before = self.workspace.clone();
         match dialog {
@@ -1660,6 +1865,7 @@ impl Editor {
                 local,
                 cloud,
                 target_block,
+                ..
             } => {
                 let name = value.trim();
                 if kind == "broadcast_msg" && !name.is_empty()
@@ -2023,6 +2229,99 @@ fn normalize_number(value: &str, arg: &definitions::Arg) -> Option<String> {
     })
 }
 
+pub(crate) fn restrict_number_input(value: &mut String, arg: &definitions::Arg) {
+    let negative = arg.min.is_none_or(|min| min < 0.0);
+    let decimal = arg.precision.is_none_or(|precision| precision < 1.0);
+    let mut out = String::with_capacity(value.len());
+    let mut seen_decimal = false;
+    let mut seen_exp = false;
+    for ch in value.chars() {
+        let ch = if ch == ',' && decimal { '.' } else { ch };
+        match ch {
+            '0'..='9' => out.push(ch),
+            '-' if negative => {
+                if out.is_empty() || out.ends_with(['e', 'E']) {
+                    out.push(ch);
+                }
+            }
+            '+' if decimal && out.ends_with(['e', 'E']) => out.push(ch),
+            '.' if decimal && !seen_decimal && !seen_exp => {
+                seen_decimal = true;
+                out.push(ch);
+            }
+            'e' | 'E' if decimal && !seen_exp && !out.is_empty() => {
+                seen_exp = true;
+                out.push(ch);
+            }
+            _ => {}
+        }
+    }
+    *value = out;
+}
+
+fn is_tab_field(arg: &definitions::Arg) -> bool {
+    matches!(
+        arg.kind.as_str(),
+        "field_input" | "field_number" | "field_numberdropdown" | "field_angle" | "field_note"
+    )
+}
+
+pub(crate) fn tab_fields(
+    workspace: &Workspace,
+    layout: &Layout,
+    root_id: &str,
+) -> Vec<(Id, layout::FieldHit)> {
+    fn visit(
+        workspace: &Workspace,
+        layout: &Layout,
+        id: &str,
+        out: &mut Vec<(Id, layout::FieldHit)>,
+    ) {
+        let Some(placed) = layout.block(id) else {
+            return;
+        };
+        let Some(block) = workspace.blocks.get(id) else {
+            return;
+        };
+        // Collect this block's inline text/number fields and value-input children sorted left-to-right.
+        let mut items: Vec<(f32, Result<layout::FieldHit, Id>)> = Vec::new();
+        for field in &placed.measure.fields {
+            if is_tab_field(&field.arg) {
+                items.push((field.rect.left(), Ok(field.clone())));
+            }
+        }
+        for port in &placed.measure.ports {
+            if !port.statement
+                && let model::Socket::Input(_, name) = &port.socket
+                && let Some(child) = block.inputs.get(name).and_then(Input::visible)
+            {
+                items.push((port.at.x, Err(child.clone())));
+            }
+        }
+        items.sort_by(|a, b| a.0.total_cmp(&b.0));
+        for (_, item) in items {
+            match item {
+                Ok(hit) => out.push((id.to_owned(), hit)),
+                Err(child) => visit(workspace, layout, &child, out),
+            }
+        }
+        for port in &placed.measure.ports {
+            if port.statement
+                && let model::Socket::Input(_, name) = &port.socket
+                && let Some(child) = block.inputs.get(name).and_then(Input::visible)
+            {
+                visit(workspace, layout, child, out);
+            }
+        }
+        if let Some(next) = block.next.as_deref() {
+            visit(workspace, layout, next, out);
+        }
+    }
+    let mut out = Vec::new();
+    visit(workspace, layout, root_id, &mut out);
+    out
+}
+
 fn image(painter: &Painter, asset: egui::ImageSource<'static>, rect: Rect) {
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
         egui::Image::new(asset).load_for_size(painter.ctx(), rect.size())
@@ -2044,22 +2343,40 @@ fn theme_frame(palette: Palette) -> Frame {
         .stroke(Stroke::new(1.0, palette.get("contextMenuBorder")))
 }
 
+fn blend_srgb(fg: Color32, alpha: f32, bg: Color32) -> Color32 {
+    let mix = |a: u8, b: u8| -> u8 {
+        (f32::from(a) * alpha + f32::from(b) * (1.0 - alpha))
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(mix(fg.r(), bg.r()), mix(fg.g(), bg.g()), mix(fg.b(), bg.b()))
+}
+
 fn grid(painter: &Painter, rect: Rect, view: View, color: Color32, grid_size: f32) {
     let spacing = grid_size * view.zoom;
-    let extent = 2.0 * view.zoom;
+    let half_len = view.zoom;
+    let half_w = 0.5 * view.zoom;
     let offset = (grid_size * 0.5 + 0.5) * view.zoom;
     let mut x = rect.left() + (view.origin.x - rect.left() + offset).rem_euclid(spacing);
     let start_y = rect.top() + (view.origin.y - rect.top() + offset).rem_euclid(spacing);
     while x < rect.right() {
         let mut y = start_y;
         while y < rect.bottom() {
-            painter.line_segment(
-                [pos2(x - extent / 2.0, y), pos2(x + extent / 2.0, y)],
-                Stroke::new(view.zoom, color),
+            // Draw the grid cross as three disjoint rects so the center isn't double-blended.
+            painter.rect_filled(
+                Rect::from_min_max(pos2(x - half_len, y - half_w), pos2(x + half_len, y + half_w)),
+                0.0,
+                color,
             );
-            painter.line_segment(
-                [pos2(x, y - extent / 2.0), pos2(x, y + extent / 2.0)],
-                Stroke::new(view.zoom, color),
+            painter.rect_filled(
+                Rect::from_min_max(pos2(x - half_w, y - half_len), pos2(x + half_w, y - half_w)),
+                0.0,
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(pos2(x - half_w, y + half_w), pos2(x + half_w, y + half_len)),
+                0.0,
+                color,
             );
             y += spacing;
         }

@@ -59,11 +59,11 @@ pub(crate) fn draw(
     if let Some(format) = format {
         let mesh = scripts.iter().map(|s| s.mesh.clone()).collect();
         painter.add(Callback::new_paint_callback(
-            rect,
+            clip,
             PaintBlocks {
                 mesh,
                 view,
-                rect,
+                rect: clip,
                 format,
                 slot,
             },
@@ -175,7 +175,8 @@ pub(crate) fn media(file: &str) -> Option<egui::ImageSource<'static>> {
         "comment-arrow-down.svg", "comment-arrow-up.svg", "delete-x.svg", "dropdown-arrow-dark.svg",
         "dropdown-arrow.svg", "eyedropper.svg", "green-flag.svg", "repeat.svg", "rotate-left.svg",
         "rotate-right.svg", "status-not-ready.svg", "status-ready.svg", "zoom-in.svg",
-        "zoom-out.svg", "zoom-reset.svg",
+        "zoom-out.svg", "zoom-reset.svg", "icons/remove.svg",
+        "zoom-in-dark.svg", "zoom-out-dark.svg", "zoom-reset-dark.svg",
         "extensions/pen-block-icon.svg", "extensions/music-block-icon.svg", "extensions/microbit-block-icon.svg", "extensions/wedo2-block-icon.svg"
     )
 }
@@ -229,7 +230,7 @@ impl CallbackTrait for PaintBlocks {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        _: &ScreenDescriptor,
+        screen: &ScreenDescriptor,
         _: &mut wgpu::CommandEncoder,
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
@@ -275,9 +276,20 @@ impl CallbackTrait for PaintBlocks {
                 }
             });
         }
-        let pan = self.view.origin - self.rect.min;
+        let ppp = screen.pixels_per_point.max(0.001);
+        let left = (self.rect.min.x * ppp).round().max(0.0);
+        let top = (self.rect.min.y * ppp).round().max(0.0);
+        let right = (self.rect.max.x * ppp)
+            .round()
+            .min(screen.size_in_pixels[0] as f32);
+        let bottom = (self.rect.max.y * ppp)
+            .round()
+            .min(screen.size_in_pixels[1] as f32);
+        let vp_min = pos2(left / ppp, top / ppp);
+        let vp_size = [(right - left).max(1.0) / ppp, (bottom - top).max(1.0) / ppp];
+        let pan = self.view.origin - vp_min;
         let uniform = Uniform {
-            size: [self.rect.width(), self.rect.height()],
+            size: vp_size,
             pan: [pan.x, pan.y],
             zoom: self.view.zoom,
             srgb: self.format.is_srgb() as u32,

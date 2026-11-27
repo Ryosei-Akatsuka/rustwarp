@@ -23,7 +23,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
         state.modals.close();
         return;
     };
-    let spec = frame::ModalSpec::new(request.title.clone()).width(WIDTH);
+    let spec = frame::ModalSpec::new(request.title.clone()).width(WIDTH - 2.0 * frame::BORDER);
 
     let mut ok = false;
     let mut cancel = false;
@@ -51,17 +51,38 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
 
                 // 入力欄
                 let input_rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), 48.0));
+                let input_id = ui.scope_id().with(("prompt-input", request.id));
+                let first_frame = !ui.ctx().data_mut(|data| {
+                    data.get_temp::<bool>(input_id).unwrap_or(false)
+                });
+                let focused = first_frame || ui.memory(|memory| memory.has_focus(input_id));
                 ui.painter().rect(
                     input_rect,
                     CornerRadius::same(5),
-                    pal.ui_white,
-                    Stroke::new(1.0, pal.ui_black_transparent),
+                    theme.input_background,
+                    if focused {
+                        Stroke::new(2.0, Color32::from_rgb(0, 95, 204))
+                    } else {
+                        Stroke::new(1.0, pal.ui_black_transparent)
+                    },
                     StrokeKind::Inside,
                 );
-                let response = ui.add(TextInput::unframed(&mut request.value, input_rect.shrink2(vec2(16.0, 0.0)), TextStyle::gui(14.0), pal.text_primary)
-            .id(egui::Id::unique("prompt-input")));
-                if !response.has_focus() && !response.lost_focus() && ui.memory(|m| !m.has_focus(egui::Id::unique("prompt-input"))) {
+                let response = ui.add(TextInput::unframed(
+                    &mut request.value,
+                    input_rect.shrink2(vec2(16.0, 0.0)),
+                    TextStyle::gui(14.0),
+                    pal.text_primary,
+                ).id(input_id));
+                if first_frame {
+                    ui.ctx().data_mut(|data| data.insert_temp(input_id, true));
                     response.request_focus();
+                    if let Some(mut edit) = egui::TextEdit::load_state(ui.ctx(), input_id) {
+                        edit.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                            egui::text::CCursor::new(0),
+                            egui::text::CCursor::new(request.value.chars().count()),
+                        )));
+                        egui::TextEdit::store_state(ui.ctx(), input_id, edit);
+                    }
                 }
                 if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     ok = true;
@@ -97,9 +118,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     pos2(content.left(), y),
                                     vec2(content.width(), 19.0),
                                 );
-                                radio(ui, pos2(row.left() + 7.0, row.center().y), request.global_selected, &pal, "prompt-global");
+                                radio(ui, pos2(row.left() + 9.5, row.center().y), request.global_selected, true);
                                 text::paint_aligned(ui.painter(),
-                                    pos2(row.left() + 20.0, row.center().y),
+                                    pos2(row.left() + 19.0, row.center().y + 0.5),
                                     Align2::LEFT_CENTER,
                                     rw_i18n::t("gui.gui.variableScopeOptionAllSprites", "For all sprites"),
                                     TextStyle::gui(16.0),
@@ -108,14 +129,14 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 let local_label =
                                     rw_i18n::t("gui.gui.variableScopeOptionSpriteOnly", "For this sprite only");
                                 let width = text::measure(ui.ctx(), &local_label, TextStyle::gui(16.0)).x;
-                                let local_x = row.right() - width - 20.0;
-                                radio(ui, pos2(local_x + 7.0, row.center().y), !request.global_selected, &pal, "prompt-local");
+                                let local_x = row.right() - width - 19.0;
+                                radio(ui, pos2(local_x + 9.5, row.center().y), !request.global_selected, !request.cloud_selected);
                                 text::paint_aligned(ui.painter(),
-                                    pos2(local_x + 20.0, row.center().y),
+                                    pos2(local_x + 19.0, row.center().y + 0.5),
                                     Align2::LEFT_CENTER,
                                     &local_label,
                                     TextStyle::gui(16.0),
-                                    pal.text_primary,
+                                    pal.text_primary.gamma_multiply(if request.cloud_selected { 0.5 } else { 1.0 }),
                                 );
                                 if ui
                                     .interact(
@@ -133,7 +154,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                         ui.scope_id().with("prompt-local-hit"),
                                         Sense::click(),
                                     )
-                                    .clicked()
+                                    .clicked() && !request.cloud_selected
                                 {
                                     request.global_selected = false;
                                 }
@@ -142,40 +163,46 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                         }
 
                         if *show_cloud_option {
-                            let top = y;
-                            ui.painter().line_segment(
-                                [pos2(content.left(), top), pos2(content.right(), top)],
-                                Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 38)),
-                            );
-                            y += 16.0;
-                            let check_rect = Rect::from_center_size(
-                                pos2(content.left() + 7.0, y + 7.0),
-                                vec2(14.0, 14.0),
-                            );
+                            for dash in egui::Shape::dashed_line(
+                                &[pos2(content.left(), y + 0.5), pos2(content.right(), y + 0.5)],
+                                Stroke::new(1.0, pal.ui_black_transparent),
+                                3.0,
+                                2.0,
+                            ) {
+                                ui.painter().add(dash);
+                            }
                             let can = *can_add_cloud_variable;
-                            if frame::checkbox(ui, check_rect, request.cloud_selected && can, &pal, "prompt-cloud") && can {
+                            let label = rw_i18n::t(
+                                "gui.gui.cloudVariableOption",
+                                "Cloud variable (stored on server)",
+                            );
+                            let check_rect = Rect::from_min_size(pos2(content.left() + 3.0, y + 20.0), vec2(13.0, 13.0));
+                            let label_pos = pos2(content.left() + 19.0, y + 26.5);
+                            let label_style = TextStyle::gui(16.0);
+                            let width = 19.0 + text::measure(ui.ctx(), &label, label_style).x;
+                            let target = Rect::from_min_size(pos2(content.left(), y + 17.0), vec2(width, 19.0));
+                            if ui.interact(target, ui.scope_id().with("prompt-cloud"), Sense::click()).clicked() && can {
                                 request.cloud_selected = !request.cloud_selected;
                                 if request.cloud_selected {
                                     request.global_selected = true;
                                 }
                             }
-                            let label = rw_i18n::t(
-                                "gui.gui.cloudVariableOption",
-                                "Cloud variable (stored on server)",
+                            let blue = Color32::from_rgb(0, 117, 255);
+                            ui.painter().rect(
+                                check_rect, 2.0,
+                                if request.cloud_selected { blue } else { Color32::WHITE },
+                                Stroke::new(1.0, Color32::from_gray(if can { 118 } else { 180 })),
+                                StrokeKind::Inside,
                             );
-                            let color = if can {
-                                pal.text_primary
-                            } else {
-                                Color32::from_rgba_unmultiplied(87, 94, 117, 128)
-                            };
-                            text::paint_aligned(ui.painter(),
-                                pos2(check_rect.right() + 8.0, y),
-                                Align2::LEFT_TOP,
-                                &label,
-                                TextStyle::gui(16.0),
-                                color,
-                            );
-                            y += 20.0 + 16.0;
+                            if request.cloud_selected {
+                                ui.painter().add(egui::Shape::line(
+                                    vec![check_rect.min + vec2(3.0, 7.0), check_rect.min + vec2(5.5, 9.5), check_rect.min + vec2(10.0, 4.0)],
+                                    Stroke::new(1.5, Color32::WHITE),
+                                ));
+                            }
+                            text::paint_aligned(ui.painter(), label_pos, Align2::LEFT_CENTER, &label, label_style,
+                                pal.text_primary.gamma_multiply(if can { 1.0 } else { 0.5 }));
+                            y += 52.0;
 
                             if request.cloud_selected && !*is_adding_cloud_variable_scratch_safe {
                                 y += info_message(
@@ -207,16 +234,17 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 // ボタン
                 let ok_label = rw_i18n::t("gui.prompt.ok", "OK");
                 let cancel_label = rw_i18n::t("gui.prompt.cancel", "Cancel");
-                let ok_width = 48.0;
-                let cancel_width = 70.0;
+                let button_style = TextStyle::gui(13.6).weight(text::Weight::SemiBold);
+                let ok_width = text::measure(ui.ctx(), &ok_label, button_style).x + 32.0;
+                let cancel_width = text::measure(ui.ctx(), &cancel_label, button_style).x + 34.0;
                 let button_y = content.top().max(y) + 1.0;
                 let ok_rect = Rect::from_min_size(
                     pos2(content.right() - ok_width, button_y),
-                    vec2(ok_width, 44.0),
+                    vec2(ok_width, 40.0),
                 );
                 let cancel_rect = Rect::from_min_size(
-                    pos2(ok_rect.left() - 8.0 - cancel_width, button_y),
-                    vec2(cancel_width, 44.0),
+                    pos2(ok_rect.left() - 8.0 - cancel_width, button_y - 1.0),
+                    vec2(cancel_width, 42.0),
                 );
                 let ok_resp = ui.interact(ok_rect, ui.scope_id().with("prompt-ok"), Sense::click());
                 ui.painter().rect_filled(ok_rect, CornerRadius::same(4), pal.looks_secondary);
@@ -224,14 +252,14 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     ok_rect.center(),
                     Align2::CENTER_CENTER,
                     &ok_label,
-                    TextStyle::gui(13.6).weight(text::Weight::SemiBold),
-                    pal.ui_white,
+                    button_style,
+                    Color32::WHITE,
                 );
                 let cancel_resp = ui.interact(cancel_rect, ui.scope_id().with("prompt-cancel"), Sense::click());
                 ui.painter().rect(
                     cancel_rect,
                     CornerRadius::same(4),
-                    pal.ui_white,
+                    Color32::WHITE,
                     Stroke::new(1.0, pal.ui_black_transparent),
                     StrokeKind::Inside,
                 );
@@ -239,8 +267,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     cancel_rect.center(),
                     Align2::CENTER_CENTER,
                     &cancel_label,
-                    TextStyle::gui(13.6).weight(text::Weight::SemiBold),
-                    pal.text_primary,
+                    button_style,
+                    Color32::BLACK,
                 );
                 if ok_resp.clicked() {
                     ok = true;
@@ -306,19 +334,16 @@ fn info_message(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f3
 }
 
 /// CSS のラジオボタン風。選択状態なら中心に点を描く。
-fn radio(ui: &mut Ui, center: egui::Pos2, selected: bool, pal: &Palette, id: &str) {
-    let _ = ui.interact(
-        Rect::from_center_size(center, vec2(20.0, 20.0)),
-        ui.scope_id().with(id),
-        Sense::click(),
-    );
-    ui.painter().circle(
-        center,
-        7.0,
-        pal.ui_white,
-        Stroke::new(1.0, pal.ui_black_transparent),
-    );
+fn radio(ui: &Ui, center: egui::Pos2, selected: bool, enabled: bool) {
+    let blue = Color32::from_rgb(0, 117, 255);
+    let outline = if selected {
+        blue
+    } else {
+        Color32::from_gray(if enabled { 118 } else { 180 })
+    };
+    ui.painter()
+        .circle(center, 6.5, Color32::WHITE, Stroke::new(1.0, outline));
     if selected {
-        ui.painter().circle_filled(center, 3.5, pal.looks_secondary);
+        ui.painter().circle_filled(center, 3.5, blue);
     }
 }

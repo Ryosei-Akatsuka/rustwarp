@@ -25,11 +25,15 @@ impl Editor {
                 input.key_pressed(Key::Escape),
             )
         });
-        if escape && self.drag.is_some() {
+        if escape && (self.drag.is_some() || self.press.is_some()) {
             self.cancel_drag();
             return;
         }
-        if self.dialog.is_some() || self.field.is_some() || response.context_menu_opened() {
+        if self.dialog.is_some()
+            || self.field.is_some()
+            || response.context_menu_opened()
+            || state.modals.blocks_input()
+        {
             return;
         }
         let Some(pointer) = pointer else {
@@ -40,11 +44,43 @@ impl Editor {
         };
         let inside = response.rect.contains(pointer) && ui.rect_contains_pointer(response.rect);
         let in_flyout = self.options.show_flyout && flyout.contains(pointer);
+        let wheel_event = ui.input(|input| {
+            input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::MouseWheel { .. }))
+        });
+        if inside
+            && (workspace.contains(pointer) || in_flyout)
+            && (wheel_event || zoom != 1.0)
+            && (self.drag.is_some() || self.press.is_some())
+        {
+            // Blockly ends the active gesture on wheel events (dropping a dragged
+            // block in place rather than reverting it) before scrolling/zooming.
+            if self.drag.is_some() {
+                self.finish_drag(
+                    ui.ctx(),
+                    pointer,
+                    workspace,
+                    in_flyout,
+                    categories,
+                    response,
+                    state,
+                    rt,
+                    palette,
+                );
+            } else {
+                self.press = None;
+            }
+        }
         if inside && self.drag.is_none() {
             if categories.contains(pointer) {
                 self.category_scroll -= wheel.y;
             } else if in_flyout {
-                self.flyout_scroll -= wheel.y;
+                if wheel.y != 0.0 {
+                    self.flyout_scroll_target = None;
+                    self.flyout_scroll -= wheel.y;
+                }
             } else if workspace.contains(pointer) {
                 if zoom != 1.0 {
                     self.zoom_to(pointer, workspace, self.zoom * zoom);
@@ -53,8 +89,20 @@ impl Editor {
                 }
             }
         }
+        if let Some(target) = self.flyout_scroll_target {
+            let target = target.min(self.flyout_limit(flyout));
+            let remaining = target - self.flyout_scroll;
+            if remaining.abs() < 1.0 {
+                self.flyout_scroll = target;
+                self.flyout_scroll_target = None;
+            } else {
+                self.flyout_scroll += remaining * 0.3;
+                ui.ctx().request_repaint();
+            }
+        }
         self.clamp_scroll(workspace, flyout, categories);
         if pressed && inside {
+            self.flyout_scroll_target = None;
             response.request_focus();
             if self.options.show_zoom_controls {
                 let buttons = zoom_buttons(workspace);
@@ -102,7 +150,8 @@ impl Editor {
                 if pointer.y < categories.bottom() - EXTENSION_HEIGHT
                     && let Some(category) = self.flyout.categories.get(index)
                 {
-                    self.flyout_scroll = category.y * START_SCALE;
+                    self.flyout_scroll_target = Some(category.y * START_SCALE);
+                    ui.ctx().request_repaint();
                 }
             } else if in_flyout {
                 let at = self.flyout_view(flyout).world(pointer);
@@ -178,22 +227,22 @@ impl Editor {
                 } => {
                     let delta = pointer - at;
                     let threshold = if from_flyout { 10.0 } else { 3.0 };
-                    if delta.length() < threshold {
+                    if delta.length() <= threshold {
                         self.press = Some(Press::Block {
                             id,
                             from_flyout,
                             at,
                         });
-                    } else if from_flyout && delta.x.abs() < delta.y.abs() && in_flyout {
+                    } else if from_flyout
+                        && self.flyout_limit(flyout) > 0.0
+                        && delta.y.atan2(delta.x).to_degrees().abs() >= 70.0
+                    {
+                        self.flyout_scroll -= delta.y;
                         self.press = Some(Press::FlyoutScroll {
                             start: at.y,
-                            scroll: self.flyout_scroll,
+                            scroll: self.flyout_scroll + delta.y,
                         });
-                    } else if !from_flyout
-                        && self.workspace.blocks.get(&id).is_some_and(|b| b.shadow)
-                    {
-                        // Editable shadow inputs stay connected when dragged.
-                    } else {
+                    } else if let Some(id) = self.drag_target(id, from_flyout) {
                         self.start_drag(
                             ui.ctx(),
                             id,
@@ -271,7 +320,7 @@ impl Editor {
         let drag_at = self.view(workspace).world(pointer);
         if let Some(drag) = &mut self.drag {
             drag.at = drag_at - drag.offset;
-            drag.snap = if workspace.contains(pointer) {
+            let snap = if workspace.contains(pointer) {
                 connect::find(
                     &self.layout,
                     &drag.layout,
@@ -285,12 +334,29 @@ impl Editor {
             } else {
                 None
             };
+            if drag.snap.as_ref().map(|snap| &snap.dock) != snap.as_ref().map(|snap| &snap.dock) {
+                drag.preview = snap.as_ref().and_then(|snap| {
+                    connect::preview(
+                        ui.ctx(),
+                        &self.workspace,
+                        &self.layout,
+                        drag,
+                        snap,
+                        &self.definitions,
+                        palette,
+                        state,
+                    )
+                });
+            }
+            drag.snap = snap;
         }
         if released {
             if self.script_drop_zone.is_some_and(|zone| zone.contains(pointer))
                 && let Some(drag) = &self.drag
             {
-                if drag.before.is_some() && let Some(script) = drag.layout.scripts.first() {
+                if drag.before.is_some()
+                    && let Some(script) = drag.layout.scripts.first()
+                {
                     self.script_drop = Some(ScriptDrop {
                         block: drag.root.clone(),
                         block_ids: drag.workspace.blocks.keys().cloned().collect(),
@@ -300,39 +366,24 @@ impl Editor {
                 self.cancel_drag();
                 return;
             }
-            if let Some(drag) = self.drag.take() {
-                let before = drag.before.unwrap_or_else(|| self.workspace.clone());
-                if workspace.contains(pointer) || !(in_flyout || categories.contains(pointer)) {
-                    let at = self.addon_settings.as_deref().map_or(drag.at, |settings| settings.snap_script(drag.at));
-                    let delta = drag.snap.as_ref().map_or(at, |snap| snap.at)
-                        - before
-                            .blocks
-                            .get(&drag.root)
-                            .map_or(drag.at, |block| block.at);
-                    let mut moving = drag.workspace;
-                    for comment in moving.comments.values_mut() {
-                        comment.at += delta;
-                    }
-                    connect::drop(
-                        &mut self.workspace,
-                        moving,
-                        &drag.root,
-                        at,
-                        drag.snap,
-                        &self.layout,
-                        &self.definitions,
-                    );
-                    self.selected_block = Some(drag.root);
-                } else {
-                    self.selected_block = None;
-                }
-                self.finish(before, rt);
+            if self.drag.is_some() {
+                self.finish_drag(
+                    ui.ctx(),
+                    pointer,
+                    workspace,
+                    in_flyout,
+                    categories,
+                    response,
+                    state,
+                    rt,
+                    palette,
+                );
             } else {
                 let press = self.press.take();
                 match press {
                     Some(Press::Block {
                         from_flyout, at, ..
-                    }) if (pointer - at).length() <= 5.0 => {
+                    }) if (pointer - at).length() <= if from_flyout { 10.0 } else { 3.0 } => {
                         let touch = ui.input(|input| {
                             input.any_touches()
                                 || input
@@ -396,10 +447,111 @@ impl Editor {
             }
             self.press = None;
         }
-        if self.drag.is_none() && (response.has_focus() || inside) {
-            self.shortcuts(ui, drag_at, rt);
+        if self.drag.is_none()
+            && (response.has_focus() || (inside && ui.memory(|memory| memory.focused().is_none())))
+        {
+            self.shortcuts(ui, rt);
         }
         self.clamp_scroll(workspace, flyout, categories);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_drag(
+        &mut self,
+        ctx: &Context,
+        pointer: Pos2,
+        workspace: Rect,
+        in_flyout: bool,
+        categories: Rect,
+        response: &Response,
+        state: &AppState,
+        rt: &mut dyn Runtime,
+        palette: Palette,
+    ) {
+        if let Some(drag) = &self.drag
+            && !workspace.contains(pointer)
+        {
+            let over_delete =
+                response.rect.contains(pointer) && (in_flyout || categories.contains(pointer));
+            let deletable = drag.before.as_ref().map_or_else(
+                || self.can_delete_stack(&drag.workspace, &drag.root, false),
+                |before| self.can_delete_stack(before, &drag.root, false),
+            );
+            if !(over_delete && deletable) {
+                self.cancel_drag();
+                return;
+            }
+        }
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        let before = drag.before.unwrap_or_else(|| self.workspace.clone());
+        if workspace.contains(pointer) {
+            let at = self
+                .addon_settings
+                .as_deref()
+                .map_or(drag.at, |settings| settings.snap_script(drag.at));
+            let delta = drag.snap.as_ref().map_or(at, |snap| snap.at)
+                - before
+                    .blocks
+                    .get(&drag.root)
+                    .map_or(drag.at, |block| block.at);
+            let mut moving = drag.workspace;
+            for comment in moving.comments.values_mut() {
+                comment.at += delta;
+            }
+            connect::drop(
+                &mut self.workspace,
+                moving,
+                &drag.root,
+                at,
+                drag.snap,
+                &self.layout,
+                &self.definitions,
+            );
+            let target_root = {
+                let parents = self.workspace.parents();
+                let mut cur = drag.root.as_str();
+                while let Some(parent) = parents.get(cur) {
+                    cur = parent.parent().as_str();
+                }
+                cur.to_owned()
+            };
+            let layout = Layout::build(
+                ctx,
+                &self.workspace,
+                &self.definitions,
+                palette,
+                None,
+                |b, a| toolbox::menu_options(&self.workspace, state, b, a),
+            );
+            connect::bump_neighbours(&mut self.workspace, &layout, &self.definitions, &target_root);
+            self.selected_block = Some(drag.root);
+        } else {
+            self.selected_block = None;
+        }
+        self.finish(before, rt);
+        self.press = None;
+    }
+
+    fn drag_target(&self, mut id: Id, from_flyout: bool) -> Option<Id> {
+        if from_flyout {
+            let block = self.flyout.workspace.blocks.get(&id)?;
+            return block
+                .attrs
+                .get("disabled")
+                .is_none_or(|value| value != "true")
+                .then_some(id);
+        }
+        let block = self.workspace.blocks.get(&id)?;
+        if block.shadow && !block.opcode.starts_with("argument_reporter_") {
+            id = self.workspace.parents().get(id.as_str())?.parent().clone();
+        }
+        self.workspace.blocks[&id]
+            .attrs
+            .get("movable")
+            .is_none_or(|value| value != "false")
+            .then_some(id)
     }
 
     fn click_block(
@@ -443,7 +595,8 @@ impl Editor {
                 anchor: view.rect(field.rect.translate(block.at.to_vec2())),
                 fresh: true,
                 touch,
-                keypad_started: false,
+                popup_size: None,
+                opened_at: None,
                 hsv: None,
                 eyedropper: false,
                 matrix_painting: None,
@@ -469,6 +622,7 @@ impl Editor {
             match action {
                 toolbox::FlyoutAction::Variable(kind) => {
                     self.dialog = Some(widgets::Dialog::Variable {
+                        request: None,
                         kind,
                         id: None,
                         value: String::new(),
@@ -529,7 +683,7 @@ impl Editor {
         }
     }
 
-    fn shortcuts(&mut self, ui: &egui::Ui, at: Pos2, rt: &mut dyn Runtime) {
+    fn shortcuts(&mut self, ui: &egui::Ui, rt: &mut dyn Runtime) {
         let (undo, redo, copy, cut, paste, delete) = ui.input_mut(|input| {
             let command = egui::Modifiers::COMMAND;
             let shift_command = command | egui::Modifiers::SHIFT;
@@ -548,15 +702,35 @@ impl Editor {
         if redo || undo {
             self.history(redo, rt);
         } else if let Some(id) = self.selected_block.clone() {
-            if (copy || cut) && self.workspace.blocks.get(&id).is_some_and(|b| !b.shadow) {
-                self.clipboard = Some((self.workspace.clone(), id.clone(), true));
+            let movable = self.workspace.blocks.get(&id).is_some_and(|block| {
+                block
+                    .attrs
+                    .get("movable")
+                    .is_none_or(|value| value != "false")
+            });
+            let deletable = self.can_delete_stack(&self.workspace, &id, true);
+            if (copy || cut)
+                && movable
+                && deletable
+                && let Some(block) = self.layout.block(&id)
+            {
+                self.clipboard = Some((self.workspace.clone(), id.clone(), block.at, true));
             }
-            if (delete || cut) && self.workspace.blocks.get(&id).is_some_and(|b| !b.shadow) {
+            if (delete || cut && movable) && deletable {
                 self.remove_block(&id, true, rt);
             }
         }
-        if paste {
-            self.paste_blocks(at, rt);
+        if paste && let Some((source, id, at, include_next)) = self.clipboard.take() {
+            if include_next {
+                self.paste_blocks(&source, &id, at, rt);
+            } else {
+                let old = self.workspace.clone();
+                let mut target = std::mem::take(&mut self.workspace);
+                self.selected_block = target.import(&source, &id, at, false, || self.new_id());
+                self.workspace = target;
+                self.finish(old, rt);
+            }
+            self.clipboard = Some((source, id, at, include_next));
         }
     }
 
@@ -591,15 +765,8 @@ impl Editor {
     }
 
     fn pan_limits(&self, rect: Rect) -> (Vec2, Vec2) {
-        // Scratch Blocks bounds the content by at least half a visible workspace
-        // on each side. The opposite edge can scroll all the way into view.
         let bounds = self.layout.bounds.unwrap_or(Rect::from_pos(Pos2::ZERO));
-        let view = rect.size();
-        let lo = bounds.min.to_vec2() * self.zoom;
-        let hi = bounds.max.to_vec2() * self.zoom;
-        let content_lo = (lo - view / 2.0).min(hi - view);
-        let content_hi = (hi + view / 2.0).max(lo + view);
-        (view - content_hi, -content_lo)
+        scroll_limits(bounds * self.zoom, rect.size())
     }
 
     pub(super) fn scrollbars(&self, workspace: Rect, flyout: Rect) -> Vec<Scrollbar> {
@@ -653,6 +820,15 @@ impl Editor {
     }
 }
 
+/// Reserve at least half a viewport around the blocks, as Scratch Blocks does.
+pub(super) fn scroll_limits(bounds: Rect, view: Vec2) -> (Vec2, Vec2) {
+    let lo = bounds.min.to_vec2();
+    let hi = bounds.max.to_vec2();
+    let content_lo = (lo - view / 2.0).min(hi - view);
+    let content_hi = (hi + view / 2.0).max(lo + view);
+    (view - content_hi, -content_lo)
+}
+
 pub(super) const EXTENSION_HEIGHT: f32 = 54.0;
 pub(super) const CATEGORY_ROW: f32 = 46.0;
 
@@ -664,7 +840,7 @@ pub(super) struct Scrollbar {
 }
 
 impl Scrollbar {
-    fn new(
+    pub(super) fn new(
         track: Rect,
         horizontal: bool,
         flyout: bool,
@@ -682,9 +858,9 @@ impl Scrollbar {
             .min(extent);
         let start = (extent - size) * (scroll / limit.max(1.0)).clamp(0.0, 1.0);
         let handle = if horizontal {
-            Rect::from_min_size(track.min + vec2(start, 2.0), vec2(size, 8.0))
+            Rect::from_min_size(track.min + vec2(start, 2.5), vec2(size, 6.0))
         } else {
-            Rect::from_min_size(track.min + vec2(2.0, start), vec2(8.0, size))
+            Rect::from_min_size(track.min + vec2(2.5, start), vec2(6.0, size))
         };
         Self {
             track,

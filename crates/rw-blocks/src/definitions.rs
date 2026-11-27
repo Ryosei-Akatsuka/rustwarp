@@ -28,6 +28,8 @@ pub(crate) struct Arg {
     pub matrix: String,
 }
 
+pub(crate) const CALLBACK_OPTION_VALUE: &str = "\0callback";
+
 impl Arg {
     pub fn choices(&self) -> Vec<(String, String)> {
         self.options
@@ -37,7 +39,11 @@ impl Arg {
             .filter_map(|option| {
                 let pair = option.as_array()?;
                 let label = pair.first()?.as_str()?;
-                let value = pair.get(1).map(value_text).unwrap_or_default();
+                let value = match pair.get(1) {
+                    Some(Value::Null) => CALLBACK_OPTION_VALUE.to_owned(),
+                    Some(v) => value_text(v),
+                    None => String::new(),
+                };
                 Some((label.to_owned(), value))
             })
             .collect()
@@ -58,7 +64,7 @@ impl Arg {
         }
         self.choices()
             .into_iter()
-            .next()
+            .find(|(_, v)| v != CALLBACK_OPTION_VALUE)
             .map(|(_, v)| v)
             .unwrap_or_else(|| self.variable.clone())
     }
@@ -97,9 +103,17 @@ impl Shape {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum RowAlign {
+    #[default]
+    Left,
+    Centre,
+    Right,
+}
+
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Definition {
-    pub rows: Vec<(String, Vec<Arg>)>,
+    pub rows: Vec<(String, Vec<Arg>, RowAlign)>,
     pub category: String,
     pub colors: [String; 3],
     pub shape: Shape,
@@ -117,7 +131,12 @@ impl Definition {
             };
             let args =
                 serde_json::from_value(value[format!("args{i}")].clone()).unwrap_or_default();
-            rows.push((message.to_owned(), args));
+            let align = match value[format!("lastDummyAlign{i}")].as_str() {
+                Some("RIGHT") => RowAlign::Right,
+                Some("CENTRE") => RowAlign::Centre,
+                _ => RowAlign::Left,
+            };
+            rows.push((message.to_owned(), args, align));
         }
         let extensions: Vec<_> = value["extensions"]
             .as_array()

@@ -124,6 +124,7 @@ struct Drag {
     offset: Vec2,
     at: Pos2,
     snap: Option<Snap>,
+    preview: Option<Layout>,
 }
 
 enum Press {
@@ -168,7 +169,8 @@ struct FieldEdit {
     anchor: Rect,
     fresh: bool,
     touch: bool,
-    keypad_started: bool,
+    popup_size: Option<Vec2>,
+    opened_at: Option<f64>,
     hsv: Option<egui::ecolor::Hsva>,
     eyedropper: bool,
     matrix_painting: Option<bool>,
@@ -240,6 +242,7 @@ pub struct Editor {
     zoom: f32,
     positions: BTreeMap<Id, (Vec2, f32)>,
     flyout_scroll: f32,
+    flyout_scroll_target: Option<f32>,
     category_scroll: f32,
     selected_block: Option<Id>,
     context_at: Pos2,
@@ -256,7 +259,7 @@ pub struct Editor {
     dialog: Option<widgets::Dialog>,
     sequence: u64,
     instance_key: String,
-    clipboard: Option<(Workspace, Id, bool)>,
+    clipboard: Option<(Workspace, Id, Pos2, bool)>,
     highlights: BTreeSet<Id>,
     executing_blocks: Vec<Id>,
     report: Option<(Id, String)>,
@@ -313,6 +316,7 @@ impl Editor {
             zoom: START_SCALE,
             positions: BTreeMap::new(),
             flyout_scroll: 0.0,
+            flyout_scroll_target: None,
             category_scroll: 0.0,
             selected_block: None,
             context_at: Pos2::ZERO,
@@ -401,9 +405,20 @@ impl Editor {
 
     pub fn on_event(&mut self, event: &Event) {
         match event {
-            Event::StageColorSampled { x, y, width, height, rgba, pixels, selected } => {
+            Event::StageColorSampled {
+                x,
+                y,
+                width,
+                height,
+                rgba,
+                pixels,
+                selected,
+            } => {
                 if self.field.as_ref().is_some_and(|field| field.eyedropper)
-                    && width.checked_mul(*height).and_then(|area| area.checked_mul(4)) == Some(pixels.len())
+                    && width
+                        .checked_mul(*height)
+                        .and_then(|area| area.checked_mul(4))
+                        == Some(pixels.len())
                 {
                     self.stage_color = Some(StageColor {
                         point: pos2(*x, *y),
@@ -414,7 +429,11 @@ impl Editor {
                 }
             }
             Event::StageEyedropperEnded => {
-                if !self.stage_color.as_ref().is_some_and(|sample| sample.selected) {
+                if !self
+                    .stage_color
+                    .as_ref()
+                    .is_some_and(|sample| sample.selected)
+                {
                     self.stage_color = None;
                     if let Some(field) = &mut self.field {
                         field.eyedropper = false;
@@ -434,6 +453,7 @@ impl Editor {
                     .clamp(self.min_zoom(), self.max_zoom());
                 self.pan = Vec2::ZERO;
                 self.flyout_scroll = 0.0;
+                self.flyout_scroll_target = None;
                 self.field = None;
                 self.stage_color = None;
                 self.dialog = None;
@@ -498,6 +518,7 @@ impl Editor {
     fn synchronize(&mut self, state: &AppState, rt: &mut dyn Runtime) {
         if self.target != state.editing_target {
             self.cancel_drag();
+            self.cancel_field(rt);
             if let Some(old) = self.target.take() {
                 self.positions.insert(old.clone(), (self.pan, self.zoom));
             }
@@ -536,8 +557,15 @@ impl Editor {
             self.workspace = next;
             self.layout_dirty = true;
             self.flyout_dirty = true;
-            self.field = None;
+            self.cancel_field(rt);
         }
+    }
+
+    fn cancel_field(&mut self, rt: &mut dyn Runtime) {
+        if self.field.take().is_some_and(|edit| edit.eyedropper) {
+            raw(rt, "stageEyedropper.cancel", json!([]));
+        }
+        self.stage_color = None;
     }
 
     fn highlight_reset(&mut self) {
@@ -594,6 +622,7 @@ impl Editor {
         self.dialog = None;
         self.field = None;
         self.flyout_scroll = 0.0;
+        self.flyout_scroll_target = None;
         self.category_scroll = 0.0;
     }
 
@@ -625,21 +654,39 @@ impl Editor {
             self.flyout_scroll = (category.y * START_SCALE).min(self.flyout_limit(flyout));
         }
         self.dialog = match name.as_str() {
+            "modal-variable" | "modal-list" => Some(widgets::Dialog::Variable {
+                request: None,
+                kind: if name == "modal-list" {
+                    "list".into()
+                } else {
+                    String::new()
+                },
+                id: None,
+                value: String::new(),
+                local: false,
+                cloud: false,
+                target_block: None,
+            }),
             "modal-make-a-block" => Some(widgets::Dialog::Procedure(Default::default())),
             _ => None,
         };
         match name.as_str() {
             "context-workspace" => {
-                let point = pos2(workspace.left() + 61.0, workspace.top() + 61.0);
+                let point = pos2(workspace.left() + 60.0, workspace.top() + 60.0);
                 self.context_at = self.view(workspace).world(point);
                 self.context_block = None;
                 self.capture_context = Some(point);
             }
             "context-block" => {
-                if let Some(source) = self.flyout.workspace.roots.first().cloned() {
+                if let Some(source) = self.flyout.workspace.roots.first().cloned()
+                    && let Some(block) = self.flyout.layout.block(&source)
+                {
                     let before = self.workspace.clone();
-                    let point = pos2(workspace.right() - 137.0, workspace.top() + 158.0);
-                    let at = self.view(workspace).world(point - vec2(38.0, 9.0));
+                    let point = pos2(workspace.right() - 138.0, workspace.top() + 157.0);
+                    let view = self.flyout_view(flyout);
+                    let picked = view.rect(block.bounds).center().floor();
+                    let offset = picked - view.point(block.at);
+                    let at = self.view(workspace).world(point - offset);
                     let seed = self.new_id();
                     let mut index = 0;
                     self.context_block =
@@ -668,7 +715,9 @@ impl Editor {
         if !size.x.is_finite() || !size.y.is_finite() || size.min_elem() <= 0.0 {
             return;
         }
-        let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let (outer, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        // The SVG workspace sits one pixel inside the injection div's border.
+        let rect = outer.translate(Vec2::splat(1.0));
         let categories = Rect::from_min_max(
             rect.min,
             pos2(
@@ -708,8 +757,19 @@ impl Editor {
         }
         self.rebuild(ui.ctx(), state, theme, palette);
         self.draw(ui, workspace, flyout, categories, state, rt, theme, palette);
-        self.context_menu(ui, &response, workspace, rt);
-        self.show_field(ui, state, rt, palette);
+        let border = egui::Stroke::new(1.0, theme.ui_black_transparent);
+        ui.painter().rect_stroke(
+            outer,
+            egui::CornerRadius {
+                ne: 8,
+                se: 8,
+                ..Default::default()
+            },
+            border,
+            egui::StrokeKind::Inside,
+        );
+        self.context_menu(ui, &response, workspace, rt, palette);
+        self.show_field(ui, workspace, flyout, state, rt, palette);
         self.show_dialog(ui, state, rt, theme);
     }
 
@@ -874,17 +934,32 @@ impl Editor {
         let source = source.clone();
         let mut floating = Workspace::default();
         let modifiers = ctx.input(|input| input.modifiers);
-        let behavior = self.addon_settings.as_deref().map(|settings| settings.block_drag(rw_addons::blocks::DragGesture {
-            modifiers, flyout: from_flyout, context_menu_duplicate: false, already_duplicating: false,
-            procedure_definition: source.blocks[&id].opcode == "procedures_definition",
-            has_parent: source.parents().contains_key(id.as_str()), shadow: source.blocks[&id].shadow,
-        }));
+        let behavior = self.addon_settings.as_deref().map(|settings| {
+            settings.block_drag(rw_addons::blocks::DragGesture {
+                modifiers,
+                flyout: from_flyout,
+                context_menu_duplicate: false,
+                already_duplicating: false,
+                procedure_definition: source.blocks[&id].opcode == "procedures_definition",
+                has_parent: source.parents().contains_key(id.as_str()),
+                shadow: source.blocks[&id].shadow,
+            })
+        });
         let single = behavior.is_some_and(|behavior| behavior.single_block);
-        let (root, before) = if from_flyout || behavior.is_some_and(|behavior| behavior.duplicate) {
+        // Scratch duplicates the shadow arguments on a custom block definition.
+        let duplicate_argument = source.blocks[&id].shadow
+            && source.blocks[&id].opcode.starts_with("argument_reporter_");
+        let (root, before) = if from_flyout
+            || duplicate_argument
+            || behavior.is_some_and(|behavior| behavior.duplicate)
+        {
             let Some(root) = floating.import(&source, &id, Pos2::ZERO, !single, || self.new_id())
             else {
                 return;
             };
+            if duplicate_argument && let Some(block) = floating.blocks.get_mut(&root) {
+                block.shadow = false;
+            }
             (root, None)
         } else {
             if single {
@@ -920,6 +995,7 @@ impl Editor {
             offset,
             at,
             snap: None,
+            preview: None,
         });
     }
 
@@ -931,15 +1007,81 @@ impl Editor {
         self.press = None;
     }
 
-    fn duplicate(&mut self, id: &str, at: Pos2, include_next: bool, rt: &mut dyn Runtime) {
+    fn paste_blocks(&mut self, source: &Workspace, id: &str, mut at: Pos2, rt: &mut dyn Runtime) {
+        // Place a duplicate at the copied coordinates unless a block is already there.
+        while self
+            .layout
+            .scripts
+            .iter()
+            .flat_map(|script| &script.blocks)
+            .any(|block| {
+                self.workspace.blocks.contains_key(&block.id)
+                    && (at - block.at).abs().max_elem() <= 1.0
+            })
+        {
+            at += vec2(connect::SNAP_RADIUS, connect::SNAP_RADIUS * 2.0);
+        }
         let old = self.workspace.clone();
         let mut target = std::mem::take(&mut self.workspace);
-        self.selected_block = target.import(&old, id, at, include_next, || self.new_id());
+        self.selected_block = target.import(source, id, at, true, || self.new_id());
         self.workspace = target;
         self.finish(old, rt);
     }
 
+    fn can_delete_stack(&self, workspace: &Workspace, id: &str, heal: bool) -> bool {
+        let Some(root) = workspace.blocks.get(id) else {
+            return false;
+        };
+        if root.shadow || root.attrs.get("deletable").is_some_and(|v| v == "false") {
+            return false;
+        }
+        let mut deleted = workspace.descendants(id);
+        if heal && let Some(next) = root.next.as_deref() {
+            let kept = workspace.descendants(next);
+            deleted.retain(|block_id| !kept.contains(block_id));
+        }
+        for &block_id in &deleted {
+            let Some(block) = workspace.blocks.get(block_id) else {
+                continue;
+            };
+            if block.opcode != "procedures_definition" {
+                continue;
+            }
+            let Some(proto_id) = block
+                .inputs
+                .get("custom_block")
+                .and_then(model::Input::visible)
+            else {
+                continue;
+            };
+            let Some(proccode) = workspace
+                .blocks
+                .get(proto_id)
+                .and_then(|proto| proto.mutation.as_ref())
+                .and_then(|mutation| mutation.attr("proccode"))
+            else {
+                continue;
+            };
+            let in_use = workspace.blocks.iter().any(|(other_id, other)| {
+                !deleted.contains(other_id.as_str())
+                    && other.opcode == "procedures_call"
+                    && other
+                        .mutation
+                        .as_ref()
+                        .and_then(|m| m.attr("proccode"))
+                        == Some(proccode)
+            });
+            if in_use {
+                return false;
+            }
+        }
+        true
+    }
+
     fn remove_block(&mut self, id: &str, heal: bool, rt: &mut dyn Runtime) {
+        if !self.can_delete_stack(&self.workspace, id, heal) {
+            return;
+        }
         let old = self.workspace.clone();
         if heal {
             self.heal_next(id);
@@ -1057,7 +1199,7 @@ mod tests {
         // all in block units. The canvas adds the 2px scrollbar inset.
         assert_eq!(template.blocks[0].at, pos2(12.0, 64.0));
         let from = origin
-            + vec2(CATEGORY_WIDTH, 2.0)
+            + vec2(CATEGORY_WIDTH + 1.0, 3.0)
             + template.blocks[0].bounds.center().to_vec2() * START_SCALE;
         let to = origin + vec2(460.0, 180.0);
         let button = |at, pressed| egui::Event::PointerButton {
@@ -1122,5 +1264,173 @@ mod tests {
         assert_eq!(e.mouths[0].top, 48.0);
         assert_eq!(e.mouths[1].top, 104.0);
         assert_eq!(e.size.y, 160.0);
+        // Right-aligned repeat icon sits near the right edge of `control_forever`.
+        let repeat_icon = result
+            .block("c")
+            .unwrap()
+            .measure
+            .decorations
+            .iter()
+            .find_map(|d| match d {
+                layout::Visual::Image { source, rect } if source == "repeat.svg" => Some(*rect),
+                _ => None,
+            })
+            .expect("forever block has repeat icon");
+        assert!((repeat_icon.right() - (c.size.x - geometry::PADDING)).abs() < 0.01);
+    }
+
+    #[test]
+    fn procedure_definition_cannot_be_deleted_while_calls_exist() {
+        let mut editor = Editor::new(None);
+        editor.workspace = Workspace::parse(
+            r#"<xml>
+            <block id="def" type="procedures_definition">
+                <statement name="custom_block">
+                    <shadow id="proto" type="procedures_prototype">
+                        <mutation proccode="jump %s" argumentids='["a"]'/>
+                    </shadow>
+                </statement>
+            </block>
+            <block id="call" type="procedures_call">
+                <mutation proccode="jump %s" argumentids='["a"]'/>
+            </block>
+            </xml>"#,
+        )
+        .unwrap();
+        assert!(!editor.can_delete_stack(&editor.workspace, "def", false));
+        assert!(editor.can_delete_stack(&editor.workspace, "call", false));
+        let mut rt = RecordingRuntime::default();
+        editor.remove_block("def", false, &mut rt);
+        assert!(editor.workspace.blocks.contains_key("def"));
+        editor.remove_block("call", false, &mut rt);
+        assert!(!editor.workspace.blocks.contains_key("call"));
+        assert!(editor.can_delete_stack(&editor.workspace, "def", false));
+        editor.remove_block("def", false, &mut rt);
+        assert!(!editor.workspace.blocks.contains_key("def"));
+    }
+
+    #[test]
+    fn numeric_restrictor_and_tab_field_order_match_blockly() {
+        let positive_int = definitions::Arg {
+            min: Some(0.0),
+            precision: Some(1.0),
+            ..Default::default()
+        };
+        let mut text = "-12.3abc4".to_owned();
+        widgets::restrict_number_input(&mut text, &positive_int);
+        assert_eq!(text, "1234");
+
+        let decimal = definitions::Arg::default();
+        let mut sci = "-12,5e-3x.4".to_owned();
+        widgets::restrict_number_input(&mut sci, &decimal);
+        assert_eq!(sci, "-12.5e-34");
+
+        let workspace = Workspace::parse(
+            r#"<xml><block id="go" type="motion_gotoxy">
+                <value name="X"><shadow id="sx" type="math_number"><field name="NUM">10</field></shadow></value>
+                <value name="Y"><shadow id="sy" type="math_number"><field name="NUM">20</field></shadow></value>
+                <next><block id="say" type="looks_say">
+                    <value name="MESSAGE"><shadow id="sm" type="text"><field name="TEXT">hi</field></shadow></value>
+                </block></next>
+            </block></xml>"#,
+        )
+        .unwrap();
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let palette = Palette::new(&Theme::default(), false, false);
+            let layout = Layout::build(
+                ui.ctx(),
+                &workspace,
+                &Definitions::new(),
+                palette,
+                None,
+                |_, _| Vec::new(),
+            );
+            let fields = widgets::tab_fields(&workspace, &layout, "go");
+            let ids: Vec<_> = fields.iter().map(|(id, _)| id.as_str()).collect();
+            assert_eq!(ids, vec!["sx", "sy", "sm"]);
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn wheel_during_drag_drops_block_instead_of_reverting() {
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: "<xml/>".into(),
+        });
+        editor.on_event(&Event::ProjectLoaded);
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let mut origin = Pos2::ZERO;
+        let mut frame = |editor: &mut Editor, runtime: &mut RecordingRuntime, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(rect),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                origin = ui.cursor().min;
+                editor.show(ui, &mut state, runtime, &theme);
+            })
+            .drop_without_applying_deltas();
+            origin
+        };
+        let origin = frame(&mut editor, &mut runtime, vec![]);
+        let template = editor.flyout.layout.scripts.first().unwrap();
+        let from = origin
+            + vec2(CATEGORY_WIDTH + 1.0, 3.0)
+            + template.blocks[0].bounds.center().to_vec2() * START_SCALE;
+        let to = origin + vec2(460.0, 180.0);
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![
+                egui::Event::PointerMoved(from),
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![egui::Event::PointerMoved(to)],
+        );
+        assert!(editor.drag.is_some());
+        // Wheel event while dragging drops the block at `to` rather than discarding it.
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![
+                egui::Event::PointerMoved(to),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -40.0),
+                    modifiers: egui::Modifiers::NONE,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                },
+            ],
+        );
+        assert!(editor.drag.is_none());
+        assert_eq!(editor.block_count(), 1);
     }
 }
