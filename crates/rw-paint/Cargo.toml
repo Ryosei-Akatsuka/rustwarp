@@ -10,3 +10,11 @@ rw-core.workspace = true
 rw-theme.workspace = true
 rw-i18n.workspace = true
 rw-bridge.workspace = true
+base64 = "0.22"
+i_overlay = "9.2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+kurbo = "0.13"
+resvg = { version = "0.45", default-features = false, features = ["text", "raster-images"] }
+roxmltree = "0.20"
+svgtypes = "0.15"
+serde_json.workspace = true
