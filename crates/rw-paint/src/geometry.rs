@@ -109,6 +109,53 @@ pub(crate) fn move_point(path: &BezPath, index: usize, point: Point) -> BezPath 
     )
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct Control {
+    index: usize,
+    second: bool,
+    pub point: Point,
+}
+
+pub(crate) fn control_handles(path: &BezPath, anchor: usize) -> [Option<Control>; 2] {
+    let elements = path.elements();
+    let incoming = match elements.get(anchor) {
+        Some(PathEl::CurveTo(_, point, _)) => Some(Control {
+            index: anchor,
+            second: true,
+            point: *point,
+        }),
+        Some(PathEl::QuadTo(point, _)) => Some(Control {
+            index: anchor,
+            second: false,
+            point: *point,
+        }),
+        _ => None,
+    };
+    let next = anchor + 1;
+    let outgoing = match elements.get(next) {
+        Some(PathEl::CurveTo(point, _, _) | PathEl::QuadTo(point, _)) => Some(Control {
+            index: next,
+            second: false,
+            point: *point,
+        }),
+        _ => None,
+    };
+    [incoming, outgoing]
+}
+
+pub(crate) fn move_control(path: &BezPath, control: Control, point: Point) -> BezPath {
+    let mut elements = path.elements().to_vec();
+    if let Some(element) = elements.get_mut(control.index) {
+        *element = match *element {
+            PathEl::CurveTo(a, _, end) if control.second => PathEl::CurveTo(a, point, end),
+            PathEl::CurveTo(_, b, end) => PathEl::CurveTo(point, b, end),
+            PathEl::QuadTo(_, end) => PathEl::QuadTo(point, end),
+            other => other,
+        };
+    }
+    BezPath::from_vec(elements)
+}
+
 pub(crate) fn set_curved(path: &BezPath, index: usize, curved: bool) -> BezPath {
     let elements = path.elements();
     let Some(point) = elements.get(index).copied().and_then(endpoint) else {
@@ -158,6 +205,17 @@ mod tests {
         assert!(result.contains((2.0, 2.0).into()));
         assert!(!result.contains((20.0, 20.0).into()));
         assert_eq!(result.bounding_box(), outline.bounding_box());
+    }
+
+    #[test]
+    fn moving_one_control_handle_keeps_other_path_points() {
+        let path = BezPath::from_svg("M0 0 C0 5 5 5 5 10 C5 15 10 15 10 20").unwrap();
+        let outgoing = control_handles(&path, 1)[1].unwrap();
+        let moved = move_control(&path, outgoing, (7.0, 14.0).into());
+        assert_eq!(
+            moved,
+            BezPath::from_svg("M0 0 C0 5 5 5 5 10 C7 14 10 15 10 20").unwrap()
+        );
     }
 
     #[test]

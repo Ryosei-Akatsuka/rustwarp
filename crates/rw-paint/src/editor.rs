@@ -158,6 +158,7 @@ pub(crate) enum GestureKind {
     Anchor {
         item: usize,
         index: usize,
+        control: Option<geometry::Control>,
     },
     Pan {
         center: Point,
@@ -966,24 +967,31 @@ impl Editor {
                     *last = point;
                 }
             }
-            GestureKind::Anchor { item, index } => {
+            GestureKind::Anchor {
+                item,
+                index,
+                control,
+            } => {
                 if let Document::Vector(vector) = &gesture.original {
                     if let Some((path, transform)) = vector.anchors(*item) {
                         if transform.determinant().abs() > 1e-9 {
-                            let Some(anchor) = path
-                                .elements()
-                                .get(*index)
-                                .copied()
-                                .and_then(geometry::endpoint)
-                            else {
-                                self.gesture = Some(gesture);
-                                return;
+                            let moved = if let Some(control) = control {
+                                let point =
+                                    transform.inverse() * (transform * control.point + delta);
+                                geometry::move_control(&path, *control, point)
+                            } else {
+                                let Some(anchor) = path
+                                    .elements()
+                                    .get(*index)
+                                    .copied()
+                                    .and_then(geometry::endpoint)
+                                else {
+                                    self.gesture = Some(gesture);
+                                    return;
+                                };
+                                let point = transform.inverse() * (transform * anchor + delta);
+                                geometry::move_point(&path, *index, point)
                             };
-                            let moved = geometry::move_point(
-                                &path,
-                                *index,
-                                transform.inverse() * (transform * anchor + delta),
-                            );
                             self.document = gesture.original.clone();
                             if let Document::Vector(vector) = &mut self.document {
                                 vector.replace_path(*item, &moved);
@@ -1274,6 +1282,9 @@ impl Editor {
                     }
                 }
                 if input.consume_key(m, Key::A) {
+                    if self.mode != Mode::Reshape {
+                        self.set_mode(Mode::Select);
+                    }
                     self.select_all();
                 }
                 if input.consume_key(m, Key::X) {
@@ -1286,6 +1297,25 @@ impl Editor {
                 }
                 if input.consume_key(m, Key::Delete) || input.consume_key(m, Key::Backspace) {
                     action = Some(Action::Delete);
+                }
+                if !m.alt && !m.ctrl && !m.mac_cmd {
+                    for (key, mode) in [
+                        (Key::S, Mode::Select),
+                        (Key::A, Mode::Reshape),
+                        (Key::B, Mode::Brush),
+                        (Key::E, Mode::Eraser),
+                        (Key::F, Mode::Fill),
+                        (Key::T, Mode::Text),
+                        (Key::L, Mode::Line),
+                        (Key::C, Mode::Oval),
+                        (Key::R, Mode::Rectangle),
+                    ] {
+                        if (mode != Mode::Reshape || !self.document.is_bitmap())
+                            && input.consume_key(m, key)
+                        {
+                            self.set_mode(mode);
+                        }
+                    }
                 }
                 for (key, direction) in [
                     (Key::ArrowUp, Vec2::new(0.0, -1.0)),

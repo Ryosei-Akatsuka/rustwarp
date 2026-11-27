@@ -324,6 +324,28 @@ fn press(
 
     if editor.mode == Mode::Reshape {
         if let Document::Vector(vector) = &editor.document {
+            if let Some((item, index)) = editor.anchor
+                && let Some((path, transform)) = vector.anchors(item)
+                && let Some(control) = geometry::control_handles(&path, index)
+                    .into_iter()
+                    .flatten()
+                    .find(|control| {
+                        mapping
+                            .to_screen(transform * control.point)
+                            .distance(screen)
+                            <= 5.0
+                    })
+            {
+                editor.begin(
+                    world,
+                    GestureKind::Anchor {
+                        item,
+                        index,
+                        control: Some(control),
+                    },
+                );
+                return;
+            }
             for &item in editor.selection.items() {
                 if let Some((path, transform)) = vector.anchors(item) {
                     if let Some((index, _)) = path.iter().enumerate().find(|&(_, element)| {
@@ -332,7 +354,14 @@ fn press(
                         })
                     }) {
                         editor.anchor = Some((item, index));
-                        editor.begin(world, GestureKind::Anchor { item, index });
+                        editor.begin(
+                            world,
+                            GestureKind::Anchor {
+                                item,
+                                index,
+                                control: None,
+                            },
+                        );
                         return;
                     }
                 }
@@ -721,6 +750,23 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping) {
                     }
                     _ => {}
                 });
+                if let Some((item, anchor)) = editor.anchor
+                    && item == index
+                    && let Some(point) = path
+                        .elements()
+                        .get(anchor)
+                        .copied()
+                        .and_then(geometry::endpoint)
+                {
+                    for control in geometry::control_handles(&path, anchor)
+                        .into_iter()
+                        .flatten()
+                    {
+                        let control = map.to_screen(transform * control.point);
+                        painter.line_segment([map.to_screen(transform * point), control], stroke);
+                        painter.circle(control, 3.0, Color32::WHITE, stroke);
+                    }
+                }
                 for (anchor, point) in path
                     .iter()
                     .enumerate()
