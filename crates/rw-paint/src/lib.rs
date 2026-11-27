@@ -1,20 +1,15 @@
-//! TODO: docs/ownership.md の担当範囲を実装する。
+//! Rust costume editor for Scratch SVG and bitmap assets.
 
-use rw_bridge::Runtime;
-use rw_core::AppState;
-use rw_theme::Theme;
+mod bitmap;
+mod canvas;
+mod editor;
+mod fonts;
+mod geometry;
+mod toolbar;
+mod vector;
 
-#[derive(Default)]
-pub struct Editor {}
+pub use editor::Editor;
 
-impl Editor {
-    pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
-        let _ = (state, rt);
-        ui.painter().rect_filled(ui.max_rect(), 0.0, theme.ui_white);
-    }
-
-    /// ランタイムからの通知を受け取る。
-    pub fn on_event(&mut self, ev: &rw_core::Event) {
-        let _ = ev;
-    }
-}
+const ARTBOARD: kurbo::Rect = kurbo::Rect::new(0.0, 0.0, 960.0, 720.0);
+const WORKSPACE: kurbo::Rect = kurbo::Rect::new(-240.0, -180.0, 1200.0, 900.0);
+const CENTER: kurbo::Point = kurbo::Point::new(480.0, 360.0);
