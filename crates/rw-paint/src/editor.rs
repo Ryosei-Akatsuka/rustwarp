@@ -332,6 +332,7 @@ impl Editor {
                         .find(|target| target.id == active.key.target)
                         .and_then(|target| target.costumes.get(active.key.index));
                     if let Some(costume) = updated
+                        && costume.asset_id != active.key.asset_id
                         && let Some(index) = active
                             .pending_updates
                             .iter()

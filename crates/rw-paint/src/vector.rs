@@ -1079,7 +1079,10 @@ mod tests {
         let rerender = round_trip.tree().unwrap();
         let original = render(&tree, 300, 300, 1.0, -350.0, -220.0).unwrap();
         let round_trip = render(&rerender, 300, 300, 1.0, -350.0, -220.0).unwrap();
-        assert_eq!(round_trip.data(), original.data());
+        assert!(
+            round_trip.data() == original.data(),
+            "reopened SVG changed the rendered pixels"
+        );
     }
 
     #[test]
@@ -1125,7 +1128,10 @@ mod tests {
         let (svg, pivot) = vector.export(Some(&tree));
         let loaded = Vector::import(&svg, pivot).unwrap().tree().unwrap();
         let pixmap = render(&loaded, 960, 720, 1.0, 0.0, 0.0).unwrap();
-        assert_eq!(Bitmap::from_pixmap(pixmap).pixels(), bitmap.pixels());
+        assert!(
+            Bitmap::from_pixmap(pixmap).pixels() == bitmap.pixels(),
+            "embedded PNG changed the rendered pixels"
+        );
     }
 
     #[test]

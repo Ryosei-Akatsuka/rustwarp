@@ -373,7 +373,7 @@ mod tests {
         assert_eq!(bounds, Rect::new(339.0, 269.0, 342.0, 272.0));
         assert_eq!(center, Point::new(141.0, 91.0));
         let imported = Bitmap::import(&decode_data_url(&url).unwrap(), center, 2.0).unwrap();
-        assert_eq!(imported, bitmap);
+        assert!(imported == bitmap, "reopened bitmap changed the pixels");
     }
 
     #[test]
