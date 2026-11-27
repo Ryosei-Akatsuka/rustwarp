@@ -775,6 +775,11 @@ fn color_indicator(
     let rect = Rect::from_min_size(pos2(x, y), vec2(48.0, 32.0));
     let swatch = Rect::from_min_size(rect.min, vec2(32.0, 32.0));
     let paint = if outline { editor.stroke } else { editor.fill };
+    let mixed = if outline {
+        editor.stroke_mixed
+    } else {
+        editor.fill_mixed
+    };
     let opacity = if enabled { 1.0 } else { 0.3 };
     let id = ui.scope_id().with(if outline {
         "paint-stroke"
@@ -794,8 +799,10 @@ fn color_indicator(
         response.clone().on_hover_cursor(CursorIcon::PointingHand);
     }
     ui.painter().rect_filled(rect, 4.0, theme.ui_white);
-    swatch_paint(ui, swatch.shrink(1.0), paint, 3.0, opacity);
-    if outline && paint.colors[0].is_some() {
+    if !mixed {
+        swatch_paint(ui, swatch.shrink(1.0), paint, 3.0, opacity);
+    }
+    if outline && (mixed || paint.colors[0].is_some()) {
         ui.painter().rect(
             Rect::from_center_size(swatch.center(), Vec2::splat(14.0)),
             0.0,
@@ -804,7 +811,14 @@ fn color_indicator(
             StrokeKind::Inside,
         );
     }
-    if paint.colors[0].is_none() && paint.gradient == Gradient::Solid {
+    if mixed {
+        asset!("color-button/mixed-fill.svg").paint(
+            ui,
+            swatch.shrink(2.0),
+            None,
+            (opacity * 255.0) as u8,
+        );
+    } else if paint.colors[0].is_none() && paint.gradient == Gradient::Solid {
         TRANSPARENT.paint(ui, swatch.shrink(2.0), None, (opacity * 255.0) as u8);
     }
     ui.painter().rect_stroke(
@@ -1126,7 +1140,14 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
         Rect::from_min_max(ui.cursor().min, pos2(left + 158.0, y + 43.0)),
         Sense::hover(),
     );
-    editor.style(field, paint);
+    let previous = if field == ColorField::Fill {
+        editor.fill
+    } else {
+        editor.stroke
+    };
+    if previous != paint {
+        editor.style(field, paint);
+    }
 }
 
 fn secondary_color(first: Option<Color32>) -> Color32 {

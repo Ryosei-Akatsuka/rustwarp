@@ -171,8 +171,21 @@ impl Element {
             })
             .collect::<Vec<_>>()
             .join(";");
-        let _ = write!(style, ";{name}:{value}");
+        if !style.is_empty() {
+            style.push(';');
+        }
+        let _ = write!(style, "{name}:{value}");
         self.set("style", style);
+    }
+
+    fn set_paint_property(&mut self, name: &str, value: &str) {
+        let opacity = if name == "fill" {
+            "fill-opacity"
+        } else {
+            "stroke-opacity"
+        };
+        self.set_property(opacity, "1");
+        self.set_property(name, value);
     }
 
     fn apply_property(&mut self, name: &str, value: &str) {
@@ -183,7 +196,25 @@ impl Element {
                 }
             }
         } else if !resource(&self.tag) && !matches!(self.tag.as_str(), "image") {
-            self.set_property(name, value);
+            if matches!(name, "fill" | "stroke") {
+                self.set_paint_property(name, value);
+            } else {
+                self.set_property(name, value);
+            }
+        }
+    }
+
+    fn set_outline_width(&mut self, width: f64, transform: Affine) {
+        let transform = transform * self.affine();
+        if matches!(self.tag.as_str(), "g" | "a" | "svg" | "switch") {
+            for child in &mut self.children {
+                if let Content::Element(child) = child {
+                    child.set_outline_width(width, transform);
+                }
+            }
+        } else if self.tag != "image" && !resource(&self.tag) {
+            let scale = transform.determinant().abs().sqrt().max(1e-6);
+            self.set_property("stroke-width", &(width / scale).to_string());
         }
     }
 
@@ -306,12 +337,12 @@ impl Element {
             && width > 0.0
             && geometry::stroke(&path, width + 2.0 * tolerance).contains(point)
         {
-            self.set_property("stroke", color);
+            self.set_paint_property("stroke", color);
             return true;
         }
         let closed = path.elements().contains(&kurbo::PathEl::ClosePath);
         if (closed || self.property("fill") != Some("none")) && path.contains(point) {
-            self.set_property("fill", color);
+            self.set_paint_property("fill", color);
             return true;
         }
         false
@@ -702,7 +733,7 @@ impl Vector {
                 return;
             }
             if target == Some(index) && item.node.tag == "text" {
-                item.node.set_property("fill", &color);
+                item.node.set_paint_property("fill", &color);
                 return;
             }
         }
@@ -724,6 +755,13 @@ impl Vector {
             if let Some(item) = self.items.get_mut(index) {
                 item.node.apply_property(property, value);
             }
+        }
+    }
+
+    pub fn set_outline_width(&mut self, indexes: &[usize], width: f64) {
+        for &index in indexes {
+            let item = &mut self.items[index];
+            item.node.set_outline_width(width, item.transform);
         }
     }
 
@@ -1039,6 +1077,114 @@ pub(crate) fn hit(tree: &usvg::Tree, count: usize, point: Point, tolerance: f64)
     })
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SelectionStyle {
+    pub fill: Option<Paint>,
+    pub stroke: Option<Paint>,
+    pub width: Option<f64>,
+}
+
+impl SelectionStyle {
+    fn from_path(path: &usvg::Path) -> Self {
+        let fill = path.fill().map_or(Paint::solid(None), |fill| {
+            from_svg_paint(fill.paint(), fill.opacity().get())
+        });
+        let stroke = path.stroke().map_or(Paint::solid(None), |stroke| {
+            from_svg_paint(stroke.paint(), stroke.opacity().get())
+        });
+        let transform = path.abs_transform();
+        let scale = (transform.sx * transform.sy - transform.kx * transform.ky)
+            .abs()
+            .sqrt();
+        let width = path
+            .stroke()
+            .map_or(0.0, |stroke| f64::from(stroke.width().get() * scale));
+        Self {
+            fill: Some(fill),
+            stroke: Some(stroke),
+            width: Some(width),
+        }
+    }
+
+    fn merge(&mut self, next: Self) {
+        if self.fill != next.fill {
+            self.fill = None;
+        }
+        if self.stroke != next.stroke {
+            self.stroke = None;
+        }
+        if self
+            .width
+            .zip(next.width)
+            .is_none_or(|(a, b)| (a - b).abs() > 0.001)
+        {
+            self.width = None;
+        }
+    }
+}
+
+pub(crate) fn selection_style(tree: &usvg::Tree, indices: &[usize]) -> Option<SelectionStyle> {
+    fn collect(node: &usvg::Node, update: &mut impl FnMut(SelectionStyle)) {
+        match node {
+            usvg::Node::Path(path) => update(SelectionStyle::from_path(path)),
+            usvg::Node::Group(group) => {
+                for child in group.children() {
+                    collect(child, update);
+                }
+            }
+            usvg::Node::Text(text) => {
+                for child in text.flattened().children() {
+                    collect(child, update);
+                }
+            }
+            usvg::Node::Image(_) => {}
+        }
+    }
+    let mut style: Option<SelectionStyle> = None;
+    for node in indices.iter().filter_map(|&index| svg_node(tree, index)) {
+        collect(node, &mut |next| {
+            if let Some(style) = &mut style {
+                style.merge(next);
+            } else {
+                style = Some(next);
+            }
+        });
+    }
+    style
+}
+
+fn from_svg_paint(paint: &usvg::Paint, opacity: f32) -> Paint {
+    let color = |color: usvg::Color, alpha: f32| {
+        let alpha = (alpha * opacity * 255.0).round() as u8;
+        (alpha > 0)
+            .then(|| Color32::from_rgba_unmultiplied(color.red, color.green, color.blue, alpha))
+    };
+    let stops = |stops: &[usvg::Stop]| {
+        [stops.first(), stops.last()]
+            .map(|stop| stop.and_then(|stop| color(stop.color(), stop.opacity().get())))
+    };
+    match paint {
+        usvg::Paint::Color(rgb) => Paint::solid(color(*rgb, 1.0)),
+        usvg::Paint::LinearGradient(gradient) => {
+            let horizontal =
+                (gradient.x2() - gradient.x1()).abs() >= (gradient.y2() - gradient.y1()).abs();
+            Paint {
+                colors: stops(gradient.stops()),
+                gradient: if horizontal {
+                    Gradient::Horizontal
+                } else {
+                    Gradient::Vertical
+                },
+            }
+        }
+        usvg::Paint::RadialGradient(gradient) => Paint {
+            colors: stops(gradient.stops()),
+            gradient: Gradient::Radial,
+        },
+        usvg::Paint::Pattern(_) => Paint::solid(None),
+    }
+}
+
 pub(crate) fn render(
     tree: &usvg::Tree,
     width: u32,
@@ -1093,6 +1239,41 @@ mod tests {
         assert!(svg.contains(r#"width="60" height="50""#));
         assert!(svg.contains(r#"opacity="0""#));
         assert_eq!(center, Point::new(23.0, 17.0));
+    }
+
+    #[test]
+    fn fill_edits_replace_svg_paint_and_opacity() {
+        let source = "<svg><rect width='20' height='20' fill='blue' fill-opacity='0.25'/></svg>";
+        let mut vector = Vector::import(source, Point::ORIGIN).unwrap();
+        vector.apply_paint(
+            &[0],
+            "fill",
+            Paint::solid(Some(Color32::from_rgba_unmultiplied(255, 0, 0, 128))),
+        );
+        let tree = vector.tree().unwrap();
+        let pixmap = render(&tree, 41, 41, 1.0, -480.0, -360.0).unwrap();
+        let color = pixmap.pixel(10, 10).unwrap().demultiply();
+        assert_eq!(
+            [color.red(), color.green(), color.blue(), color.alpha()],
+            [255, 0, 0, 128]
+        );
+    }
+
+    #[test]
+    fn selection_reports_individual_and_mixed_svg_paints() {
+        let svg = "<svg><rect width='10' height='10' fill='red' stroke='blue' stroke-width='3'/><rect x='10' width='10' height='10' fill='blue'/></svg>";
+        let mut vector = Vector::import(svg, Point::ORIGIN).unwrap();
+        let tree = vector.tree().unwrap();
+        let first = selection_style(&tree, &[0]).unwrap();
+        assert_eq!(first.fill, Some(Paint::solid(Some(Color32::RED))));
+        assert_eq!(first.width, Some(6.0));
+        let both = selection_style(&tree, &[0, 1]).unwrap();
+        assert_eq!(both.fill, None);
+        assert_eq!(both.width, None);
+
+        vector.set_outline_width(&[0], 4.0);
+        let tree = vector.tree().unwrap();
+        assert_eq!(selection_style(&tree, &[0]).unwrap().width, Some(4.0));
     }
 
     #[test]

@@ -237,7 +237,9 @@ pub struct Editor {
     pub(crate) anchor: Option<(usize, usize)>,
     pub(crate) text: Option<TextEntry>,
     pub(crate) fill: Paint,
+    pub(crate) fill_mixed: bool,
     pub(crate) stroke: Paint,
+    pub(crate) stroke_mixed: bool,
     pub(crate) stroke_width: f64,
     pub(crate) vector_brush: f64,
     pub(crate) vector_eraser: f64,
@@ -274,7 +276,9 @@ impl Default for Editor {
             anchor: None,
             text: None,
             fill: Paint::solid(Some(Color32::from_rgb(153, 102, 255))),
+            fill_mixed: false,
             stroke: Paint::solid(Some(Color32::BLACK)),
+            stroke_mixed: false,
             stroke_width: 4.0,
             vector_brush: 10.0,
             vector_eraser: 40.0,
@@ -487,6 +491,28 @@ impl Editor {
     pub(crate) fn clear_selection(&mut self) {
         self.selection = Selection::None;
         self.floating = None;
+        self.fill_mixed = false;
+        self.stroke_mixed = false;
+    }
+
+    fn refresh_styles(&mut self) {
+        let style = self
+            .scene
+            .as_deref()
+            .and_then(|scene| vector::selection_style(scene, self.selection.items()));
+        self.fill_mixed = style.is_some_and(|style| style.fill.is_none());
+        self.stroke_mixed = style.is_some_and(|style| style.stroke.is_none());
+        if let Some(style) = style {
+            if let Some(fill) = style.fill {
+                self.fill = fill;
+            }
+            if let Some(stroke) = style.stroke {
+                self.stroke = stroke;
+            }
+            if let Some(width) = style.width {
+                self.stroke_width = width;
+            }
+        }
     }
 
     pub(crate) fn ready(&self) -> bool {
@@ -559,14 +585,15 @@ impl Editor {
     }
 
     pub(crate) fn style(&mut self, field: ColorField, paint: Paint) {
-        let slot = match field {
-            ColorField::Fill => &mut self.fill,
-            ColorField::Stroke => &mut self.stroke,
+        let (slot, mixed) = match field {
+            ColorField::Fill => (&mut self.fill, &mut self.fill_mixed),
+            ColorField::Stroke => (&mut self.stroke, &mut self.stroke_mixed),
         };
-        if *slot == paint {
+        if *slot == paint && !*mixed {
             return;
         }
         *slot = paint;
+        *mixed = false;
         let before = self.document.clone();
         if let Document::Vector(vector) = &mut self.document {
             if !self.selection.is_empty() {
@@ -586,8 +613,9 @@ impl Editor {
         let before = self.document.clone();
         self.stroke_width = width;
         if let Document::Vector(vector) = &mut self.document {
-            vector.apply_property(self.selection.items(), "stroke-width", &width.to_string());
-            if width > 0.0 {
+            vector.set_outline_width(self.selection.items(), width);
+            if width > 0.0 && self.stroke == Paint::solid(None) && !self.stroke_mixed {
+                self.stroke = Paint::solid(Some(Color32::BLACK));
                 vector.apply_paint(self.selection.items(), "stroke", self.stroke);
             }
             if self.document != before {
@@ -804,6 +832,7 @@ impl Editor {
             self.invalidate();
             self.record(before);
         }
+        self.refresh_styles();
     }
 
     pub(crate) fn selection_bounds(&self) -> Option<Rect> {
@@ -823,6 +852,7 @@ impl Editor {
             Document::Vector(vector) => Selection::Vector((0..vector.items.len()).collect()),
             Document::Bitmap(bitmap) => bitmap.bounds().map_or(Selection::None, Selection::Bitmap),
         };
+        self.refresh_styles();
     }
 
     fn transform(&mut self, transform: Affine) {
@@ -888,6 +918,7 @@ impl Editor {
             if extend {
                 items.remove(at);
                 self.selection = Selection::Vector(items);
+                self.refresh_styles();
                 return false;
             }
         } else if extend {
@@ -897,6 +928,7 @@ impl Editor {
         } else {
             self.selection = Selection::Vector(vec![index]);
         }
+        self.refresh_styles();
         true
     }
 
@@ -1078,6 +1110,7 @@ impl Editor {
             _ => {}
         }
         self.record(gesture.original);
+        self.refresh_styles();
     }
 
     pub(crate) fn cancel(&mut self) {
