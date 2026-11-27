@@ -1,0 +1,243 @@
+//! Font families shared by the editor, blocks, and costume tools.
+
+use std::sync::Arc;
+
+use egui::{Context, FontData, FontDefinitions, FontFamily, FontId};
+
+use crate::typography::{BLOCK_FONT_STACK, GUI_FONT_STACK};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Font {
+    #[default]
+    Gui,
+    Blocks,
+    Costume(CostumeFont),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Weight {
+    #[default]
+    Regular,
+    Medium,
+    SemiBold,
+    Bold,
+}
+
+impl Weight {
+    pub const fn css(self) -> u16 {
+        match self {
+            Self::Regular => 400,
+            Self::Medium => 500,
+            Self::SemiBold => 600,
+            Self::Bold => 700,
+        }
+    }
+}
+
+impl Font {
+    pub fn css_family(self) -> &'static str {
+        match self {
+            Self::Gui => GUI_FONT_STACK,
+            Self::Blocks => BLOCK_FONT_STACK,
+            Self::Costume(font) => font.name(),
+        }
+    }
+
+    /// The corresponding egui font, for widgets that own their text layout.
+    pub fn egui_id(self, size: f32, weight: Weight) -> FontId {
+        let family = match self {
+            Self::Costume(font) => FontFamily::Name(font.name().into()),
+            _ => match weight {
+                Weight::Regular => FontFamily::Proportional,
+                Weight::Medium => FontFamily::Name(MEDIUM.into()),
+                Weight::SemiBold | Weight::Bold => FontFamily::Name(BOLD.into()),
+            },
+        };
+        FontId::new(size, family)
+    }
+}
+
+/// The font names are the values stored in Scratch costume SVGs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CostumeFont {
+    SansSerif,
+    Serif,
+    Handwriting,
+    Marker,
+    Curly,
+    Pixel,
+    Scratch,
+}
+
+macro_rules! costume_fonts {
+    ($($variant:ident => ($name:literal, $file:literal)),+ $(,)?) => {
+        impl CostumeFont {
+            pub const ALL: [Self; 7] = [$(Self::$variant),+];
+
+            pub const fn name(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $name),+
+                }
+            }
+
+            pub const fn woff2(self) -> &'static [u8] {
+                match self {
+                    $(Self::$variant => include_bytes!(concat!("../assets/fonts/", $file, ".woff2"))),+
+                }
+            }
+
+            pub const fn sfnt(self) -> &'static [u8] {
+                match self {
+                    $(Self::$variant => include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".sfnt"))),+
+                }
+            }
+        }
+    };
+}
+
+costume_fonts! {
+    SansSerif => ("Sans Serif", "NotoSans-Medium"),
+    Serif => ("Serif", "SourceSerifPro-Regular"),
+    Handwriting => ("Handwriting", "handlee-regular"),
+    Marker => ("Marker", "Knewave"),
+    Curly => ("Curly", "Griffy-Regular"),
+    Pixel => ("Pixel", "Grand9K-Pixel"),
+    Scratch => ("Scratch", "ScratchSavers_b2"),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+const REGULAR: &str = "RustWarp UI Regular";
+const BOLD: &str = "RustWarp UI Bold";
+const MEDIUM: &str = "RustWarp UI Medium";
+
+/// Install the editor and costume font families before the first egui frame.
+pub fn install(ctx: &Context) {
+    let mut definitions = FontDefinitions::default();
+    let mut regular = vec![];
+    let mut bold = vec![];
+    let mut medium = vec![];
+
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some((regular_font, bold_font, medium_font)) = system::ui_fonts() {
+        definitions
+            .font_data
+            .insert(REGULAR.into(), Arc::new(regular_font));
+        definitions
+            .font_data
+            .insert(BOLD.into(), Arc::new(bold_font));
+        regular.push(REGULAR.into());
+        bold.push(BOLD.into());
+        if let Some(font) = medium_font {
+            definitions.font_data.insert(MEDIUM.into(), Arc::new(font));
+            medium.push(MEDIUM.into());
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    crate::text::register_web_fonts();
+
+    regular.extend(
+        definitions.families[&FontFamily::Proportional]
+            .iter()
+            .cloned(),
+    );
+    bold.extend(regular.iter().cloned());
+    medium.extend(regular.iter().cloned());
+    definitions
+        .families
+        .insert(FontFamily::Name(MEDIUM.into()), medium);
+    definitions
+        .families
+        .insert(FontFamily::Name(BOLD.into()), bold);
+    definitions
+        .families
+        .insert(FontFamily::Proportional, regular.clone());
+
+    for font in CostumeFont::ALL {
+        let name = font.name();
+        definitions
+            .font_data
+            .insert(name.into(), Arc::new(FontData::from_static(font.sfnt())));
+        let mut fallback = vec![name.to_owned()];
+        fallback.extend(regular.iter().cloned());
+        definitions
+            .families
+            .insert(FontFamily::Name(name.into()), fallback);
+    }
+
+    ctx.set_fonts(definitions);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod system {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        sync::OnceLock,
+    };
+
+    use super::*;
+
+    type UiFonts = (FontData, FontData, Option<FontData>);
+
+    pub(super) fn ui_fonts() -> Option<UiFonts> {
+        static UI_FONTS: OnceLock<Option<UiFonts>> = OnceLock::new();
+        UI_FONTS.get_or_init(load).clone()
+    }
+
+    fn load() -> Option<UiFonts> {
+        #[cfg(target_os = "macos")]
+        if let Ok(data) = fs::read("/System/Library/Fonts/HelveticaNeue.ttc") {
+            // The system collection's regular, bold and medium faces have these indices.
+            let data = Arc::new(data);
+            return Some((
+                FontData::from_blob(data.clone(), 0),
+                FontData::from_blob(data.clone(), 1),
+                Some(FontData::from_blob(data, 10)),
+            ));
+        }
+
+        font_paths().into_iter().find_map(|(regular, bold)| {
+            let regular = fs::read(regular).ok()?;
+            let bold = fs::read(bold).ok()?;
+            Some((
+                FontData::from_owned(regular),
+                FontData::from_owned(bold),
+                None,
+            ))
+        })
+    }
+
+    fn font_paths() -> Vec<(PathBuf, PathBuf)> {
+        let pair = |dir: &Path, regular, bold| (dir.join(regular), dir.join(bold));
+        if cfg!(target_os = "windows") {
+            let dir = std::env::var_os("WINDIR")
+                .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+                .join("Fonts");
+            return vec![pair(&dir, "arial.ttf", "arialbd.ttf")];
+        }
+        if cfg!(target_os = "macos") {
+            return vec![pair(
+                Path::new("/System/Library/Fonts/Supplemental"),
+                "Arial.ttf",
+                "Arial Bold.ttf",
+            )];
+        }
+
+        [
+            "/usr/share/fonts/truetype/liberation2",
+            "/usr/share/fonts/truetype/liberation",
+            "/usr/share/fonts/liberation",
+            "/usr/share/fonts/TTF",
+        ]
+        .into_iter()
+        .map(|dir| {
+            pair(
+                Path::new(dir),
+                "LiberationSans-Regular.ttf",
+                "LiberationSans-Bold.ttf",
+            )
+        })
+        .collect()
+    }
+}
