@@ -281,15 +281,30 @@ impl Widget for TextInput<'_> {
             ui.painter().set(background, frame);
         }
 
-        let ink = ui.painter_at(output.text_clip_rect);
+        let clip_rect = if theme.is_some() {
+            let margin = Margin::symmetric(horizontal + 1, vertical + 1);
+            Rect::from_min_max(
+                pos2(
+                    response.rect.left() + f32::from(margin.left),
+                    response.rect.top() + f32::from(margin.top),
+                ),
+                pos2(
+                    response.rect.right() - f32::from(margin.right),
+                    response.rect.bottom() - f32::from(margin.bottom),
+                ),
+            )
+        } else {
+            self.rect.unwrap_or(output.text_clip_rect)
+        };
+        let ink = ui.painter_at(clip_rect);
         if output.galley.is_empty() && !self.hint.is_empty() && !focused {
             text::paint_aligned(
                 &ink,
                 pos2(
                     if self.right_aligned {
-                        output.text_clip_rect.right()
+                        clip_rect.right()
                     } else {
-                        output.text_clip_rect.left()
+                        clip_rect.left()
                     },
                     response.rect.center().y,
                 ),
@@ -307,13 +322,13 @@ impl Widget for TextInput<'_> {
                 ui.ctx(),
                 output.galley.text(),
                 style,
-                Overflow::Ellipsis(output.text_clip_rect.width()),
+                Overflow::Ellipsis(clip_rect.width()),
             );
             let position = pos2(
                 if self.right_aligned {
-                    output.text_clip_rect.right() - layout.size.x
+                    clip_rect.right() - layout.size.x
                 } else {
-                    output.text_clip_rect.left()
+                    clip_rect.left()
                 },
                 response.rect.center().y - layout.size.y / 2.0,
             );
