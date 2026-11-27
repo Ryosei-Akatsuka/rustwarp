@@ -610,11 +610,8 @@ impl Editor {
         self.player.stop();
         self.playhead = None;
 
-        let (samples, rate) = {
-            let loaded = self.loaded.as_ref().unwrap();
-            (&loaded.buffer.samples[..], loaded.buffer.sample_rate)
-        };
-        send_update_sound(rt, index, samples, rate);
+        let Some(loaded) = self.loaded.as_ref() else { return };
+        send_update_sound(rt, index, &loaded.buffer.samples, loaded.buffer.sample_rate);
         self.update_state_metadata(state, &target, index);
     }
 
