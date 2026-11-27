@@ -3,6 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod modals;
+
+pub use modals::*;
+
 pub type TargetId = String;
 
 /// エディタ中央のタブ。TurboWarp の「コード / コスチューム / 音」。
@@ -107,6 +111,9 @@ pub struct AppState {
     /// ステージ（scratch-render の canvas）を置く領域。論理ピクセル、ウィンドウ左上原点。
     /// rw-app が毎フレーム書き込み、rw-bridge が DOM の canvas 位置に反映する。
     pub stage_rect: Option<[f32; 4]>,
+    /// モーダル・ライブラリ・ローダー・アラートの状態。描画は `rw_gui::modals`。
+    /// 他のクレートは `state.modals.open(..)` などで開くだけでよい。
+    pub modals: Modals,
 }
 
 impl AppState {
