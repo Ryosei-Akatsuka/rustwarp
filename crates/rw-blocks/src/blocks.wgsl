@@ -64,6 +64,12 @@ struct GridOutput {
     return GridOutput(vec4<f32>(p, 0.0, 1.0), uv * view.size);
 }
 
+fn overlap1d(d: f32, half_extent: f32, half_px: f32) -> f32 {
+    let lo = max(d - half_px, -half_extent);
+    let hi = min(d + half_px, half_extent);
+    return max(0.0, hi - lo) / (2.0 * half_px);
+}
+
 @fragment fn fs_grid(input: GridOutput) -> @location(0) vec4<f32> {
     if view.grid_size <= 0.0 || view.grid_color.a <= 0.0 {
         discard;
@@ -79,14 +85,14 @@ struct GridOutput {
 
     let half_len = view.grid_zoom;
     let half_w = 0.5 * view.grid_zoom;
-    let inv_px = 0.5 / max(view.ppp, 1.0);
+    let half_px = 0.5 / max(view.ppp, 1.0);
 
-    // Analytic coverage of horizontal arm + vertical arm (union, zero center double-blend)
-    let hx = clamp((half_len + inv_px - d.x) * view.ppp, 0.0, 1.0);
-    let hy = clamp((half_w + inv_px - d.y) * view.ppp, 0.0, 1.0);
-    let vx = clamp((half_w + inv_px - d.x) * view.ppp, 0.0, 1.0);
-    let vy = clamp((half_len + inv_px - d.y) * view.ppp, 0.0, 1.0);
-    let cov = max(hx * hy, vx * vy);
+    // Exact box-filtered union coverage of horizontal arm + vertical arm (zero center double-blend).
+    let hx = overlap1d(d.x, half_len, half_px);
+    let hy = overlap1d(d.y, half_w, half_px);
+    let vx = overlap1d(d.x, half_w, half_px);
+    let vy = overlap1d(d.y, half_len, half_px);
+    let cov = clamp(hx * hy + vx * vy - vx * hy, 0.0, 1.0);
     if cov <= 0.001 {
         discard;
     }

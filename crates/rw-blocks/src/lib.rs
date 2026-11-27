@@ -481,6 +481,11 @@ impl Editor {
                     self.pending.insert(target.clone(), workspace);
                 }
             }
+            Event::WorkspaceBinary { target, data } => {
+                if let Some(workspace) = Workspace::from_binary(data) {
+                    self.pending.insert(target.clone(), workspace);
+                }
+            }
             Event::ToolboxUpdate {
                 target,
                 xml,

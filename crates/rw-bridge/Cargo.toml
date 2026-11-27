@@ -7,10 +7,10 @@ license.workspace = true
 [dependencies]
 rw-core.workspace = true
 serde.workspace = true
-serde_json = { workspace = true, features = ["raw_value"] }
 log.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
+serde_json = { workspace = true, features = ["raw_value"] }
 wasm-bindgen.workspace = true
 js-sys.workspace = true
 web-sys = { workspace = true, features = ["Window"] }

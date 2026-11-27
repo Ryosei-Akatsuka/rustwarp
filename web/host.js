@@ -10,9 +10,12 @@ import {audioMethods} from './editor-audio.js';
 import {editorActions} from './editor-actions.js';
 import {download, withExtension} from './download.js';
 import {connectEvents} from './events.js';
+import {tryFastLoadSb3} from './fast-sb3.js';
+import {installFastSvgSkin} from './fast-svg-skin.js';
 import {createStorage, defaultProject, extractProjectIdFromLocation, initialProject, loadProjectId, loadProjectUrl} from './projects.js';
 import {connectStage} from './stage.js';
 import {VideoProvider} from './video-provider.js';
+import {concatBinaryFrames, frameProjectSaved} from './workspace-binary.js';
 
 function decodeBlockEvent(event) {
     const data = {...event};
@@ -42,15 +45,67 @@ function decodeBlockEvent(event) {
 
 export function createHost(editorCanvas) {
     let events = [];
+    let binaryEvents = [];
+    let deferredBinary = [];
+    let holdingBinary = false;
     let onEvents;
     let operations = Promise.resolve();
     let title = 'Project';
     let projectId = null;
+    let projectGen = 0;
 
     function emit(type, data) {
-        const wasEmpty = events.length === 0;
+        const wasEmpty = events.length === 0 && binaryEvents.length === 0;
         events.push({type, ...data});
         if (wasEmpty) onEvents?.();
+    }
+
+    function emitBinary(frame) {
+        if (!frame) return;
+        if (holdingBinary) {
+            deferredBinary.push(frame);
+            return;
+        }
+        const wasEmpty = events.length === 0 && binaryEvents.length === 0;
+        binaryEvents.push(frame);
+        if (wasEmpty) onEvents?.();
+    }
+
+    // Dedicated concurrency-limited lane for costume thumbnails so bursts never block
+    // sprite switches, project loads, or block edits on the main `operations` queue.
+    const thumbQueue = [];
+    let activeThumbs = 0;
+    const scheduleDrainThumbs = () => {
+        if (thumbQueue.length === 0) return;
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(drainThumbs);
+        } else {
+            setTimeout(drainThumbs, 0);
+        }
+    };
+    const drainThumbs = () => {
+        while (activeThumbs < 2 && thumbQueue.length > 0) {
+            const job = thumbQueue.shift();
+            if (job.gen !== projectGen) {
+                job.resolve();
+                continue;
+            }
+            activeThumbs++;
+            Promise.resolve()
+                .then(() => emitCostumeThumbnail(vm, emit, job.command))
+                .catch(error => reportError(error, 'getCostumeThumbnail'))
+                .finally(() => {
+                    activeThumbs--;
+                    job.resolve();
+                    scheduleDrainThumbs();
+                });
+        }
+    };
+    function enqueueThumbnail(command) {
+        return new Promise(resolve => {
+            thumbQueue.push({command, gen: projectGen, resolve});
+            drainThumbs();
+        });
     }
 
     function reportError(error, operation) {
@@ -71,6 +126,7 @@ export function createHost(editorCanvas) {
 
     const canvas = document.getElementById('stage-canvas');
     const renderer = new Renderer(canvas, -240, 240, -180, 180);
+    installFastSvgSkin(renderer);
     vm.setStageSize(480, 360);
     vm.attachRenderer(renderer);
     vm.attachV2BitmapAdapter(new BitmapAdapter());
@@ -93,7 +149,7 @@ export function createHost(editorCanvas) {
     renderer.draw();
 
     const stage = connectStage(vm, editorCanvas, emit, reportError);
-    const updateToolbox = connectEvents(vm, stage, emit, reportError);
+    const updateToolbox = connectEvents(vm, stage, emit, reportError, emitBinary);
     const file = document.getElementById('project-file');
     file.addEventListener('change', event => {
         const selected = event.target.files[0];
@@ -172,17 +228,34 @@ export function createHost(editorCanvas) {
     }
 
     async function loadProject(data, nextTitle = 'Project', nextId = null) {
+        projectGen++;
+        thumbQueue.length = 0;
+        deferredBinary.length = 0;
+        holdingBinary = true;
         stage.finishPress();
         vm.quit();
         try {
-            await vm.loadProject(data);
+            const loadedFast = await tryFastLoadSb3(vm, data);
+            if (!loadedFast) {
+                await vm.loadProject(data);
+            }
             title = nextTitle;
             projectId = nextId;
             editor.projectLoaded();
             emit('projectMetadata', {title, project_id: projectId});
             renderer.draw();
+            await renderer._rwWaitHydratingSkins?.();
+            renderer.draw();
             emit('projectLoaded');
+            holdingBinary = false;
+            if (deferredBinary.length > 0) {
+                const pending = deferredBinary;
+                deferredBinary = [];
+                for (let i = 0; i < pending.length; i++) emitBinary(pending[i]);
+            }
         } finally {
+            holdingBinary = false;
+            if (deferredBinary.length > 0) deferredBinary.length = 0;
             vm.start();
         }
     }
@@ -190,7 +263,7 @@ export function createHost(editorCanvas) {
     async function saveProject(filename = title) {
         const blob = await vm.saveProjectSb3();
         download(blob, withExtension(filename || 'Project', '.sb3'));
-        emit('projectSaved', {bytes: Array.from(new Uint8Array(await blob.arrayBuffer()))});
+        emitBinary(frameProjectSaved(new Uint8Array(await blob.arrayBuffer())));
     }
 
     function dispatchBlock(event, listener = event.listener ?? 'workspace') {
@@ -318,7 +391,7 @@ export function createHost(editorCanvas) {
         getToolbox: ({target}) => raw.getBlocksXML(target),
         getCostumeAsset: command => emitCostumeAsset(vm, emit, command),
         getCostumeThumbnail: command => emitCostumeThumbnail(vm, emit, command),
-        getSoundSamples: command => emitSoundSamples(vm, emit, command),
+        getSoundSamples: command => emitSoundSamples(vm, emitBinary, command),
         raw: ({method, args_json}) => {
             const args = JSON.parse(args_json);
             if (args && typeof args === 'object' && !Array.isArray(args) &&
@@ -340,6 +413,8 @@ export function createHost(editorCanvas) {
                     // Keep browser pickers and popups within the current user gesture.
                     const result = commands.raw(command);
                     return result?.catch?.(error => reportError(error, command.method));
+                } else if (command.type === 'getCostumeThumbnail') {
+                    return enqueueThumbnail(command);
                 } else {
                     const name = command.type === 'raw' ? command.method : command.type;
                     return enqueue(() => commands[command.type](command), name);
@@ -349,9 +424,16 @@ export function createHost(editorCanvas) {
             }
         },
         poll() {
+            if (events.length === 0) return '[]';
             const pending = events;
             events = [];
             return JSON.stringify(pending);
+        },
+        pollBinary() {
+            if (binaryEvents.length === 0) return null;
+            const pending = binaryEvents;
+            binaryEvents = [];
+            return concatBinaryFrames(pending);
         },
         setStageRect(json) {
             const rect = JSON.parse(json);
@@ -361,7 +443,7 @@ export function createHost(editorCanvas) {
         },
         setEventCallback(callback) {
             onEvents = callback;
-            if (events.length) onEvents();
+            if (events.length || binaryEvents.length) onEvents();
         },
     };
 

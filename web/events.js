@@ -1,3 +1,5 @@
+import {encodeWorkspaceBinary, frameWorkspaceBinary} from './workspace-binary.js';
+
 const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
 
 function costumeInfo(costume) {
@@ -40,7 +42,7 @@ function targetInfo(target) {
     };
 }
 
-export function connectEvents(vm, stage, emit, reportError) {
+export function connectEvents(vm, stage, emit, reportError, emitBinary) {
     const runtime = vm.runtime;
     const updateToolbox = (target = vm.editingTarget) => emit('toolboxUpdate', {
         target: target?.id ?? null,
@@ -52,10 +54,49 @@ export function connectEvents(vm, stage, emit, reportError) {
         targets: targetList.map(targetInfo),
         editing_target: editingTarget,
     }));
-    vm.on('workspaceUpdate', ({xml}) => {
-        if (vm.editingTarget) emit('workspaceUpdate', {target: vm.editingTarget.id, xml});
-        updateToolbox();
-    });
+
+    // Fast binary workspace bridge: bypasses multi-megabyte XML string generation &
+    // JSON escaping unless external listeners are explicitly attached to `workspaceUpdate`.
+    const origEmitWorkspaceUpdate = vm.emitWorkspaceUpdate.bind(vm);
+    vm.emitWorkspaceUpdate = function fastEmitWorkspaceUpdate() {
+        const stageTarget = runtime.getTargetForStage();
+        if (stageTarget?.variables) {
+            const unused = new Set();
+            for (const varId in stageTarget.variables) {
+                if (stageTarget.variables[varId]?.type === 'broadcast_msg') {
+                    unused.add(varId);
+                }
+            }
+            if (unused.size > 0) {
+                const targets = runtime.targets;
+                for (let i = 0; i < targets.length && unused.size > 0; i++) {
+                    const blocks = targets[i].blocks._blocks;
+                    for (const blockId in blocks) {
+                        const field = blocks[blockId].fields?.BROADCAST_OPTION;
+                        if (field) {
+                            unused.delete(field.id);
+                            if (unused.size === 0) break;
+                        }
+                    }
+                }
+                for (const id of unused) {
+                    delete stageTarget.variables[id];
+                }
+            }
+        }
+        if (vm.editingTarget) {
+            if (emitBinary) {
+                const blob = encodeWorkspaceBinary(vm);
+                if (blob) {
+                    emitBinary(frameWorkspaceBinary(vm.editingTarget.id, blob));
+                }
+            }
+            updateToolbox();
+        }
+        if (vm.listenerCount('workspaceUpdate') > 0) {
+            origEmitWorkspaceUpdate();
+        }
+    };
 
     vm.on('PROJECT_CHANGED', () => emit('projectChanged'));
     vm.on('PROJECT_RUN_START', () => emit('runningChanged', {running: true}));

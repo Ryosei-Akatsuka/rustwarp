@@ -240,6 +240,204 @@ impl Workspace {
         Ok(workspace)
     }
 
+    /// Decode the compact "RWB1" binary workspace payload produced by `web/workspace-binary.js`.
+    pub fn from_binary(data: &[u8]) -> Option<Self> {
+        const MAGIC: u32 = 0x5257_4231; // "RWB1"
+        const NONE: u32 = u32::MAX;
+
+        struct Reader<'a> {
+            buf: &'a [u8],
+            pos: usize,
+        }
+        impl<'a> Reader<'a> {
+            fn u8(&mut self) -> Option<u8> {
+                let v = *self.buf.get(self.pos)?;
+                self.pos += 1;
+                Some(v)
+            }
+            fn u16(&mut self) -> Option<u16> {
+                let end = self.pos.checked_add(2)?;
+                let s = self.buf.get(self.pos..end)?;
+                self.pos = end;
+                Some(u16::from_le_bytes([s[0], s[1]]))
+            }
+            fn u32(&mut self) -> Option<u32> {
+                let end = self.pos.checked_add(4)?;
+                let s = self.buf.get(self.pos..end)?;
+                self.pos = end;
+                Some(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
+            }
+            fn f32(&mut self) -> Option<f32> {
+                let v = f32::from_bits(self.u32()?);
+                Some(if v.is_finite() { v } else { 0.0 })
+            }
+            fn str_raw(&mut self) -> Option<String> {
+                let len = self.u32()? as usize;
+                let end = self.pos.checked_add(len)?;
+                let s = self.buf.get(self.pos..end)?;
+                self.pos = end;
+                Some(String::from_utf8_lossy(s).into_owned())
+            }
+        }
+
+        fn read_xml(r: &mut Reader<'_>, strings: &[String]) -> Option<Xml> {
+            let tag = strings.get(r.u32()? as usize)?.clone();
+            let attr_count = r.u16()? as usize;
+            let mut attrs = BTreeMap::new();
+            for _ in 0..attr_count {
+                let k = strings.get(r.u32()? as usize)?.clone();
+                let v = strings.get(r.u32()? as usize)?.clone();
+                attrs.insert(k, v);
+            }
+            let text = strings.get(r.u32()? as usize)?.clone();
+            let child_count = r.u16()? as usize;
+            let mut children = Vec::with_capacity(child_count);
+            for _ in 0..child_count {
+                children.push(read_xml(r, strings)?);
+            }
+            Some(Xml {
+                tag,
+                attrs,
+                children,
+                text,
+            })
+        }
+
+        let mut r = Reader { buf: data, pos: 0 };
+        if r.u32()? != MAGIC {
+            return None;
+        }
+        let str_count = r.u32()? as usize;
+        let mut strings = Vec::with_capacity(str_count);
+        for _ in 0..str_count {
+            strings.push(r.str_raw()?);
+        }
+        let get_str = |idx: u32| -> Option<String> { strings.get(idx as usize).cloned() };
+        let get_opt_str = |idx: u32| -> Option<Option<String>> {
+            if idx == NONE {
+                Some(None)
+            } else {
+                Some(Some(strings.get(idx as usize)?.clone()))
+            }
+        };
+
+        let mut workspace = Self::default();
+
+        let var_count = r.u32()? as usize;
+        for _ in 0..var_count {
+            let id = get_str(r.u32()?)?;
+            let name = get_str(r.u32()?)?;
+            let kind = get_str(r.u32()?)?;
+            let flags = r.u8()?;
+            workspace.variables.insert(
+                id,
+                Variable {
+                    name,
+                    kind,
+                    local: (flags & 1) != 0,
+                    cloud: (flags & 2) != 0,
+                },
+            );
+        }
+
+        let comment_count = r.u32()? as usize;
+        for _ in 0..comment_count {
+            let id = get_str(r.u32()?)?;
+            let block = get_opt_str(r.u32()?)?;
+            let text = get_str(r.u32()?)?;
+            let x = r.f32()?;
+            let y = r.f32()?;
+            let w = r.f32()?;
+            let h = r.f32()?;
+            let minimized = r.u8()? != 0;
+            workspace.comments.insert(
+                id,
+                Comment {
+                    block,
+                    text,
+                    at: pos2(x, y),
+                    size: egui::vec2(w, h),
+                    minimized,
+                },
+            );
+        }
+
+        let root_count = r.u32()? as usize;
+        workspace.roots.reserve(root_count);
+        for _ in 0..root_count {
+            workspace.roots.push(get_str(r.u32()?)?);
+        }
+
+        let block_count = r.u32()? as usize;
+        for _ in 0..block_count {
+            let id = get_str(r.u32()?)?;
+            let opcode = get_str(r.u32()?)?;
+            let x = r.f32()?;
+            let y = r.f32()?;
+            let flags = r.u8()?;
+            let shadow = (flags & 1) != 0;
+            let has_next = (flags & 2) != 0;
+            let has_mutation = (flags & 4) != 0;
+            let next = if has_next { Some(get_str(r.u32()?)?) } else { None };
+
+            let field_count = r.u16()? as usize;
+            let mut fields = BTreeMap::new();
+            for _ in 0..field_count {
+                let name = get_str(r.u32()?)?;
+                let text = get_str(r.u32()?)?;
+                let fid = get_opt_str(r.u32()?)?;
+                let variable_type = get_opt_str(r.u32()?)?;
+                fields.insert(
+                    name,
+                    Field {
+                        text,
+                        id: fid,
+                        variable_type,
+                    },
+                );
+            }
+
+            let input_count = r.u16()? as usize;
+            let mut inputs = BTreeMap::new();
+            for _ in 0..input_count {
+                let name = get_str(r.u32()?)?;
+                let active = get_opt_str(r.u32()?)?;
+                let shadow_id = get_opt_str(r.u32()?)?;
+                let statement = r.u8()? != 0;
+                inputs.insert(
+                    name,
+                    Input {
+                        statement,
+                        active,
+                        shadow: shadow_id,
+                    },
+                );
+            }
+
+            let mutation = if has_mutation {
+                Some(read_xml(&mut r, &strings)?)
+            } else {
+                None
+            };
+
+            workspace.blocks.insert(
+                id,
+                Block {
+                    opcode,
+                    at: pos2(x, y),
+                    shadow,
+                    fields,
+                    inputs,
+                    next,
+                    mutation,
+                    attrs: BTreeMap::new(),
+                },
+            );
+        }
+
+        Some(workspace)
+    }
+
     pub fn add_root(&mut self, node: Node<'_, '_>) {
         let mut seen = BTreeSet::new();
         let ids: HashMap<_, _> = node

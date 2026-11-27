@@ -1,8 +1,29 @@
 import WavEncoder from 'wav-encoder';
+import {frameSoundSamples} from './workspace-binary.js';
 
 // A timed-out VM encoder can still finish later. Keep its asset reference so
 // another edit cannot overtake it.
 const pendingBitmapAssets = new WeakMap();
+// LRU cache of encoded PNG thumbnail bytes keyed by assetId so duplicate costumes
+// (hundreds in massive projects) never re-decode or re-rasterize.
+const thumbnailCache = new Map();
+const THUMBNAIL_CACHE_MAX = 256;
+let sharedThumbCanvas = null;
+let sharedThumbCtx = null;
+
+function getThumbCanvas(width, height) {
+    if (!sharedThumbCanvas) {
+        sharedThumbCanvas = document.createElement('canvas');
+        sharedThumbCtx = sharedThumbCanvas.getContext('2d');
+    }
+    if (sharedThumbCanvas.width !== width || sharedThumbCanvas.height !== height) {
+        sharedThumbCanvas.width = width;
+        sharedThumbCanvas.height = height;
+    } else {
+        sharedThumbCtx.clearRect(0, 0, width, height);
+    }
+    return {canvas: sharedThumbCanvas, ctx: sharedThumbCtx};
+}
 
 export function getTarget(vm, id) {
     const target = id == null ? vm.editingTarget : vm.runtime.getTargetById(id);
@@ -32,18 +53,73 @@ function canvasFor(width, height) {
     return canvas;
 }
 
-async function thumbnail(costume) {
-    const source = costume.asset?.encodeDataURI();
-    if (!source) throw new Error('Missing costume thumbnail asset');
-    const image = new Image();
-    image.src = source;
-    await image.decode();
-    const [width, height] = costume.size?.every(value => value > 0) ?
-        costume.size : [image.naturalWidth, image.naturalHeight];
-    const scale = 96 / Math.max(width, height, 1);
-    const canvas = canvasFor(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
-    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/png');
+async function thumbnailPngBytes(costume) {
+    const asset = costume.asset;
+    if (!asset?.data) throw new Error('Missing costume thumbnail asset');
+    const cacheKey = costume.assetId ? `${costume.assetId}:${costume.dataFormat ?? ''}` : null;
+    if (cacheKey && thumbnailCache.has(cacheKey)) {
+        const hit = thumbnailCache.get(cacheKey);
+        thumbnailCache.delete(cacheKey);
+        thumbnailCache.set(cacheKey, hit);
+        return hit;
+    }
+    const fmt = (costume.dataFormat || asset.dataFormat || '').toLowerCase();
+    const mime = fmt === 'svg' ? 'image/svg+xml' :
+        fmt === 'jpg' || fmt === 'jpeg' ? 'image/jpeg' :
+        fmt === 'gif' ? 'image/gif' :
+        fmt === 'bmp' ? 'image/bmp' : 'image/png';
+    const blob = new Blob([asset.data], {type: mime});
+
+    let source;
+    let naturalWidth;
+    let naturalHeight;
+    let cleanup;
+    if (fmt !== 'svg' && typeof createImageBitmap === 'function') {
+        const bitmap = await createImageBitmap(blob);
+        source = bitmap;
+        naturalWidth = bitmap.width;
+        naturalHeight = bitmap.height;
+        cleanup = () => bitmap.close();
+    } else {
+        const url = URL.createObjectURL(blob);
+        const image = new Image();
+        cleanup = () => URL.revokeObjectURL(url);
+        try {
+            image.src = url;
+            await image.decode();
+        } catch (err) {
+            cleanup();
+            throw err;
+        }
+        source = image;
+        naturalWidth = image.naturalWidth;
+        naturalHeight = image.naturalHeight;
+    }
+
+    let pngBytes;
+    try {
+        const [width, height] = costume.size?.every(value => value > 0) ?
+            costume.size : [naturalWidth, naturalHeight];
+        const scale = 96 / Math.max(width, height, 1);
+        const w = Math.max(1, Math.round(width * scale));
+        const h = Math.max(1, Math.round(height * scale));
+        const {canvas, ctx} = getThumbCanvas(w, h);
+        ctx.drawImage(source, 0, 0, w, h);
+        const outBlob = await new Promise((resolve, reject) => {
+            canvas.toBlob(b => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
+        });
+        pngBytes = new Uint8Array(await outBlob.arrayBuffer());
+    } finally {
+        cleanup();
+    }
+
+    if (cacheKey) {
+        if (thumbnailCache.size >= THUMBNAIL_CACHE_MAX) {
+            thumbnailCache.delete(thumbnailCache.keys().next().value);
+        }
+        thumbnailCache.set(cacheKey, pngBytes);
+    }
+    return pngBytes;
 }
 
 export function emitCostumeAsset(vm, emit, {target, index}) {
@@ -57,11 +133,10 @@ export async function emitCostumeThumbnail(vm, emit, {target, index}) {
     const owner = getTarget(vm, target);
     const costume = getAsset(owner, 'costume', index);
     const asset = costume.asset;
-    const dataUrl = await thumbnail(costume);
+    const bytes = await thumbnailPngBytes(costume);
     if (vm.runtime.getTargetById(owner.id) !== owner ||
         owner.getCostumes()[index] !== costume || costume.asset !== asset) return;
-    const png = Array.from(atob(dataUrl.split(',')[1]), char => char.charCodeAt(0));
-    emit('costumeThumbnail', {target: owner.id, index, png});
+    emit('costumeThumbnail', {target: owner.id, index, png: Array.from(bytes)});
 }
 
 function soundBuffer(sprite, index) {
@@ -71,11 +146,11 @@ function soundBuffer(sprite, index) {
     return {sound, buffer};
 }
 
-export function emitSoundSamples(vm, emit, {target, index}) {
+export function emitSoundSamples(vm, emitBinary, {target, index}) {
     const {sound, buffer} = soundBuffer(getTarget(vm, target), index);
     const channels = Array.from({length: buffer.numberOfChannels}, (_, channel) =>
-        Array.from(buffer.getChannelData(channel)));
-    emit('soundSamples', {target, index, asset_id: sound.assetId, sample_rate: buffer.sampleRate, channels});
+        buffer.getChannelData(channel));
+    emitBinary(frameSoundSamples(target, index, sound.assetId, buffer.sampleRate, channels));
 }
 
 export function emitSoundData(vm, emit, index, id) {

@@ -170,6 +170,7 @@ pub enum Event {
     SoundRecorderEncoded { name: String, wav: Vec<u8> },
     TargetsUpdate { targets: Vec<Target>, editing_target: Option<TargetId> },
     WorkspaceUpdate { target: TargetId, xml: String },
+    WorkspaceBinary { target: TargetId, data: Vec<u8> },
     RunningChanged { running: bool },
     TurboModeChanged { enabled: bool },
     FramerateChanged {
