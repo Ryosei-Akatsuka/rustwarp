@@ -6,24 +6,28 @@ use crate::settings::SettingsStore;
 pub use web::Platform;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub struct Platform;
+pub struct Platform {
+    search: String,
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Platform {
     pub fn new() -> Self {
-        Self
+        Self {
+            search: String::new(),
+        }
     }
 
     pub fn load(&mut self) -> SettingsStore {
         SettingsStore::default()
     }
 
-    pub fn is_settings_page(&self) -> bool {
-        false
+    pub fn set_search(&mut self, search: String) {
+        self.search = search;
     }
 
     pub fn settings_search(&self) -> Option<String> {
-        None
+        Some(self.search.clone()).filter(|search| !search.is_empty())
     }
 
     pub fn clear_search(&self) {}

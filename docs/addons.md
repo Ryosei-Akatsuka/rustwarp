@@ -172,8 +172,10 @@ the upstream settings translations and icons. The runtime scripts under
   `addons.show_settings(ui: &mut egui::Ui, theme: &rw_theme::Theme, locale: &str)`
   in the full-area central UI, then return before laying out the editor.
   `addons.is_settings_page() -> bool` recognizes `/addons.html` on wasm.
-  Point the Settings menu's Addons link at that route and serve the app canvas
-  entry there. Native callers can use an app-local route to the same view.
+  The Addons button opens `addons.html` in a separate browser tab. Customize
+  in Addon Settings opens `addons.html#editor-theme3` with the block-color
+  addon selected in search. On native, both actions open the same settings
+  page in the editor window and Escape returns to the editor.
   Keep the egui SVG image loaders installed for this route.
 - In the app's stage/target column layout, use
   `addons.active().stage_on_left() -> bool`. Use

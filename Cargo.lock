@@ -2441,6 +2441,7 @@ dependencies = [
  "js-sys",
  "log",
  "rfd",
+ "rw-addons",
  "rw-bridge",
  "rw-core",
  "rw-i18n",

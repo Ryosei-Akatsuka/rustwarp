@@ -15,6 +15,11 @@ pub mod theme;
 
 use std::collections::BTreeSet;
 
+#[cfg(not(target_arch = "wasm32"))]
+fn settings_route() -> egui::Id {
+    egui::Id::new("rw-addon-settings-route")
+}
+
 use rw_bridge::Runtime;
 use rw_core::AppState;
 use serde_json::Value;
@@ -86,13 +91,39 @@ impl Addons {
                 .any(|change| change.reload_required)
     }
 
-    pub fn is_settings_page(&self) -> bool {
-        self.platform.is_settings_page()
+    pub fn open_settings(ctx: &egui::Context, addon: Option<&str>) {
+        #[cfg(target_arch = "wasm32")]
+        ctx.open_url(egui::OpenUrl::new_tab(match addon {
+            Some(id) => format!("addons.html#{id}"),
+            None => "addons.html".into(),
+        }));
+        #[cfg(not(target_arch = "wasm32"))]
+        ctx.data_mut(|data| data.insert_temp(settings_route(), addon.unwrap_or_default().to_owned()));
+    }
+
+    pub fn is_settings_page(&self, ctx: &egui::Context) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = ctx;
+            self.platform.is_settings_page()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        ctx.data(|data| data.get_temp::<String>(settings_route()).is_some())
     }
 
     /// Draw the entire addon settings page in the caller's central UI.
     pub fn show_settings(&mut self, ui: &mut egui::Ui, theme: &rw_theme::Theme, locale: &str) {
         self.platform.bind_context(ui.ctx());
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(query) = ui.data(|data| data.get_temp::<String>(settings_route())) {
+            if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                ui.data_mut(|data| data.remove::<String>(settings_route()));
+                self.page = settings_ui::SettingsPage::default();
+                ui.ctx().request_repaint();
+                return;
+            }
+            self.platform.set_search(query);
+        }
         let reload = self.page.show(
             ui,
             settings_ui::PageState {

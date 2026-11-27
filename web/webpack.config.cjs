@@ -30,6 +30,7 @@ module.exports = {
         // Scratch's archive parser and legacy importers use Webpack 4's Buffer global.
         new ProvidePlugin({Buffer: ['buffer', 'Buffer']}),
         new HtmlWebpackPlugin({template: 'index.html'}),
+        new HtmlWebpackPlugin({template: 'index.html', filename: 'addons.html'}),
     ],
     devServer: {
         host: '127.0.0.1',

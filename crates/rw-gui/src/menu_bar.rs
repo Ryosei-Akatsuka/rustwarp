@@ -21,8 +21,6 @@
 //! | `tw.changeUsername` | `{}` | Edit > Change Username |
 //! | `tw.toggleCloudVariables` | `{}` | Edit > Cloud Variables |
 //! | `tw.openAdvancedSettings` | `{}` | Edit > Advanced Settings / Advanced ボタン |
-//! | `tw.openAddons` | `{}` | Addons ボタン |
-//! | `tw.openAddonSettings` | `{"addon": "editor-theme3"}` | Block Colors > Customize in Addon Settings |
 //! | `tw.openProjectPage` | `{}` | See Project Page |
 //! | `tw.setProjectTitle` | `{"title": "..."}` | プロジェクト名の確定 |
 //! | `tw.setLocale` | `{"locale": "en"}` | Settings > Language |
@@ -383,7 +381,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme
                 None => {
                     ms.close();
                     match kind {
-                        BarKind::Addons => raw(rt, "tw.openAddons", "{}"),
+                        BarKind::Addons => rw_addons::Addons::open_settings(&ctx, None),
                         BarKind::Advanced => raw(rt, "tw.openAdvancedSettings", "{}"),
                         _ => {}
                     }
@@ -467,7 +465,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme
             ms.sub_pinned = true;
         } else if let Some(index) = outcome.clicked_item {
             if let Some(action) = entries[index].action {
-                run_action(action, &mut ms, state, rt);
+                run_action(action, &ctx, &mut ms, state, rt);
             }
             ms.close();
         }
@@ -515,7 +513,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme
 
             if let Some(index) = sub_outcome.clicked_item {
                 if let Some(action) = sub_entries[index].action {
-                    run_action(action, &mut ms, state, rt);
+                    run_action(action, &ctx, &mut ms, state, rt);
                 }
                 ms.close();
             }
@@ -621,7 +619,13 @@ fn edit_entries(state: &AppState, menu: &MenuBarState) -> Vec<Entry> {
     ]
 }
 
-fn run_action(action: Action, ms: &mut MenuBarState, state: &mut AppState, rt: &mut dyn Runtime) {
+fn run_action(
+    action: Action,
+    ctx: &egui::Context,
+    ms: &mut MenuBarState,
+    state: &mut AppState,
+    rt: &mut dyn Runtime,
+) {
     match action {
         Action::NewProject => raw(rt, "tw.newProject", "{}"),
         Action::LoadFromComputer => file_load::pick_and_load(rt),
@@ -641,10 +645,7 @@ fn run_action(action: Action, ms: &mut MenuBarState, state: &mut AppState, rt: &
         Action::ChangeUsername => raw(rt, "tw.changeUsername", "{}"),
         Action::ToggleCloudVariables => raw(rt, "tw.toggleCloudVariables", "{}"),
         Action::OpenAdvancedSettings => raw(rt, "tw.openAdvancedSettings", "{}"),
-        Action::OpenAddonSettings(addon) => {
-            let args = serde_json::json!({ "addon": addon }).to_string();
-            raw(rt, "tw.openAddonSettings", &args);
-        }
+        Action::OpenAddonSettings(addon) => rw_addons::Addons::open_settings(ctx, Some(addon)),
         Action::SetLanguage(code) => {
             ms.locale = code;
             rw_i18n::set_locale_code(code);

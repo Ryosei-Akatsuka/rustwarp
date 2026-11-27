@@ -299,6 +299,11 @@ impl eframe::App for RustWarpApp {
         self.pump_events();
         self.addons
             .before_frame(&ctx, &mut self.state, self.rt.as_mut());
+        if self.addons.is_settings_page(&ctx) {
+            self.rt.set_stage_rect(None);
+            self.addons.show_settings(ui, &self.theme, rw_i18n::locale_code());
+            return;
+        }
         let theme = self.theme.clone();
         let rt = self.rt.as_mut();
         let state = &mut self.state;
