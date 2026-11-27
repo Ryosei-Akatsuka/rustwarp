@@ -1320,8 +1320,15 @@ fn text(editor: &mut Editor, ui: &mut Ui, map: Mapping) {
             .text_color(color)
             .frame(egui::Frame::NONE),
     );
-    if std::mem::take(&mut entry.focus) {
+    let mut opening = false;
+    if entry.focus {
+        opening = true;
         response.request_focus();
+        let still_clicking =
+            ui.input(|input| input.pointer.primary_down() || input.pointer.primary_released());
+        if response.has_focus() && !still_clicking {
+            entry.focus = false;
+        }
     }
     if response.changed() {
         editor.preview_text();
@@ -1329,8 +1336,9 @@ fn text(editor: &mut Editor, ui: &mut Ui, map: Mapping) {
     if child.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         response.surrender_focus();
         editor.cancel();
-    } else if response.lost_focus()
-        || child.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Enter))
+    } else if !opening
+        && (response.lost_focus()
+            || child.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Enter)))
     {
         response.surrender_focus();
         editor.commit_text();
