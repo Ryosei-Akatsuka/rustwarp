@@ -292,7 +292,7 @@ pub fn show_kind(
                 rt.send(raw(
                     method,
                     format!(
-                        "{{\"target\":{},\"old_index\":{},\"new_index\":{}}}",
+                        "[{},{},{}]",
                         widgets::json_string(&target.id),
                         drag.from,
                         new_index
@@ -344,7 +344,7 @@ pub fn show_kind(
         Vec2::splat(MAIN_BUTTON),
     );
     let spec = action_spec(kind, is_stage);
-    action_menu::show(ui, menu_id.with("add"), main_rect, &spec, rt, theme);
+    action_menu::show(ui, menu_id.with("add"), main_rect, &spec, state, rt, theme);
 
     // 削除・選択の反映
     if let Some(index) = delete_index {
@@ -352,11 +352,11 @@ pub fn show_kind(
             AssetKind::Costumes => "deleteCostume",
             AssetKind::Sounds => "deleteSound",
         };
-        rt.send(raw(method, format!("{{\"index\":{index}}}")));
+        rt.send(raw(method, format!("[{index}]")));
     }
     if let Some(index) = clicked_index {
         if kind == AssetKind::Costumes {
-            rt.send(raw("setCostume", format!("{{\"index\":{index}}}")));
+            rt.send(raw("setCostume", format!("[{index}]")));
         }
         return Some(index);
     }
@@ -408,13 +408,13 @@ fn open_item_menu(
             label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDuplicate", "duplicate"),
             dangerous: false,
             bordered: false,
-            command: raw(duplicate, format!("{{\"index\":{index}}}")),
+            command: raw(duplicate, format!("[{index}]")),
         },
         ContextMenuItem {
             label: rw_i18n::t("gui.spriteSelectorItem.contextMenuExport", "export"),
             dangerous: false,
             bordered: false,
-            command: raw(export, format!("{{\"index\":{index}}}")),
+            command: raw(export, format!("[{index}]")),
         },
     ];
     if can_delete {
@@ -422,7 +422,7 @@ fn open_item_menu(
             label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDelete", "delete"),
             dangerous: true,
             bordered: true,
-            command: raw(delete, format!("{{\"index\":{index}}}")),
+            command: raw(delete, format!("[{index}]")),
         });
     }
     widgets::open_context_menu(ui, id, pos, items);
@@ -524,17 +524,31 @@ fn action_spec(kind: AssetKind, is_stage: bool) -> ActionMenuSpec {
     ActionMenuSpec {
         title,
         main_icon,
-        main_action: raw(main_method(kind, is_stage), "{}".to_string()),
+        main_action: library_action(main_method(kind, is_stage)),
         more: more
             .into_iter()
             .map(|(id, default, method, icon)| MoreButton {
                 title: rw_i18n::t(id, default),
                 icon,
-                action: raw(method, "{}".to_string()),
+                action: if method.ends_with("Library") {
+                    library_action(method)
+                } else {
+                    raw(method, "[]".to_string())
+                },
             })
             .collect(),
         tooltip_place: TooltipPlace::Right,
     }
+}
+
+fn library_action(method: &str) -> rw_core::Command {
+    use rw_core::LibraryKind;
+    let kind = match method {
+        "openBackdropLibrary" => LibraryKind::Backdrop,
+        "openCostumeLibrary" => LibraryKind::Costume,
+        _ => LibraryKind::Sound,
+    };
+    rw_core::Command::OpenLibrary { kind }
 }
 
 fn main_method(kind: AssetKind, is_stage: bool) -> &'static str {

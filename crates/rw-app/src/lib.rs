@@ -122,6 +122,36 @@ impl RustWarpApp {
         }
     }
 
+    fn apply_appearance(&mut self, ctx: &egui::Context) {
+        use rw_theme::{Accent, Mode, blocks::BlockTheme, preferences::Preferences};
+        let mut preferences = Preferences::from(&self.theme);
+        let previous = preferences;
+        if let Some(dark) = self.state.gui_dark.take() {
+            preferences.mode = if dark { Mode::Dark } else { Mode::Light };
+        }
+        if let Some(blocks) = self.state.blocks_theme.take() {
+            preferences.blocks = match blocks.as_str() {
+                "dark" => BlockTheme::Dark,
+                "high-contrast" => BlockTheme::HighContrast,
+                _ => BlockTheme::Three,
+            };
+        }
+        if let Some(accent) = self.state.accent.take() {
+            preferences.accent = match accent.as_str() {
+                "purple" => Accent::Purple,
+                "blue" => Accent::Blue,
+                "rainbow" => Accent::Rainbow,
+                _ => Accent::Red,
+            };
+        }
+        if preferences != previous {
+            self.theme = preferences.theme();
+            self.theme.apply(ctx);
+            #[cfg(target_arch = "wasm32")]
+            preferences.persist();
+        }
+    }
+
     fn pump_events(&mut self) {
         for ev in self.rt.poll() {
             if matches!(ev, rw_core::Event::ProjectLoaded) {
@@ -366,6 +396,14 @@ impl eframe::App for RustWarpApp {
         let capture = pixel_test::prepare(self, &ctx);
         #[cfg(not(target_arch = "wasm32"))]
         let capture: Option<String> = None;
+        self.apply_appearance(&ctx);
+        if let Some(request) = self.state.addon_settings.take() {
+            let url = match request {
+                rw_core::AddonSettingsRequest::All => "/addons.html".to_owned(),
+                rw_core::AddonSettingsRequest::Addon(id) => format!("/addons.html#{id}"),
+            };
+            ctx.open_url(egui::OpenUrl::new_tab(url));
+        }
         self.addons
             .before_frame(&ctx, &mut self.state, self.rt.as_mut());
         if capture.as_deref() == Some("stage-running") {
@@ -464,6 +502,10 @@ impl eframe::App for RustWarpApp {
                     self.sound.show(&mut child, state, rt, &theme);
                 }
             });
+
+            if state.tab == EditorTab::Code {
+                rw_gui::target_pane::show_watermark(ui, state, tab_panel);
+            }
 
             // タブ（パネルの上に 1px 重なる）
             show_tabs(ui, state, &theme, layout.tab_list);
