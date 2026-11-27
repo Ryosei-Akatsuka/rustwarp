@@ -4,6 +4,10 @@ import AudioEngine from 'scratch-audio';
 import {BitmapAdapter} from '@turbowarp/scratch-svg-renderer';
 
 import {assetMethods, emitCostumeAsset, emitCostumeThumbnail, emitSoundData, emitSoundSamples, getTarget} from './assets.js';
+import {assetActions} from './asset-actions.js';
+import {audioMethods} from './editor-audio.js';
+import {editorActions} from './editor-actions.js';
+import {download, withExtension} from './download.js';
 import {connectEvents} from './events.js';
 import {createStorage, defaultProject, initialProject, loadProjectId, loadProjectUrl} from './projects.js';
 import {connectStage} from './stage.js';
@@ -35,22 +39,12 @@ function decodeBlockEvent(event) {
     return data;
 }
 
-function download(blob, title) {
-    const link = document.createElement('a');
-    const url = URL.createObjectURL(blob);
-    link.href = url;
-    link.download = /\.sb3$/i.test(title) ? title : `${title}.sb3`;
-    document.body.append(link);
-    link.click();
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 export function createHost(editorCanvas) {
     let events = [];
     let onEvents;
     let operations = Promise.resolve();
     let title = 'Project';
+    let projectId = null;
 
     function emit(type, data) {
         const wasEmpty = events.length === 0;
@@ -91,7 +85,7 @@ export function createHost(editorCanvas) {
     vm.initialized = true;
     renderer.draw();
 
-    const stage = connectStage(vm, editorCanvas);
+    const stage = connectStage(vm, editorCanvas, emit, reportError);
     const updateToolbox = connectEvents(vm, stage, emit, reportError);
     const file = document.getElementById('project-file');
     file.addEventListener('change', event => {
@@ -107,12 +101,19 @@ export function createHost(editorCanvas) {
     vm.setRuntimeOptions({maxClones: 300, miscLimits: true, fencing: true});
     renderer.setUseHighQualityRender(false);
 
-    async function loadProject(data, nextTitle = 'Project') {
+    const editor = editorActions(vm, stage, emit, enqueue, {
+        loadProject, title: () => title, projectId: () => projectId,
+    });
+
+    async function loadProject(data, nextTitle = 'Project', nextId = null) {
         stage.finishPress();
         vm.quit();
         try {
             await vm.loadProject(data);
             title = nextTitle;
+            projectId = nextId;
+            editor.projectLoaded();
+            emit('projectMetadata', {title, project_id: projectId});
             renderer.draw();
             emit('projectLoaded');
         } finally {
@@ -122,7 +123,7 @@ export function createHost(editorCanvas) {
 
     async function saveProject(filename = title) {
         const blob = await vm.saveProjectSb3();
-        download(blob, filename || 'Project');
+        download(blob, withExtension(filename || 'Project', '.sb3'));
         emit('projectSaved', {bytes: Array.from(new Uint8Array(await blob.arrayBuffer()))});
     }
 
@@ -147,10 +148,22 @@ export function createHost(editorCanvas) {
         }
     }
 
+    const assets = assetMethods(vm);
+    const audio = audioMethods(vm, emit, assets.addSound);
     const raw = {
-        ...assetMethods(vm),
+        ...assets,
+        ...assetActions(vm, assets, enqueue, editor.rememberDeletion),
+        ...audio,
+        ...editor.raw,
         loadProjectFile: () => file.click(),
         loadDefaultProject: () => loadProject(defaultProject),
+        'tw.newProject': () => loadProject(defaultProject),
+        'tw.setProjectTitle': title => raw.setProjectTitle(title),
+        'tw.setLocale': locale => vm.setLocale(locale, {}),
+        setFramerate: fps => {
+            if (!Number.isFinite(fps) || fps <= 0) throw new Error('Expected a positive framerate');
+            return vm.setFramerate(fps);
+        },
         saveProject,
         setProjectTitle: next => { title = next; },
         setCompilerOptions: options => vm.setCompilerOptions(options),
@@ -182,7 +195,6 @@ export function createHost(editorCanvas) {
         },
         addSprite: input => vm.addSprite(Array.isArray(input) ? Uint8Array.from(input) : input),
         duplicateSprite: id => vm.duplicateSprite(id),
-        deleteSprite: id => vm.deleteSprite(id),
         renameSprite: (id, name) => vm.renameSprite(id, name),
         reorderTarget: (from, to) => vm.reorderTarget(from, to),
         postSpriteInfo: data => vm.postSpriteInfo(data),
@@ -205,6 +217,11 @@ export function createHost(editorCanvas) {
         'tw.setLocale': ({locale}) => vm.setLocale(locale, {}),
     };
 
+    const immediate = new Set([
+        'loadProjectFile', 'openURL', 'tw.openPackager', 'tw.openProjectPage',
+        'uploadSprite', 'uploadCostume', 'uploadBackdrop', 'uploadSound', 'playSoundPreview', 'stopSoundPreview',
+    ]);
+
     const commands = {
         greenFlag: () => vm.greenFlag(),
         stopAll: () => {
@@ -214,7 +231,7 @@ export function createHost(editorCanvas) {
         setEditingTarget: ({id}) => vm.setEditingTarget(getTarget(vm, id).id),
         loadProject: ({bytes}) => loadProject(Uint8Array.from(bytes)),
         loadProjectUrl: async ({url}) => loadProject(await loadProjectUrl(url)),
-        loadProjectId: async ({id}) => loadProject(await loadProjectId(id)),
+        loadProjectId: async ({id}) => loadProject(await loadProjectId(id), 'Project', scratchId(id)),
         saveProject: () => saveProject(),
         setTurboMode: ({enabled}) => vm.setTurboMode(enabled),
         setFramerate: ({fps}) => vm.setFramerate(fps),
@@ -243,12 +260,13 @@ export function createHost(editorCanvas) {
             try {
                 const command = JSON.parse(json);
                 if (!Object.hasOwn(commands, command.type)) throw new Error(`Unknown command: ${command.type}`);
-                if (command.type === 'raw' && command.method === 'loadProjectFile') {
-                    // Keep opening the picker within the current user gesture.
-                    commands.raw(command);
+                if (command.type === 'raw' && immediate.has(command.method)) {
+                    // Keep browser pickers and popups within the current user gesture.
+                    const result = commands.raw(command);
+                    return result?.catch?.(error => reportError(error, command.method));
                 } else {
                     const name = command.type === 'raw' ? command.method : command.type;
-                    enqueue(() => commands[command.type](command), name);
+                    return enqueue(() => commands[command.type](command), name);
                 }
             } catch (error) {
                 reportError(error, 'Invalid command');
@@ -271,13 +289,18 @@ export function createHost(editorCanvas) {
         },
     };
 
+    function scratchId(value) {
+        return /^#?(\d+)(?:\?|$)/.exec(value)?.[1] ?? null;
+    }
+
     return {
         vm,
         start() {
-            const initial = enqueue(async () => loadProject(await initialProject()), 'Load initial project');
+            const initial = enqueue(async () => loadProject(await initialProject(), 'Project',
+                new URLSearchParams(location.search).has('project_url') ? null : scratchId(location.hash)), 'Load initial project');
             window.addEventListener('hashchange', () => {
                 if (/^#\d+(?:\?|$)/.test(location.hash)) {
-                    enqueue(async () => loadProject(await loadProjectId(location.hash)), 'Load project ID');
+                    enqueue(async () => loadProject(await loadProjectId(location.hash), 'Project', scratchId(location.hash)), 'Load project ID');
                 }
             });
             return initial;

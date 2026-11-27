@@ -18,9 +18,11 @@
 //! ```
 
 use crate::Command;
+use serde::{Deserialize, Serialize};
 
 /// ライブラリの種類。`components/library/` を使う 5 つの画面。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum LibraryKind {
     Sprite,
     Costume,
@@ -42,6 +44,7 @@ pub enum ModalKind {
     Confirm,
     /// リストアポイント（自動保存）管理。
     RestorePoints,
+    SoundRecorder,
     /// プロジェクトを読み込めなかったときのエラー表示。
     InvalidProject,
     /// About / Credits。
@@ -363,8 +366,9 @@ impl Default for CustomExtensionState {
 }
 
 /// 復元ポイント 1 件。実際の保存データはホスト側が持つ。
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RestorePoint {
+    pub id: u64,
     pub label: String,
     pub size_bytes: usize,
 }
@@ -373,6 +377,7 @@ pub struct RestorePoint {
 #[derive(Clone, Debug)]
 pub struct RestorePointState {
     pub points: Vec<RestorePoint>,
+    pub total_size: usize,
     /// 自動保存の間隔（分）。`0` は「しない」。
     pub interval_minutes: u32,
 }
@@ -381,9 +386,23 @@ impl Default for RestorePointState {
     fn default() -> Self {
         Self {
             points: Vec::new(),
+            total_size: 0,
             interval_minutes: 5,
         }
     }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SoundRecorderState {
+    pub ready: bool,
+    pub recording: bool,
+    pub has_samples: bool,
+    pub encoding: bool,
+    pub level: f32,
+    pub levels: Vec<f32>,
+    pub trim_start: f32,
+    pub trim_end: f32,
+    pub error: Option<String>,
 }
 
 /// すべてのオーバーレイの状態。`AppState::modals` に入る。
@@ -408,6 +427,7 @@ pub struct Modals {
     pub loader: LoaderState,
     pub invalid_project: Option<String>,
     pub restore_points: RestorePointState,
+    pub recorder: SoundRecorderState,
 }
 
 impl Modals {

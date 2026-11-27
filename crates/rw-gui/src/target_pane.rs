@@ -136,7 +136,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
     let spec = action_menu::ActionMenuSpec {
         title: rw_i18n::t("gui.spriteSelector.addSpriteFromLibrary", "Choose a Sprite"),
         main_icon: rw_theme::gui_asset!("components/action-menu/icon--sprite.svg"),
-        main_action: widgets::raw("openSpriteLibrary", "{}".to_string()),
+        main_action: rw_core::Command::OpenLibrary { kind: rw_core::LibraryKind::Sprite },
         more: vec![
             action_menu::MoreButton {
                 title: rw_i18n::t("gui.spriteSelector.addSpriteFromFile", "Upload Sprite"),
@@ -156,7 +156,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
             action_menu::MoreButton {
                 title: rw_i18n::t("gui.spriteSelector.addSpriteFromLibrary", "Choose a Sprite"),
                 icon: rw_theme::gui_asset!("components/action-menu/icon--search.svg"),
-                action: widgets::raw("openSpriteLibrary", "{}".to_string()),
+                action: rw_core::Command::OpenLibrary { kind: rw_core::LibraryKind::Sprite },
             },
         ],
         tooltip_place: widgets::TooltipPlace::Left,
@@ -166,6 +166,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         egui::Id::unique("rw_sprite_add_menu"),
         main_rect,
         &spec,
+        state,
         rt,
         theme,
     );
@@ -271,4 +272,31 @@ fn sample_targets() -> Vec<Target> {
         });
     }
     targets
+}
+
+/// Draw the editing sprite's costume at the top right of the block workspace.
+pub fn show_watermark(ui: &egui::Ui, state: &AppState, panel: egui::Rect) {
+    let Some(target) = state.editing() else {
+        return;
+    };
+    let Some(source) = thumbnails::source(state, &target.id, target.current_costume) else {
+        return;
+    };
+    let bounds = egui::Rect::from_min_size(
+        panel.right_top() + egui::vec2(-68.0, 20.0),
+        egui::vec2(48.0, 48.0),
+    );
+    let image = egui::Image::new(source);
+    if let Ok(egui::load::TexturePoll::Ready { texture }) =
+        image.load_for_size(ui.ctx(), bounds.size())
+    {
+        let scale = (bounds.width() / texture.size.x).min(bounds.height() / texture.size.y).min(1.0);
+        let rect = egui::Rect::from_min_size(
+            bounds.right_top() - egui::vec2(texture.size.x * scale, 0.0),
+            texture.size * scale,
+        );
+        egui::Image::new(egui::ImageSource::Texture(texture))
+            .tint(egui::Color32::from_white_alpha(89))
+            .paint_at(ui, rect);
+    }
 }

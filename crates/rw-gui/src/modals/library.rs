@@ -119,6 +119,9 @@ pub fn show(
     };
 
     if frame.close {
+        if state.modals.library.playing.is_some() {
+            rt.send(Command::Raw { method: "stopSoundPreview".into(), args_json: "[]".into() });
+        }
         state.modals.close();
         return;
     }
@@ -153,14 +156,12 @@ pub fn show(
             }
         }
         Some(Action::Play(index)) => {
-            if let Some(item) = items.get(index) {
-                if let Some(md5) = &item.md5ext {
-                    rt.send(Command::Raw {
-                        method: "playSoundPreview".into(),
-                        args_json: serde_json::to_string(&[md5]).unwrap_or_default(),
-                    });
-                    state.modals.library.playing = Some(index);
-                }
+            if let Some(sound) = items.get(index).and_then(|item| item.sound.as_ref()) {
+                rt.send(Command::Raw {
+                    method: "playSoundPreview".into(),
+                    args_json: serde_json::json!([sound.md5ext]).to_string(),
+                });
+                state.modals.library.playing = Some(index);
             }
         }
         Some(Action::Stop) => {
@@ -1108,6 +1109,9 @@ fn select(
             }
         }
         LibraryKind::Sound => {
+            if state.modals.library.playing.is_some() {
+                rt.send(Command::Raw { method: "stopSoundPreview".into(), args_json: "[]".into() });
+            }
             if let Some(sound) = &item.sound {
                 let vm_sound = serde_json::json!({
                     "format": sound.data_format,

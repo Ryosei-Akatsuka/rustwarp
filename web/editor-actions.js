@@ -1,0 +1,170 @@
+import RestorePoints from './restore-points.js';
+import {download, withExtension} from './download.js';
+
+const PACKAGER = 'https://packager.turbowarp.org';
+const USERNAME_KEY = 'tw:username';
+const CLOUD_KEY = 'tw:cloud';
+
+function readPreference(key) {
+    try { return localStorage.getItem(key); } catch { return null; }
+}
+
+function writePreference(key, value) {
+    try { localStorage.setItem(key, value); } catch { /* Storage may be unavailable. */ }
+}
+
+function openURL(value) {
+    const url = new URL(value, location.href);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('Expected an HTTP(S) URL');
+    window.open(url.href, '_blank', 'noopener,noreferrer');
+}
+
+export function editorActions(vm, stage, emit, enqueue, {loadProject, title, projectId}) {
+    const trusted = new Set();
+    let packager;
+    let deletion;
+    let changed = false;
+    let restoreTimer;
+    let cloudEnabled = readPreference(CLOUD_KEY) !== 'false';
+    const isTrusted = url => {
+        if (trusted.has(url)) return true;
+        try { return new URL(url).origin === 'https://extensions.turbowarp.org'; } catch { return false; }
+    };
+    vm.securityManager.getSandboxMode = url => isTrusted(url) ? 'unsandboxed' : 'iframe';
+    vm.securityManager.canLoadExtensionFromProject = isTrusted;
+
+    function setUsername(username) {
+        if (typeof username !== 'string') throw new Error('Expected a username');
+        vm.postIOData('userData', {username});
+        writePreference(USERNAME_KEY, username);
+        emit('usernameChanged', {username});
+    }
+    setUsername(readPreference(USERNAME_KEY) ?? `player${Math.floor(Math.random() * 10000)}`);
+    // No remote cloud provider is configured. The VM keeps all cloud values local.
+    emit('cloudVariablesChanged', {enabled: cloudEnabled});
+
+    function rememberDeletion(restore, kind) {
+        if (typeof restore === 'function') {
+            deletion = restore;
+            emit('deletionChanged', {kind});
+        }
+    }
+
+    const updateRestorePoints = async () => {
+        const {restorePoints, totalSize} = await RestorePoints.getAllRestorePoints();
+        emit('restorePointsUpdated', {
+            points: restorePoints.map(point => ({
+                id: point.id,
+                label: point.title,
+                size_bytes: point.projectSize + point.thumbnailSize +
+                    Object.values(point.assets).reduce((total, size) => total + size, 0),
+            })),
+            total_size: totalSize,
+            interval_minutes: Math.max(0, Math.round(RestorePoints.readInterval() / 60000)),
+        });
+    };
+
+    const createRestorePoint = async type => {
+        await RestorePoints.createRestorePoint(vm, title(), type);
+        if (type === RestorePoints.TYPE_AUTOMATIC) await RestorePoints.removeExtraneousRestorePoints();
+        changed = false;
+        await updateRestorePoints();
+    };
+
+    function scheduleRestore() {
+        clearTimeout(restoreTimer);
+        const interval = RestorePoints.readInterval();
+        if (interval <= 0) return;
+        restoreTimer = setTimeout(async () => {
+            if (changed) {
+                await enqueue(() => createRestorePoint(RestorePoints.TYPE_AUTOMATIC), 'Automatic restore point');
+            }
+            scheduleRestore();
+        }, interval);
+    }
+    vm.on('PROJECT_CHANGED', () => { changed = true; });
+    scheduleRestore();
+
+    window.addEventListener('message', event => {
+        if (event.origin !== PACKAGER || !packager || event.source !== packager ||
+                event.data?.p4?.type !== 'ready-for-import') return;
+        const post = (type, extra, transfer = []) => event.source.postMessage({p4: {type, ...extra}}, PACKAGER, transfer);
+        post('start-import');
+        enqueue(async () => {
+            try {
+                const name = withExtension(title(), '.sb3');
+                const data = await vm.saveProjectSb3('arraybuffer');
+                post('finish-import', {name, data}, [data]);
+            } catch (error) {
+                post('cancel-import');
+                throw error;
+            }
+        }, 'Export to Packager');
+    });
+
+    return {
+        rememberDeletion,
+        projectLoaded() {
+            deletion = null;
+            changed = false;
+            emit('deletionChanged', {kind: null});
+        },
+        raw: {
+            openURL,
+            'tw.openPackager': () => {
+                const params = new URLSearchParams({import_from: location.origin});
+                packager = window.open(`${PACKAGER}/?${params}`);
+            },
+            'tw.openProjectPage': () => {
+                const id = projectId();
+                if (id) openURL(`https://scratch.mit.edu/projects/${id}/`);
+            },
+            'tw.restoreDeleted': async () => {
+                if (!deletion) return;
+                await deletion();
+                deletion = null;
+                emit('deletionChanged', {kind: null});
+            },
+            'tw.changeUsername': setUsername,
+            'tw.toggleCloudVariables': () => {
+                cloudEnabled = !cloudEnabled;
+                writePreference(CLOUD_KEY, cloudEnabled);
+                emit('cloudVariablesChanged', {enabled: cloudEnabled});
+            },
+            setExtensionUnsandboxed: (...urls) => {
+                if (urls.some(url => typeof url !== 'string' || !url.startsWith('data:'))) {
+                    throw new Error('Explicit unsandboxed trust requires a local extension');
+                }
+                urls.forEach(url => trusted.add(url));
+            },
+            'procedures.enableReturn': () => emit('procedureReturnsEnabled'),
+            'restorePoints.list': updateRestorePoints,
+            'restorePoints.create': () => createRestorePoint(RestorePoints.TYPE_MANUAL),
+            'restorePoints.load': async id => {
+                const {title: name, blob} = await RestorePoints.exportRestorePoint(id);
+                await loadProject(await blob.arrayBuffer(), name);
+            },
+            'restorePoints.export': async id => {
+                const {title: name, blob} = await RestorePoints.exportRestorePoint(id);
+                download(blob, withExtension(name, '.sb3'));
+            },
+            'restorePoints.delete': async id => {
+                await RestorePoints.deleteRestorePoint(id);
+                await updateRestorePoints();
+            },
+            'restorePoints.deleteAll': async () => {
+                await RestorePoints.deleteAllRestorePoints();
+                await updateRestorePoints();
+            },
+            'restorePoints.setInterval': minutes => {
+                if (!Number.isFinite(minutes) || minutes < 0) throw new Error('Expected a restore interval in minutes');
+                RestorePoints.setInterval(minutes === 0 ? -1 : minutes * 60000);
+                scheduleRestore();
+                return updateRestorePoints();
+            },
+            'stageEyedropper.start': () => stage.setEyedropper(true),
+            'stageEyedropper.cancel': () => stage.setEyedropper(false),
+            'stageEyedropper.sample': (x, y) => stage.sampleColor(x, y),
+        },
+    };
+}

@@ -5,14 +5,14 @@ import {connectMonitors} from './monitors.js';
 const DRAG_THRESHOLD = 3;
 const DRAG_DELAY = 400;
 
-export function connectStage(vm, editorCanvas) {
+export function connectStage(vm, editorCanvas, emit, reportError) {
     const renderer = vm.renderer;
     const stage = document.getElementById('stage');
     const overlays = document.getElementById('stage-overlays');
     const dragPreview = document.getElementById('drag-preview');
     const question = document.getElementById('question');
     const answer = document.getElementById('answer');
-    const monitors = connectMonitors(vm, document.getElementById('monitors'));
+    const monitors = connectMonitors(vm, document.getElementById('monitors'), reportError);
     overlays.prepend(renderer.overlayContainer);
 
     let rect;
@@ -20,6 +20,7 @@ export function connectStage(vm, editorCanvas) {
     let editorDragStyle = true;
     let press;
     let drag;
+    let eyedropper = false;
     const pressedKeys = new Map();
 
     function coordinates(event) {
@@ -111,8 +112,34 @@ export function connectStage(vm, editorCanvas) {
         press = null;
     }
 
+    function sampleColor(x, y, selected = false) {
+        const point = coordinates({clientX: x, clientY: y});
+        if (!inside(point)) return;
+        const {data, width, height, color} = renderer.extractColor(point.x, point.y, 20);
+        emit('stageColorSampled', {
+            x, y, width, height, rgba: Array.from(color ? [color.r, color.g, color.b, color.a] : []),
+            pixels: Array.from(data), selected,
+        });
+    }
+
+    function setEyedropper(enabled) {
+        eyedropper = enabled;
+        if (enabled) finishPress(press?.point, true);
+        editorCanvas.classList.toggle('stage-eyedropper', enabled);
+        if (!enabled) emit('stageEyedropperEnded');
+    }
+
     document.addEventListener('pointerdown', event => {
         const point = coordinates(event);
+        if (eyedropper) {
+            if (inside(point) && event.button === 0) {
+                sampleColor(event.clientX, event.clientY, true);
+                event.preventDefault();
+                event.stopPropagation();
+            }
+            setEyedropper(false);
+            return;
+        }
         if (press || event.target !== editorCanvas || !inside(point)) return;
         press = {point, id: event.pointerId, button: event.button};
         if (event.button === 0) {
@@ -123,6 +150,10 @@ export function connectStage(vm, editorCanvas) {
 
     document.addEventListener('pointermove', event => {
         const point = coordinates(event);
+        if (eyedropper) {
+            sampleColor(event.clientX, event.clientY);
+            return;
+        }
         if (!point || (press ? event.pointerId !== press.id : !inside(point))) return;
         if (press?.button === 0 && !drag &&
                 Math.hypot(point.x - press.point.x, point.y - press.point.y) > DRAG_THRESHOLD) {
@@ -158,6 +189,10 @@ export function connectStage(vm, editorCanvas) {
     }, true);
 
     document.addEventListener('keydown', event => {
+        if (eyedropper && event.key === 'Escape') {
+            setEyedropper(false);
+            return;
+        }
         if (!rect || event.isComposing ||
             ![document, document.body, editorCanvas].includes(event.target)) return;
         const {keyCode} = event;
@@ -201,21 +236,31 @@ export function connectStage(vm, editorCanvas) {
     function resizeMonitors() {
         if (!rect) return;
         const [width, height] = renderer.getNativeSize();
+        monitors.style.setProperty('--monitor-width', `${width}px`);
+        monitors.style.setProperty('--monitor-height', `${height}px`);
         monitors.style.transform = `scale(${rect[2] / width}, ${rect[3] / height})`;
     }
 
     return {
         resizeMonitors,
+        setEyedropper,
+        sampleColor,
         updateMonitors(records) {
             monitorRecords = records;
             if (rect) monitors.update(records);
         },
         finishPress: () => finishPress(press?.point, true),
-        setEditorDragStyle: value => { editorDragStyle = value; },
+        setEditorDragStyle: value => {
+            editorDragStyle = value;
+            monitors.setDraggable(value);
+        },
         setRect(next) {
             if (next && (next[2] <= 0 || next[3] <= 0)) next = null;
             if (next ? next.every((value, index) => value === rect?.[index]) : !rect) return;
-            if (!next) finishPress(press?.point, true);
+            if (!next) {
+                finishPress(press?.point, true);
+                if (eyedropper) setEyedropper(false);
+            }
             const previous = rect;
             rect = next;
             stage.hidden = overlays.hidden = !rect;

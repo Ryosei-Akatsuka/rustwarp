@@ -867,6 +867,43 @@ impl Editor {
         let Some(mut edit) = self.field.take() else {
             return;
         };
+        if edit.eyedropper {
+            if let Some(sample) = &self.stage_color {
+                if sample.selected {
+                    let [r, g, b, _] = sample.rgba;
+                    let color = format!("#{r:02x}{g:02x}{b:02x}");
+                    self.stage_color = None;
+                    self.commit_field(edit, color.clone(), color, rt);
+                    return;
+                }
+                let texture = ui.ctx().load_texture(
+                    "stage-eyedropper",
+                    sample.image.clone(),
+                    egui::TextureOptions::NEAREST,
+                );
+                let painter = ui.ctx().layer_painter(egui::LayerId::new(
+                    egui::Order::Tooltip,
+                    egui::Id::unique("stage-eyedropper"),
+                ));
+                let rect = Rect::from_center_size(sample.point + vec2(56.0, -56.0), vec2(80.0, 80.0));
+                painter.image(
+                    texture.id(),
+                    rect,
+                    Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                painter.rect_stroke(rect, 0.0, Stroke::new(2.0, Color32::BLACK), StrokeKind::Outside);
+                painter.rect_stroke(
+                    Rect::from_center_size(rect.center(), vec2(6.0, 6.0)),
+                    0.0,
+                    Stroke::new(1.0, Color32::BLACK),
+                    StrokeKind::Outside,
+                );
+                ui.ctx().data_mut(|data| data.insert_temp(egui::Id::unique("stage-eyedropper-texture"), texture));
+            }
+            self.field = Some(edit);
+            return;
+        }
         let model = if edit.from_flyout {
             &self.flyout.workspace
         } else {
@@ -884,6 +921,16 @@ impl Editor {
         let color = arg.kind == "field_colour_slider";
         let matrix = arg.kind == "field_matrix";
         let note = arg.kind == "field_note";
+        let note_extension = note.then(|| {
+            model
+                .blocks
+                .values()
+                .find(|parent| parent.children().any(|child| child == &edit.block))
+                .and_then(|parent| parent.opcode.split_once('_'))
+                .map_or("music", |(extension, _)| extension)
+                .to_owned()
+        });
+        let sound_menu = block.opcode == "sound_sounds_menu";
         let matrix_off = definitions::definition(&self.definitions, &block.opcode)
             .map(|definition| palette.block(definition)[2])
             .unwrap_or_else(|| palette.category("more")[2]);
@@ -914,8 +961,14 @@ impl Editor {
                             .max_height(240.0)
                             .show(ui, |ui| {
                                 for (label, value) in options {
-                                    if ui.selectable_label(edit.value == value, &label).clicked() {
-                                        selected = Some((label, value));
+                                    let record = sound_menu && value.is_empty() && label == "record...";
+                                    if ui.selectable_label(!record && edit.value == value, &label).clicked() {
+                                        if record {
+                                            raw(rt, "recordSound", json!([]));
+                                            close = true;
+                                        } else {
+                                            selected = Some((label, value));
+                                        }
                                     }
                                 }
                                 if arg.kind == "field_variable" {
@@ -956,7 +1009,9 @@ impl Editor {
                         );
                     } else if note {
                         ui.add(egui::TextEdit::singleline(&mut edit.value).desired_width(64.0));
-                        crate::special_fields::edit_note(ui, &mut edit.value);
+                        if let Some(pitch) = crate::special_fields::edit_note(ui, &mut edit.value) {
+                            raw(rt, "playNote", json!([pitch, note_extension]));
+                        }
                     } else if color {
                         let rgb = definitions::parse_color(&edit.value).unwrap_or(Color32::RED);
                         let mut hsv = edit.hsv.unwrap_or_else(|| {
@@ -970,6 +1025,10 @@ impl Editor {
                                 .map(|v| (v * 255.0).round() as u8);
                             edit.value = format!("#{r:02x}{g:02x}{b:02x}");
                             edit.hsv = Some(hsv);
+                        }
+                        if ui.button("Pick color from stage").clicked() {
+                            edit.eyedropper = true;
+                            raw(rt, "stageEyedropper.start", json!([]));
                         }
                     } else if !menu || arg.kind == "field_numberdropdown" {
                         let response = ui.add(
