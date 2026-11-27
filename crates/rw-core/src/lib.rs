@@ -73,6 +73,7 @@ pub enum Command {
     SetTurboMode { enabled: bool },
     SetFramerate { fps: u32 },
     SetInterpolation { enabled: bool },
+    GetCostumeAsset { target: TargetId, index: usize },
     /// scratch-blocks が VM に送るワークスペースイベントと同じ JSON を渡す
     BlockEvent { json: String },
     /// 上に当てはまらない操作。JS 側でメソッド名と引数を解釈する
@@ -89,6 +90,7 @@ pub enum Event {
     WorkspaceUpdate { target: TargetId, xml: String },
     RunningChanged { running: bool },
     TurboModeChanged { enabled: bool },
+    CostumeAsset { target: TargetId, index: usize, asset_id: String, data_url: String },
     ProjectSaved { bytes: Vec<u8> },
     Error { message: String },
 }
