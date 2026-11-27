@@ -1,4 +1,7 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
 
 use egui::{Color32, Ui};
 use image::RgbaImage;
@@ -157,7 +160,21 @@ struct ActiveCostume {
     key: CostumeKey,
     loaded: bool,
     last_name: String,
-    pending_updates: usize,
+    pending_updates: VecDeque<ExpectedUpdate>,
+}
+
+struct ExpectedUpdate {
+    center: Point,
+    bitmap: bool,
+}
+
+impl ExpectedUpdate {
+    fn matches(&self, costume: &Costume) -> bool {
+        let format = if self.bitmap { "png" } else { "svg" };
+        costume.data_format.eq_ignore_ascii_case(format)
+            && (self.center.x - costume.rotation_center_x).abs() < 0.000001
+            && (self.center.y - costume.rotation_center_y).abs() < 0.000001
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -308,6 +325,23 @@ impl Editor {
                 self.views.clear();
                 self.reset_document(Document::default(), View::default());
             }
+            Event::TargetsUpdate { targets, .. } => {
+                if let Some(active) = &mut self.active {
+                    let updated = targets
+                        .iter()
+                        .find(|target| target.id == active.key.target)
+                        .and_then(|target| target.costumes.get(active.key.index));
+                    if let Some(costume) = updated
+                        && let Some(index) = active
+                            .pending_updates
+                            .iter()
+                            .position(|expected| expected.matches(costume))
+                    {
+                        active.key.asset_id.clone_from(&costume.asset_id);
+                        active.pending_updates.drain(..=index);
+                    }
+                }
+            }
             Event::CostumeAsset {
                 target,
                 index,
@@ -344,16 +378,6 @@ impl Editor {
             index,
             asset_id: costume.asset_id.clone(),
         };
-        let same_slot = self
-            .active
-            .as_ref()
-            .is_some_and(|active| active.key.target == target && active.key.index == index);
-        if let Some(active) = &mut self.active {
-            if same_slot && active.key.asset_id != key.asset_id && active.pending_updates > 0 {
-                active.key.asset_id.clone_from(&key.asset_id);
-                active.pending_updates -= 1;
-            }
-        }
         let changed = self.active.as_ref().is_none_or(|active| active.key != key);
         if changed {
             if let Some(active) = &self.active {
@@ -367,7 +391,7 @@ impl Editor {
                 key: key.clone(),
                 loaded: false,
                 last_name: costume.name.clone(),
-                pending_updates: 0,
+                pending_updates: VecDeque::new(),
             });
             runtime.send(Command::GetCostumeAsset {
                 target: target.into(),
@@ -438,7 +462,7 @@ impl Editor {
         };
         let target = &active.key.target;
         let index = active.key.index;
-        match &self.document {
+        let (center, bitmap) = match &self.document {
             Document::Vector(vector) => {
                 let (svg, center) = vector.export(self.scene.as_deref());
                 raw(
@@ -446,6 +470,7 @@ impl Editor {
                     "updateSvg",
                     json!([index, svg, center.x, center.y, target]),
                 );
+                (center, false)
             }
             Document::Bitmap(bitmap) => match bitmap.export() {
                 Ok((data_url, center, _)) => {
@@ -454,14 +479,17 @@ impl Editor {
                         "updateBitmap",
                         json!([index, data_url, center.x, center.y, 2, target]),
                     );
+                    (center, true)
                 }
                 Err(error) => {
                     self.error = Some(error);
                     return;
                 }
             },
-        }
-        active.pending_updates += 1;
+        };
+        active
+            .pending_updates
+            .push_back(ExpectedUpdate { center, bitmap });
     }
 
     pub(crate) fn invalidate(&mut self) {
@@ -1397,6 +1425,16 @@ mod tests {
         assert!(args[1].as_str().unwrap().contains("<path"));
 
         meta.asset_id = "edited".into();
+        meta.rotation_center_x = args[2].as_f64().unwrap();
+        meta.rotation_center_y = args[3].as_f64().unwrap();
+        editor.on_event(&Event::TargetsUpdate {
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                costumes: vec![Costume::default(), Costume::default(), meta.clone()],
+                ..Default::default()
+            }],
+            editing_target: Some("sprite".into()),
+        });
         editor.sync(Some(("sprite", 2, &meta)), &mut runtime);
         assert_eq!(runtime.0.len(), 2);
         assert!(editor.can(Action::Undo));
