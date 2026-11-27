@@ -1,0 +1,3570 @@
+{
+  "argument_editor_boolean": {
+    "message0": " %1",
+    "args0": [
+      {
+        "type": "field_input_removable",
+        "name": "TEXT",
+        "text": "foo"
+      }
+    ],
+    "colour": {},
+    "colourSecondary": {},
+    "colourTertiary": {},
+    "colourQuaternary": {},
+    "extensions": [
+      "output_boolean"
+    ]
+  },
+  "argument_editor_string_number": {
+    "message0": " %1",
+    "args0": [
+      {
+        "type": "field_input_removable",
+        "name": "TEXT",
+        "text": "foo"
+      }
+    ],
+    "colour": {},
+    "colourSecondary": {},
+    "colourTertiary": {},
+    "colourQuaternary": {},
+    "extensions": [
+      "output_number",
+      "output_string"
+    ]
+  },
+  "argument_reporter_boolean": {
+    "message0": " %1",
+    "args0": [
+      {
+        "type": "field_label_serializable",
+        "name": "VALUE",
+        "text": ""
+      }
+    ],
+    "extensions": [
+      "colours_more",
+      "output_boolean"
+    ]
+  },
+  "argument_reporter_string_number": {
+    "message0": " %1",
+    "args0": [
+      {
+        "type": "field_label_serializable",
+        "name": "VALUE",
+        "text": ""
+      }
+    ],
+    "extensions": [
+      "colours_more",
+      "output_number",
+      "output_string"
+    ]
+  },
+  "colour_picker": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_colour_slider",
+        "name": "COLOUR",
+        "colour": "#800000"
+      }
+    ],
+    "outputShape": 2,
+    "output": "Colour"
+  },
+  "control_all_at_once": {
+    "message0": "all at once",
+    "message1": "%1",
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_clear_counter": {
+    "message0": "clear counter",
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_create_clone_of": {
+    "id": "control_start_as_clone",
+    "message0": "create clone of %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CLONE_OPTION"
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_create_clone_of_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "CLONE_OPTION",
+        "options": [
+          [
+            "myself",
+            "_myself_"
+          ]
+        ],
+        "dynamicMenu": "cloneMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$control.secondary",
+    "colourSecondary": "$control.secondary",
+    "colourTertiary": "$control.tertiary",
+    "colourQuaternary": "$control.quaternary",
+    "outputShape": 2
+  },
+  "control_delete_this_clone": {
+    "message0": "delete this clone",
+    "args0": [],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_end"
+    ]
+  },
+  "control_for_each": {
+    "type": "control_for_each",
+    "message0": "for each %1 in %2",
+    "message1": "%1",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "VARIABLE"
+      },
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_forever": {
+    "id": "control_forever",
+    "message0": "forever",
+    "message1": "%1",
+    "message2": "%1",
+    "lastDummyAlign2": "RIGHT",
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "args2": [
+      {
+        "type": "field_image",
+        "src": "repeat.svg",
+        "width": 24,
+        "height": 24,
+        "alt": "*",
+        "flip_rtl": true
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_end"
+    ]
+  },
+  "control_get_counter": {
+    "message0": "counter",
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "output_number"
+    ]
+  },
+  "control_if": {
+    "type": "control_if",
+    "message0": "if %1 then",
+    "message1": "%1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CONDITION",
+        "check": "Boolean"
+      }
+    ],
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_if_else": {
+    "type": "control_if_else",
+    "message0": "if %1 then",
+    "message1": "%1",
+    "message2": "else",
+    "message3": "%1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CONDITION",
+        "check": "Boolean"
+      }
+    ],
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "args3": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK2"
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_incr_counter": {
+    "message0": "increment counter",
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_repeat": {
+    "id": "control_repeat",
+    "message0": "repeat %1",
+    "message1": "%1",
+    "message2": "%1",
+    "lastDummyAlign2": "RIGHT",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "TIMES"
+      }
+    ],
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "args2": [
+      {
+        "type": "field_image",
+        "src": "repeat.svg",
+        "width": 24,
+        "height": 24,
+        "alt": "*",
+        "flip_rtl": true
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_repeat_until": {
+    "message0": "repeat until %1",
+    "message1": "%1",
+    "message2": "%1",
+    "lastDummyAlign2": "RIGHT",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CONDITION",
+        "check": "Boolean"
+      }
+    ],
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "args2": [
+      {
+        "type": "field_image",
+        "src": "repeat.svg",
+        "width": 24,
+        "height": 24,
+        "alt": "*",
+        "flip_rtl": true
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_start_as_clone": {
+    "id": "control_start_as_clone",
+    "message0": "when I start as a clone",
+    "args0": [],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_hat"
+    ]
+  },
+  "control_stop": {
+    "category": "control",
+    "colour": "$control.primary",
+    "colourSecondary": "$control.secondary",
+    "colourTertiary": "$control.tertiary",
+    "colourQuaternary": "$control.quaternary",
+    "previousStatement": null,
+    "message0": "stop %1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "STOP_OPTION",
+        "options": [
+          [
+            "all",
+            "all"
+          ],
+          [
+            "this script",
+            "this script"
+          ],
+          [
+            "other scripts in sprite",
+            "other scripts in sprite"
+          ]
+        ]
+      }
+    ]
+  },
+  "control_wait": {
+    "id": "control_wait",
+    "message0": "wait %1 seconds",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "DURATION"
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_wait_until": {
+    "message0": "wait until %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CONDITION",
+        "check": "Boolean"
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "control_while": {
+    "message0": "while %1",
+    "message1": "%1",
+    "message2": "%1",
+    "lastDummyAlign2": "RIGHT",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CONDITION",
+        "check": "Boolean"
+      }
+    ],
+    "args1": [
+      {
+        "type": "input_statement",
+        "name": "SUBSTACK"
+      }
+    ],
+    "args2": [
+      {
+        "type": "field_image",
+        "src": "repeat.svg",
+        "width": 24,
+        "height": 24,
+        "alt": "*",
+        "flip_rtl": true
+      }
+    ],
+    "category": "control",
+    "extensions": [
+      "colours_control",
+      "shape_statement"
+    ]
+  },
+  "data_addtolist": {
+    "message0": "add %1 to %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "ITEM"
+      },
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "shape_statement"
+    ]
+  },
+  "data_changevariableby": {
+    "message0": "change %1 by %2",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "VARIABLE"
+      },
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "category": "data",
+    "extensions": [
+      "colours_data",
+      "shape_statement"
+    ]
+  },
+  "data_deletealloflist": {
+    "message0": "delete all of %1",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "shape_statement"
+    ]
+  },
+  "data_deleteoflist": {
+    "message0": "delete %1 of %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "INDEX"
+      },
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "shape_statement"
+    ]
+  },
+  "data_hidelist": {
+    "message0": "hide list %1",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "shape_statement"
+    ]
+  },
+  "data_hidevariable": {
+    "message0": "hide variable %1",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "VARIABLE"
+      }
+    ],
+    "previousStatement": null,
+    "nextStatement": null,
+    "category": "data",
+    "extensions": [
+      "colours_data"
+    ]
+  },
+  "data_insertatlist": {
+    "message0": "insert %1 at %2 of %3",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "ITEM"
+      },
+      {
+        "type": "input_value",
+        "name": "INDEX"
+      },
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "shape_statement"
+    ]
+  },
+  "data_itemnumoflist": {
+    "message0": "item # of %1 in %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "ITEM"
+      },
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "output": null,
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists"
+    ],
+    "outputShape": 2
+  },
+  "data_itemoflist": {
+    "message0": "item %1 of %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "INDEX"
+      },
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "output": null,
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists"
+    ],
+    "outputShape": 2
+  },
+  "data_lengthoflist": {
+    "message0": "length of %1",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "output_number"
+    ]
+  },
+  "data_listcontainsitem": {
+    "message0": "%1 contains %2?",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "ITEM"
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "output_boolean"
+    ]
+  },
+  "data_listcontents": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_variable_getter",
+        "text": "",
+        "name": "LIST"
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "contextMenu_getListBlock",
+      "colours_data_lists",
+      "output_string"
+    ],
+    "checkboxInFlyout": true
+  },
+  "data_listindexall": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_numberdropdown",
+        "name": "INDEX",
+        "value": "1",
+        "min": 1,
+        "precision": 1,
+        "options": [
+          [
+            "1",
+            "1"
+          ],
+          [
+            "last",
+            "last"
+          ],
+          [
+            "all",
+            "all"
+          ]
+        ]
+      }
+    ],
+    "category": "data",
+    "extensions": [
+      "colours_textfield",
+      "output_string"
+    ]
+  },
+  "data_listindexrandom": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_numberdropdown",
+        "name": "INDEX",
+        "value": "1",
+        "min": 1,
+        "precision": 1,
+        "options": [
+          [
+            "1",
+            "1"
+          ],
+          [
+            "last",
+            "last"
+          ],
+          [
+            "random",
+            "random"
+          ]
+        ]
+      }
+    ],
+    "category": "data",
+    "extensions": [
+      "colours_textfield",
+      "output_string"
+    ]
+  },
+  "data_replaceitemoflist": {
+    "message0": "replace item %1 of %2 with %3",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "INDEX"
+      },
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "ITEM"
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "shape_statement"
+    ]
+  },
+  "data_setvariableto": {
+    "message0": "set %1 to %2",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "VARIABLE"
+      },
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "category": "data",
+    "extensions": [
+      "colours_data",
+      "shape_statement"
+    ]
+  },
+  "data_showlist": {
+    "message0": "show list %1",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "LIST",
+        "variableTypes": [
+          null
+        ]
+      }
+    ],
+    "category": "dataLists",
+    "extensions": [
+      "colours_data_lists",
+      "shape_statement"
+    ]
+  },
+  "data_showvariable": {
+    "message0": "show variable %1",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "VARIABLE"
+      }
+    ],
+    "previousStatement": null,
+    "nextStatement": null,
+    "category": "data",
+    "extensions": [
+      "colours_data"
+    ]
+  },
+  "data_variable": {
+    "message0": "%1",
+    "lastDummyAlign0": "CENTRE",
+    "args0": [
+      {
+        "type": "field_variable_getter",
+        "text": "",
+        "name": "VARIABLE",
+        "variableType": ""
+      }
+    ],
+    "category": "data",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "contextMenu_getVariableBlock",
+      "colours_data",
+      "output_string"
+    ]
+  },
+  "event_broadcast": {
+    "id": "event_broadcast",
+    "message0": "broadcast %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "BROADCAST_INPUT"
+      }
+    ],
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_statement"
+    ]
+  },
+  "event_broadcast_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "BROADCAST_OPTION",
+        "variableTypes": [
+          null
+        ],
+        "variable": "message1"
+      }
+    ],
+    "colour": "$event.secondary",
+    "colourSecondary": "$event.secondary",
+    "colourTertiary": "$event.tertiary",
+    "colourQuaternary": "$event.quaternary",
+    "extensions": [
+      "output_string"
+    ]
+  },
+  "event_broadcastandwait": {
+    "message0": "broadcast %1 and wait",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "BROADCAST_INPUT"
+      }
+    ],
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_statement"
+    ]
+  },
+  "event_touchingobjectmenu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "TOUCHINGOBJECTMENU",
+        "options": [
+          [
+            "mouse-pointer",
+            "_mouse_"
+          ],
+          [
+            "edge",
+            "_edge_"
+          ]
+        ]
+      }
+    ],
+    "extensions": [
+      "colours_event",
+      "output_string"
+    ]
+  },
+  "event_whenbackdropswitchesto": {
+    "message0": "when backdrop switches to %1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "BACKDROP",
+        "options": [],
+        "dynamicMenu": "backdropNamesMenu"
+      }
+    ],
+    "colour": "$event.primary",
+    "colourSecondary": "$event.secondary",
+    "colourTertiary": "$event.tertiary",
+    "colourQuaternary": "$event.quaternary",
+    "extensions": [
+      "shape_hat"
+    ]
+  },
+  "event_whenbroadcastreceived": {
+    "id": "event_whenbroadcastreceived",
+    "message0": "when I receive %1",
+    "args0": [
+      {
+        "type": "field_variable",
+        "name": "BROADCAST_OPTION",
+        "variableTypes": [
+          null
+        ],
+        "variable": "message1"
+      }
+    ],
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_hat"
+    ]
+  },
+  "event_whenflagclicked": {
+    "id": "event_whenflagclicked",
+    "message0": "when %1 clicked",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "green-flag.svg",
+        "width": 24,
+        "height": 24,
+        "alt": "flag"
+      }
+    ],
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_hat"
+    ]
+  },
+  "event_whengreaterthan": {
+    "message0": "when %1 > %2",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "WHENGREATERTHANMENU",
+        "options": [
+          [
+            "loudness",
+            "LOUDNESS"
+          ],
+          [
+            "timer",
+            "TIMER"
+          ]
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_hat"
+    ]
+  },
+  "event_whenkeypressed": {
+    "id": "event_whenkeypressed",
+    "message0": "when %1 key pressed",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "KEY_OPTION",
+        "options": [
+          [
+            "space",
+            "space"
+          ],
+          [
+            "up arrow",
+            "up arrow"
+          ],
+          [
+            "down arrow",
+            "down arrow"
+          ],
+          [
+            "right arrow",
+            "right arrow"
+          ],
+          [
+            "left arrow",
+            "left arrow"
+          ],
+          [
+            "any",
+            "any"
+          ],
+          [
+            "a",
+            "a"
+          ],
+          [
+            "b",
+            "b"
+          ],
+          [
+            "c",
+            "c"
+          ],
+          [
+            "d",
+            "d"
+          ],
+          [
+            "e",
+            "e"
+          ],
+          [
+            "f",
+            "f"
+          ],
+          [
+            "g",
+            "g"
+          ],
+          [
+            "h",
+            "h"
+          ],
+          [
+            "i",
+            "i"
+          ],
+          [
+            "j",
+            "j"
+          ],
+          [
+            "k",
+            "k"
+          ],
+          [
+            "l",
+            "l"
+          ],
+          [
+            "m",
+            "m"
+          ],
+          [
+            "n",
+            "n"
+          ],
+          [
+            "o",
+            "o"
+          ],
+          [
+            "p",
+            "p"
+          ],
+          [
+            "q",
+            "q"
+          ],
+          [
+            "r",
+            "r"
+          ],
+          [
+            "s",
+            "s"
+          ],
+          [
+            "t",
+            "t"
+          ],
+          [
+            "u",
+            "u"
+          ],
+          [
+            "v",
+            "v"
+          ],
+          [
+            "w",
+            "w"
+          ],
+          [
+            "x",
+            "x"
+          ],
+          [
+            "y",
+            "y"
+          ],
+          [
+            "z",
+            "z"
+          ],
+          [
+            "0",
+            "0"
+          ],
+          [
+            "1",
+            "1"
+          ],
+          [
+            "2",
+            "2"
+          ],
+          [
+            "3",
+            "3"
+          ],
+          [
+            "4",
+            "4"
+          ],
+          [
+            "5",
+            "5"
+          ],
+          [
+            "6",
+            "6"
+          ],
+          [
+            "7",
+            "7"
+          ],
+          [
+            "8",
+            "8"
+          ],
+          [
+            "9",
+            "9"
+          ]
+        ]
+      }
+    ],
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_hat"
+    ]
+  },
+  "event_whenstageclicked": {
+    "message0": "when stage clicked",
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_hat"
+    ]
+  },
+  "event_whenthisspriteclicked": {
+    "message0": "when this sprite clicked",
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_hat"
+    ]
+  },
+  "event_whentouchingobject": {
+    "message0": "when this sprite touches %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "TOUCHINGOBJECTMENU"
+      }
+    ],
+    "category": "event",
+    "extensions": [
+      "colours_event",
+      "shape_hat"
+    ]
+  },
+  "extension_microbit_display": {
+    "message0": "%1 %2 display %3",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/microbit-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      },
+      {
+        "type": "input_value",
+        "name": "MATRIX"
+      }
+    ],
+    "category": "pen",
+    "extensions": [
+      "colours_pen",
+      "shape_statement",
+      "scratch_extension"
+    ]
+  },
+  "extension_music_drum": {
+    "message0": "%1 %2 play drum %3",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/music-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      },
+      {
+        "type": "input_value",
+        "name": "NUMBER"
+      }
+    ],
+    "category": "more",
+    "extensions": [
+      "colours_more",
+      "shape_statement",
+      "scratch_extension"
+    ]
+  },
+  "extension_music_play_note": {
+    "message0": "%1 %2 play note %3 for %4 beats",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/music-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      },
+      {
+        "type": "input_value",
+        "name": "NOTE"
+      },
+      {
+        "type": "input_value",
+        "name": "BEATS"
+      }
+    ],
+    "category": "pen",
+    "extensions": [
+      "colours_pen",
+      "shape_statement",
+      "scratch_extension"
+    ]
+  },
+  "extension_music_reporter": {
+    "message0": "%1 %2 hey now, you're an all-star",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/music-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      }
+    ],
+    "category": "more",
+    "extensions": [
+      "colours_more",
+      "output_number",
+      "scratch_extension"
+    ]
+  },
+  "extension_pen_down": {
+    "message0": "%1 %2 pen down",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/pen-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      }
+    ],
+    "category": "more",
+    "extensions": [
+      "colours_more",
+      "shape_statement",
+      "scratch_extension"
+    ]
+  },
+  "extension_wedo_boolean": {
+    "message0": "%1 %2 O RLY?",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/wedo2-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      }
+    ],
+    "category": "more",
+    "extensions": [
+      "colours_more",
+      "output_boolean",
+      "scratch_extension"
+    ]
+  },
+  "extension_wedo_hat": {
+    "message0": "%1 %2 when I am wearing a hat",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/wedo2-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      }
+    ],
+    "category": "more",
+    "extensions": [
+      "colours_more",
+      "shape_hat",
+      "scratch_extension"
+    ]
+  },
+  "extension_wedo_motor": {
+    "message0": "%1 %2 turn a motor %3",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/wedo2-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      },
+      {
+        "type": "field_image",
+        "src": "rotate-right.svg",
+        "width": 24,
+        "height": 24
+      }
+    ],
+    "category": "more",
+    "extensions": [
+      "colours_more",
+      "shape_statement",
+      "scratch_extension"
+    ]
+  },
+  "extension_wedo_tilt_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "TILT",
+        "options": [
+          [
+            "Any",
+            "Any"
+          ],
+          [
+            "Whirl",
+            "Whirl"
+          ],
+          [
+            "South",
+            "South"
+          ],
+          [
+            "Back in time",
+            "Back in time"
+          ]
+        ]
+      }
+    ],
+    "extensions": [
+      "colours_more",
+      "output_string"
+    ]
+  },
+  "extension_wedo_tilt_reporter": {
+    "message0": "%1 %2 tilt angle %3",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "extensions/wedo2-block-icon.svg",
+        "width": 40,
+        "height": 40
+      },
+      {
+        "type": "field_vertical_separator"
+      },
+      {
+        "type": "input_value",
+        "name": "TILT"
+      }
+    ],
+    "category": "more",
+    "extensions": [
+      "colours_more",
+      "output_number",
+      "scratch_extension"
+    ]
+  },
+  "looks_backdropnumbername": {
+    "message0": "backdrop %1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "NUMBER_NAME",
+        "options": [
+          [
+            "number",
+            "number"
+          ],
+          [
+            "name",
+            "name"
+          ]
+        ]
+      }
+    ],
+    "category": "looks",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_looks",
+      "output_number"
+    ]
+  },
+  "looks_backdrops": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "BACKDROP",
+        "options": [],
+        "dynamicMenu": "backdropsMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$looks.secondary",
+    "colourSecondary": "$looks.secondary",
+    "colourTertiary": "$looks.tertiary",
+    "colourQuaternary": "$looks.quaternary",
+    "outputShape": 2
+  },
+  "looks_changeeffectby": {
+    "message0": "change %1 effect by %2",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "EFFECT",
+        "options": [
+          [
+            "color",
+            "COLOR"
+          ],
+          [
+            "fisheye",
+            "FISHEYE"
+          ],
+          [
+            "whirl",
+            "WHIRL"
+          ],
+          [
+            "pixelate",
+            "PIXELATE"
+          ],
+          [
+            "mosaic",
+            "MOSAIC"
+          ],
+          [
+            "brightness",
+            "BRIGHTNESS"
+          ],
+          [
+            "ghost",
+            "GHOST"
+          ]
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "CHANGE"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_changesizeby": {
+    "message0": "change size by %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CHANGE"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_changestretchby": {
+    "message0": "change stretch by %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "CHANGE"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_cleargraphiceffects": {
+    "message0": "clear graphic effects",
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_costume": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "COSTUME",
+        "options": [],
+        "dynamicMenu": "costumesMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$looks.secondary",
+    "colourSecondary": "$looks.secondary",
+    "colourTertiary": "$looks.tertiary",
+    "colourQuaternary": "$looks.quaternary",
+    "outputShape": 2
+  },
+  "looks_costumenumbername": {
+    "message0": "costume %1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "NUMBER_NAME",
+        "options": [
+          [
+            "number",
+            "number"
+          ],
+          [
+            "name",
+            "name"
+          ]
+        ]
+      }
+    ],
+    "category": "looks",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_looks",
+      "output_number"
+    ]
+  },
+  "looks_goforwardbackwardlayers": {
+    "message0": "go %1 %2 layers",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "FORWARD_BACKWARD",
+        "options": [
+          [
+            "forward",
+            "forward"
+          ],
+          [
+            "backward",
+            "backward"
+          ]
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "NUM"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_gotofrontback": {
+    "message0": "go to %1 layer",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "FRONT_BACK",
+        "options": [
+          [
+            "front",
+            "front"
+          ],
+          [
+            "back",
+            "back"
+          ]
+        ]
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_hide": {
+    "message0": "hide",
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_hideallsprites": {
+    "message0": "hide all sprites",
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_nextbackdrop": {
+    "message0": "next backdrop",
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_nextcostume": {
+    "message0": "next costume",
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_say": {
+    "message0": "say %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "MESSAGE"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_sayforsecs": {
+    "message0": "say %1 for %2 seconds",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "MESSAGE"
+      },
+      {
+        "type": "input_value",
+        "name": "SECS"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_seteffectto": {
+    "message0": "set %1 effect to %2",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "EFFECT",
+        "options": [
+          [
+            "color",
+            "COLOR"
+          ],
+          [
+            "fisheye",
+            "FISHEYE"
+          ],
+          [
+            "whirl",
+            "WHIRL"
+          ],
+          [
+            "pixelate",
+            "PIXELATE"
+          ],
+          [
+            "mosaic",
+            "MOSAIC"
+          ],
+          [
+            "brightness",
+            "BRIGHTNESS"
+          ],
+          [
+            "ghost",
+            "GHOST"
+          ]
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_setsizeto": {
+    "message0": "set size to %1 %",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "SIZE"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_setstretchto": {
+    "message0": "set stretch to %1 %",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "STRETCH"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_show": {
+    "message0": "show",
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_size": {
+    "message0": "size",
+    "category": "looks",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_looks",
+      "output_number"
+    ]
+  },
+  "looks_switchbackdropto": {
+    "message0": "switch backdrop to %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "BACKDROP"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_switchbackdroptoandwait": {
+    "message0": "switch backdrop to %1 and wait",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "BACKDROP"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_switchcostumeto": {
+    "message0": "switch costume to %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "COSTUME"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_think": {
+    "message0": "think %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "MESSAGE"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "looks_thinkforsecs": {
+    "message0": "think %1 for %2 seconds",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "MESSAGE"
+      },
+      {
+        "type": "input_value",
+        "name": "SECS"
+      }
+    ],
+    "category": "looks",
+    "extensions": [
+      "colours_looks",
+      "shape_statement"
+    ]
+  },
+  "math_angle": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_angle",
+        "name": "NUM",
+        "value": 90
+      }
+    ],
+    "output": "Number",
+    "outputShape": 2,
+    "colour": {},
+    "colourSecondary": {},
+    "colourTertiary": {},
+    "colourQuaternary": {}
+  },
+  "math_integer": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_number",
+        "name": "NUM",
+        "precision": 1
+      }
+    ],
+    "output": "Number",
+    "outputShape": 2,
+    "colour": {},
+    "colourSecondary": {},
+    "colourTertiary": {},
+    "colourQuaternary": {}
+  },
+  "math_number": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_number",
+        "name": "NUM",
+        "value": "0"
+      }
+    ],
+    "output": "Number",
+    "outputShape": 2,
+    "colour": {},
+    "colourSecondary": {},
+    "colourTertiary": {},
+    "colourQuaternary": {}
+  },
+  "math_positive_number": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_number",
+        "name": "NUM",
+        "min": 0
+      }
+    ],
+    "output": "Number",
+    "outputShape": 2,
+    "colour": {},
+    "colourSecondary": {},
+    "colourTertiary": {},
+    "colourQuaternary": {}
+  },
+  "math_whole_number": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_number",
+        "name": "NUM",
+        "min": 0,
+        "precision": 1
+      }
+    ],
+    "output": "Number",
+    "outputShape": 2,
+    "colour": {},
+    "colourSecondary": {},
+    "colourTertiary": {},
+    "colourQuaternary": {}
+  },
+  "matrix": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_matrix",
+        "name": "MATRIX"
+      }
+    ],
+    "outputShape": 2,
+    "output": "Number",
+    "extensions": [
+      "colours_pen"
+    ]
+  },
+  "motion_align_scene": {
+    "message0": "align scene %1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "ALIGNMENT",
+        "options": [
+          [
+            "bottom-left",
+            "bottom-left"
+          ],
+          [
+            "bottom-right",
+            "bottom-right"
+          ],
+          [
+            "middle",
+            "middle"
+          ],
+          [
+            "top-left",
+            "top-left"
+          ],
+          [
+            "top-right",
+            "top-right"
+          ]
+        ]
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_changexby": {
+    "message0": "change x by %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "DX"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_changeyby": {
+    "message0": "change y by %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "DY"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_direction": {
+    "message0": "direction",
+    "category": "motion",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_motion",
+      "output_number"
+    ]
+  },
+  "motion_glidesecstoxy": {
+    "message0": "glide %1 secs to x: %2 y: %3",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "SECS"
+      },
+      {
+        "type": "input_value",
+        "name": "X"
+      },
+      {
+        "type": "input_value",
+        "name": "Y"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_glideto": {
+    "message0": "glide %1 secs to %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "SECS"
+      },
+      {
+        "type": "input_value",
+        "name": "TO"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_glideto_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "TO",
+        "options": [
+          [
+            "random position",
+            "_random_"
+          ],
+          [
+            "mouse-pointer",
+            "_mouse_"
+          ]
+        ],
+        "dynamicMenu": "spriteMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$motion.secondary",
+    "colourSecondary": "$motion.secondary",
+    "colourTertiary": "$motion.tertiary",
+    "colourQuaternary": "$motion.quaternary",
+    "outputShape": 2
+  },
+  "motion_goto": {
+    "message0": "go to %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "TO"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_goto_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "TO",
+        "options": [
+          [
+            "random position",
+            "_random_"
+          ],
+          [
+            "mouse-pointer",
+            "_mouse_"
+          ]
+        ],
+        "dynamicMenu": "spriteMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$motion.secondary",
+    "colourSecondary": "$motion.secondary",
+    "colourTertiary": "$motion.tertiary",
+    "colourQuaternary": "$motion.quaternary",
+    "outputShape": 2
+  },
+  "motion_gotoxy": {
+    "message0": "go to x: %1 y: %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "X"
+      },
+      {
+        "type": "input_value",
+        "name": "Y"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_ifonedgebounce": {
+    "message0": "if on edge, bounce",
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_movesteps": {
+    "message0": "move %1 steps",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "STEPS"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_pointindirection": {
+    "message0": "point in direction %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "DIRECTION"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_pointtowards": {
+    "message0": "point towards %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "TOWARDS"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_pointtowards_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "TOWARDS",
+        "options": [
+          [
+            "mouse-pointer",
+            "_mouse_"
+          ],
+          [
+            "random direction",
+            "_random_"
+          ]
+        ],
+        "dynamicMenu": "spriteMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$motion.secondary",
+    "colourSecondary": "$motion.secondary",
+    "colourTertiary": "$motion.tertiary",
+    "colourQuaternary": "$motion.quaternary",
+    "outputShape": 2
+  },
+  "motion_scroll_right": {
+    "message0": "scroll right %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "DISTANCE"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_scroll_up": {
+    "message0": "scroll up %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "DISTANCE"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_setrotationstyle": {
+    "message0": "set rotation style %1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "STYLE",
+        "options": [
+          [
+            "left-right",
+            "left-right"
+          ],
+          [
+            "don't rotate",
+            "don't rotate"
+          ],
+          [
+            "all around",
+            "all around"
+          ]
+        ]
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_setx": {
+    "message0": "set x to %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "X"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_sety": {
+    "message0": "set y to %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "Y"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_turnleft": {
+    "message0": "turn %1 %2 degrees",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "rotate-left.svg",
+        "width": 24,
+        "height": 24
+      },
+      {
+        "type": "input_value",
+        "name": "DEGREES"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_turnright": {
+    "message0": "turn %1 %2 degrees",
+    "args0": [
+      {
+        "type": "field_image",
+        "src": "rotate-right.svg",
+        "width": 24,
+        "height": 24
+      },
+      {
+        "type": "input_value",
+        "name": "DEGREES"
+      }
+    ],
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "shape_statement"
+    ]
+  },
+  "motion_xposition": {
+    "message0": "x position",
+    "category": "motion",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_motion",
+      "output_number"
+    ]
+  },
+  "motion_xscroll": {
+    "message0": "x scroll",
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "output_number"
+    ]
+  },
+  "motion_yposition": {
+    "message0": "y position",
+    "category": "motion",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_motion",
+      "output_number"
+    ]
+  },
+  "motion_yscroll": {
+    "message0": "y scroll",
+    "category": "motion",
+    "extensions": [
+      "colours_motion",
+      "output_number"
+    ]
+  },
+  "note": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_note",
+        "name": "NOTE",
+        "value": 60
+      }
+    ],
+    "outputShape": 2,
+    "output": "Number",
+    "colour": {},
+    "colourSecondary": {},
+    "colourTertiary": {},
+    "colourQuaternary": {}
+  },
+  "operator_add": {
+    "message0": "%1 + %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "NUM1"
+      },
+      {
+        "type": "input_value",
+        "name": "NUM2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "operator_and": {
+    "message0": "%1 and %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "OPERAND1",
+        "check": "Boolean"
+      },
+      {
+        "type": "input_value",
+        "name": "OPERAND2",
+        "check": "Boolean"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_boolean"
+    ]
+  },
+  "operator_contains": {
+    "message0": "%1 contains %2?",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "STRING1"
+      },
+      {
+        "type": "input_value",
+        "name": "STRING2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_boolean"
+    ]
+  },
+  "operator_divide": {
+    "message0": "%1 / %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "NUM1"
+      },
+      {
+        "type": "input_value",
+        "name": "NUM2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "operator_equals": {
+    "message0": "%1 = %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "OPERAND1"
+      },
+      {
+        "type": "input_value",
+        "name": "OPERAND2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_boolean"
+    ]
+  },
+  "operator_gt": {
+    "message0": "%1 > %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "OPERAND1"
+      },
+      {
+        "type": "input_value",
+        "name": "OPERAND2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_boolean"
+    ]
+  },
+  "operator_join": {
+    "message0": "join %1 %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "STRING1"
+      },
+      {
+        "type": "input_value",
+        "name": "STRING2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_string"
+    ]
+  },
+  "operator_length": {
+    "message0": "length of %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "STRING"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_string"
+    ]
+  },
+  "operator_letter_of": {
+    "message0": "letter %1 of %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "LETTER"
+      },
+      {
+        "type": "input_value",
+        "name": "STRING"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_string"
+    ]
+  },
+  "operator_lt": {
+    "message0": "%1 < %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "OPERAND1"
+      },
+      {
+        "type": "input_value",
+        "name": "OPERAND2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_boolean"
+    ]
+  },
+  "operator_mathop": {
+    "message0": "%1 of %2",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "OPERATOR",
+        "options": [
+          [
+            "abs",
+            "abs"
+          ],
+          [
+            "floor",
+            "floor"
+          ],
+          [
+            "ceiling",
+            "ceiling"
+          ],
+          [
+            "sqrt",
+            "sqrt"
+          ],
+          [
+            "sin",
+            "sin"
+          ],
+          [
+            "cos",
+            "cos"
+          ],
+          [
+            "tan",
+            "tan"
+          ],
+          [
+            "asin",
+            "asin"
+          ],
+          [
+            "acos",
+            "acos"
+          ],
+          [
+            "atan",
+            "atan"
+          ],
+          [
+            "ln",
+            "ln"
+          ],
+          [
+            "log",
+            "log"
+          ],
+          [
+            "e ^",
+            "e ^"
+          ],
+          [
+            "10 ^",
+            "10 ^"
+          ]
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "NUM"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "operator_mod": {
+    "message0": "%1 mod %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "NUM1"
+      },
+      {
+        "type": "input_value",
+        "name": "NUM2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "operator_multiply": {
+    "message0": "%1 * %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "NUM1"
+      },
+      {
+        "type": "input_value",
+        "name": "NUM2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "operator_not": {
+    "message0": "not %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "OPERAND",
+        "check": "Boolean"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_boolean"
+    ]
+  },
+  "operator_or": {
+    "message0": "%1 or %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "OPERAND1",
+        "check": "Boolean"
+      },
+      {
+        "type": "input_value",
+        "name": "OPERAND2",
+        "check": "Boolean"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_boolean"
+    ]
+  },
+  "operator_random": {
+    "message0": "pick random %1 to %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "FROM"
+      },
+      {
+        "type": "input_value",
+        "name": "TO"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "operator_round": {
+    "message0": "round %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "NUM"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "operator_subtract": {
+    "message0": "%1 - %2",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "NUM1"
+      },
+      {
+        "type": "input_value",
+        "name": "NUM2"
+      }
+    ],
+    "category": "operators",
+    "extensions": [
+      "colours_operators",
+      "output_number"
+    ]
+  },
+  "procedures_call": {
+    "extensions": [
+      "colours_more",
+      "procedure_call_contextmenu"
+    ]
+  },
+  "procedures_declaration": {
+    "extensions": [
+      "colours_more",
+      "shape_statement"
+    ]
+  },
+  "procedures_definition": {
+    "message0": "define %1",
+    "args0": [
+      {
+        "type": "input_statement",
+        "name": "custom_block"
+      }
+    ],
+    "extensions": [
+      "colours_more",
+      "shape_hat",
+      "procedure_def_contextmenu"
+    ]
+  },
+  "procedures_prototype": {
+    "extensions": [
+      "colours_more",
+      "shape_statement"
+    ]
+  },
+  "procedures_return": {
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "extensions": [
+      "colours_more",
+      "shape_end"
+    ]
+  },
+  "sensing_answer": {
+    "message0": "answer",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_askandwait": {
+    "message0": "ask %1 and wait",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "QUESTION"
+      }
+    ],
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "shape_statement"
+    ]
+  },
+  "sensing_coloristouchingcolor": {
+    "message0": "color %1 is touching %2?",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "COLOR"
+      },
+      {
+        "type": "input_value",
+        "name": "COLOR2"
+      }
+    ],
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "output_boolean"
+    ]
+  },
+  "sensing_current": {
+    "message0": "current %1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "CURRENTMENU",
+        "options": [
+          [
+            "year",
+            "YEAR"
+          ],
+          [
+            "month",
+            "MONTH"
+          ],
+          [
+            "date",
+            "DATE"
+          ],
+          [
+            "day of week",
+            "DAYOFWEEK"
+          ],
+          [
+            "hour",
+            "HOUR"
+          ],
+          [
+            "minute",
+            "MINUTE"
+          ],
+          [
+            "second",
+            "SECOND"
+          ]
+        ]
+      }
+    ],
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_dayssince2000": {
+    "message0": "days since 2000",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_distanceto": {
+    "message0": "distance to %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "DISTANCETOMENU"
+      }
+    ],
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_distancetomenu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "DISTANCETOMENU",
+        "options": [
+          [
+            "mouse-pointer",
+            "_mouse_"
+          ]
+        ],
+        "dynamicMenu": "spriteMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$sensing.secondary",
+    "colourSecondary": "$sensing.secondary",
+    "colourTertiary": "$sensing.tertiary",
+    "colourQuaternary": "$sensing.quaternary",
+    "outputShape": 2
+  },
+  "sensing_keyoptions": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "KEY_OPTION",
+        "options": [
+          [
+            "space",
+            "space"
+          ],
+          [
+            "up arrow",
+            "up arrow"
+          ],
+          [
+            "down arrow",
+            "down arrow"
+          ],
+          [
+            "right arrow",
+            "right arrow"
+          ],
+          [
+            "left arrow",
+            "left arrow"
+          ],
+          [
+            "any",
+            "any"
+          ],
+          [
+            "a",
+            "a"
+          ],
+          [
+            "b",
+            "b"
+          ],
+          [
+            "c",
+            "c"
+          ],
+          [
+            "d",
+            "d"
+          ],
+          [
+            "e",
+            "e"
+          ],
+          [
+            "f",
+            "f"
+          ],
+          [
+            "g",
+            "g"
+          ],
+          [
+            "h",
+            "h"
+          ],
+          [
+            "i",
+            "i"
+          ],
+          [
+            "j",
+            "j"
+          ],
+          [
+            "k",
+            "k"
+          ],
+          [
+            "l",
+            "l"
+          ],
+          [
+            "m",
+            "m"
+          ],
+          [
+            "n",
+            "n"
+          ],
+          [
+            "o",
+            "o"
+          ],
+          [
+            "p",
+            "p"
+          ],
+          [
+            "q",
+            "q"
+          ],
+          [
+            "r",
+            "r"
+          ],
+          [
+            "s",
+            "s"
+          ],
+          [
+            "t",
+            "t"
+          ],
+          [
+            "u",
+            "u"
+          ],
+          [
+            "v",
+            "v"
+          ],
+          [
+            "w",
+            "w"
+          ],
+          [
+            "x",
+            "x"
+          ],
+          [
+            "y",
+            "y"
+          ],
+          [
+            "z",
+            "z"
+          ],
+          [
+            "0",
+            "0"
+          ],
+          [
+            "1",
+            "1"
+          ],
+          [
+            "2",
+            "2"
+          ],
+          [
+            "3",
+            "3"
+          ],
+          [
+            "4",
+            "4"
+          ],
+          [
+            "5",
+            "5"
+          ],
+          [
+            "6",
+            "6"
+          ],
+          [
+            "7",
+            "7"
+          ],
+          [
+            "8",
+            "8"
+          ],
+          [
+            "9",
+            "9"
+          ]
+        ]
+      }
+    ],
+    "extensions": [
+      "colours_sensing",
+      "output_string"
+    ]
+  },
+  "sensing_keypressed": {
+    "message0": "key %1 pressed?",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "KEY_OPTION"
+      }
+    ],
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "output_boolean"
+    ]
+  },
+  "sensing_loud": {
+    "message0": "loud?",
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "output_boolean"
+    ]
+  },
+  "sensing_loudness": {
+    "message0": "loudness",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_mousedown": {
+    "message0": "mouse down?",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_boolean"
+    ]
+  },
+  "sensing_mousex": {
+    "message0": "mouse x",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_mousey": {
+    "message0": "mouse y",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_of": {
+    "message0": "%1 of %2",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "PROPERTY",
+        "options": [],
+        "dynamicMenu": "properties"
+      },
+      {
+        "type": "input_value",
+        "name": "OBJECT"
+      }
+    ],
+    "output": true,
+    "colour": "$sensing.primary",
+    "colourSecondary": "$sensing.secondary",
+    "colourTertiary": "$sensing.tertiary",
+    "colourQuaternary": "$sensing.quaternary",
+    "outputShape": 2
+  },
+  "sensing_of_object_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "OBJECT",
+        "options": [
+          [
+            "Stage",
+            "_stage_"
+          ]
+        ],
+        "dynamicMenu": "spriteMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$sensing.secondary",
+    "colourSecondary": "$sensing.secondary",
+    "colourTertiary": "$sensing.tertiary",
+    "colourQuaternary": "$sensing.quaternary",
+    "outputShape": 2
+  },
+  "sensing_online": {
+    "message0": "online?",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_boolean"
+    ]
+  },
+  "sensing_resettimer": {
+    "message0": "reset timer",
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "shape_statement"
+    ]
+  },
+  "sensing_setdragmode": {
+    "message0": "set drag mode %1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "DRAG_MODE",
+        "options": [
+          [
+            "draggable",
+            "draggable"
+          ],
+          [
+            "not draggable",
+            "not draggable"
+          ]
+        ]
+      }
+    ],
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "shape_statement"
+    ]
+  },
+  "sensing_timer": {
+    "message0": "timer",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_touchingcolor": {
+    "message0": "touching color %1?",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "COLOR"
+      }
+    ],
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "output_boolean"
+    ]
+  },
+  "sensing_touchingobject": {
+    "message0": "touching %1?",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "TOUCHINGOBJECTMENU"
+      }
+    ],
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "output_boolean"
+    ]
+  },
+  "sensing_touchingobjectmenu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "TOUCHINGOBJECTMENU",
+        "options": [
+          [
+            "mouse-pointer",
+            "_mouse_"
+          ],
+          [
+            "edge",
+            "_edge_"
+          ]
+        ],
+        "dynamicMenu": "spriteMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$sensing.secondary",
+    "colourSecondary": "$sensing.secondary",
+    "colourTertiary": "$sensing.tertiary",
+    "colourQuaternary": "$sensing.quaternary",
+    "outputShape": 2
+  },
+  "sensing_userid": {
+    "message0": "user id",
+    "category": "sensing",
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sensing_username": {
+    "message0": "username",
+    "category": "sensing",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sensing",
+      "output_number"
+    ]
+  },
+  "sound_changeeffectby": {
+    "message0": "change %1 effect by %2",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "EFFECT",
+        "options": [
+          [
+            "pitch",
+            "PITCH"
+          ],
+          [
+            "pan left/right",
+            "PAN"
+          ]
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_changevolumeby": {
+    "message0": "change volume by %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "VOLUME"
+      }
+    ],
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_cleareffects": {
+    "message0": "clear sound effects",
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_play": {
+    "message0": "start sound %1",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "SOUND_MENU"
+      }
+    ],
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_playuntildone": {
+    "message0": "play sound %1 until done",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "SOUND_MENU"
+      }
+    ],
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_seteffectto": {
+    "message0": "set %1 effect to %2",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "EFFECT",
+        "options": [
+          [
+            "pitch",
+            "PITCH"
+          ],
+          [
+            "pan left/right",
+            "PAN"
+          ]
+        ]
+      },
+      {
+        "type": "input_value",
+        "name": "VALUE"
+      }
+    ],
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_setvolumeto": {
+    "message0": "set volume to %1%",
+    "args0": [
+      {
+        "type": "input_value",
+        "name": "VOLUME"
+      }
+    ],
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_sounds_menu": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_dropdown",
+        "name": "SOUND_MENU",
+        "options": [
+          [
+            "record...",
+            null
+          ]
+        ],
+        "dynamicMenu": "soundsMenu"
+      }
+    ],
+    "inputsInline": true,
+    "output": "String",
+    "colour": "$sounds.secondary",
+    "colourSecondary": "$sounds.secondary",
+    "colourTertiary": "$sounds.tertiary",
+    "colourQuaternary": "$sounds.quaternary",
+    "outputShape": 2
+  },
+  "sound_stopallsounds": {
+    "message0": "stop all sounds",
+    "category": "sound",
+    "extensions": [
+      "colours_sounds",
+      "shape_statement"
+    ]
+  },
+  "sound_volume": {
+    "message0": "volume",
+    "category": "sound",
+    "checkboxInFlyout": true,
+    "extensions": [
+      "colours_sounds",
+      "output_number"
+    ]
+  },
+  "text": {
+    "message0": "%1",
+    "args0": [
+      {
+        "type": "field_input",
+        "name": "TEXT"
+      }
+    ],
+    "output": "String",
+    "outputShape": 2,
+    "colour": {},
+    "colourSecondary": {},
+    "colourTertiary": {},
+    "colourQuaternary": {}
+  }
+}
