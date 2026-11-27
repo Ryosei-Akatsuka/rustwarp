@@ -488,6 +488,7 @@ impl Editor {
                 self.flyout_scroll_target = None;
                 self.field = None;
                 self.stage_color = None;
+                self.context_block = None;
                 self.dialog = None;
                 self.highlights.clear();
                 self.report = None;
@@ -647,6 +648,7 @@ impl Editor {
                 self.workspace = next;
                 self.layout_dirty = true;
                 self.flyout_dirty = true;
+                self.context_block = None;
                 self.cancel_field(rt);
                 self.drop_stale_dialog();
             }
@@ -662,6 +664,7 @@ impl Editor {
             self.workspace = next;
             self.layout_dirty = true;
             self.flyout_dirty = true;
+            self.context_block = None;
             self.cancel_field(rt);
             self.drop_stale_dialog();
         }
@@ -695,6 +698,7 @@ impl Editor {
 
     fn highlight_reset(&mut self) {
         self.selected_block = None;
+        self.context_block = None;
         self.field = None;
         self.dialog = None;
         self.highlights.clear();

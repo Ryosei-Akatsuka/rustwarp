@@ -113,10 +113,18 @@ pub(crate) fn find(
     let bounds = bounds.expand(CONNECTING_RADIUS);
     let nearby = layout.query_rect(bounds);
     for (root_id, target) in nearby {
-        if workspace.blocks[&target.id].shadow {
+        let Some(target_block) = workspace.blocks.get(&target.id) else {
+            continue;
+        };
+        if target_block.shadow || target_block.opcode == "procedures_prototype" {
             continue;
         }
         for port in &target.measure.ports {
+            // Never allow normal statement/reporter blocks to snap into `procedures_definition`'s
+            // `custom_block` slot, which holds the immutable `procedures_prototype` shadow.
+            if matches!(&port.socket, Socket::Input(_, name) if name == "custom_block") {
+                continue;
+            }
             let connected = occupant(workspace, &port.socket)
                 .and_then(|id| workspace.blocks.get(id))
                 .filter(|block| !block.shadow);

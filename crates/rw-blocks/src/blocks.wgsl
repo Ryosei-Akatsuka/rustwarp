@@ -128,12 +128,16 @@ struct TextOutput {
 }
 
 @fragment fn fs_text(input: TextOutput) -> @location(0) vec4<f32> {
-    let sample_a = textureSample(atlas_tex, atlas_sampler, input.uv).a;
-    if sample_a <= 0.002 {
+    let tex = textureSample(atlas_tex, atlas_sampler, input.uv);
+    if tex.a <= 0.002 {
         discard;
     }
-    let base = to_target_color(input.color);
-    return base * sample_a;
+    let unpremul = clamp(tex.rgb / tex.a, vec3<f32>(0.0), vec3<f32>(1.0));
+    let is_white_mask = min(unpremul.r, min(unpremul.g, unpremul.b));
+    let mono_rgb = input.color.rgb / max(input.color.a, 0.0001);
+    let out_rgb = mix(unpremul, mono_rgb, smoothstep(0.95, 0.99, is_white_mask));
+    let out_a = tex.a * input.color.a;
+    return to_target_color(vec4<f32>(out_rgb * out_a, out_a));
 }
 
 // ---------------------------------------------------------------------------

@@ -66,7 +66,10 @@ pub(crate) fn draw(
     let world = Rect::from_min_max(view.world(clip.min), view.world(clip.max)).expand(2.0);
 
     // Coalesce visible script index ranges into minimal draw ranges (1 range when zoomed out!).
+    // Also detect overlapping visible scripts so back-to-front solid+text layering preserves
+    // exact Z-order without paying any extra draw calls on non-overlapping workspaces.
     let mut visible_ranges: Vec<Range<u32>> = Vec::new();
+    let mut visible_scripts: Vec<(usize, Rect)> = Vec::new();
     for (idx, script) in layout.scripts.iter().enumerate() {
         if skip_script == Some(idx) || !script.bounds.intersects(world) {
             continue;
@@ -75,12 +78,54 @@ pub(crate) fn draw(
         if range.is_empty() {
             continue;
         }
+        visible_scripts.push((idx, script.bounds));
         if let Some(last) = visible_ranges.last_mut()
             && last.end == range.start
         {
             last.end = range.end;
         } else {
             visible_ranges.push(range);
+        }
+    }
+
+    let mut overlap_layers: Vec<DrawLayer> = Vec::new();
+    if visible_scripts.len() > 1 {
+        let mut current_bounds: Vec<Rect> = Vec::new();
+        let mut layers: Vec<Vec<usize>> = Vec::new();
+        for &(idx, bounds) in &visible_scripts {
+            let intersects_current = current_bounds.iter().any(|b| b.intersects(bounds));
+            if intersects_current || layers.is_empty() {
+                if intersects_current {
+                    current_bounds.clear();
+                    layers.push(Vec::new());
+                } else {
+                    layers.push(Vec::new());
+                }
+            }
+            current_bounds.push(bounds);
+            layers.last_mut().expect("layer pushed").push(idx);
+        }
+        if layers.len() > 1 {
+            for scripts in layers {
+                let mut solid_ranges: Vec<Range<u32>> = Vec::new();
+                for &idx in &scripts {
+                    let range = layout.solid.script_index_ranges[idx].clone();
+                    if range.is_empty() {
+                        continue;
+                    }
+                    if let Some(last) = solid_ranges.last_mut()
+                        && last.end == range.start
+                    {
+                        last.end = range.end;
+                    } else {
+                        solid_ranges.push(range);
+                    }
+                }
+                overlap_layers.push(DrawLayer {
+                    solid_ranges,
+                    scripts,
+                });
+            }
         }
     }
 
@@ -94,6 +139,7 @@ pub(crate) fn draw(
                 PaintWorkspace {
                     solid: Arc::clone(&layout.solid),
                     visible_ranges,
+                    overlap_layers,
                     text: Arc::clone(&layout.text),
                     draw_text: has_text && cfg!(target_arch = "wasm32"),
                     skip_script,
@@ -393,9 +439,16 @@ struct Gpu {
     text_batches: FxHashMap<(usize, egui::Id), GpuTextBatch>,
 }
 
+struct DrawLayer {
+    solid_ranges: Vec<Range<u32>>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    scripts: Vec<usize>,
+}
+
 struct PaintWorkspace {
     solid: Arc<SolidBatch>,
     visible_ranges: Vec<Range<u32>>,
+    overlap_layers: Vec<DrawLayer>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     text: Arc<TextScene>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -605,6 +658,65 @@ impl CallbackTrait for PaintWorkspace {
             pass.set_pipeline(&pipelines.grid);
             pass.set_bind_group(0, &draw.binding, &[]);
             pass.draw(0..3, 0..1);
+        }
+
+        if !self.overlap_layers.is_empty() {
+            // Overlapping visible scripts: interleave solid + text per back-to-front layer so
+            // lower scripts' text never bleeds through higher scripts' bodies.
+            let solid_batch = gpu.solid_batches.get(&(Arc::as_ptr(&self.solid) as usize));
+            #[cfg(target_arch = "wasm32")]
+            let text_ready = if self.draw_text && 16.0 * self.view.zoom >= 1.8 {
+                gpu.atlas.as_ref().zip(
+                    gpu.text_batches
+                        .get(&(Arc::as_ptr(&self.text) as usize, self.slot))
+                        .filter(|b| b.index_count > 0),
+                )
+            } else {
+                None
+            };
+            for layer in &self.overlap_layers {
+                if !layer.solid_ranges.is_empty()
+                    && let Some(batch) = solid_batch
+                {
+                    pass.set_pipeline(&pipelines.solid);
+                    pass.set_bind_group(0, &draw.binding, &[]);
+                    pass.set_vertex_buffer(0, batch.vertices.slice(..));
+                    pass.set_index_buffer(batch.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    for range in &layer.solid_ranges {
+                        pass.draw_indexed(range.clone(), 0, 0..1);
+                    }
+                }
+                #[cfg(target_arch = "wasm32")]
+                if let Some((atlas, tbatch)) = text_ready {
+                    let mut text_ranges: Vec<Range<u32>> = Vec::new();
+                    for &script_idx in &layer.scripts {
+                        let Some(range) = tbatch.script_index_ranges.get(script_idx) else {
+                            continue;
+                        };
+                        if range.is_empty() {
+                            continue;
+                        }
+                        if let Some(last) = text_ranges.last_mut()
+                            && last.end == range.start
+                        {
+                            last.end = range.end;
+                        } else {
+                            text_ranges.push(range.clone());
+                        }
+                    }
+                    if !text_ranges.is_empty() {
+                        pass.set_pipeline(&pipelines.text);
+                        pass.set_bind_group(0, &draw.binding, &[]);
+                        pass.set_bind_group(1, &atlas.bind_group, &[]);
+                        pass.set_vertex_buffer(0, tbatch.vertices.slice(..));
+                        pass.set_index_buffer(tbatch.indices.slice(..), wgpu::IndexFormat::Uint32);
+                        for range in &text_ranges {
+                            pass.draw_indexed(range.clone(), 0, 0..1);
+                        }
+                    }
+                }
+            }
+            return;
         }
 
         // Pass 2: Unified solid block geometry (1 buffer bind, 1 draw call when zoomed out!)

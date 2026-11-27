@@ -719,11 +719,16 @@ impl Editor {
             let world = self.view(workspace).world(pointer);
             self.context_at = world;
             self.context_block = self.layout.hit(world).map(|b| b.id.clone());
-            if let Some(id) = &mut self.context_block
-                && self.workspace.blocks[id].shadow
-                && let Some(parent) = self.workspace.parents().get(id.as_str())
-            {
-                *id = parent.parent().clone();
+            if let Some(id) = &mut self.context_block {
+                let parents = self.workspace.parents();
+                let mut visited = BTreeSet::new();
+                while let Some(block) = self.workspace.blocks.get(id.as_str())
+                    && (block.shadow || block.opcode == "procedures_prototype")
+                    && visited.insert(id.clone())
+                    && let Some(parent) = parents.get(id.as_str())
+                {
+                    *id = parent.parent().clone();
+                }
             }
         }
         if self.capture_context.is_none()
@@ -734,9 +739,10 @@ impl Editor {
         }
         let block_view = self.context_block.as_ref().and_then(|id| {
             let block = self.layout.block(id)?;
+            let model_block = self.workspace.blocks.get(id)?;
             Some(BlockView {
                 id,
-                opcode: &self.workspace.blocks[id].opcode,
+                opcode: &model_block.opcode,
                 position: block.at,
                 screen_rect: self.view(workspace).rect(block.bounds),
             })
@@ -770,19 +776,18 @@ impl Editor {
         let mut entry = |enabled, label: &str, action| {
             entries.push((enabled, label.to_owned(), action));
         };
-        if let Some(id) = &self.context_block {
-            let block = &self.workspace.blocks[id];
-            if self.workspace.blocks[id]
-                .attrs
-                .get("deletable")
-                .is_none_or(|v| v != "false")
-            {
+        if let Some(id) = &self.context_block
+            && let Some(block) = self.workspace.blocks.get(id)
+        {
+            if block.attrs.get("deletable").is_none_or(|v| v != "false") {
                 let attached = self
                     .workspace
                     .comments
                     .values()
                     .any(|c| c.block.as_ref() == Some(id));
-                entry(true, "Duplicate", MenuAction::Duplicate(id.clone()));
+                if block.opcode != "procedures_prototype" {
+                    entry(true, "Duplicate", MenuAction::Duplicate(id.clone()));
+                }
                 entry(
                     true,
                     if attached {

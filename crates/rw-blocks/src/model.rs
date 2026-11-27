@@ -250,6 +250,9 @@ impl Workspace {
             pos: usize,
         }
         impl<'a> Reader<'a> {
+            fn remaining(&self) -> usize {
+                self.buf.len().saturating_sub(self.pos)
+            }
             fn u8(&mut self) -> Option<u8> {
                 let v = *self.buf.get(self.pos)?;
                 self.pos += 1;
@@ -280,7 +283,13 @@ impl Workspace {
             }
         }
 
-        fn read_xml(r: &mut Reader<'_>, strings: &[String]) -> Option<Xml> {
+        const MAX_PREALLOC: usize = 65_536;
+        const MAX_XML_DEPTH: usize = 64;
+
+        fn read_xml(r: &mut Reader<'_>, strings: &[String], depth: usize) -> Option<Xml> {
+            if depth > MAX_XML_DEPTH {
+                return None;
+            }
             let tag = strings.get(r.u32()? as usize)?.clone();
             let attr_count = r.u16()? as usize;
             let mut attrs = BTreeMap::new();
@@ -291,9 +300,9 @@ impl Workspace {
             }
             let text = strings.get(r.u32()? as usize)?.clone();
             let child_count = r.u16()? as usize;
-            let mut children = Vec::with_capacity(child_count);
+            let mut children = Vec::with_capacity(child_count.min(r.remaining() / 8).min(MAX_PREALLOC));
             for _ in 0..child_count {
-                children.push(read_xml(r, strings)?);
+                children.push(read_xml(r, strings, depth + 1)?);
             }
             Some(Xml {
                 tag,
@@ -308,7 +317,7 @@ impl Workspace {
             return None;
         }
         let str_count = r.u32()? as usize;
-        let mut strings = Vec::with_capacity(str_count);
+        let mut strings = Vec::with_capacity(str_count.min(r.remaining() / 4).min(MAX_PREALLOC));
         for _ in 0..str_count {
             strings.push(r.str_raw()?);
         }
@@ -363,7 +372,9 @@ impl Workspace {
         }
 
         let root_count = r.u32()? as usize;
-        workspace.roots.reserve(root_count);
+        workspace
+            .roots
+            .reserve(root_count.min(r.remaining() / 4).min(MAX_PREALLOC));
         for _ in 0..root_count {
             workspace.roots.push(get_str(r.u32()?)?);
         }
@@ -415,7 +426,7 @@ impl Workspace {
             }
 
             let mutation = if has_mutation {
-                Some(read_xml(&mut r, &strings)?)
+                Some(read_xml(&mut r, &strings, 0)?)
             } else {
                 None
             };
@@ -550,7 +561,12 @@ impl Workspace {
 
     pub fn stack_tail<'a>(&'a self, root: &'a str) -> &'a str {
         let mut id = root;
+        let mut visited = BTreeSet::new();
+        visited.insert(id);
         while let Some(next) = self.blocks.get(id).and_then(|b| b.next.as_deref()) {
+            if !visited.insert(next) {
+                break;
+            }
             id = next;
         }
         id
