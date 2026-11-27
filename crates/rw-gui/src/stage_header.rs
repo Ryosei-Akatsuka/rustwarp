@@ -5,10 +5,10 @@
 //! Turbo Mode、右にステージサイズのトグルと全画面ボタンを CSS の値どおりに並べる。
 //! 全画面時は `.stage-header-wrapper-overlay`（背景 `$fullscreen-accent`）になる。
 
-use egui::{pos2, vec2, Color32, CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui};
+use egui::{CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use rw_bridge::Runtime;
 use rw_core::{AppState, StageSizeMode};
-use rw_theme::{metrics, Theme};
+use rw_theme::{Theme, metrics};
 
 pub mod controls;
 pub mod icons;
@@ -27,8 +27,6 @@ const TOGGLE_PADDING: f32 = 5.0;
 const TOGGLE_GAP: f32 = 0.2 * rw_theme::REM;
 /// `$form-radius` = `calc($space / 2)` = 4px。
 const RADIUS: u8 = 4;
-/// `$fullscreen-accent`: #e8edf1。
-const FULLSCREEN_ACCENT: Color32 = Color32::from_rgb(0xE8, 0xED, 0xF1);
 
 /// ステージヘッダーを描くための矩形と状態。
 #[derive(Clone, Copy, Debug)]
@@ -78,15 +76,50 @@ pub fn show(
     theme: &Theme,
     layout: StageHeaderLayout,
 ) {
+    show_with_pause(ui, state, rt, theme, layout, None::<fn(&mut Ui)>);
+}
+
+pub fn show_with_pause(
+    ui: &mut Ui,
+    state: &mut AppState,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+    layout: StageHeaderLayout,
+    pause: Option<impl FnOnce(&mut Ui)>,
+) {
     if layout.overlay {
         // `.stage-header-wrapper-overlay { background-color: $fullscreen-accent }`
         ui.painter()
-            .rect_filled(ui.max_rect(), 0.0, FULLSCREEN_ACCENT);
-        show_controls(ui, state, rt, theme, layout);
+            .rect_filled(ui.max_rect(), 0.0, theme.fullscreen_accent);
+        show_controls(ui, state, rt, theme, layout, pause);
         show_fullscreen_exit_button(ui, state, theme, layout);
     } else {
-        show_controls(ui, state, rt, theme, layout);
+        show_controls(ui, state, rt, theme, layout, pause);
         show_editor_buttons(ui, state, theme, layout);
+    }
+}
+
+pub fn show_player(
+    ui: &mut Ui,
+    state: &mut AppState,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+    menu: Rect,
+) {
+    show_controls(
+        ui,
+        state,
+        rt,
+        theme,
+        StageHeaderLayout::editor(menu, false, false),
+        None::<fn(&mut Ui)>,
+    );
+    let rect = Rect::from_min_size(
+        pos2(menu.right() - BUTTON_SIZE, menu_y(menu, BUTTON_SIZE)),
+        vec2(BUTTON_SIZE, BUTTON_SIZE),
+    );
+    if fullscreen_button(ui, rect, Icon::Fullscreen, theme).clicked() {
+        state.fullscreen = true;
     }
 }
 
@@ -96,13 +129,14 @@ fn show_controls(
     rt: &mut dyn Runtime,
     theme: &Theme,
     layout: StageHeaderLayout,
+    pause: Option<impl FnOnce(&mut Ui)>,
 ) {
     let menu = layout.menu_rect;
     let y = menu_y(menu, controls::HEIGHT);
     let x = menu.min.x;
     // `.stage-menu-wrapper { padding-top/bottom: $space }` の中身は 28px だが、
     // ボタンは align-items: center で 44px の中央に置かれる。
-    controls::show(ui, state, rt, theme, pos2(x, y), layout.small);
+    controls::show(ui, state, rt, theme, pos2(x, y), layout.small, pause);
 }
 
 fn show_fullscreen_exit_button(

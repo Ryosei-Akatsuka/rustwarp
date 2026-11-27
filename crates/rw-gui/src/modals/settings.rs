@@ -4,12 +4,13 @@
 //! `Command::Raw` / `Command::SetFramerate` / `Command::SetInterpolation` で送る。
 //! メソッド名の一覧は `modals.rs` の冒頭にある。
 
-use egui::{
-    Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
-};
+use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, ModalKind, SettingsState};
-use rw_theme::Theme;
+use rw_theme::{
+    TextInput, Theme,
+    text::{self, Overflow, TextStyle},
+};
 
 use super::frame::{self, Palette};
 
@@ -344,16 +345,14 @@ fn header(ui: &mut Ui, width: f32, pal: &Palette, text: &str) {
         pos2(rect.left(), rect.top() + 4.0),
         vec2(rect.width(), 20.0),
     );
-    let galley = ui.ctx().fonts_mut(|f| {
-        f.layout_no_wrap(
-            text.to_owned(),
-            FontId::proportional(16.0),
-            pal.text_primary,
-        )
-    });
-    let width_used = galley.size().x;
-    ui.painter()
-        .galley(label_rect.min, galley, pal.text_primary);
+    let heading = text::layout(
+        ui.ctx(),
+        text,
+        TextStyle::gui(16.0).bold(),
+        Overflow::Visible,
+    );
+    let width_used = heading.size.x;
+    heading.paint(ui.painter(), label_rect.min, pal.text_primary);
     let y = label_rect.center().y;
     let start = label_rect.left() + width_used + 16.0;
     let mut x = start;
@@ -406,31 +405,33 @@ fn boolean_setting(
         pos2(label_rect.left() + 9.0, label_rect.center().y),
         vec2(18.0, 18.0),
     );
-    let font = FontId::proportional(16.0);
-    let galley = ui
-        .ctx()
-        .fonts_mut(|f| f.layout_no_wrap(text.label.to_owned(), font, pal.text_primary));
+    let galley = text::layout(
+        ui.ctx(),
+        text.label,
+        TextStyle::gui(16.0).bold(),
+        Overflow::Visible,
+    );
     let text_x = check.right() + 8.0;
     let mut clicked = ui
         .interact(
             Rect::from_min_size(
                 pos2(check.left(), label_rect.top()),
-                vec2(text_x + galley.size().x - check.left(), 32.0),
+                vec2(text_x + galley.size.x - check.left(), 32.0),
             ),
-            ui.id().with(("setting", index)),
+            ui.scope_id().with(("setting", index)),
             Sense::click(),
         )
         .clicked();
     if frame::checkbox(ui, check, on, pal, &format!("setting-check-{index}")) {
         clicked = true;
     }
-    ui.painter().galley(
-        pos2(text_x, label_rect.center().y - galley.size().y / 2.0),
-        galley.clone(),
+    galley.paint(
+        ui.painter(),
+        pos2(text_x, label_rect.center().y - galley.size.y / 2.0),
         pal.text_primary,
     );
     let help_rect = Rect::from_center_size(
-        pos2(text_x + galley.size().x + 8.0 + 10.0, label_rect.center().y),
+        pos2(text_x + galley.size.x + 8.0 + 10.0, label_rect.center().y),
         vec2(20.0, 20.0),
     );
     frame::image_fit(
@@ -440,7 +441,7 @@ fn boolean_setting(
     );
     let help_resp = ui.interact(
         help_rect,
-        ui.id().with(("setting-help", index)),
+        ui.scope_id().with(("setting-help", index)),
         Sense::click(),
     );
     if help_resp.clicked() {
@@ -464,7 +465,7 @@ fn boolean_setting(
             let link_rect = Rect::from_min_size(pos2(detail.left(), y), vec2(detail.width(), 20.0));
             let resp = ui.interact(
                 link_rect,
-                ui.id().with(("custom-fps-link", index)),
+                ui.scope_id().with(("custom-fps-link", index)),
                 Sense::click(),
             );
             frame::text_left(ui, link_rect, &label, 16.0, pal.text_primary);
@@ -477,14 +478,15 @@ fn boolean_setting(
         let link_rect = Rect::from_min_size(pos2(detail.left(), y), vec2(100.0, 20.0));
         let resp = ui.interact(
             link_rect,
-            ui.id().with(("learn-more", index)),
+            ui.scope_id().with(("learn-more", index)),
             Sense::click(),
         );
-        ui.painter().text(
+        text::paint_aligned(
+            ui.painter(),
             link_rect.min,
             Align2::LEFT_TOP,
             &learn,
-            FontId::proportional(16.0),
+            TextStyle::gui(16.0),
             pal.text_primary,
         );
         if resp.clicked() {
@@ -499,15 +501,8 @@ fn boolean_setting(
 }
 
 fn help_height(ui: &Ui, width: f32, text: &str) -> f32 {
-    let galley = ui.ctx().fonts_mut(|f| {
-        f.layout(
-            text.to_owned(),
-            FontId::proportional(16.0),
-            Color32::WHITE,
-            width,
-        )
-    });
-    galley.size().y + 24.0
+    let galley = text::layout(ui.ctx(), &text, TextStyle::gui(16.0), Overflow::Wrap(width));
+    galley.size.y + 24.0
 }
 
 fn open_url(rt: &mut dyn Runtime, url: &str) {
@@ -555,19 +550,21 @@ fn custom_stage_size(
         pos2(row.left() + 16.0, row.top() + 8.0),
         vec2(row.width() - 32.0, 32.0),
     );
-    let font = FontId::proportional(16.0);
-    let galley = ui
-        .ctx()
-        .fonts_mut(|f| f.layout_no_wrap(text.label.to_owned(), font, pal.text_primary));
-    ui.painter().galley(
+    let galley = text::layout(
+        ui.ctx(),
+        text.label,
+        TextStyle::gui(16.0).bold(),
+        Overflow::Visible,
+    );
+    galley.paint(
+        ui.painter(),
         pos2(
             label_rect.left(),
-            label_rect.center().y - galley.size().y / 2.0,
+            label_rect.center().y - galley.size.y / 2.0,
         ),
-        galley.clone(),
         pal.text_primary,
     );
-    let mut x = label_rect.left() + galley.size().x + 8.0;
+    let mut x = label_rect.left() + galley.size.x + 8.0;
     let input =
         |x: f32| Rect::from_center_size(pos2(x + 40.0, label_rect.center().y), vec2(80.0, 32.0));
 
@@ -580,11 +577,12 @@ fn custom_stage_size(
         "stage-width-input",
     );
     x += 80.0 + 8.0;
-    ui.painter().text(
+    text::paint_aligned(
+        ui.painter(),
         pos2(x, label_rect.center().y),
         Align2::LEFT_CENTER,
         "×",
-        FontId::proportional(16.0),
+        TextStyle::gui(16.0),
         pal.text_primary,
     );
     x += 16.0;
@@ -615,7 +613,11 @@ fn custom_stage_size(
         help_rect,
         rw_theme::gui_asset!("components/tw-settings-modal/help-icon.svg"),
     );
-    let help_resp = ui.interact(help_rect, ui.id().with("stage-size-help"), Sense::click());
+    let help_resp = ui.interact(
+        help_rect,
+        ui.scope_id().with("stage-size-help"),
+        Sense::click(),
+    );
     if help_resp.clicked() {
         settings.help_open[7] = !settings.help_open[7];
     }
@@ -630,12 +632,17 @@ fn custom_stage_size(
         bottom += h + 2.0;
         let learn = rw_i18n::t("gui.alerts.cloudInfoLearnMore", "Learn more.");
         let link_rect = Rect::from_min_size(pos2(detail.left(), bottom), vec2(100.0, 20.0));
-        let resp = ui.interact(link_rect, ui.id().with("stage-learn-more"), Sense::click());
-        ui.painter().text(
+        let resp = ui.interact(
+            link_rect,
+            ui.scope_id().with("stage-learn-more"),
+            Sense::click(),
+        );
+        text::paint_aligned(
+            ui.painter(),
             link_rect.min,
             Align2::LEFT_TOP,
             &learn,
-            FontId::proportional(16.0),
+            TextStyle::gui(16.0),
             pal.text_primary,
         );
         if resp.clicked() {
@@ -681,15 +688,15 @@ fn stage_size_input(ui: &mut Ui, rect: Rect, text: &mut String, pal: &Palette, i
         Stroke::new(1.0, pal.ui_black_transparent),
         StrokeKind::Inside,
     );
-    let resp = ui.put(
-        rect.shrink2(vec2(8.0, 0.0)),
-        egui::TextEdit::singleline(text)
-            .id(egui::Id::new(id))
-            .frame(egui::Frame::NONE)
-            .font(FontId::proportional(10.0))
-            .text_color(pal.text_primary)
-            .margin(egui::Margin::ZERO)
-            .align(egui::Align2::CENTER_CENTER),
+    let resp = ui.add(
+        TextInput::unframed(
+            text,
+            rect.shrink2(vec2(8.0, 0.0)),
+            TextStyle::gui(10.0).bold(),
+            pal.text_primary,
+        )
+        .id(egui::Id::unique(id))
+        .centered(true),
     );
     resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) || resp.lost_focus()
 }
@@ -702,19 +709,20 @@ fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Ru
     let button = Rect::from_min_size(pos2(row.left() + 16.0, row.top() + 8.0), vec2(205.0, 34.0));
     let resp = ui.interact(
         button,
-        ui.id().with("store-project-options"),
+        ui.scope_id().with("store-project-options"),
         Sense::click(),
     );
     ui.painter()
         .rect_filled(button, CornerRadius::same(4), pal.looks_secondary);
-    ui.painter().text(
+    text::paint_aligned(
+        ui.painter(),
         button.center(),
         Align2::CENTER_CENTER,
         rw_i18n::t(
             "tw.settingsModal.storeProjectOptions",
             "Store settings in project",
         ),
-        FontId::proportional(14.0),
+        TextStyle::gui(14.0),
         pal.ui_white,
     );
     if resp.clicked() {

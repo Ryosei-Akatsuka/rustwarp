@@ -3,12 +3,13 @@
 //! URL / ファイル / テキストからカスタム拡張機能を読み込む。実際の読み込みは
 //! `extensionManager.loadExtensionURL` を `Command::Raw` で送る（ホスト側の責務）。
 
-use egui::{
-    Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
-};
+use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, CustomExtensionTab};
-use rw_theme::Theme;
+use rw_theme::{
+    TextInput, Theme,
+    text::{self, Overflow, TextStyle},
+};
 
 use super::frame::{self, Palette};
 
@@ -81,7 +82,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     let rect = Rect::from_min_size(pos2(x, y), vec2(tab_width, 40.0));
                     let resp = ui.interact(
                         rect,
-                        ui.id().with(("ext-tab", label.clone())),
+                        ui.scope_id().with(("ext-tab", label.clone())),
                         Sense::click(),
                     );
                     let active = ext.tab == tab;
@@ -119,17 +120,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             Stroke::new(1.0, pal.ui_black_transparent),
                             StrokeKind::Inside,
                         );
-                        ui.put(
-                            input.shrink2(vec2(8.0, 0.0)),
-                            egui::TextEdit::singleline(&mut ext.url)
-                                .id(egui::Id::new("custom-extension-url"))
-                                .frame(egui::Frame::NONE)
-                                .font(FontId::proportional(16.0))
-                                .text_color(pal.text_primary)
-                                .hint_text("https://extensions.turbowarp.org/...")
-                                .margin(egui::Margin::ZERO)
-                                .align(egui::Align2::LEFT_CENTER),
-                        );
+                        ui.add(TextInput::unframed(&mut ext.url, input.shrink2(vec2(8.0, 0.0)), TextStyle::gui(16.0), pal.text_primary)
+            .id(egui::Id::unique("custom-extension-url")).hint_text("https://extensions.turbowarp.org/..."));
                         y += 48.0;
                         y += 16.0;
                         let text = rw_i18n::t(
@@ -200,16 +192,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             Stroke::new(1.0, pal.ui_black_transparent),
                             StrokeKind::Inside,
                         );
-                        ui.put(
-                            area.shrink(8.0),
-                            egui::TextEdit::multiline(&mut ext.text)
-                                .id(egui::Id::new("custom-extension-text"))
-                                .frame(egui::Frame::NONE)
-                                .font(FontId::monospace(16.0))
-                                .text_color(pal.text_primary)
-                                .hint_text("class Extension {\n  // ...\n}\nScratch.extensions.register(new Extension());")
-                                .margin(egui::Margin::ZERO),
-                        );
+                        ui.add(TextInput::unframed(&mut ext.text, area.shrink(8.0), TextStyle::new(text::Font::Monospace, 16.0), pal.text_primary)
+            .id(egui::Id::unique("custom-extension-text")).multiline_rows(5).hint_text("class Extension {\n  // ...\n}\nScratch.extensions.register(new Extension());"));
                         y += 128.0 + 16.0;
                         unsandboxed(ui, content, y, ext, &pal);
                         y += 46.0;
@@ -236,7 +220,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     vec2(60.0, 44.0),
                 );
                 let valid = has_valid_input(ext);
-                let resp = ui.interact(button, ui.id().with("load-extension"), Sense::click());
+                let resp = ui.interact(button, ui.scope_id().with("load-extension"), Sense::click());
                 if valid {
                     ui.painter().rect_filled(button, CornerRadius::same(4), pal.looks_secondary);
                 } else {
@@ -251,11 +235,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                         ),
                     );
                 }
-                ui.painter().text(
+                text::paint_aligned(ui.painter(),
                     button.center(),
                     Align2::CENTER_CENTER,
                     rw_i18n::t("tw.customExtensionModal.load", "Load"),
-                    FontId::proportional(13.6),
+                    TextStyle::gui(13.6),
                     pal.ui_white,
                 );
                 if resp.clicked() && valid {
@@ -321,17 +305,14 @@ fn has_valid_input(ext: &rw_core::CustomExtensionState) -> bool {
 }
 
 fn paragraph(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f32 {
-    let galley = ui.ctx().fonts_mut(|f| {
-        f.layout(
-            text.to_owned(),
-            FontId::proportional(16.0),
-            pal.text_primary,
-            content.width(),
-        )
-    });
-    let height = galley.size().y;
-    ui.painter()
-        .galley(pos2(content.left(), y), galley, pal.text_primary);
+    let galley = text::layout(
+        ui.ctx(),
+        &text,
+        TextStyle::gui(16.0),
+        Overflow::Wrap(content.width()),
+    );
+    let height = galley.size.y;
+    galley.paint(ui.painter(), pos2(content.left(), y), pal.text_primary);
     height + 16.0
 }
 
@@ -346,25 +327,24 @@ fn unsandboxed(
     if frame::checkbox(ui, check, ext.unsandboxed, pal, "ext-unsandboxed") {
         ext.unsandboxed = !ext.unsandboxed;
     }
-    ui.painter().text(
+    text::paint_aligned(
+        ui.painter(),
         pos2(check.right() + 8.0, y),
         Align2::LEFT_TOP,
         rw_i18n::t("tw.customExtensionModal.unsandboxed", "Run without sandbox"),
-        FontId::proportional(16.0),
+        TextStyle::gui(16.0),
         pal.text_primary,
     );
 }
 
 fn warning_box(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette, danger: bool) -> f32 {
-    let galley = ui.ctx().fonts_mut(|f| {
-        f.layout(
-            text.to_owned(),
-            FontId::proportional(16.0),
-            pal.text_primary,
-            content.width() - 16.0,
-        )
-    });
-    let height = galley.size().y + 16.0;
+    let galley = text::layout(
+        ui.ctx(),
+        &text,
+        TextStyle::gui(16.0),
+        Overflow::Wrap(content.width() - 16.0),
+    );
+    let height = galley.size.y + 16.0;
     let rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), height));
     let (fill, border) = if danger {
         (
@@ -384,9 +364,9 @@ fn warning_box(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette, danger
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
-    ui.painter().galley(
+    galley.paint(
+        ui.painter(),
         pos2(rect.left() + 8.0, rect.top() + 8.0),
-        galley,
         pal.text_primary,
     );
     height + 16.0

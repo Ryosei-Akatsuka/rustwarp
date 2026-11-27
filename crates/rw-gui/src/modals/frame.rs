@@ -6,10 +6,12 @@
 //! - 左右のヘッダー項目は 20rem (320px) で、タイトルは画面中央
 
 use egui::{
-    Align2, Color32, CornerRadius, FontId, Id, Rect, Response, Sense, Stroke, StrokeKind, Ui, Vec2,
-    pos2, vec2,
+    Align2, Color32, CornerRadius, Id, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
-use rw_theme::Theme;
+use rw_theme::{
+    Theme,
+    text::{self, Overflow, TextStyle},
+};
 
 /// `$library-header-height` (3.125rem)
 pub const HEADER_HEIGHT: f32 = 50.0;
@@ -45,38 +47,28 @@ pub struct Palette {
     pub error_primary: Color32,
 }
 
-fn hex(rgb: u32) -> Color32 {
-    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
-}
-
 pub fn palette(theme: &Theme) -> Palette {
     Palette {
-        // --motion-primary-transparent: motion-primary の 90% (e6)
-        overlay: Color32::from_rgba_unmultiplied(
-            theme.motion_primary.r(),
-            theme.motion_primary.g(),
-            theme.motion_primary.b(),
-            230,
-        ),
-        modal_background: hex(0xFFFFFF),
-        modal_foreground: hex(0x575E75),
-        header_background: theme.looks_secondary,
-        header_foreground: hex(0xFFFFFF),
-        ui_secondary: hex(0xE9F1FC),
-        ui_tertiary: hex(0xD9E3F2),
-        ui_white: hex(0xFFFFFF),
-        ui_white_transparent: Color32::from_rgba_unmultiplied(255, 255, 255, 64),
+        overlay: theme.ui_modal_overlay,
+        modal_background: theme.ui_modal_background,
+        modal_foreground: theme.ui_modal_foreground,
+        header_background: theme.ui_modal_header_background,
+        header_foreground: theme.ui_modal_header_foreground,
+        ui_secondary: theme.ui_secondary,
+        ui_tertiary: theme.ui_tertiary,
+        ui_white: theme.ui_white,
+        ui_white_transparent: theme.ui_white_transparent,
         ui_black_transparent: theme.ui_black_transparent,
         looks_secondary: theme.looks_secondary,
         looks_transparent: theme.looks_transparent,
         looks_light_transparent: theme.looks_light_transparent,
         text_primary: theme.text_primary,
-        data_primary: hex(0xFF8C1A),
-        badge_background: hex(0xDBEBFF),
-        badge_border: hex(0xB9D6FF),
-        extensions_light: hex(0xF2C0B4),
-        extensions_tertiary: hex(0xBD3F1F),
-        error_primary: hex(0xFF8C1A),
+        data_primary: theme.data_primary,
+        badge_background: theme.badge_background,
+        badge_border: theme.badge_border,
+        extensions_light: theme.extensions_light,
+        extensions_tertiary: theme.extensions_tertiary,
+        error_primary: theme.error_primary,
     }
 }
 
@@ -153,9 +145,9 @@ pub fn modal<R>(
     let top = if fullscreen { 0.0 } else { spec.top };
 
     let area = if fullscreen {
-        egui::Modal::default_area(Id::new(id)).anchor(Align2::LEFT_TOP, Vec2::ZERO)
+        egui::Modal::default_area(Id::unique(id)).anchor(Align2::LEFT_TOP, Vec2::ZERO)
     } else {
-        egui::Modal::default_area(Id::new(id)).anchor(Align2::CENTER_TOP, vec2(0.0, top))
+        egui::Modal::default_area(Id::unique(id)).anchor(Align2::CENTER_TOP, vec2(0.0, top))
     };
     let frame = if fullscreen {
         egui::Frame::NONE.fill(spec.body_fill.unwrap_or(pal.ui_secondary))
@@ -170,7 +162,7 @@ pub fn modal<R>(
     let mut help_clicked = false;
     let mut body_rect = Rect::NOTHING;
 
-    let response = egui::Modal::new(Id::new(id))
+    let response = egui::Modal::new(Id::unique(id))
         .area(area)
         .frame(frame)
         .backdrop_color(pal.overlay)
@@ -202,11 +194,12 @@ pub fn modal<R>(
             let center = pos2(header.center().x, header.center().y);
 
             // タイトル（左右 320px を無視して画面中央に置く）
-            ui.painter().text(
+            text::paint_aligned(
+                ui.painter(),
                 center,
                 Align2::CENTER_CENTER,
                 &spec.title,
-                FontId::proportional(16.0),
+                TextStyle::gui(16.0),
                 pal.header_foreground,
             );
 
@@ -216,18 +209,19 @@ pub fn modal<R>(
                     pos2(header.left() + 16.0, header.top()),
                     vec2(140.0, HEADER_HEIGHT),
                 );
-                let resp = ui.interact(button, ui.id().with("modal-back"), Sense::click());
+                let resp = ui.interact(button, ui.scope_id().with("modal-back"), Sense::click());
                 let icon_rect = Rect::from_center_size(
                     pos2(button.left() + 12.0, button.center().y),
                     vec2(24.0, 24.0),
                 );
                 egui::Image::new(rw_theme::gui_asset!("lib/assets/icon--back.svg"))
                     .paint_at(ui, icon_rect);
-                ui.painter().text(
+                text::paint_aligned(
+                    ui.painter(),
                     pos2(icon_rect.right() + 8.0, button.center().y),
                     Align2::LEFT_CENTER,
                     rw_i18n::t("gui.modal.back", "Back"),
-                    FontId::proportional(16.0),
+                    TextStyle::gui(16.0),
                     pal.header_foreground,
                 );
                 if resp.clicked() {
@@ -239,7 +233,8 @@ pub fn modal<R>(
                         pos2(header.left() + 12.0, header.center().y - 12.0),
                         vec2(76.0, 24.0),
                     );
-                    let resp = ui.interact(help_rect, ui.id().with("modal-help"), Sense::click());
+                    let resp =
+                        ui.interact(help_rect, ui.scope_id().with("modal-help"), Sense::click());
                     egui::Image::new(rw_theme::gui_asset!("lib/assets/icon--help.svg")).paint_at(
                         ui,
                         Rect::from_center_size(
@@ -247,11 +242,12 @@ pub fn modal<R>(
                             vec2(24.0, 24.0),
                         ),
                     );
-                    ui.painter().text(
+                    text::paint_aligned(
+                        ui.painter(),
                         pos2(help_rect.left() + 24.0, help_rect.center().y),
                         Align2::LEFT_CENTER,
                         rw_i18n::t("gui.modal.help", "Help"),
-                        FontId::proportional(12.0),
+                        TextStyle::gui(12.0),
                         pal.header_foreground,
                     );
                     if resp.clicked() {
@@ -288,7 +284,7 @@ pub fn close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str) -> bool 
         pos2(header.right() - 16.0 - 14.0, header.center().y),
         vec2(36.0, 36.0),
     );
-    let resp = ui.interact(button, ui.id().with(id), Sense::click());
+    let resp = ui.interact(button, ui.scope_id().with(id), Sense::click());
     let hovered = resp.hovered();
     let size = if hovered { 30.0 } else { 28.0 };
     let shadow = if hovered { 4.0 } else { 2.0 };
@@ -315,7 +311,7 @@ pub fn image_fit(ui: &Ui, rect: Rect, source: egui::ImageSource<'static>) {
 
 /// TurboWarp の丸いチェックボックス（`tw-fancy-checkbox/checkbox.css`）。
 pub fn checkbox(ui: &mut Ui, rect: Rect, checked: bool, pal: &Palette, id: &str) -> bool {
-    let resp = ui.interact(rect, ui.id().with(id), Sense::click());
+    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
     let stroke_color = if checked {
         pal.looks_secondary
     } else {
@@ -357,67 +353,37 @@ pub fn checkbox(ui: &mut Ui, rect: Rect, checked: bool, pal: &Palette, id: &str)
     resp.clicked()
 }
 
-/// `text-overflow: ellipsis` 付きの 1 行テキスト。`max_width <= 0` なら切り詰めない。
-pub fn ellipsized_galley(
-    ui: &Ui,
-    text: &str,
-    size: f32,
-    color: Color32,
-    max_width: f32,
-) -> std::sync::Arc<egui::Galley> {
-    let font = FontId::proportional(size);
-    let full = ui
-        .ctx()
-        .fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font.clone(), color));
-    if max_width <= 0.0 || full.size().x <= max_width {
-        return full;
-    }
-    let chars: Vec<char> = text.chars().collect();
-    let mut lo = 0usize;
-    let mut hi = chars.len();
-    while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        let mut candidate: String = chars[..mid].iter().collect();
-        candidate.push('…');
-        let galley = ui
-            .ctx()
-            .fonts_mut(|f| f.layout_no_wrap(candidate, font.clone(), color));
-        if galley.size().x <= max_width {
-            lo = mid;
-        } else {
-            hi = mid - 1;
-        }
-    }
-    let mut result: String = chars[..lo].iter().collect();
-    result.push('…');
-    ui.ctx()
-        .fonts_mut(|f| f.layout_no_wrap(result, font, color))
-}
-
-/// 左揃え・縦中央でテキストを描く（必要なら省略記号で切る）。
-pub fn text_left(ui: &Ui, rect: Rect, text: &str, size: f32, color: Color32) {
-    let galley = ellipsized_galley(ui, text, size, color, rect.width());
-    let y = rect.center().y - galley.size().y / 2.0;
-    ui.painter().galley(pos2(rect.left(), y), galley, color);
-}
-
-/// 中央揃え・縦中央でテキストを描く。
-pub fn text_center(ui: &Ui, rect: Rect, text: &str, size: f32, color: Color32) {
-    let galley = ellipsized_galley(ui, text, size, color, rect.width());
-    let pos = pos2(
-        rect.center().x - galley.size().x / 2.0,
-        rect.center().y - galley.size().y / 2.0,
+pub fn text_left(ui: &Ui, rect: Rect, value: &str, size: f32, color: Color32) {
+    let layout = text::layout(
+        ui.ctx(),
+        value,
+        TextStyle::gui(size),
+        Overflow::Ellipsis(rect.width()),
     );
-    ui.painter().galley(pos, galley, color);
+    layout.paint(
+        ui.painter(),
+        pos2(rect.left(), rect.center().y - layout.size.y / 2.0),
+        color,
+    );
 }
 
-/// 折り返しありのテキストを描き、使った高さを返す。
-pub fn text_wrapped(ui: &Ui, rect: Rect, text: &str, size: f32, color: Color32) -> f32 {
-    let font = FontId::proportional(size);
-    let galley = ui
-        .ctx()
-        .fonts_mut(|f| f.layout(text.to_owned(), font, color, rect.width()));
-    let height = galley.size().y;
-    ui.painter().galley(rect.min, galley, color);
-    height
+pub fn text_center(ui: &Ui, rect: Rect, value: &str, size: f32, color: Color32) {
+    let layout = text::layout(
+        ui.ctx(),
+        value,
+        TextStyle::gui(size),
+        Overflow::Ellipsis(rect.width()),
+    );
+    layout.paint(ui.painter(), rect.center() - layout.size / 2.0, color);
+}
+
+pub fn text_wrapped(ui: &Ui, rect: Rect, value: &str, size: f32, color: Color32) -> f32 {
+    let layout = text::layout(
+        ui.ctx(),
+        value,
+        TextStyle::gui(size),
+        Overflow::Wrap(rect.width()),
+    );
+    layout.paint(ui.painter(), rect.min, color);
+    layout.size.y
 }

@@ -3,12 +3,13 @@
 //! グリッド・検索・タグ・お気に入り・ホバーでのコスチューム切り替え・サウンドの再生ボタン
 //! までを 1 つのフルスクリーンモーダルとして描く。
 
-use egui::{
-    Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
-};
+use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, LibraryKind, LibraryUiState, ModalKind, VariableScope};
-use rw_theme::Theme;
+use rw_theme::{
+    TextInput, Theme,
+    text::{self, Overflow, TextStyle},
+};
 
 use super::data::{self, Item};
 use super::frame::{self, Palette, SPACE};
@@ -314,15 +315,17 @@ fn filter_bar(
     let y = bar.center().y - FILTER_HEIGHT / 2.0;
 
     // 検索フィールド。フォーカス中か入力があると 11.5rem → 18.75rem に伸びる。
-    let focused = ui.memory(|m| m.has_focus(egui::Id::new("library-search")));
+    let focused = ui.memory(|m| m.has_focus(egui::Id::unique("library-search")));
     let target_width = if focused || !lib.filter_query.is_empty() {
         300.0
     } else {
         184.0
     };
-    let width =
-        ui.ctx()
-            .animate_value_with_time(egui::Id::new("library-search-width"), target_width, 0.2);
+    let width = ui.ctx().animate_value_with_time(
+        egui::Id::unique("library-search-width"),
+        target_width,
+        0.2,
+    );
     let filter_rect = Rect::from_min_size(pos2(x, y), vec2(width, FILTER_HEIGHT));
     ui.painter()
         .rect_filled(filter_rect, FILTER_HEIGHT / 2.0, pal.ui_white);
@@ -339,16 +342,15 @@ fn filter_bar(
         pos2(filter_rect.left() + 48.0, filter_rect.top()),
         pos2(filter_rect.right() - 32.0, filter_rect.bottom()),
     );
-    let response = ui.put(
-        input_rect,
-        egui::TextEdit::singleline(&mut lib.filter_query)
-            .id(egui::Id::new("library-search"))
-            .frame(egui::Frame::NONE)
-            .hint_text(rw_i18n::t("gui.library.filterPlaceholder", "Search"))
-            .font(FontId::proportional(12.0))
-            .text_color(pal.text_primary)
-            .margin(egui::Margin::ZERO)
-            .align(egui::Align2::LEFT_CENTER),
+    let response = ui.add(
+        TextInput::unframed(
+            &mut lib.filter_query,
+            input_rect,
+            TextStyle::gui(12.0),
+            pal.text_primary,
+        )
+        .id(egui::Id::unique("library-search"))
+        .hint_text(rw_i18n::t("gui.library.filterPlaceholder", "Search")),
     );
     if response.changed() {
         lib.scroll_to_top = true;
@@ -360,7 +362,11 @@ fn filter_bar(
             pos2(filter_rect.right() - 20.0, filter_rect.center().y),
             vec2(20.0, 20.0),
         );
-        let resp = ui.interact(x_rect, ui.id().with("library-search-clear"), Sense::click());
+        let resp = ui.interact(
+            x_rect,
+            ui.scope_id().with("library-search-clear"),
+            Sense::click(),
+        );
         let c = x_rect.center();
         let r = 3.5;
         let stroke = Stroke::new(2.0, pal.looks_secondary);
@@ -389,7 +395,7 @@ fn filter_bar(
     x += 12.0;
 
     // タグボタン
-    let font = FontId::proportional(16.0);
+    let font = TextStyle::gui(16.0);
     let all_tags = std::iter::once(&data::ALL_TAG).chain(tags.iter());
     for tag in all_tags {
         let label = if tag.tag == "tw" {
@@ -397,12 +403,10 @@ fn filter_bar(
         } else {
             rw_i18n::t(tag.id, tag.default)
         };
-        let galley = ui
-            .ctx()
-            .fonts_mut(|f| f.layout_no_wrap(label, font.clone(), pal.ui_white));
+        let galley = text::layout(ui.ctx(), &label, font, Overflow::Visible);
         let button = Rect::from_min_size(
             pos2(x, bar.center().y - TAG_HEIGHT / 2.0),
-            vec2(galley.size().x + 32.0, TAG_HEIGHT),
+            vec2(galley.size.x + 32.0, TAG_HEIGHT),
         );
         if button.right() > bar.right() - 16.0 {
             break;
@@ -410,7 +414,7 @@ fn filter_bar(
         let active = lib.selected_tag.eq_ignore_ascii_case(tag.tag);
         let resp = ui.interact(
             button,
-            ui.id().with(("library-tag", tag.tag)),
+            ui.scope_id().with(("library-tag", tag.tag)),
             Sense::click(),
         );
         let fill = if active {
@@ -419,12 +423,9 @@ fn filter_bar(
             pal.looks_secondary
         };
         ui.painter().rect_filled(button, TAG_HEIGHT / 2.0, fill);
-        ui.painter().galley(
-            pos2(
-                button.center().x - galley.size().x / 2.0,
-                button.center().y - galley.size().y / 2.0,
-            ),
-            galley,
+        galley.paint(
+            ui.painter(),
+            button.center() - galley.size / 2.0,
             pal.ui_white,
         );
         if resp.clicked() {
@@ -621,7 +622,7 @@ fn ordinary_item(
     action: &mut Option<Action>,
 ) -> bool {
     let inner = cell.shrink(SPACE);
-    let id = ui.id().with(("library-item", kind as u8, data_index));
+    let id = ui.scope_id().with(("library-item", kind as u8, data_index));
     let resp = ui.interact(inner, id, Sense::click());
     let hovered = resp.hovered();
     let border = if hovered {
@@ -629,13 +630,9 @@ fn ordinary_item(
     } else {
         pal.ui_black_transparent
     };
-    ui.painter().rect(
-        inner,
-        CornerRadius::same(SPACE as u8),
-        pal.ui_white,
-        Stroke::new(2.0, border),
-        StrokeKind::Inside,
-    );
+    ui.painter().rect_filled(inner, SPACE, pal.ui_white);
+    ui.painter()
+        .rect_stroke(inner, SPACE, Stroke::new(2.0, border), StrokeKind::Inside);
 
     // 画像コンテナ（100px 高、幅は内容幅いっぱい）
     let content = Rect::from_min_max(
@@ -655,9 +652,7 @@ fn ordinary_item(
     }
 
     if let Some(icon) = item.raw_icon {
-        egui::Image::new(icon.source())
-            .show_loading_spinner(false)
-            .paint_at(ui, image_container);
+        paint_library_thumbnail(ui, image_container, egui::Image::new(icon.source()));
     } else {
         let md5 = if lib.hovered == Some(data_index) && !item.icons.is_empty() {
             item.icons[lib.icon_index % item.icons.len()].as_str()
@@ -668,9 +663,7 @@ fn ordinary_item(
             let ext = md5.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("png");
             let url =
                 format!("https://cdn.assets.scratch.mit.edu/internalapi/asset/{md5}/get/?x=.{ext}");
-            egui::Image::new(url)
-                .show_loading_spinner(false)
-                .paint_at(ui, image_container);
+            paint_library_thumbnail(ui, image_container, egui::Image::new(url));
         }
     }
 
@@ -690,7 +683,7 @@ fn ordinary_item(
         );
         let play_resp = ui.interact(
             button,
-            ui.id().with(("sound-play", data_index)),
+            ui.scope_id().with(("sound-play", data_index)),
             Sense::click(),
         );
         ui.painter()
@@ -716,7 +709,7 @@ fn ordinary_item(
         // 画像コンテナのホバーで再生 / 離すと停止
         let image_resp = ui.interact(
             image_container,
-            ui.id().with(("sound-hover", data_index)),
+            ui.scope_id().with(("sound-hover", data_index)),
             Sense::hover(),
         );
         if image_resp.hovered() && lib.playing != Some(data_index) {
@@ -732,7 +725,11 @@ fn ordinary_item(
             pos2(inner.left() + 8.0, inner.top() + 8.0),
             vec2(32.0, 32.0),
         );
-        let star_resp = ui.interact(star, ui.id().with(("favorite", data_index)), Sense::click());
+        let star_resp = ui.interact(
+            star,
+            ui.scope_id().with(("favorite", data_index)),
+            Sense::click(),
+        );
         let icon = if favorite {
             rw_theme::gui_asset!("components/library-item/favorite-active.svg")
         } else {
@@ -751,16 +748,37 @@ fn ordinary_item(
     hovered
 }
 
+/// CSS max-width/max-height preserve the intrinsic aspect ratio and align the image to the top.
+fn paint_library_thumbnail(ui: &Ui, rect: Rect, image: egui::Image<'_>) {
+    if let Ok(egui::load::TexturePoll::Ready { texture }) =
+        image.load_for_size(ui.ctx(), rect.size())
+    {
+        let scale = (rect.width() / texture.size.x)
+            .min(rect.height() / texture.size.y)
+            .min(1.0);
+        let size = texture.size * scale;
+        let rect = Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.top()), size);
+        ui.painter().image(
+            texture.id,
+            rect,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
+}
+
 fn featured_height(ui: &Ui, item: &Item) -> f32 {
     let text_width = FEATURED_WIDTH - 40.0;
-    let font = FontId::proportional(16.0);
-    let description = ui
-        .ctx()
-        .fonts_mut(|f| f.layout(item.description.clone(), font, Color32::WHITE, text_width));
+    let description = text::layout(
+        ui.ctx(),
+        &item.description,
+        TextStyle::gui(16.0),
+        Overflow::Wrap(text_width),
+    );
     let mut height = 4.0; // border
     height += FEATURED_WIDTH / 2.0; // featured-image (aspect-ratio: 2)
     height += if item.inset_icon.is_some() { 16.0 } else { 0.0 };
-    height += 10.0 + 19.0 + 9.0 + description.size().y + 10.0;
+    height += 10.0 + 19.0 + 9.0 + description.size.y + 10.0;
     if !item.docs_uri.is_none() || !item.samples.is_empty() {
         height += 36.0;
     }
@@ -792,7 +810,7 @@ fn featured_item(
         cell.min + vec2(SPACE, SPACE),
         vec2(FEATURED_WIDTH, cell.height() - SPACE * 2.0),
     );
-    let id = ui.id().with(("featured-item", &item.name));
+    let id = ui.scope_id().with(("featured-item", &item.name));
     let resp = ui.interact(inner, id, Sense::click());
     let border = if resp.hovered() {
         pal.looks_secondary
@@ -878,11 +896,12 @@ fn featured_item(
         let column_width = rect.width() / 2.0;
         let mut y = rect.top();
         if item.bluetooth_required || item.internet_required {
-            ui.painter().text(
+            text::paint_aligned(
+                ui.painter(),
                 pos2(rect.left(), y),
                 Align2::LEFT_TOP,
                 rw_i18n::t("gui.extensionLibrary.requires", "Requires"),
-                FontId::proportional(12.0),
+                TextStyle::gui(12.0),
                 Color32::from_rgba_unmultiplied(87, 94, 117, 191),
             );
             y += 16.0;
@@ -904,18 +923,20 @@ fn featured_item(
             }
         }
         if let Some(collaborator) = item.collaborator {
-            ui.painter().text(
+            text::paint_aligned(
+                ui.painter(),
                 pos2(rect.left() + column_width, rect.top()),
                 Align2::LEFT_TOP,
                 rw_i18n::t("gui.extensionLibrary.collaboration", "Collaboration with"),
-                FontId::proportional(12.0),
+                TextStyle::gui(12.0),
                 Color32::from_rgba_unmultiplied(87, 94, 117, 191),
             );
-            ui.painter().text(
+            text::paint_aligned(
+                ui.painter(),
                 pos2(rect.left() + column_width, rect.top() + 16.0),
                 Align2::LEFT_TOP,
                 collaborator,
-                FontId::proportional(12.0),
+                TextStyle::gui(12.0),
                 pal.text_primary,
             );
         }
@@ -926,13 +947,9 @@ fn featured_item(
         let mut x = text_x;
         if item.docs_uri.is_some() {
             let label = rw_i18n::t("tw.documentation", "Documentation");
-            let width = ui.ctx().fonts_mut(|f| {
-                f.layout_no_wrap(label.clone(), FontId::proportional(16.0), pal.text_primary)
-                    .size()
-                    .x
-            });
+            let width = text::measure(ui.ctx(), &label, TextStyle::gui(16.0)).x;
             let rect = Rect::from_min_size(pos2(x, bottom), vec2(width, 20.0));
-            let resp = ui.interact(rect, ui.id().with("docs-link"), Sense::click());
+            let resp = ui.interact(rect, ui.scope_id().with("docs-link"), Sense::click());
             frame::text_left(ui, rect, &label, 16.0, pal.text_primary);
             underline(ui, rect, pal.text_primary);
             if resp.clicked() {
@@ -944,13 +961,9 @@ fn featured_item(
         }
         if let Some((href, _)) = item.samples.first() {
             let label = rw_i18n::t("tw.sample", "Sample project");
-            let width = ui.ctx().fonts_mut(|f| {
-                f.layout_no_wrap(label.clone(), FontId::proportional(16.0), pal.text_primary)
-                    .size()
-                    .x
-            });
+            let width = text::measure(ui.ctx(), &label, TextStyle::gui(16.0)).x;
             let rect = Rect::from_min_size(pos2(x, bottom), vec2(width, 20.0));
-            let resp = ui.interact(rect, ui.id().with("sample-link"), Sense::click());
+            let resp = ui.interact(rect, ui.scope_id().with("sample-link"), Sense::click());
             frame::text_left(ui, rect, &label, 16.0, pal.text_primary);
             underline(ui, rect, pal.text_primary);
             if resp.clicked() {
@@ -967,7 +980,7 @@ fn featured_item(
         );
         let star_resp = ui.interact(
             star,
-            ui.id().with(("featured-favorite", data_index)),
+            ui.scope_id().with(("featured-favorite", data_index)),
             Sense::click(),
         );
         let icon = if favorite {

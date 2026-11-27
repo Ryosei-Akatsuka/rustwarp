@@ -2,12 +2,13 @@
 //!
 //! 結果は [`rw_core::Modals::take_prompt_result`] / `take_prompt_result_matching` で受け取る。
 
-use egui::{
-    Align2, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
-};
+use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use rw_bridge::Runtime;
 use rw_core::{AppState, PromptKind, PromptOutcome, VariableScope};
-use rw_theme::Theme;
+use rw_theme::{
+    TextInput, Theme,
+    text::{self, Overflow, TextStyle},
+};
 
 use super::frame::{self, Palette};
 
@@ -38,12 +39,12 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 ui.set_width(content.width());
 
                 // ラベル
-                let label_height = 20.0;
-                ui.painter().text(
+                let label_height = 19.0;
+                text::paint_aligned(ui.painter(),
                     content.min,
                     Align2::LEFT_TOP,
                     &request.label,
-                    FontId::proportional(16.0),
+                    TextStyle::gui(16.0).weight(text::Weight::Medium),
                     pal.text_primary,
                 );
                 let mut y = content.top() + label_height + 12.0;
@@ -57,17 +58,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     Stroke::new(1.0, pal.ui_black_transparent),
                     StrokeKind::Inside,
                 );
-                let response = ui.put(
-                    input_rect.shrink2(vec2(16.0, 0.0)),
-                    egui::TextEdit::singleline(&mut request.value)
-                        .id(egui::Id::new("prompt-input"))
-                        .frame(egui::Frame::NONE)
-                        .font(FontId::proportional(14.0))
-                        .text_color(pal.text_primary)
-                        .margin(egui::Margin::ZERO)
-                        .align(egui::Align2::LEFT_CENTER),
-                );
-                if !response.has_focus() && !response.lost_focus() && ui.memory(|m| !m.has_focus(egui::Id::new("prompt-input"))) {
+                let response = ui.add(TextInput::unframed(&mut request.value, input_rect.shrink2(vec2(16.0, 0.0)), TextStyle::gui(14.0), pal.text_primary)
+            .id(egui::Id::unique("prompt-input")));
+                if !response.has_focus() && !response.lost_focus() && ui.memory(|m| !m.has_focus(egui::Id::unique("prompt-input"))) {
                     response.request_focus();
                 }
                 if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
@@ -102,36 +95,32 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             } else {
                                 let row = Rect::from_min_size(
                                     pos2(content.left(), y),
-                                    vec2(content.width(), 22.0),
+                                    vec2(content.width(), 19.0),
                                 );
                                 radio(ui, pos2(row.left() + 7.0, row.center().y), request.global_selected, &pal, "prompt-global");
-                                ui.painter().text(
+                                text::paint_aligned(ui.painter(),
                                     pos2(row.left() + 20.0, row.center().y),
                                     Align2::LEFT_CENTER,
                                     rw_i18n::t("gui.gui.variableScopeOptionAllSprites", "For all sprites"),
-                                    FontId::proportional(16.0),
+                                    TextStyle::gui(16.0),
                                     pal.text_primary,
                                 );
                                 let local_label =
                                     rw_i18n::t("gui.gui.variableScopeOptionSpriteOnly", "For this sprite only");
-                                let width = ui.ctx().fonts_mut(|f| {
-                                    f.layout_no_wrap(local_label.clone(), FontId::proportional(16.0), pal.text_primary)
-                                        .size()
-                                        .x
-                                });
+                                let width = text::measure(ui.ctx(), &local_label, TextStyle::gui(16.0)).x;
                                 let local_x = row.right() - width - 20.0;
                                 radio(ui, pos2(local_x + 7.0, row.center().y), !request.global_selected, &pal, "prompt-local");
-                                ui.painter().text(
+                                text::paint_aligned(ui.painter(),
                                     pos2(local_x + 20.0, row.center().y),
                                     Align2::LEFT_CENTER,
                                     &local_label,
-                                    FontId::proportional(16.0),
+                                    TextStyle::gui(16.0),
                                     pal.text_primary,
                                 );
                                 if ui
                                     .interact(
                                         Rect::from_min_size(pos2(row.left(), y - 4.0), vec2(row.width() / 2.0, 30.0)),
-                                        ui.id().with("prompt-global-hit"),
+                                        ui.scope_id().with("prompt-global-hit"),
                                         Sense::click(),
                                     )
                                     .clicked()
@@ -141,14 +130,14 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 if ui
                                     .interact(
                                         Rect::from_min_size(pos2(row.center().x, y - 4.0), vec2(row.width() / 2.0, 30.0)),
-                                        ui.id().with("prompt-local-hit"),
+                                        ui.scope_id().with("prompt-local-hit"),
                                         Sense::click(),
                                     )
                                     .clicked()
                                 {
                                     request.global_selected = false;
                                 }
-                                y += 22.0 + 24.0;
+                                y += 19.0 + 24.0;
                             }
                         }
 
@@ -179,14 +168,14 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             } else {
                                 Color32::from_rgba_unmultiplied(87, 94, 117, 128)
                             };
-                            ui.painter().text(
+                            text::paint_aligned(ui.painter(),
                                 pos2(check_rect.right() + 8.0, y),
                                 Align2::LEFT_TOP,
                                 &label,
-                                FontId::proportional(16.0),
+                                TextStyle::gui(16.0),
                                 color,
                             );
-                            y += 22.0 + 16.0;
+                            y += 20.0 + 16.0;
 
                             if request.cloud_selected && !*is_adding_cloud_variable_scratch_safe {
                                 y += info_message(
@@ -220,7 +209,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let cancel_label = rw_i18n::t("gui.prompt.cancel", "Cancel");
                 let ok_width = 48.0;
                 let cancel_width = 70.0;
-                let button_y = content.top().max(y);
+                let button_y = content.top().max(y) + 1.0;
                 let ok_rect = Rect::from_min_size(
                     pos2(content.right() - ok_width, button_y),
                     vec2(ok_width, 44.0),
@@ -229,16 +218,16 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     pos2(ok_rect.left() - 8.0 - cancel_width, button_y),
                     vec2(cancel_width, 44.0),
                 );
-                let ok_resp = ui.interact(ok_rect, ui.id().with("prompt-ok"), Sense::click());
+                let ok_resp = ui.interact(ok_rect, ui.scope_id().with("prompt-ok"), Sense::click());
                 ui.painter().rect_filled(ok_rect, CornerRadius::same(4), pal.looks_secondary);
-                ui.painter().text(
+                text::paint_aligned(ui.painter(),
                     ok_rect.center(),
                     Align2::CENTER_CENTER,
                     &ok_label,
-                    FontId::proportional(13.6),
+                    TextStyle::gui(13.6).weight(text::Weight::SemiBold),
                     pal.ui_white,
                 );
-                let cancel_resp = ui.interact(cancel_rect, ui.id().with("prompt-cancel"), Sense::click());
+                let cancel_resp = ui.interact(cancel_rect, ui.scope_id().with("prompt-cancel"), Sense::click());
                 ui.painter().rect(
                     cancel_rect,
                     CornerRadius::same(4),
@@ -246,11 +235,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     Stroke::new(1.0, pal.ui_black_transparent),
                     StrokeKind::Inside,
                 );
-                ui.painter().text(
+                text::paint_aligned(ui.painter(),
                     cancel_rect.center(),
                     Align2::CENTER_CENTER,
                     &cancel_label,
-                    FontId::proportional(13.6),
+                    TextStyle::gui(13.6).weight(text::Weight::SemiBold),
                     pal.text_primary,
                 );
                 if ok_resp.clicked() {
@@ -259,7 +248,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 if cancel_resp.clicked() {
                     cancel = true;
                 }
-                let used_height = (button_y + 44.0 + 24.0 - content.top()).max(0.0);
+                let used_height = (button_y + 41.0 + 24.0 - content.top()).max(0.0);
                 ui.allocate_rect(
                     Rect::from_min_size(content.min, vec2(content.width(), used_height)),
                     Sense::hover(),
@@ -301,18 +290,16 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
 }
 
 fn info_message(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f32 {
-    let galley = ui.ctx().fonts_mut(|f| {
-        f.layout(
-            text.to_owned(),
-            FontId::proportional(14.0),
-            pal.text_primary,
-            content.width(),
-        )
-    });
-    let height = galley.size().y;
-    ui.painter().galley(
-        pos2(content.center().x - galley.size().x / 2.0, y),
-        galley,
+    let galley = text::layout(
+        ui.ctx(),
+        &text,
+        TextStyle::gui(14.0),
+        Overflow::Wrap(content.width()),
+    );
+    let height = galley.size.y;
+    galley.paint(
+        ui.painter(),
+        pos2(content.center().x - galley.size.x / 2.0, y),
         pal.text_primary,
     );
     height + 24.0
@@ -322,7 +309,7 @@ fn info_message(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f3
 fn radio(ui: &mut Ui, center: egui::Pos2, selected: bool, pal: &Palette, id: &str) {
     let _ = ui.interact(
         Rect::from_center_size(center, vec2(20.0, 20.0)),
-        ui.id().with(id),
+        ui.scope_id().with(id),
         Sense::click(),
     );
     ui.painter().circle(

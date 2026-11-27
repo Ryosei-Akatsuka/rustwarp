@@ -17,7 +17,9 @@
 //! # }).drop_without_applying_deltas();
 //! ```
 
-use egui::{Color32, Context, Painter, Pos2, Response, Sense, Ui, Vec2, Widget, pos2, vec2};
+use egui::{
+    Align2, Color32, Context, Painter, Pos2, Response, Sense, Ui, Vec2, Widget, pos2, vec2,
+};
 use unicode_linebreak::{BreakOpportunity, linebreaks};
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -349,6 +351,20 @@ pub fn paint_baseline(
 /// Lay out and paint text with the position at the top left of the first line box.
 pub fn paint(painter: &Painter, position: Pos2, value: &str, style: TextStyle, color: Color32) {
     layout(painter.ctx(), value, style, Overflow::Visible).paint(painter, position, color);
+}
+
+/// Paint a text run positioned relative to its CSS line box.
+pub fn paint_aligned(
+    painter: &Painter,
+    anchor: Pos2,
+    align: Align2,
+    value: impl AsRef<str>,
+    style: TextStyle,
+    color: Color32,
+) {
+    let layout = layout(painter.ctx(), value.as_ref(), style, Overflow::Visible);
+    let position = align.anchor_size(anchor, layout.size).min;
+    layout.paint(painter, position, color);
 }
 
 /// An egui label with the same measurement and rasterization as [`paint`].

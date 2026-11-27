@@ -26,19 +26,22 @@
 //! | `tw.openProjectPage` | `{}` | See Project Page |
 //! | `tw.setProjectTitle` | `{"title": "..."}` | プロジェクト名の確定 |
 //! | `tw.setLocale` | `{"locale": "en"}` | Settings > Language |
-//! | `tw.setGuiTheme` | `{"theme": "light" \| "dark"}` | Settings > Switch To Light/Dark Mode |
-//! | `tw.setBlocksTheme` | `{"theme": "original" \| "high-contrast" \| "dark"}` | Settings > Block Colors |
-//! | `tw.setAccent` | `{"accent": "red" \| "purple" \| "blue" \| "rainbow"}` | Settings > Accent |
 
 mod assets;
 mod dropdown;
 mod file_load;
 mod settings;
 
-use egui::{Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command};
-use rw_theme::{Accent, REM, Theme, metrics};
+use rw_theme::{
+    Accent, Mode, REM, TextInput, Theme,
+    blocks::BlockTheme,
+    metrics,
+    preferences::Preferences,
+    text::{self, TextStyle},
+};
 
 use assets::Icon;
 use dropdown::{Entry, MenuStyle};
@@ -50,38 +53,9 @@ const TITLE_FONT_SIZE: f32 = 12.8; // .8rem
 const TITLE_MAX_WIDTH: f32 = 12.0 * REM; // $menu-bar-item-max-width
 /// `$project-title-inactive` = rgba(255,255,255,.25)
 const WHITE_25: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 64);
-/// `$project-title-hover` = #ffffff7f
-const WHITE_50: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 127);
 /// `$ui-black-transparent` = hsla(0,0%,0%,0.15)
 const BLACK_15: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 38);
 const FEEDBACK_URL: &str = "https://scratch.mit.edu/users/GarboMuffin/#comments";
-
-/// ブロックの配色（`lib/themes/blocks/`）。
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) enum BlocksTheme {
-    #[default]
-    Original,
-    HighContrast,
-    Dark,
-}
-
-impl BlocksTheme {
-    fn id(self) -> &'static str {
-        match self {
-            Self::Original => "original",
-            Self::HighContrast => "high-contrast",
-            Self::Dark => "dark",
-        }
-    }
-}
-
-/// GUI のライト / ダーク（`lib/themes/gui/`）。
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
-pub(crate) enum GuiTheme {
-    #[default]
-    Light,
-    Dark,
-}
 
 /// 設定メニューの中のサブメニュー。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -107,8 +81,8 @@ pub(crate) enum Action {
     OpenAdvancedSettings,
     OpenAddonSettings(&'static str),
     SetLanguage(&'static str),
-    SetGuiTheme(GuiTheme),
-    SetBlocksTheme(BlocksTheme),
+    SetGuiTheme(Mode),
+    SetBlocksTheme(BlockTheme),
     SetAccent(Accent),
 }
 
@@ -117,6 +91,7 @@ enum TopMenu {
     Settings,
     File,
     Edit,
+    Compiler,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -126,6 +101,7 @@ enum BarKind {
     Edit,
     Addons,
     Advanced,
+    Compiler,
 }
 
 impl BarKind {
@@ -134,6 +110,7 @@ impl BarKind {
             Self::Settings => Some(TopMenu::Settings),
             Self::File => Some(TopMenu::File),
             Self::Edit => Some(TopMenu::Edit),
+            Self::Compiler => Some(TopMenu::Compiler),
             _ => None,
         }
     }
@@ -148,9 +125,7 @@ struct MenuBarState {
     sub_rect: Option<Rect>,
     last_sub: Option<SubMenuId>,
     language_scroll: f32,
-    gui_theme: GuiTheme,
-    blocks_theme: BlocksTheme,
-    accent: Accent,
+    preferences: Preferences,
     /// scratch-l10n のロケールコード。
     locale: &'static str,
     fps: u32,
@@ -165,9 +140,7 @@ impl Default for MenuBarState {
             sub_rect: None,
             last_sub: None,
             language_scroll: 0.0,
-            gui_theme: GuiTheme::Light,
-            blocks_theme: BlocksTheme::Original,
-            accent: Accent::Red,
+            preferences: Preferences::default(),
             locale: rw_i18n::locale_code(),
             fps: 30,
         }
@@ -188,33 +161,55 @@ fn state_id() -> egui::Id {
     egui::Id::unique(STATE_ID)
 }
 
-fn bar_font() -> FontId {
+fn bar_font() -> TextStyle {
     dropdown::menu_font()
 }
 
 fn text_width(ctx: &egui::Context, text: &str) -> f32 {
-    ctx.fonts_mut(|fonts| {
-        fonts
-            .layout_no_wrap(text.to_owned(), bar_font(), Color32::WHITE)
-            .size()
-            .x
-    })
+    text::measure(ctx, text, bar_font()).x
 }
 
-pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
+pub fn show(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+) -> Option<Preferences> {
+    show_mode(ui, state, rt, theme, false)
+}
+
+pub fn show_player(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
+    let rect = Rect::from_min_size(
+        ui.max_rect().min,
+        Vec2::new(ui.max_rect().width(), metrics::MENU_BAR_HEIGHT),
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        show_mode(ui, state, rt, theme, true);
+    });
+}
+
+fn show_mode(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+    player: bool,
+) -> Option<Preferences> {
     let ctx = ui.ctx().clone();
     let bar_rect = ui.max_rect();
     let mut ms = ctx
         .data(|data| data.get_temp::<MenuBarState>(state_id()))
         .unwrap_or_default();
+    let preferences = Preferences::from(theme);
+    ms.preferences = preferences;
+    ms.locale = rw_i18n::locale_code();
 
     // wasm のファイル選択は非同期なので、完了したものをここで拾う。
     for bytes in file_load::take_pending() {
         rt.send(Command::LoadProject { bytes });
     }
 
-    ui.painter()
-        .rect_filled(bar_rect, 0.0, theme.menu_bar_background);
+    theme.paint_menu_bar(ui.painter(), bar_rect);
 
     // menu-bar.jsx の handleKeyPress と同じ（Cmd+S / Ctrl+S, Cmd+O / Ctrl+O）。
     if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::S)) {
@@ -230,7 +225,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme
     let fg = theme.menu_bar_foreground;
 
     // ---- 左側のメニュー項目 -------------------------------------------------
-    let labels = [
+    let mut labels = vec![
         (
             BarKind::Settings,
             rw_i18n::t("gui.menuBar.settings", "Settings"),
@@ -243,16 +238,22 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme
             rw_i18n::t("tw.menuBar.advanced", "Advanced"),
         ),
     ];
-    let icons = [
+    let mut icons = vec![
         Icon::Settings,
         Icon::File,
         Icon::Edit,
         Icon::Addons,
         Icon::Advanced,
     ];
-    let has_caret = [true, true, true, false, false];
+    let mut has_caret = vec![true, true, true, false, false];
     // `.file-group .menu-bar-item { padding: 0 0.5rem }` とラベルの左右マージン。
-    let label_margin_right = [8.0, 4.0, 4.0, 4.0, 4.0];
+    let mut label_margin_right = vec![8.0, 4.0, 4.0, 4.0, 4.0];
+    if crate::is_pixel_state(&ctx, "menu-compiler-errors") {
+        labels.insert(0, (BarKind::Compiler, String::new()));
+        icons.insert(0, Icon::Compiler);
+        has_caret.insert(0, false);
+        label_margin_right.insert(0, 0.0);
+    }
 
     let mut bar_items: Vec<(BarKind, Rect)> = Vec::with_capacity(5);
     let mut x = bar_rect.left();
@@ -260,7 +261,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme
     for (index, (kind, label)) in labels.iter().enumerate() {
         let width = 8.0
             + 20.0
-            + 4.0
+            + if *kind == BarKind::Compiler { 0.0 } else { 4.0 }
             + text_width(&ctx, label)
             + label_margin_right[index]
             + if has_caret[index] { 8.0 } else { 0.0 }
@@ -296,7 +297,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme
     }
 
     // ---- 右側の固定幅ボタンとプロジェクト名 ---------------------------------
-    let community_label = rw_i18n::t("gui.menuBar.seeProjectPage", "See Project Page");
+    let community_label = if player {
+        rw_i18n::t("tw.menuBar.seeInside", "See inside")
+    } else {
+        rw_i18n::t("gui.menuBar.seeProjectPage", "See Project Page")
+    };
     let feedback_label = rw_i18n::t("tw.feedbackButton", "TurboWarp Feedback");
     let community_width = 12.0 + 20.0 + 8.0 + text_width(&ctx, &community_label) + 12.0;
     let feedback_width = 12.0 + text_width(&ctx, &feedback_label) + 12.0;
@@ -311,7 +316,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme
         Pos2::new(title_x, bar_rect.top()),
         Vec2::new(title_width, bar_rect.height()),
     );
-    let community_x = title_rect.right() + GAP;
+    let community_x = if player {
+        title_rect.left()
+    } else {
+        title_rect.right() + GAP
+    };
     let feedback_x = community_x + community_width + GAP;
 
     // ---- バー項目の入力と描画 ----------------------------------------------
@@ -334,11 +343,12 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme
         }
 
         let label = labels[index].1.as_str();
-        ui.painter().text(
+        text::paint_aligned(
+            ui.painter(),
             Pos2::new(rect.left() + 8.0 + 20.0 + 4.0, rect.center().y),
             Align2::LEFT_CENTER,
             label,
-            font.clone(),
+            font,
             fg,
         );
         icons[index].paint(
@@ -384,7 +394,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme
                     ms.close();
                     match kind {
                         BarKind::Addons => raw(rt, "tw.openAddons", "{}"),
-                        BarKind::Advanced => raw(rt, "tw.openAdvancedSettings", "{}"),
+                        BarKind::Advanced => state.modals.open(rw_core::ModalKind::Settings),
                         _ => {}
                     }
                 }
@@ -392,7 +402,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme
         }
     }
 
-    draw_title(ui, title_rect, state, rt, theme, pointer);
+    if !player {
+        draw_title(ui, title_rect, state, rt, theme, pointer);
+    }
     draw_community(
         ui,
         Rect::from_min_size(
@@ -411,12 +423,55 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme
         theme,
     );
 
+    let saving = crate::is_pixel_state(&ctx, "alert-saving");
+    if saving || crate::is_pixel_state(&ctx, "alert-saved") {
+        let label = if saving {
+            "Saving project…"
+        } else {
+            "Saved to your computer."
+        };
+        let style = TextStyle::gui(13.0);
+        let text_right = bar_rect.right() - GAP;
+        let color = if saving {
+            theme.menu_bar_foreground
+        } else {
+            theme.ui_white_dim
+        };
+        text::paint_aligned(
+            ui.painter(),
+            Pos2::new(text_right, bar_rect.center().y),
+            Align2::RIGHT_CENTER,
+            label,
+            style,
+            color,
+        );
+        if saving {
+            let x = text_right - text::measure(&ctx, label, style).x - 15.0;
+            crate::modals::paint_spinner(
+                ui.painter(),
+                Pos2::new(x, bar_rect.center().y),
+                14.0,
+                WHITE_25,
+                Color32::WHITE,
+            );
+        }
+    }
+
     // ---- ドロップダウン ------------------------------------------------------
     if let Some(top) = ms.open {
         let (entries, style, max_height) = match top {
             TopMenu::Settings => (settings::entries(&ms), MenuStyle::Settings, None),
             TopMenu::File => (file_entries(), MenuStyle::Plain, None),
             TopMenu::Edit => (edit_entries(state, &ms), MenuStyle::Plain, None),
+            TopMenu::Compiler => (
+                vec![
+                    Entry::item("Some scripts encountered errors."),
+                    Entry::item("This is a bug. Please report it."),
+                    Entry::item("Sprite1: Example compiler error").section(),
+                ],
+                MenuStyle::Plain,
+                None,
+            ),
         };
         let anchor = bar_items
             .iter()
@@ -532,7 +587,9 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme
         }
     }
 
+    let changed = (preferences != ms.preferences).then_some(ms.preferences);
     ctx.data_mut(|data| data.insert_temp(state_id(), ms));
+    changed
 }
 
 /// クリック位置からサブメニューを引く。
@@ -640,7 +697,7 @@ fn run_action(action: Action, ms: &mut MenuBarState, state: &mut AppState, rt: &
         }
         Action::ChangeUsername => raw(rt, "tw.changeUsername", "{}"),
         Action::ToggleCloudVariables => raw(rt, "tw.toggleCloudVariables", "{}"),
-        Action::OpenAdvancedSettings => raw(rt, "tw.openAdvancedSettings", "{}"),
+        Action::OpenAdvancedSettings => state.modals.open(rw_core::ModalKind::Settings),
         Action::OpenAddonSettings(addon) => {
             let args = serde_json::json!({ "addon": addon }).to_string();
             raw(rt, "tw.openAddonSettings", &args);
@@ -651,32 +708,9 @@ fn run_action(action: Action, ms: &mut MenuBarState, state: &mut AppState, rt: &
             let args = serde_json::json!({ "locale": code }).to_string();
             raw(rt, "tw.setLocale", &args);
         }
-        Action::SetGuiTheme(theme) => {
-            ms.gui_theme = theme;
-            let value = if theme == GuiTheme::Dark {
-                "dark"
-            } else {
-                "light"
-            };
-            let args = serde_json::json!({ "theme": value }).to_string();
-            raw(rt, "tw.setGuiTheme", &args);
-        }
-        Action::SetBlocksTheme(theme) => {
-            ms.blocks_theme = theme;
-            let args = serde_json::json!({ "theme": theme.id() }).to_string();
-            raw(rt, "tw.setBlocksTheme", &args);
-        }
-        Action::SetAccent(accent) => {
-            ms.accent = accent;
-            let value = match accent {
-                Accent::Red => "red",
-                Accent::Purple => "purple",
-                Accent::Blue => "blue",
-                Accent::Rainbow => "rainbow",
-            };
-            let args = serde_json::json!({ "accent": value }).to_string();
-            raw(rt, "tw.setAccent", &args);
-        }
+        Action::SetGuiTheme(mode) => ms.preferences.mode = mode,
+        Action::SetBlocksTheme(blocks) => ms.preferences.blocks = blocks,
+        Action::SetAccent(accent) => ms.preferences.accent = accent,
     }
 }
 
@@ -707,9 +741,9 @@ fn draw_title(
     let background = if focused {
         theme.ui_white
     } else if hovered {
-        WHITE_50
+        theme.project_title_hover
     } else {
-        WHITE_25
+        theme.project_title_inactive
     };
     if focused {
         // box-shadow: 0 0 0 4px $ui-white-transparent-default
@@ -734,14 +768,7 @@ fn draw_title(
     } else {
         theme.menu_bar_foreground
     };
-    let edit = egui::TextEdit::singleline(&mut state.project_title)
-        .id(id)
-        .frame(egui::Frame::NONE)
-        .margin(egui::Margin::ZERO)
-        .desired_width(content.width())
-        .char_limit(100)
-        .font(FontId::proportional(TITLE_FONT_SIZE))
-        .text_color(text_color);
+
     // CSS の input は padding 8px を含む 33px 全体がクリック領域。
     let background_response = ui.interact(
         input_rect,
@@ -754,14 +781,24 @@ fn draw_title(
     if background_response.clicked() {
         ui.memory_mut(|memory| memory.request_focus(id));
     }
-    let response = ui.put(content, edit);
+    let response = ui.add(
+        TextInput::unframed(
+            &mut state.project_title,
+            content,
+            TextStyle::gui(TITLE_FONT_SIZE).bold(),
+            text_color,
+        )
+        .id(id)
+        .char_limit(100),
+    );
 
     if state.project_title.is_empty() && !focused {
-        ui.painter().with_clip_rect(input_rect.shrink(1.0)).text(
+        text::paint_aligned(
+            &ui.painter().with_clip_rect(input_rect.shrink(1.0)),
             Pos2::new(content.left(), content.center().y),
             Align2::LEFT_CENTER,
             rw_i18n::t("gui.gui.projectTitlePlaceholder", "Project title here"),
-            FontId::proportional(TITLE_FONT_SIZE),
+            TextStyle::gui(TITLE_FONT_SIZE),
             Color32::from_rgba_unmultiplied(255, 255, 255, 204),
         );
     }
@@ -791,7 +828,8 @@ fn draw_community(
         ),
         None,
     );
-    ui.painter().text(
+    text::paint_aligned(
+        ui.painter(),
         Pos2::new(rect.left() + 12.0 + 20.0 + 8.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
@@ -815,7 +853,8 @@ fn draw_community(
 fn draw_feedback(ui: &mut egui::Ui, rect: Rect, label: &str, theme: &Theme) {
     // `.feedback-button { background-color: white; height: 34px }`
     ui.painter().rect_filled(rect, 4.0, Color32::WHITE);
-    ui.painter().text(
+    text::paint_aligned(
+        ui.painter(),
         Pos2::new(rect.left() + 12.0, rect.center().y),
         Align2::LEFT_CENTER,
         label,
@@ -877,4 +916,20 @@ fn dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: 
     for shape in egui::Shape::dashed_line(&points, Stroke::new(1.0, color), 3.0, 2.0) {
         painter.add(shape);
     }
+}
+
+pub(crate) fn test_menu(ctx: &egui::Context, name: &str) {
+    let mut menu = MenuBarState::default();
+    (menu.open, menu.sub) = match name {
+        "menu-settings" => (Some(TopMenu::Settings), None),
+        "menu-settings-language" => (Some(TopMenu::Settings), Some(SubMenuId::Language)),
+        "menu-settings-block-colors" => (Some(TopMenu::Settings), Some(SubMenuId::Blocks)),
+        "menu-settings-accent" => (Some(TopMenu::Settings), Some(SubMenuId::Accent)),
+        "menu-file" => (Some(TopMenu::File), None),
+        "menu-edit" => (Some(TopMenu::Edit), None),
+        "menu-compiler-errors" => (Some(TopMenu::Compiler), None),
+        _ => (None, None),
+    };
+    menu.sub_pinned = menu.sub.is_some();
+    ctx.data_mut(|data| data.insert_temp(state_id(), menu));
 }

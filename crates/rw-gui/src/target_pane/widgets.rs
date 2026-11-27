@@ -6,14 +6,16 @@
 use std::borrow::Cow;
 
 use egui::load::Bytes;
-use egui::text::{LayoutJob, TextFormat, TextWrapping};
 use egui::{
-    Align2, Color32, CornerRadius, FontFamily, FontId, ImageSource, Key, Layout, Margin, Painter,
-    Pos2, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
+    Align2, Color32, CornerRadius, ImageSource, Key, Margin, Painter, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Ui, Vec2,
 };
 use rw_bridge::Runtime;
 use rw_core::Command;
-use rw_theme::{Accent, REM, Theme};
+use rw_theme::{
+    Accent, REM, TextInput, Theme,
+    text::{self, Overflow, TextStyle},
+};
 
 // ---------------------------------------------------------------------------
 // CSS の数値
@@ -22,8 +24,6 @@ use rw_theme::{Accent, REM, Theme};
 pub const MAIN_BUTTON: f32 = 2.75 * REM; // 44px
 pub const MORE_BUTTON: f32 = 2.25 * REM; // 36px
 
-/// `.input-form` の高さ (2rem)。
-pub const INPUT_HEIGHT: f32 = 2.0 * REM;
 /// `.input-small` の幅 (3rem)。
 pub const INPUT_SMALL_WIDTH: f32 = 3.0 * REM;
 /// `.sprite-input` の幅 (8rem)。
@@ -60,9 +60,6 @@ pub fn data_primary() -> Color32 {
 }
 
 /// `$input-background` と `$assets-background` はライトテーマでは白。
-pub fn assets_background(theme: &Theme) -> Color32 {
-    theme.ui_white
-}
 
 /// CSS の `filter: grayscale(100%)`（Rec.601）。
 pub fn grayscale(color: Color32) -> Color32 {
@@ -89,79 +86,46 @@ pub fn looks_light_transparent(theme: &Theme) -> Color32 {
 // テキスト
 // ---------------------------------------------------------------------------
 
-/// CSS の px を egui のフォントサイズにそのまま使う。
-pub fn font(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Proportional)
-}
-
-/// 太字はフォントを持たないので、半ピクセルずらして二度描きして近似する。
 pub fn draw_text(
     painter: &Painter,
     pos: Pos2,
     align: Align2,
-    text: &str,
+    value: &str,
     size: f32,
     color: Color32,
     bold: bool,
 ) {
-    if text.is_empty() {
-        return;
-    }
-    let galley = painter.layout_no_wrap(text.to_owned(), font(size), color);
-    let size_v = galley.size();
-    let offset = Vec2::new(
-        -align.x().to_factor() * size_v.x,
-        -align.y().to_factor() * size_v.y,
+    let style = TextStyle::gui(size);
+    text::paint_aligned(
+        painter,
+        pos,
+        align,
+        value,
+        if bold { style.bold() } else { style },
+        color,
     );
-    let mut at = pos + offset;
-    at.x = at.x.round();
-    at.y = at.y.round();
-    if bold {
-        let mut shadow = at;
-        shadow.x += 0.5;
-        painter.galley(shadow, galley.clone(), color);
-    }
-    painter.galley(at, galley, color);
 }
 
-/// 一行で省略記号付きのテキスト。`rect` の左端から描き、縦は中央。
 pub fn draw_text_truncated(
     painter: &Painter,
     rect: Rect,
-    text: &str,
+    value: &str,
     size: f32,
     color: Color32,
     bold: bool,
 ) {
-    if text.is_empty() || rect.width() <= 0.0 {
-        return;
-    }
-    let mut job = LayoutJob::single_section(
-        text.to_owned(),
-        TextFormat {
-            font_id: font(size),
-            color,
-            ..Default::default()
-        },
+    let style = TextStyle::gui(size);
+    let layout = text::layout(
+        painter.ctx(),
+        value,
+        if bold { style.bold() } else { style },
+        Overflow::Ellipsis(rect.width()),
     );
-    job.wrap = TextWrapping {
-        max_width: rect.width(),
-        max_rows: 1,
-        break_anywhere: true,
-        overflow_character: Some('…'),
-    };
-    let galley = painter.layout_job(job);
-    let mut at = Pos2::new(
-        rect.left(),
-        (rect.center().y - galley.size().y / 2.0).round(),
+    layout.paint(
+        painter,
+        Pos2::new(rect.left(), rect.center().y - layout.size.y / 2.0),
+        color,
     );
-    if bold {
-        let mut shadow = at;
-        shadow.x += 0.5;
-        painter.galley(shadow, galley.clone(), color);
-    }
-    at.y = at.y.round();
-    painter.galley(at, galley, color);
 }
 
 // ---------------------------------------------------------------------------
@@ -213,25 +177,16 @@ pub fn paint_icon(ui: &Ui, rect: Rect, source: ImageSource<'static>) {
 #[derive(Clone, Copy)]
 pub struct InputStyle {
     pub width: f32,
-    pub height: f32,
-    pub font_size: f32,
-    pub padding: f32,
     pub centered: bool,
 }
 
 impl InputStyle {
     pub const NORMAL: Self = Self {
         width: SPRITE_NAME_WIDTH,
-        height: INPUT_HEIGHT,
-        font_size: 10.0,
-        padding: 12.0,
         centered: false,
     };
     pub const SMALL: Self = Self {
         width: INPUT_SMALL_WIDTH,
-        height: INPUT_HEIGHT,
-        font_size: 10.0,
-        padding: 8.0,
         centered: true,
     };
     pub const LARGER: Self = Self {
@@ -265,7 +220,7 @@ pub fn buffered_input(
     let had_focus = ui.memory(|m| m.has_focus(id));
     let mut buffer = ui
         .data_mut(|d| d.get_temp::<String>(id))
-        .unwrap_or_default();
+        .unwrap_or_else(|| display.to_owned());
     if !had_focus {
         buffer = if disabled {
             String::new()
@@ -274,75 +229,18 @@ pub fn buffered_input(
         };
     }
 
-    // 背景・枠
-    let radius = style.height / 2.0;
-    let border = if disabled {
-        black_transparent(theme)
-    } else if had_focus || ui.rect_contains_pointer(rect) {
-        theme.looks_secondary
-    } else {
-        black_transparent(theme)
-    };
-    ui.painter().rect(
+    let mut input = TextInput::singleline(&mut buffer, theme);
+    if style.centered {
+        input = input.small();
+    }
+    let response = ui.put(
         rect,
-        radius,
-        assets_background(theme),
-        Stroke::new(1.0, border),
-        StrokeKind::Inside,
+        input
+            .id(id)
+            .width(rect.width())
+            .hint_text(placeholder)
+            .interactive(!disabled),
     );
-    if had_focus {
-        // `.input-form:focus { box-shadow: 0 0 0 0.25rem $looks-transparent; }`
-        let ring = Rect::from_center_size(rect.center(), rect.size() + Vec2::splat(8.0));
-        ui.painter().rect_stroke(
-            ring,
-            radius + 4.0,
-            Stroke::new(4.0, looks_transparent(theme)),
-            StrokeKind::Middle,
-        );
-    }
-
-    let inner = rect.shrink2(Vec2::new(style.padding, 1.0));
-    let text_color = if disabled {
-        Color32::from_rgba_unmultiplied(
-            theme.text_primary.r(),
-            theme.text_primary.g(),
-            theme.text_primary.b(),
-            128,
-        )
-    } else {
-        theme.text_primary
-    };
-
-    let mut edit = egui::TextEdit::singleline(&mut buffer)
-        .id(id)
-        .frame(egui::Frame::NONE)
-        .margin(Margin::ZERO)
-        .font(font(style.font_size))
-        .text_color(text_color)
-        .hint_text(placeholder)
-        .desired_width(inner.width())
-        .align(if style.centered {
-            Align2::CENTER_CENTER
-        } else {
-            Align2::LEFT_CENTER
-        });
-    if disabled {
-        edit = edit.interactive(false);
-    }
-
-    let response = ui
-        .scope_builder(
-            UiBuilder::new()
-                .max_rect(inner)
-                .layout(Layout::centered_and_justified(egui::Direction::TopDown)),
-            |ui| {
-                ui.style_mut().visuals.selection.bg_fill = theme.looks_secondary;
-                ui.style_mut().visuals.selection.stroke = Stroke::new(1.0, theme.ui_white);
-                ui.style_mut().visuals.text_cursor.stroke = Stroke::new(1.0, theme.text_primary);
-                ui.put(inner, edit)
-            },
-        )
-        .inner;
 
     // 入力欄の余白（丸い端）をクリックしてもフォーカスする。
     if !disabled
@@ -416,11 +314,8 @@ pub fn draw_label(
 
 /// ラベルの幅（右マージン 8px を除く）。
 pub fn label_width(ui: &Ui, text: &str, secondary: bool) -> f32 {
-    let galley = ui
-        .painter()
-        .layout_no_wrap(text.to_owned(), font(10.0), Color32::WHITE);
-    let bold = if secondary { 0.0 } else { 0.5 };
-    galley.size().x + bold
+    let style = TextStyle::gui(10.0);
+    text::measure(ui.ctx(), text, if secondary { style } else { style.bold() }).x
 }
 
 // ---------------------------------------------------------------------------
@@ -547,12 +442,7 @@ pub fn show_context_menu(ui: &Ui, id: egui::Id, theme: &Theme, rt: &mut dyn Runt
             let text_width = menu
                 .items
                 .iter()
-                .map(|item| {
-                    ui.painter()
-                        .layout_no_wrap(item.label.clone(), font(13.6), theme.text_primary)
-                        .size()
-                        .x
-                })
+                .map(|item| text::measure(ui.ctx(), &item.label, TextStyle::gui(13.6)).x)
                 .fold(0.0_f32, f32::max);
             let width = (text_width + 24.0).max(130.0);
             ui.set_min_width(width);
@@ -654,9 +544,9 @@ pub fn draw_tooltip(ui: &Ui, rect: Rect, text: &str, place: TooltipPlace, theme:
         egui::Order::Tooltip,
         egui::Id::unique(("rw_tooltip", rect.left() as i32, rect.top() as i32)),
     ));
-    let galley = painter.layout_no_wrap(text.to_owned(), font(12.0), theme.ui_white);
+    let layout = text::layout(&ctx, text, TextStyle::gui(12.0).bold(), Overflow::Visible);
     let padding = Vec2::new(8.0, 5.0);
-    let size = galley.size() + padding * 2.0;
+    let size = layout.size + padding * 2.0;
     let arrow = 8.0;
     let gap = 8.0;
     let body = match place {
@@ -693,7 +583,7 @@ pub fn draw_tooltip(ui: &Ui, rect: Rect, text: &str, place: TooltipPlace, theme:
     square.push(Pos2::new(center.x + r * 0.7, center.y));
     square.push(Pos2::new(center.x, center.y + r * 0.7));
     painter.add(egui::Shape::convex_polygon(square, bg, Stroke::NONE));
-    painter.galley(body.min + padding, galley, theme.ui_white);
+    layout.paint(&painter, body.min + padding, theme.ui_white);
 }
 
 // ---------------------------------------------------------------------------

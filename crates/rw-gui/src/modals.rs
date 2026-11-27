@@ -91,6 +91,7 @@ pub fn prompt(state: &mut AppState, request: PromptRequest) -> u64 {
 
 /// 毎フレーム呼ぶ。アラート → ローダー → モーダル（下から上）の順に描く。
 pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
+    #[cfg(not(target_arch = "wasm32"))]
     open_debug_modal_if_requested(state);
     alerts::show(ctx, state, rt, theme);
     loader::show(ctx, state, theme);
@@ -111,8 +112,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
 
 /// 開発用: 環境変数 `RUSTWARP_MODAL` で指定したモーダルを起動時に開く。
 /// 通常起動（未設定）では何もしない。
+#[cfg(not(target_arch = "wasm32"))]
 fn open_debug_modal_if_requested(state: &mut AppState) {
-    #[cfg(not(target_arch = "wasm32"))]
     {
         use std::sync::OnceLock;
         static REQUESTED: OnceLock<String> = OnceLock::new();
@@ -196,4 +197,22 @@ fn open_debug_modal_if_requested(state: &mut AppState) {
             _ => {}
         }
     }
+}
+
+pub(crate) fn paint_spinner(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    diameter: f32,
+    track: egui::Color32,
+    highlight: egui::Color32,
+) {
+    let radius = (diameter - 3.0) / 2.0;
+    painter.circle_stroke(center, radius, egui::Stroke::new(3.0, track));
+    let arc: Vec<_> = (0..=16)
+        .map(|step| {
+            let angle = -std::f32::consts::FRAC_PI_4 * (1.0 + step as f32 / 8.0);
+            center + egui::Vec2::angled(angle) * radius
+        })
+        .collect();
+    painter.add(egui::Shape::line(arc, egui::Stroke::new(3.0, highlight)));
 }

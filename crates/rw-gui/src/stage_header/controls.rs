@@ -1,10 +1,13 @@
 //! `components/green-flag`, `components/stop-all`, `components/turbo-mode`,
 //! `components/controls` の再現。緑の旗・停止・Turbo Mode ラベルを並べる。
 
-use egui::{pos2, vec2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Ui};
+use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Ui, pos2, vec2};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command};
-use rw_theme::Theme;
+use rw_theme::{
+    Theme,
+    text::{self, TextStyle},
+};
 
 use super::icons::{self, Filter, Icon};
 
@@ -13,12 +16,12 @@ pub const BUTTON_SIZE: f32 = 32.0;
 /// アイコンの余白 `.green-flag { padding: 0.375rem }`。
 const ICON_PADDING: f32 = 6.0;
 /// `$control-primary`: hsla(38, 100%, 55%, 1)。
-const CONTROL_PRIMARY: Color32 = Color32::from_rgb(0xFF, 0xAB, 0x19);
 
 /// コントロール列の高さ（ボタンと同じ 2rem）。
 pub const HEIGHT: f32 = BUTTON_SIZE;
 
 /// `origin`（左上）から緑の旗・停止ボタン・Turbo Mode を描く。
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut Ui,
     state: &mut AppState,
@@ -26,6 +29,7 @@ pub fn show(
     theme: &Theme,
     origin: Pos2,
     small: bool,
+    pause: Option<impl FnOnce(&mut Ui)>,
 ) {
     let y = origin.y;
     let mut x = origin.x;
@@ -65,6 +69,13 @@ pub fn show(
     }
     x += BUTTON_SIZE;
 
+    if let Some(pause) = pause {
+        let rect = Rect::from_min_size(pos2(x, y), vec2(BUTTON_SIZE, BUTTON_SIZE));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        pause(&mut child);
+        x += BUTTON_SIZE;
+    }
+
     // 停止
     let stop_all = Rect::from_min_size(pos2(x, y), vec2(BUTTON_SIZE, BUTTON_SIZE));
     let response = ui
@@ -98,12 +109,13 @@ pub fn show(
         icons::paint(ui, Icon::Turbo, Filter::None, theme.looks_secondary, icon);
         if !small {
             let label = rw_i18n::t("gui.turboMode.active", "Turbo Mode");
-            ui.painter().text(
+            text::paint_aligned(
+                ui.painter(),
                 pos2(icon.max.x + 4.0, y + HEIGHT / 2.0),
                 egui::Align2::LEFT_CENTER,
                 label,
-                FontId::proportional(10.0),
-                CONTROL_PRIMARY,
+                TextStyle::gui(10.0).bold(),
+                theme.control_primary,
             );
         }
     }

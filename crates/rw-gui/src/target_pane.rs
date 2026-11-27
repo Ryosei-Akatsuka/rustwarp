@@ -69,14 +69,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
     let editing_id = state.editing_target.clone();
     let editing = state.editing().filter(|t| !t.is_stage).cloned();
 
-    // `stage-and-target-wrapper` は左右 8px のパディングを持つ。
-    // rw-app がまだパディングを付けていない場合はここで補う。
-    let padded = full.width() > metrics::STAGE_WIDTH + metrics::SPACE * 2.0 - 1.0;
-    let pad_x = if padded { metrics::SPACE } else { 0.0 };
-    let content = Rect::from_min_max(
-        Pos2::new(full.left() + pad_x, full.top() + metrics::SPACE),
-        Pos2::new(full.right() - pad_x, full.bottom()),
-    );
+    let content = full;
     if content.width() <= 100.0 || content.height() <= 20.0 {
         return;
     }
@@ -84,7 +77,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
     let stage_w = 72.0;
     let selector_rect = Rect::from_min_max(
         content.min,
-        Pos2::new(content.right() - stage_w - 8.0 - 4.0, content.bottom()),
+        Pos2::new(content.right() - stage_w - metrics::SPACE, content.bottom()),
     );
     let stage_rect = Rect::from_min_max(
         Pos2::new(content.right() - stage_w, content.top()),
