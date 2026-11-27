@@ -250,6 +250,8 @@ pub struct Editor {
     requested: Option<(TargetId, usize)>,
     demo_enabled: bool,
     name_input_id: Id,
+    #[cfg(target_arch = "wasm32")]
+    test_load_sound: bool,
 }
 
 impl Default for Editor {
@@ -271,6 +273,8 @@ impl Default for Editor {
             requested: None,
             demo_enabled: demo_enabled_by_env(),
             name_input_id: Id::unique("rw_sound_name_input"),
+            #[cfg(target_arch = "wasm32")]
+            test_load_sound: false,
         }
     }
 }
@@ -287,6 +291,29 @@ fn demo_enabled_by_env() -> bool {
 }
 
 impl Editor {
+    /// Load the same sound as the upstream capture, using the normal VM asset path.
+    #[cfg(target_arch = "wasm32")]
+    pub fn test_state(&mut self, name: &str, state: &AppState, rt: &mut dyn Runtime) {
+        self.selected = 0;
+        self.last_key = None;
+        self.reset_for_sound_change(false);
+        self.copy_buffer = None;
+        self.test_load_sound =
+            matches!(name, "sounds" | "context-sound") || name.starts_with("sounds-hover-");
+        if self.test_load_sound {
+            let bytes = include_bytes!("../../../../tools/pixeldiff/fixtures/Pixel tone.wav");
+            send_json(rt, "addSound", &serde_json::json!([
+                {"name": "Pixel tone", "dataFormat": "wav", "bytes": bytes.as_slice()},
+                state.editing_target,
+            ]));
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn test_ready(&self) -> bool {
+        !self.test_load_sound || self.loaded.is_some()
+    }
+
     pub fn selected_index(&self) -> usize {
         self.selected
     }

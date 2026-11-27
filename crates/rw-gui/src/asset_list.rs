@@ -242,10 +242,14 @@ pub fn show_kind(
         if delete_this {
             delete_index = Some(index);
         }
-        let menu_position = if kind == AssetKind::Costumes
-            && index == 0
-            && crate::take_pixel_action(ui.ctx(), "context-costume")
-        {
+        let menu_position = if index == 0
+            && crate::take_pixel_action(
+                ui.ctx(),
+                match kind {
+                    AssetKind::Costumes => "context-costume",
+                    AssetKind::Sounds => "context-sound",
+                },
+            ) {
             Some(item_rect.center())
         } else if item.response.secondary_clicked() {
             ui.ctx().pointer_interact_pos()
@@ -253,7 +257,14 @@ pub fn show_kind(
             None
         };
         if !delete_this && let Some(pos) = menu_position {
-            open_item_menu(ui, menu_id, pos, kind, index, count > 1);
+            open_item_menu(
+                ui,
+                menu_id,
+                pos,
+                kind,
+                index,
+                kind == AssetKind::Sounds || count > 1,
+            );
         }
         if item.response.drag_started() {
             drag = DragState {
