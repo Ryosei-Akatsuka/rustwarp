@@ -90,6 +90,7 @@ mod web {
         context: Rc<RefCell<Option<egui::Context>>>,
         imported: Rc<RefCell<Option<Result<String, String>>>>,
         on_change: Option<Closure<dyn FnMut(MessageEvent)>>,
+        cached_poll: RefCell<Option<(JsValue, Function)>>,
     }
 
     impl Platform {
@@ -255,12 +256,25 @@ mod web {
         }
 
         pub fn runtime_state(&self) -> Option<crate::runtime::RuntimeState> {
-            let controller = self.controller()?;
-            let state = Reflect::get(&controller, &JsValue::from_str("state"))
-                .ok()?
-                .dyn_into::<Function>()
-                .ok()?;
-            let text = state.call0(&controller).ok()?.as_string()?;
+            let mut cached = self.cached_poll.borrow_mut();
+            if cached.is_none()
+                && let Some(controller) = self.controller()
+            {
+                let func = Reflect::get(&controller, &JsValue::from_str("pollState"))
+                    .ok()
+                    .and_then(|v| v.dyn_into::<Function>().ok())
+                    .or_else(|| {
+                        Reflect::get(&controller, &JsValue::from_str("state"))
+                            .ok()
+                            .and_then(|v| v.dyn_into::<Function>().ok())
+                    });
+                if let Some(func) = func {
+                    *cached = Some((controller, func));
+                }
+            }
+            let (controller, func) = cached.as_ref()?;
+            let value = func.call0(controller).ok()?;
+            let text = value.as_string()?;
             serde_json::from_str(&text).ok()
         }
 

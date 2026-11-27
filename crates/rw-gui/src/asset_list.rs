@@ -162,13 +162,6 @@ pub fn show_kind(
         AssetKind::Sounds => target.sounds.len(),
     };
 
-    // サムネイルを要求（コスチュームのみ）。
-    if kind == AssetKind::Costumes {
-        for index in 0..target.costumes.len() {
-            thumbnails::request(state, rt, &target, index);
-        }
-    }
-
     let selection_id = ui.make_persistent_id(("sound_selection", target.id.as_str()));
     let selected = if kind == AssetKind::Sounds {
         ui.data_mut(|data| {
@@ -230,9 +223,23 @@ pub fn show_kind(
     let mut clicked_index = None;
     let mut delete_index = None;
 
-    for index in 0..count {
-        let top = rect.top() + ITEM_MARGIN + index as f32 * (ITEM_HEIGHT + ITEM_MARGIN * 2.0)
-            - scroll.offset;
+    let stride = ITEM_HEIGHT + ITEM_MARGIN * 2.0;
+    let first_visible = ((scroll.offset - ITEM_MARGIN) / stride).floor().max(0.0) as usize;
+    let last_visible =
+        (((scroll.offset + rect.height()) / stride).ceil().max(0.0) as usize + 1).min(count);
+
+    // Request thumbnails only for visible rows plus a small lookahead window
+    // (never eagerly for all 1,000+ costumes in a sprite).
+    if kind == AssetKind::Costumes && count > 0 {
+        let prefetch_start = first_visible.saturating_sub(2);
+        let prefetch_end = (last_visible + 4).min(count);
+        for index in prefetch_start..prefetch_end {
+            thumbnails::request(state, rt, &target, index);
+        }
+    }
+
+    for index in first_visible..last_visible {
+        let top = rect.top() + ITEM_MARGIN + index as f32 * stride - scroll.offset;
         let item_rect = Rect::from_min_size(
             Pos2::new(rect.center().x - item_w / 2.0, top),
             Vec2::new(item_w, ITEM_HEIGHT),

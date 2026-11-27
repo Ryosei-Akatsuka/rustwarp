@@ -225,22 +225,22 @@ impl Addons {
         if let Some(state) = self.platform.runtime_state() {
             self.blocks.reset_for_project(state.generation);
             self.runtime = state;
-            if [
-                "mouse-pos",
-                "clones",
-                "gamepad",
-                "debugger",
-                "pause",
-                "mute-project",
-                "vol-slider",
-                "editor-stepping",
-                "fullscreen",
-            ]
-            .iter()
-            .any(|id| self.active.enabled(id))
-            {
-                ctx.request_repaint_after(std::time::Duration::from_millis(32));
-            }
+        }
+        if [
+            "mouse-pos",
+            "clones",
+            "gamepad",
+            "debugger",
+            "pause",
+            "mute-project",
+            "vol-slider",
+            "editor-stepping",
+            "fullscreen",
+        ]
+        .iter()
+        .any(|id| self.active.enabled(id))
+        {
+            ctx.request_repaint_after(std::time::Duration::from_millis(32));
         }
         ctx.data_mut(|data| {
             data.insert_temp(egui::Id::unique("rw-addon-block-count"), self.block_count())

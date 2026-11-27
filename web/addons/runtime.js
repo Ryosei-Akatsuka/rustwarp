@@ -156,7 +156,9 @@ export function installEditorRuntime(vm, host) {
         }
     }
 
-    function state() {
+    let lastPollSig = null;
+
+    function buildStatePayload() {
         const mouse = runtime.ioDevices.mouse;
         return JSON.stringify({
             generation,
@@ -178,6 +180,30 @@ export function installEditorRuntime(vm, host) {
         });
     }
 
+    function state() {
+        return buildStatePayload();
+    }
+
+    function pollState() {
+        const mouse = runtime.ioDevices.mouse;
+        const paused = pauseReady && pause.isPaused();
+        const vol = audioReady ? volume.getVolume() : 1;
+        const clones = runtime._cloneCounter || 0;
+        const maxClones = Number.isFinite(runtime.runtimeOptions.maxClones) ? runtime.runtimeOptions.maxClones : -1;
+        const mx = mouse.getScratchX() || 0;
+        const my = mouse.getScratchY() || 0;
+        const stored = Boolean(gamepadComment?.());
+        const gpCount = gamepad?.gamepads?.size || 0;
+        const execLen = executingBlocks.length;
+        const execHead = execLen > 0 ? executingBlocks[0] : '';
+        const sig = `${generation}|${paused}|${vol}|${clones}|${blockCount}|${execLen}:${execHead}|${fullscreenExit}|${maxClones}|${mx},${my}|${logs.length}|${connected}|${cursor}|${stored}|${gpCount}`;
+        if (sig === lastPollSig && gpCount === 0 && logs.length === 0 && execLen === 0) {
+            return null;
+        }
+        lastPollSig = sig;
+        return buildStatePayload();
+    }
+
     function preparePause(addon) {
         pause.setup(addon);
         pauseReady = true;
@@ -191,6 +217,7 @@ export function installEditorRuntime(vm, host) {
     return {
         invoke,
         state,
+        pollState,
         setGamepad(controller, getComment, storeMappings) {
             gamepad = controller;
             gamepadComment = getComment;

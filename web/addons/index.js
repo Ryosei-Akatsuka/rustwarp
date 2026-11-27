@@ -211,6 +211,7 @@ export function installAddons(vm, host) {
         },
         invoke: runtime.invoke,
         state: runtime.state,
+        pollState: runtime.pollState,
     };
     installed.set(vm, controller);
     host.addons = controller;
