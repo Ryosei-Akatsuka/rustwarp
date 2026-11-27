@@ -3,6 +3,10 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod modals;
+
+pub use modals::*;
+
 pub type TargetId = String;
 
 /// エディタ中央のタブ。TurboWarp の「コード / コスチューム / 音」。
@@ -237,6 +241,9 @@ pub struct AppState {
     /// サムネイルの PNG バイト列。`(target id, costume index)` をキーにする。
     /// `Event::CostumeThumbnail` で届いたものを保持し、rw-gui がテクスチャにする。
     pub costume_thumbnails: std::collections::HashMap<(TargetId, usize), Vec<u8>>,
+    /// モーダル・ライブラリ・ローダー・アラートの状態。描画は `rw_gui::modals`。
+    /// 他のクレートは `state.modals.open(..)` などで開くだけでよい。
+    pub modals: Modals,
 }
 
 impl AppState {
