@@ -592,10 +592,13 @@ fn edit_entries(state: &AppState, menu: &MenuBarState) -> Vec<Entry> {
     } else {
         rw_i18n::t("tw.menuBar.60on", "Turn on 60 FPS Mode")
     };
-    let restore = Entry::action(
-        rw_i18n::t("gui.menuBar.restore", "Restore"),
-        Action::RestoreDeleted,
-    );
+    let restore_label = match state.deleted_asset_kind.as_deref() {
+        Some("sprite") => rw_i18n::t("gui.menuBar.restoreSprite", "Restore Sprite"),
+        Some("costume") => rw_i18n::t("gui.menuBar.restoreCostume", "Restore Costume"),
+        Some("sound") => rw_i18n::t("gui.menuBar.restoreSound", "Restore Sound"),
+        _ => rw_i18n::t("gui.menuBar.restore", "Restore"),
+    };
+    let restore = Entry::action(restore_label, Action::RestoreDeleted);
     let restore = if state.deleted_asset_kind.is_none() { restore.disabled() } else { restore };
     vec![
         restore,
@@ -609,9 +612,9 @@ fn edit_entries(state: &AppState, menu: &MenuBarState) -> Vec<Entry> {
         ),
         Entry::action(
             if state.cloud_variables_enabled {
-                rw_i18n::t("tw.menuBar.cloudDisable", "Disable Cloud Variables")
+                rw_i18n::t("tw.menuBar.cloudOff", "Disable Cloud Variables")
             } else {
-                rw_i18n::t("tw.menuBar.cloudEnable", "Enable Cloud Variables")
+                rw_i18n::t("tw.menuBar.cloudOn", "Enable Cloud Variables")
             },
             Action::ToggleCloudVariables,
         ),

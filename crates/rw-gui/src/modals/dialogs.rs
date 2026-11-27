@@ -250,6 +250,7 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
         .top(50.0);
     let mut close = false;
     let mut create = false;
+    let mut new_interval = state.modals.restore_points.interval_minutes;
     let mut delete_all = false;
     let mut load_index: Option<usize> = None;
     let mut delete_index: Option<usize> = None;
@@ -278,28 +279,23 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                             ),
                             &pal,
                         );
-                        y += paragraph(
-                            ui,
-                            content,
-                            y,
-                            &format!(
-                                "{} {}",
-                                rw_i18n::t(
-                                    "tw.restorePoints.intervalOption",
-                                    "Restore points are created",
-                                ),
-                                match points.interval_minutes {
-                                    0 => rw_i18n::t("tw.restorePoints.never", "never"),
-                                    1 => rw_i18n::t("tw.restorePoints.1minute", "every minute"),
-                                    n => format!(
-                                        "{} {n} {}",
-                                        rw_i18n::t("tw.restorePoints.minutes", "every"),
-                                        rw_i18n::t("tw.restorePoints.minutes", "minutes")
-                                    ),
-                                }
-                            ),
-                            &pal,
+                        let interval_rect = Rect::from_min_size(
+                            pos2(content.left(), y),
+                            vec2(content.width(), 32.0),
                         );
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(interval_rect), |ui| {
+                            ui.horizontal(|ui| {
+                                ui.label(rw_i18n::t("tw.restorePoints.intervalOption", "Restore points are created"));
+                                egui::ComboBox::from_id_salt("restore-point-interval")
+                                    .selected_text(restore_interval_label(new_interval))
+                                    .show_ui(ui, |ui| {
+                                        for minutes in [1, 5, 10, 15, 30, 0] {
+                                            ui.selectable_value(&mut new_interval, minutes, restore_interval_label(minutes));
+                                        }
+                                    });
+                            });
+                        });
+                        y += 40.0;
 
                         let create_rect = Rect::from_min_size(
                             pos2(content.left(), y),
@@ -435,6 +431,10 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
         }
     }
 
+    if new_interval != state.modals.restore_points.interval_minutes {
+        state.modals.restore_points.interval_minutes = new_interval;
+        send(rt, "restorePoints.setInterval", serde_json::json!([new_interval]));
+    }
     if create {
         send(rt, "restorePoints.create", serde_json::json!([]));
     }
@@ -452,6 +452,14 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
     }
     if close {
         state.modals.close();
+    }
+}
+
+fn restore_interval_label(minutes: u32) -> String {
+    match minutes {
+        0 => rw_i18n::t("tw.restorePoints.never", "never"),
+        1 => rw_i18n::t("tw.restorePoints.1minute", "every minute"),
+        n => format!("every {n} minutes"),
     }
 }
 
