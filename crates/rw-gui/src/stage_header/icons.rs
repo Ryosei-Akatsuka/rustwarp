@@ -17,6 +17,7 @@ pub enum Icon {
     FullStage,
     Fullscreen,
     Unfullscreen,
+    Settings,
     GreenFlag,
     StopAll,
     Turbo,
@@ -34,6 +35,7 @@ impl Icon {
             Self::FullStage => "full-stage",
             Self::Fullscreen => "fullscreen",
             Self::Unfullscreen => "unfullscreen",
+            Self::Settings => "settings",
             Self::GreenFlag => "green-flag",
             Self::StopAll => "stop-all",
             Self::Turbo => "turbo",
@@ -60,6 +62,7 @@ impl Icon {
             Self::FullStage => asset!("components/stage-header/icon--full-stage.svg"),
             Self::Fullscreen => asset!("components/stage-header/icon--fullscreen.svg"),
             Self::Unfullscreen => asset!("components/stage-header/icon--unfullscreen.svg"),
+            Self::Settings => asset!("components/stage-header/icon--settings.svg"),
             Self::GreenFlag => asset!("components/green-flag/icon--green-flag.svg"),
             Self::StopAll => asset!("components/stop-all/icon--stop-all.svg"),
             Self::Turbo => asset!("components/turbo-mode/icon--turbo.svg"),
@@ -162,6 +165,41 @@ fn source(icon: Icon, filter: Filter, accent: Color32) -> egui::ImageSource<'sta
 /// `rect` にアイコンを描く。
 pub fn paint(ui: &Ui, icon: Icon, filter: Filter, accent: Color32, rect: Rect) {
     egui::Image::new(source(icon, filter, accent)).paint_at(ui, rect);
+}
+
+/// `rect` にアイコンを左右反転して描く（`[dir="rtl"] ... { transform: scaleX(-1) }`）。
+pub fn paint_flipped(ui: &Ui, icon: Icon, filter: Filter, accent: Color32, rect: Rect) {
+    paint_image_flipped(ui, egui::Image::new(source(icon, filter, accent)), rect, Color32::WHITE);
+}
+
+/// 任意の `egui::Image` を左右反転して `rect` に描く。
+pub fn paint_image_flipped(ui: &Ui, image: egui::Image<'_>, rect: Rect, tint: Color32) {
+    if let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), rect.size()) {
+        let mut mesh = egui::epaint::Mesh::with_texture(texture.id);
+        let tl = egui::epaint::Vertex {
+            pos: rect.left_top(),
+            uv: egui::pos2(1.0, 0.0),
+            color: tint,
+        };
+        let tr = egui::epaint::Vertex {
+            pos: rect.right_top(),
+            uv: egui::pos2(0.0, 0.0),
+            color: tint,
+        };
+        let br = egui::epaint::Vertex {
+            pos: rect.right_bottom(),
+            uv: egui::pos2(0.0, 1.0),
+            color: tint,
+        };
+        let bl = egui::epaint::Vertex {
+            pos: rect.left_bottom(),
+            uv: egui::pos2(1.0, 1.0),
+            color: tint,
+        };
+        mesh.vertices = vec![tl, tr, br, bl];
+        mesh.indices = vec![0, 1, 2, 0, 2, 3];
+        ui.painter().add(egui::Shape::mesh(mesh));
+    }
 }
 
 /// `rect` にアイコンを不透明度 `tint` で描く（CSS の `opacity` 相当）。

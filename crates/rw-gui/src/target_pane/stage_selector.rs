@@ -177,7 +177,11 @@ pub fn show(
                 action: rw_core::Command::OpenLibrary { kind: rw_core::LibraryKind::Backdrop },
             },
         ],
-        tooltip_place: TooltipPlace::Left,
+        tooltip_place: if rw_i18n::is_rtl() {
+            TooltipPlace::Right
+        } else {
+            TooltipPlace::Left
+        },
     };
     action_menu::show(ui, id.with("add"), main_rect, &spec, state, rt, theme);
 

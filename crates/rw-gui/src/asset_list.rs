@@ -64,23 +64,38 @@ pub enum AssetKind {
 /// `rect` はセレクタ列 + 詳細エリア全体。呼び出し側はこの中に
 /// [`show_kind`] と詳細エリア（左に 1px の境界線）を置く。
 pub fn draw_wrapper(painter: &egui::Painter, rect: egui::Rect, theme: &Theme) {
-    painter.rect(
-        rect,
+    let rtl = rw_i18n::is_rtl();
+    let corners = if rtl {
+        egui::CornerRadius {
+            nw: 8,
+            ne: 0,
+            sw: 8,
+            se: 0,
+        }
+    } else {
         egui::CornerRadius {
             nw: 0,
             ne: 8,
             sw: 0,
             se: 8,
-        },
+        }
+    };
+    painter.rect(
+        rect,
+        corners,
         theme.ui_white,
         egui::Stroke::new(1.0, theme.ui_black_transparent),
         egui::StrokeKind::Inside,
     );
 }
 
-/// セレクタ列と詳細エリアのあいだの 1px の境界線（`detail-area { border-left }`）。
+/// セレクタ列と詳細エリアのあいだの 1px の境界線（`detail-area { border-left }` / RTL `border-right`）。
 pub fn draw_detail_border(painter: &egui::Painter, detail_rect: egui::Rect, theme: &Theme) {
-    let x = detail_rect.left() + 0.5;
+    let x = if rw_i18n::is_rtl() {
+        detail_rect.right() - 0.5
+    } else {
+        detail_rect.left() + 0.5
+    };
     painter.line_segment(
         [
             egui::Pos2::new(x, detail_rect.top()),
@@ -113,9 +128,16 @@ pub fn show_kind(
     kind: AssetKind,
     selected: Option<usize>,
 ) -> Option<usize> {
-    let rect = ui.available_rect_before_wrap();
-    let width = selector_width(ui.ctx()).min(rect.width());
-    let rect = Rect::from_min_size(rect.min, Vec2::new(width, rect.height()));
+    let full = ui.available_rect_before_wrap();
+    let width = selector_width(ui.ctx()).min(full.width());
+    let rect = if rw_i18n::is_rtl() {
+        Rect::from_min_size(
+            Pos2::new(full.right() - width, full.top()),
+            Vec2::new(width, full.height()),
+        )
+    } else {
+        Rect::from_min_size(full.min, Vec2::new(width, full.height()))
+    };
     if rect.width() < 20.0 || rect.height() < 20.0 {
         return selected;
     }
@@ -526,7 +548,11 @@ fn action_spec(kind: AssetKind, is_stage: bool) -> ActionMenuSpec {
                 },
             })
             .collect(),
-        tooltip_place: TooltipPlace::Right,
+        tooltip_place: if rw_i18n::is_rtl() {
+            TooltipPlace::Left
+        } else {
+            TooltipPlace::Right
+        },
     }
 }
 

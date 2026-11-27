@@ -74,15 +74,29 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         return;
     }
 
+    let rtl = rw_i18n::is_rtl();
     let stage_w = 72.0;
-    let selector_rect = Rect::from_min_max(
-        content.min,
-        Pos2::new(content.right() - stage_w - metrics::SPACE, content.bottom()),
-    );
-    let stage_rect = Rect::from_min_max(
-        Pos2::new(content.right() - stage_w, content.top()),
-        content.right_bottom(),
-    );
+    let (selector_rect, stage_rect) = if rtl {
+        let stage_rect = Rect::from_min_max(
+            content.min,
+            Pos2::new(content.left() + stage_w, content.bottom()),
+        );
+        let selector_rect = Rect::from_min_max(
+            Pos2::new(stage_rect.right() + metrics::SPACE, content.top()),
+            content.right_bottom(),
+        );
+        (selector_rect, stage_rect)
+    } else {
+        let selector_rect = Rect::from_min_max(
+            content.min,
+            Pos2::new(content.right() - stage_w - metrics::SPACE, content.bottom()),
+        );
+        let stage_rect = Rect::from_min_max(
+            Pos2::new(content.right() - stage_w, content.top()),
+            content.right_bottom(),
+        );
+        (selector_rect, stage_rect)
+    };
 
     // sprite-selector: 上角丸 8、1px の枠、下は枠なし、背景 ui-secondary。
     let outer_radius = CornerRadius {
@@ -125,10 +139,14 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         theme,
     );
 
-    // 追加ボタン（`.add-button { bottom: .75rem; right: 1rem; }`）
+    // 追加ボタン（LTR: `bottom: .75rem; right: 1rem;`, RTL: `left: 1rem;`）
     let main_rect = Rect::from_center_size(
         Pos2::new(
-            selector_rect.right() - 16.0 - widgets::MAIN_BUTTON / 2.0,
+            if rtl {
+                selector_rect.left() + 16.0 + widgets::MAIN_BUTTON / 2.0
+            } else {
+                selector_rect.right() - 16.0 - widgets::MAIN_BUTTON / 2.0
+            },
             selector_rect.bottom() - 12.0 - widgets::MAIN_BUTTON / 2.0,
         ),
         egui::Vec2::splat(widgets::MAIN_BUTTON),
@@ -159,7 +177,11 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
                 action: rw_core::Command::OpenLibrary { kind: rw_core::LibraryKind::Sprite },
             },
         ],
-        tooltip_place: widgets::TooltipPlace::Left,
+        tooltip_place: if rtl {
+            widgets::TooltipPlace::Right
+        } else {
+            widgets::TooltipPlace::Left
+        },
     };
     action_menu::show(
         ui,
@@ -274,7 +296,7 @@ fn sample_targets() -> Vec<Target> {
     targets
 }
 
-/// Draw the editing sprite's costume at the top right of the block workspace.
+/// Draw the editing sprite's costume at the top right (LTR) or top left (RTL) of the block workspace.
 pub fn show_watermark(ui: &egui::Ui, state: &AppState, panel: egui::Rect) {
     let Some(target) = state.editing() else {
         return;
@@ -282,19 +304,31 @@ pub fn show_watermark(ui: &egui::Ui, state: &AppState, panel: egui::Rect) {
     let Some(source) = thumbnails::source(state, &target.id, target.current_costume) else {
         return;
     };
-    let bounds = egui::Rect::from_min_size(
-        panel.right_top() + egui::vec2(-68.0, 20.0),
-        egui::vec2(48.0, 48.0),
-    );
+    let rtl = rw_i18n::is_rtl();
+    let bounds = if rtl {
+        egui::Rect::from_min_size(
+            panel.left_top() + egui::vec2(20.0, 20.0),
+            egui::vec2(48.0, 48.0),
+        )
+    } else {
+        egui::Rect::from_min_size(
+            panel.right_top() + egui::vec2(-68.0, 20.0),
+            egui::vec2(48.0, 48.0),
+        )
+    };
     let image = egui::Image::new(source);
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
         image.load_for_size(ui.ctx(), bounds.size())
     {
         let scale = (bounds.width() / texture.size.x).min(bounds.height() / texture.size.y).min(1.0);
-        let rect = egui::Rect::from_min_size(
-            bounds.right_top() - egui::vec2(texture.size.x * scale, 0.0),
-            texture.size * scale,
-        );
+        let rect = if rtl {
+            egui::Rect::from_min_size(bounds.left_top(), texture.size * scale)
+        } else {
+            egui::Rect::from_min_size(
+                bounds.right_top() - egui::vec2(texture.size.x * scale, 0.0),
+                texture.size * scale,
+            )
+        };
         egui::Image::new(egui::ImageSource::Texture(texture))
             .tint(egui::Color32::from_white_alpha(89))
             .paint_at(ui, rect);
