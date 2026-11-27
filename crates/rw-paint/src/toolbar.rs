@@ -908,7 +908,18 @@ fn color_indicator(
     }
     ui.painter().rect_filled(rect, 4.0, theme.ui_white);
     if !mixed {
-        swatch_paint(ui, swatch.shrink(1.0), paint, 3.0, opacity);
+        swatch_paint(
+            ui,
+            swatch,
+            paint,
+            CornerRadius {
+                nw: 4,
+                sw: 4,
+                ne: 0,
+                se: 0,
+            },
+            opacity,
+        );
     }
     if outline && (mixed || paint.colors[0].is_some()) {
         ui.painter().rect(
@@ -936,8 +947,11 @@ fn color_indicator(
         StrokeKind::Inside,
     );
     ui.painter().line_segment(
-        [swatch.right_top(), swatch.right_bottom()],
-        Stroke::new(1.0, theme.ui_black_transparent),
+        [
+            pos2(swatch.right() - 0.5, swatch.top() + 1.0),
+            pos2(swatch.right() - 0.5, swatch.bottom() - 1.0),
+        ],
+        Stroke::new(1.0, theme.ui_black_transparent.gamma_multiply(opacity)),
     );
     triangle(
         ui,
@@ -961,7 +975,7 @@ fn color_indicator(
     x + 48.0
 }
 
-fn swatch_paint(ui: &Ui, rect: Rect, paint: Paint, radius: f32, opacity: f32) {
+fn swatch_paint(ui: &Ui, rect: Rect, paint: Paint, radius: CornerRadius, opacity: f32) {
     let color = |index: usize| {
         paint.colors[index]
             .unwrap_or(Color32::TRANSPARENT)
@@ -1118,7 +1132,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
                     ui.painter()
                         .rect_filled(rect.expand(3.0), 7.0, theme.looks_transparent);
                 }
-                swatch_paint(ui, rect, Paint::solid(paint.colors[i]), 4.0, 1.0);
+                swatch_paint(ui, rect, Paint::solid(paint.colors[i]), CornerRadius::same(4), 1.0);
                 ui.painter().rect_stroke(
                     rect,
                     4.0,
@@ -1189,7 +1203,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
             .add(
                 TextInput::unframed(
                     &mut draft,
-                    readout,
+                    readout.translate(vec2(0.0, -0.5)),
                     TextStyle::gui(10.4).bold(),
                     theme.text_primary,
                 )
@@ -1605,7 +1619,7 @@ fn input_text(
     theme: &Theme,
     centered: bool,
 ) -> Response {
-    let margin = if centered { 8.0 } else { 12.0 };
+    let margin = if centered { 8.0 } else { 13.0 };
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     child.add(
         TextInput::unframed(
@@ -1629,6 +1643,11 @@ fn number(
     theme: &Theme,
 ) -> Option<f64> {
     let id = ui.scope_id().with(key);
+    // Match Chromium's `<input type="number">` spin-button inset on the right.
+    let text_rect = Rect::from_min_max(
+        pos2(rect.left() + 8.0, rect.top()),
+        pos2((rect.right() - 18.0).max(rect.left() + 12.0), rect.bottom()),
+    );
     if !enabled {
         ui.painter().rect(
             rect,
@@ -1639,7 +1658,7 @@ fn number(
         );
         text::paint_aligned(
             ui.painter(),
-            rect.center(),
+            text_rect.center(),
             Align2::CENTER_CENTER,
             format!("{value:.0}"),
             TextStyle::gui(12.0).bold(),
@@ -1656,7 +1675,18 @@ fn number(
     } else {
         format!("{value:.0}")
     };
-    let response = input(ui, rect, id, &mut text, theme, true);
+    input_frame(ui, rect, id, theme, CornerRadius::same(16));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    let response = child.add(
+        TextInput::unframed(
+            &mut text,
+            text_rect,
+            TextStyle::gui(12.0).bold(),
+            theme.text_primary,
+        )
+        .centered(true)
+        .id(id),
+    );
     if response.changed() {
         ui.ctx().data_mut(|data| data.insert_temp(id, text.clone()));
         return text
@@ -1806,9 +1836,9 @@ fn font_menu_row(ui: &mut Ui, title: &str, theme: &Theme, style: TextStyle) -> (
 fn triangle(ui: &Ui, pos: Pos2, color: Color32) {
     ui.painter().add(egui::Shape::convex_polygon(
         vec![
-            pos + vec2(-3.0, -1.5),
-            pos + vec2(3.0, -1.5),
-            pos + vec2(0.0, 1.5),
+            pos + vec2(-3.0, -0.5),
+            pos + vec2(3.0, -0.5),
+            pos + vec2(0.0, 3.0),
         ],
         color,
         Stroke::NONE,
