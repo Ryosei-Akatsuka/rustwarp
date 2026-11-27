@@ -60,6 +60,36 @@ pub enum AssetKind {
     Sounds,
 }
 
+/// `asset-panel` の外枠（1px の枠、右側 8px の角丸、白背景）を描く。
+/// `rect` はセレクタ列 + 詳細エリア全体。呼び出し側はこの中に
+/// [`show_kind`] と詳細エリア（左に 1px の境界線）を置く。
+pub fn draw_wrapper(painter: &egui::Painter, rect: egui::Rect, theme: &Theme) {
+    painter.rect(
+        rect,
+        egui::CornerRadius {
+            nw: 0,
+            ne: 8,
+            sw: 0,
+            se: 8,
+        },
+        theme.ui_white,
+        egui::Stroke::new(1.0, theme.ui_black_transparent),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// セレクタ列と詳細エリアのあいだの 1px の境界線（`detail-area { border-left }`）。
+pub fn draw_detail_border(painter: &egui::Painter, detail_rect: egui::Rect, theme: &Theme) {
+    let x = detail_rect.left() + 0.5;
+    painter.line_segment(
+        [
+            egui::Pos2::new(x, detail_rect.top()),
+            egui::Pos2::new(x, detail_rect.bottom()),
+        ],
+        egui::Stroke::new(1.0, theme.ui_black_transparent),
+    );
+}
+
 /// 画面幅による列幅（150px / 80px）。
 pub fn selector_width(ctx: &egui::Context) -> f32 {
     if ctx.content_rect().width() <= metrics::FULL_SIZE_PAINT {
