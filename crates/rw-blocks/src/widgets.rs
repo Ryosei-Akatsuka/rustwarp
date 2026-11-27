@@ -162,21 +162,11 @@ impl Editor {
         palette: Palette,
     ) {
         let painter = ui.painter();
-        if self.options.show_flyout {
-            painter.rect_filled(workspace.union(flyout), 0.0, palette.get("workspace"));
-        } else {
-            painter.rect_filled(workspace, 0.0, palette.get("workspace"));
-        }
+        painter.rect_filled(workspace, 0.0, palette.get("workspace"));
         let view = self.view(workspace);
         let wp = painter.with_clip_rect(painter.clip_rect().intersect(workspace));
         if self.options.show_grid && workspace.is_positive() {
-            let grid_rect = if self.options.show_flyout {
-                workspace.union(flyout)
-            } else {
-                workspace
-            };
-            let grid_painter = painter.with_clip_rect(painter.clip_rect().intersect(grid_rect));
-            grid(&grid_painter, grid_rect, view, palette.get("gridColor"));
+            grid(&wp, workspace, view, palette.get("gridColor"));
         }
         let layout = self
             .drag
@@ -247,7 +237,12 @@ impl Editor {
         }
         if self.options.show_flyout && flyout.is_positive() {
             let fp = painter.with_clip_rect(painter.clip_rect().intersect(flyout));
-            fp.rect_filled(flyout, 0.0, palette.get("flyout").gamma_multiply(0.8));
+            let flyout_bg = blend_srgb(palette.get("flyout"), 0.8, palette.get("workspace"));
+            fp.rect_filled(flyout, 0.0, flyout_bg);
+            if self.options.show_grid {
+                let flyout_grid = blend_srgb(palette.get("flyout"), 0.8, palette.get("gridColor"));
+                grid(&fp, flyout, view, flyout_grid);
+            }
             let view = self.flyout_view(flyout);
             render::draw(
                 painter,
@@ -337,7 +332,15 @@ impl Editor {
         self.draw_categories(ui, category_rect, palette, theme);
         if self.options.show_flyout {
             let stroke = Stroke::new(1.0, theme.ui_black_transparent);
-            painter.vline(flyout.left() - 0.5, flyout.y_range(), stroke);
+            painter.rect_filled(
+                Rect::from_min_max(
+                    flyout.left_top(),
+                    pos2(flyout.left() + 1.0, flyout.bottom()),
+                ),
+                0.0,
+                palette.get("toolbox"),
+            );
+            painter.vline(flyout.left() + 0.5, flyout.y_range(), stroke);
             painter.vline(flyout.right() + 0.5, flyout.y_range(), stroke);
         }
         for bar in self.scrollbars(workspace, flyout) {
@@ -468,11 +471,12 @@ impl Editor {
                 inner.rect_filled(row, 0.0, palette.get("toolboxSelected"));
             }
             let center = pos2(row.center().x, row.top() + 16.0);
-            inner.circle(
-                center,
-                9.5,
+            inner.rect(
+                Rect::from_center_size(center, Vec2::splat(20.0)),
+                10.0,
                 category.color[0],
                 Stroke::new(1.0, category.color[1]),
+                StrokeKind::Inside,
             );
             render::paint_text(
                 &inner,
@@ -1085,8 +1089,9 @@ impl Editor {
                             .max_height(240.0)
                             .show(ui, |ui| {
                                 for (label, value) in options {
-                                    let record =
-                                        sound_menu && value.is_empty() && label == "record...";
+                                    let record = sound_menu
+                                        && value == definitions::CALLBACK_OPTION_VALUE
+                                        && label == "record...";
                                     if ui
                                         .selectable_label(!record && edit.value == value, &label)
                                         .clicked()
@@ -1878,21 +1883,39 @@ fn theme_frame(palette: Palette) -> Frame {
         .stroke(Stroke::new(1.0, palette.get("contextMenuBorder")))
 }
 
+fn blend_srgb(fg: Color32, alpha: f32, bg: Color32) -> Color32 {
+    let mix = |a: u8, b: u8| -> u8 {
+        (f32::from(a) * alpha + f32::from(b) * (1.0 - alpha))
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(mix(fg.r(), bg.r()), mix(fg.g(), bg.g()), mix(fg.b(), bg.b()))
+}
+
 fn grid(painter: &Painter, rect: Rect, view: View, color: Color32) {
     let spacing = 40.0 * view.zoom;
-    let extent = 2.0 * view.zoom;
+    let half_len = view.zoom;
+    let half_w = 0.5 * view.zoom;
     let mut x = rect.left() + (view.origin.x - rect.left() + 20.5 * view.zoom).rem_euclid(spacing);
     let start_y = rect.top() + (view.origin.y - rect.top() + 20.5 * view.zoom).rem_euclid(spacing);
     while x < rect.right() {
         let mut y = start_y;
         while y < rect.bottom() {
-            painter.line_segment(
-                [pos2(x - extent / 2.0, y), pos2(x + extent / 2.0, y)],
-                Stroke::new(view.zoom, color),
+            // Draw the grid cross as three disjoint rects so the center isn't double-blended.
+            painter.rect_filled(
+                Rect::from_min_max(pos2(x - half_len, y - half_w), pos2(x + half_len, y + half_w)),
+                0.0,
+                color,
             );
-            painter.line_segment(
-                [pos2(x, y - extent / 2.0), pos2(x, y + extent / 2.0)],
-                Stroke::new(view.zoom, color),
+            painter.rect_filled(
+                Rect::from_min_max(pos2(x - half_w, y - half_len), pos2(x + half_w, y - half_w)),
+                0.0,
+                color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(pos2(x - half_w, y + half_w), pos2(x + half_w, y + half_len)),
+                0.0,
+                color,
             );
             y += spacing;
         }

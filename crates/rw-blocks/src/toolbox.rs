@@ -375,13 +375,14 @@ impl Flyout {
     }
 }
 
-fn add_block(
+fn add_block_with_gap(
     workspace: &mut Workspace,
     entries: &mut Vec<Entry>,
     opcode: &str,
     name: &str,
     field: Field,
     inputs: &[(&str, &str, &str)],
+    gap: Option<f32>,
 ) {
     use crate::model::{Block, Input};
     let id = format!("@dynamic-{}", workspace.roots.len());
@@ -417,7 +418,18 @@ fn add_block(
     }
     workspace.blocks.insert(id.clone(), block);
     workspace.roots.push(id.clone());
-    entries.push(Entry::Block(id, None));
+    entries.push(Entry::Block(id, gap));
+}
+
+fn add_block(
+    workspace: &mut Workspace,
+    entries: &mut Vec<Entry>,
+    opcode: &str,
+    name: &str,
+    field: Field,
+    inputs: &[(&str, &str, &str)],
+) {
+    add_block_with_gap(workspace, entries, opcode, name, field, inputs, None);
 }
 
 fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &Workspace) {
@@ -447,52 +459,57 @@ fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &
             id: Some(id.clone()),
             variable_type: Some(kind.into()),
         };
-        for (id, var) in &vars {
-            add_block(
+        for (idx, (id, var)) in vars.iter().enumerate() {
+            let gap = if idx + 1 == vars.len() { 28.0 } else { 10.0 };
+            add_block_with_gap(
                 workspace,
                 entries,
                 reporter,
                 field_name,
                 field(id, var),
                 &[],
+                Some(gap),
             );
         }
         let Some((id, first)) = vars.first() else {
             continue;
         };
-        let mut add = |opcode, inputs: &[(&str, &str, &str)]| {
-            add_block(
+        let mut add = |opcode, inputs: &[(&str, &str, &str)], gap: f32| {
+            add_block_with_gap(
                 workspace,
                 entries,
                 opcode,
                 field_name,
                 field(id, first),
                 inputs,
+                Some(gap),
             );
         };
         if kind.is_empty() {
-            add("data_setvariableto", &[("VALUE", "text", "0")]);
-            add("data_changevariableby", &[("VALUE", "math_number", "1")]);
-            add("data_showvariable", &[]);
-            add("data_hidevariable", &[]);
+            add("data_setvariableto", &[("VALUE", "text", "0")], 10.0);
+            add("data_changevariableby", &[("VALUE", "math_number", "1")], 10.0);
+            add("data_showvariable", &[], 10.0);
+            add("data_hidevariable", &[], 10.0);
         } else {
-            add("data_addtolist", &[("ITEM", "text", "thing")]);
-            add("data_deleteoflist", &[("INDEX", "math_integer", "1")]);
-            add("data_deletealloflist", &[]);
+            add("data_addtolist", &[("ITEM", "text", "thing")], 36.0);
+            add("data_deleteoflist", &[("INDEX", "math_integer", "1")], 10.0);
+            add("data_deletealloflist", &[], 10.0);
             add(
                 "data_insertatlist",
                 &[("INDEX", "math_integer", "1"), ("ITEM", "text", "thing")],
+                10.0,
             );
             add(
                 "data_replaceitemoflist",
                 &[("INDEX", "math_integer", "1"), ("ITEM", "text", "thing")],
+                36.0,
             );
-            add("data_itemoflist", &[("INDEX", "math_integer", "1")]);
-            add("data_itemnumoflist", &[("ITEM", "text", "thing")]);
-            add("data_lengthoflist", &[]);
-            add("data_listcontainsitem", &[("ITEM", "text", "thing")]);
-            add("data_showlist", &[]);
-            add("data_hidelist", &[]);
+            add("data_itemoflist", &[("INDEX", "math_integer", "1")], 10.0);
+            add("data_itemnumoflist", &[("ITEM", "text", "thing")], 10.0);
+            add("data_lengthoflist", &[], 10.0);
+            add("data_listcontainsitem", &[("ITEM", "text", "thing")], 36.0);
+            add("data_showlist", &[], 10.0);
+            add("data_hidelist", &[], 10.0);
         }
     }
 }
@@ -585,7 +602,7 @@ pub(crate) fn initialize_fields(
         let Some(def) = definition(defs, &block.opcode) else {
             continue;
         };
-        for arg in def.rows.iter().flat_map(|(_, args)| args) {
+        for arg in def.rows.iter().flat_map(|(_, args, _)| args) {
             if arg.name.is_empty()
                 || !arg.kind.starts_with("field_")
                 || block.fields.contains_key(&arg.name)

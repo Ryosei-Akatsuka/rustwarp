@@ -5,7 +5,10 @@ use rw_theme::text::{self, Font, TextStyle, Weight};
 use serde_json::Value;
 
 use crate::{
-    definitions::{Arg, Definition, Definitions, Palette, Shape, definition, parse_color},
+    definitions::{
+        Arg, CALLBACK_OPTION_VALUE, Definition, Definitions, Palette, RowAlign, Shape, definition,
+        parse_color,
+    },
     geometry::{self, *},
     model::{Block, Id, Socket, Workspace},
 };
@@ -257,6 +260,7 @@ enum Token {
 struct Row {
     inline: Vec<Token>,
     statement: Option<String>,
+    align: RowAlign,
 }
 
 fn interpolate(message: &str, args: &[Arg]) -> Vec<Token> {
@@ -296,11 +300,41 @@ fn interpolate(message: &str, args: &[Arg]) -> Vec<Token> {
 fn rows(block: &Block, def: &Definition) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut inline = Vec::new();
-    let mut tokens = Vec::new();
+    let mut inline_align = RowAlign::Left;
+    let mut push_tokens = |tokens: Vec<Token>, align: RowAlign, rows: &mut Vec<Row>| {
+        for token in tokens {
+            match token {
+                Token::Arg(arg) if arg.kind == "input_statement" => {
+                    // "else %1" is the separator between the two statement inputs.
+                    if !inline.is_empty() {
+                        rows.push(Row {
+                            inline: std::mem::take(&mut inline),
+                            statement: None,
+                            align: std::mem::take(&mut inline_align),
+                        });
+                    }
+                    rows.push(Row {
+                        inline: Vec::new(),
+                        statement: Some(arg.name),
+                        align: RowAlign::Left,
+                    });
+                }
+                Token::Arg(ref arg) if arg.kind == "input_dummy" => {}
+                other => {
+                    if align != RowAlign::Left {
+                        inline_align = align;
+                    }
+                    inline.push(other);
+                }
+            }
+        }
+    };
+    let mut seen_args = Vec::new();
     if matches!(
         block.opcode.as_str(),
         "procedures_call" | "procedures_prototype" | "procedures_declaration"
     ) {
+        let mut tokens = Vec::new();
         let code = block
             .mutation
             .as_ref()
@@ -315,6 +349,7 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
             }
             if let Some(kind) = tail.chars().next().filter(|c| matches!(c, 'n' | 's' | 'b')) {
                 if let Some(id) = args.next() {
+                    seen_args.push(id.clone());
                     tokens.push(Token::Arg(Box::new(Arg {
                         kind: "input_value".to_owned(),
                         name: id.clone(),
@@ -335,26 +370,33 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
         if !rest.trim().is_empty() {
             tokens.push(Token::Label(rest.trim().to_owned()));
         }
+        push_tokens(tokens, RowAlign::Left, &mut rows);
     } else if def.rows.is_empty() {
-        tokens.push(Token::Label(block.opcode.replace('_', " ")));
+        let mut tokens = vec![Token::Label(block.opcode.replace('_', " "))];
         for name in block.fields.keys() {
+            seen_args.push(name.clone());
             tokens.push(Token::Arg(Box::new(Arg {
                 kind: "field_input".into(),
                 name: name.clone(),
                 ..Arg::default()
             })));
         }
+        push_tokens(tokens, RowAlign::Left, &mut rows);
     } else {
-        for (message, args) in &def.rows {
-            tokens.extend(interpolate(message, args));
+        for (message, args, align) in &def.rows {
+            let tokens = interpolate(message, args);
+            for token in &tokens {
+                if let Token::Arg(arg) = token {
+                    seen_args.push(arg.name.clone());
+                }
+            }
+            push_tokens(tokens, *align, &mut rows);
         }
     }
+    let mut extra = Vec::new();
     for name in block.inputs.keys() {
-        if !tokens
-            .iter()
-            .any(|token| matches!(token, Token::Arg(arg) if arg.name == *name))
-        {
-            tokens.push(Token::Arg(Box::new(Arg {
+        if !seen_args.iter().any(|seen| seen == name) {
+            extra.push(Token::Arg(Box::new(Arg {
                 name: name.clone(),
                 kind: if block.inputs[name].statement {
                     "input_statement"
@@ -366,29 +408,12 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
             })));
         }
     }
-    for token in tokens {
-        match token {
-            Token::Arg(arg) if arg.kind == "input_statement" => {
-                // "else %1" is the separator between the two statement inputs.
-                if !inline.is_empty() {
-                    rows.push(Row {
-                        inline: std::mem::take(&mut inline),
-                        statement: None,
-                    });
-                }
-                rows.push(Row {
-                    inline: Vec::new(),
-                    statement: Some(arg.name),
-                });
-            }
-            Token::Arg(ref arg) if arg.kind == "input_dummy" => {}
-            other => inline.push(other),
-        }
-    }
+    push_tokens(extra, RowAlign::Left, &mut rows);
     if !inline.is_empty() || rows.is_empty() {
         rows.push(Row {
             inline,
             statement: None,
+            align: inline_align,
         });
     }
     rows
@@ -459,6 +484,8 @@ impl Measure {
         let mut fields = Vec::new();
         let mut decorations = Vec::new();
         let mut inherited_width: f32 = 0.0;
+        let mut aligned_rows: Vec<(RowAlign, f32, usize, usize, usize, usize, usize, usize)> =
+            Vec::new();
         for (index, row) in rows.iter().enumerate() {
             let following = rows.get(index + 1);
             if let Some(name) = &row.statement {
@@ -550,9 +577,6 @@ impl Measure {
                 }
             }
             let padding = |token: Option<&Token>| {
-                if shadow_field && matches!(token, Some(Token::Arg(arg)) if is_menu(arg)) {
-                    return PADDING + 3.0;
-                }
                 if !shape.reporter() || shadow_field {
                     return PADDING;
                 }
@@ -565,6 +589,11 @@ impl Measure {
                     output_padding(shape, None, height)
                 }
             };
+            let dec_start = decorations.len();
+            let field_start = fields.len();
+            let child_start = children.len();
+            let port_start = ports.len();
+            let empty_start = empty.len();
             let mut x = padding(row.inline.first());
             let cy = y + height / 2.0;
             for (i, token) in row.inline.iter().enumerate() {
@@ -615,6 +644,14 @@ impl Measure {
                         x += 1.0;
                     }
                     Token::Arg(arg) => {
+                        if shape.previous()
+                            && !matches!(
+                                arg.kind.as_str(),
+                                "field_label" | "field_label_serializable"
+                            )
+                        {
+                            x = x.max(48.0);
+                        }
                         let start = x;
                         let field = block.fields.get(&arg.name);
                         let value = field
@@ -628,10 +665,15 @@ impl Measure {
                         };
                         let text = options
                             .iter()
-                            .find(|(_, v)| v == &value)
+                            .find(|(_, v)| v != CALLBACK_OPTION_VALUE && v == &value)
                             .map(|(s, _)| s.to_owned())
                             .or_else(|| field.map(|f| f.text.clone()))
-                            .or_else(|| options.first().map(|(s, _)| s.to_owned()))
+                            .or_else(|| {
+                                options
+                                    .iter()
+                                    .find(|(_, v)| v != CALLBACK_OPTION_VALUE)
+                                    .map(|(s, _)| s.to_owned())
+                            })
                             .unwrap_or(value);
                         if arg.kind == "field_matrix" {
                             let width = crate::special_fields::MATRIX_WIDTH;
@@ -643,7 +685,7 @@ impl Measure {
                             decorations.push(Visual::Image {
                                 source: "dropdown-arrow.svg".into(),
                                 rect: Rect::from_min_size(
-                                    pos2(x + 38.0, cy - 6.0),
+                                    pos2(x + 38.0, cy - 5.0),
                                     Vec2::splat(12.0),
                                 ),
                             });
@@ -660,17 +702,34 @@ impl Measure {
                             continue;
                         }
                         let color = arg.kind == "field_colour_slider";
+                        let editable = !matches!(
+                            arg.kind.as_str(),
+                            "field_label"
+                                | "field_label_serializable"
+                                | "field_variable_getter"
+                                | "field_image"
+                                | "field_vertical_separator"
+                                | "field_colour_slider"
+                        );
                         let display = if color { String::new() } else { text };
-                        let text_width = text_width(ctx, &display, 16.0);
+                        let measured_text = if display.is_empty() && menu {
+                            "\u{00A0}"
+                        } else {
+                            display.as_str()
+                        };
+                        let text_width = text_width(ctx, measured_text, 16.0);
+                        let base = text_width + if editable { 6.0 } else { 0.0 };
                         let arrow = if menu { 20.0 } else { 0.0 };
                         let boxed = menu && !block.shadow;
                         let box_padding = if boxed { 16.0 } else { 0.0 };
                         let field_width = if color {
                             24.0
-                        } else if menu || input_text {
-                            (text_width + arrow + box_padding).max(24.0)
+                        } else if input_text {
+                            base.max(24.0)
+                        } else if menu {
+                            base + arrow + box_padding
                         } else {
-                            text_width
+                            base
                         };
                         if input_text && row.inline.len() == 1 {
                             x = x.max((SHADOW_WIDTH - field_width) / 2.0);
@@ -695,11 +754,7 @@ impl Measure {
                             decorations.push(Visual::Image {
                                 source: "dropdown-arrow.svg".into(),
                                 rect: Rect::from_min_size(
-                                    pos2(
-                                        x + field_width - 16.0 - box_padding / 2.0
-                                            + if shadow_field { 3.0 } else { 0.0 },
-                                        cy - 6.0,
-                                    ),
+                                    pos2(x + base + 4.0 + box_padding / 2.0, cy - 5.0),
                                     vec2(12.0, 12.0),
                                 ),
                             });
@@ -722,7 +777,21 @@ impl Measure {
                     x += PADDING;
                 }
             }
-            width = width.max(x + padding(row.inline.last()));
+            let row_end = x + padding(row.inline.last());
+            if row.align != RowAlign::Left {
+                aligned_rows.push((
+                    row.align,
+                    row_end,
+                    dec_start,
+                    decorations.len(),
+                    field_start,
+                    fields.len(),
+                    child_start,
+                    children.len(),
+                ));
+                let _ = (port_start, empty_start);
+            }
+            width = width.max(row_end);
             y += height;
         }
         if define_hat && y == 0.0 {
@@ -730,6 +799,31 @@ impl Measure {
         }
         if shape.reporter() {
             width = width.max(y + 2.0);
+        }
+        for (align, row_end, dec_s, dec_e, fld_s, fld_e, ch_s, ch_e) in aligned_rows {
+            let extra = (width - row_end).max(0.0);
+            let dx = match align {
+                RowAlign::Right => extra,
+                RowAlign::Centre => extra / 2.0,
+                RowAlign::Left => 0.0,
+            };
+            if dx > 0.0 {
+                let shift = vec2(dx, 0.0);
+                for visual in &mut decorations[dec_s..dec_e] {
+                    match visual {
+                        Visual::Text { at, .. } | Visual::Matrix { at, .. } => *at += shift,
+                        Visual::Image { rect, .. }
+                        | Visual::Separator { rect, .. }
+                        | Visual::DropdownBox { rect, .. } => *rect = rect.translate(shift),
+                    }
+                }
+                for field in &mut fields[fld_s..fld_e] {
+                    field.rect = field.rect.translate(shift);
+                }
+                for (_, offset) in &mut children[ch_s..ch_e] {
+                    *offset += shift;
+                }
+            }
         }
         if shape.next() {
             ports.push(Port {
