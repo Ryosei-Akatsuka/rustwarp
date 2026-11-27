@@ -140,6 +140,7 @@ impl Editor {
                             vec2(48.0 * 50.0 / 43.0, 48.0),
                         ),
                     );
+                    #[cfg(target_arch = "wasm32")]
                     if i == 2 {
                         // The SVG loader lacks the browser's Helvetica Neue.
                         dialog_text(
