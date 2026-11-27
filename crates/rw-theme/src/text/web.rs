@@ -5,7 +5,9 @@ use egui::{
     pos2, vec2,
 };
 use wasm_bindgen::JsCast as _;
-use web_sys::{CanvasRenderingContext2d, FontFace, HtmlCanvasElement, TextMetrics};
+use web_sys::{
+    CanvasRenderingContext2d, ContextAttributes2d, FontFace, HtmlCanvasElement, TextMetrics,
+};
 
 use super::{CostumeFont, Font, RunMetrics, TextStyle, Weight};
 
@@ -94,7 +96,15 @@ impl Canvas {
             .ok()?
             .dyn_into::<HtmlCanvasElement>()
             .ok()?;
-        let ctx = element.get_context("2d").ok()??.dyn_into().ok()?;
+        let attributes = ContextAttributes2d::new();
+        // Read each cached run once. An explicit false keeps Chromium from switching
+        // rasterizers mid-frame after repeated readbacks, which changes fringe colors.
+        attributes.set_will_read_frequently(false);
+        let ctx = element
+            .get_context_with_context_options("2d", &attributes)
+            .ok()??
+            .dyn_into()
+            .ok()?;
         Some(Self { element, ctx })
     }
 }
