@@ -716,17 +716,7 @@ fn ordinary_item(
             });
             return hovered;
         }
-        // 画像コンテナのホバーで再生 / 離すと停止
-        let image_resp = ui.interact(
-            image_container,
-            ui.id().with(("sound-hover", data_index)),
-            Sense::hover(),
-        );
-        if image_resp.hovered() && lib.playing != Some(data_index) {
-            *action = Some(Action::Play(data_index));
-        } else if !image_resp.hovered() && lib.playing == Some(data_index) && !play_resp.hovered() {
-            *action = Some(Action::Stop);
-        }
+
     }
 
     let favorite = is_favorite(lib, item);

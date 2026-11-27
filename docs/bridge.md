@@ -73,13 +73,13 @@ Send `{"type":"raw","method":"…","args_json":"…"}`. Serialize positional arg
 | `setCompilerOptions` | [rw-gui/src/modals/settings.rs:286](../crates/rw-gui/src/modals/settings.rs#L286) | `[{enabled?, warpTimer?}]` | Merges compiler options. |
 | `setRuntimeOptions` | [rw-gui/src/modals/settings.rs:299](../crates/rw-gui/src/modals/settings.rs#L299) | `[{fencing?, miscLimits?, maxClones?}]`, with `null` for unlimited clones | Merges runtime options. |
 | `storeProjectOptions` | [rw-gui/src/modals/settings.rs:716](../crates/rw-gui/src/modals/settings.rs#L716) | `[]` | Stores settings in the project. |
-| `loadExtensionURL` | [rw-blocks/src/widgets.rs:1474](../crates/rw-blocks/src/widgets.rs#L1474) | `[built-in ID or URL]` | Loads an extension. |
-| `extensionManager.loadExtensionURL` | [rw-gui/src/modals/custom_extension.rs:303](../crates/rw-gui/src/modals/custom_extension.rs#L303), [rw-gui/src/modals/library.rs:1039](../crates/rw-gui/src/modals/library.rs#L1039) | `[built-in ID or URL]` | Loads an extension. |
+| `loadExtensionURL` | [rw-blocks/src/widgets.rs:1484](../crates/rw-blocks/src/widgets.rs#L1484) | `[built-in ID or URL]` | Loads an extension. |
+| `extensionManager.loadExtensionURL` | [rw-gui/src/modals/custom_extension.rs:303](../crates/rw-gui/src/modals/custom_extension.rs#L303), [rw-gui/src/modals/library.rs:1029](../crates/rw-gui/src/modals/library.rs#L1029) | `[built-in ID or URL]` | Loads an extension. |
 | `setExtensionUnsandboxed` | [rw-gui/src/modals/custom_extension.rs:297](../crates/rw-gui/src/modals/custom_extension.rs#L297) | `[data URL, ...]` | Allows explicitly trusted inline and file extensions to run unsandboxed. |
-| `procedures.enableReturn` | [rw-gui/src/modals/library.rs:1033](../crates/rw-gui/src/modals/library.rs#L1033) | `[]` | Emits `procedureReturnsEnabled` for the My Blocks flyout. |
+| `procedures.enableReturn` | [rw-gui/src/modals/library.rs:1023](../crates/rw-gui/src/modals/library.rs#L1023) | `[]` | Emits `procedureReturnsEnabled` for the My Blocks flyout. |
 | `handleExtensionButtonPress` | [rw-blocks/src/input.rs:463](../crates/rw-blocks/src/input.rs#L463) | `[callback key]` | Invokes the VM extension callback. |
-| `playNote` | [rw-blocks/src/widgets.rs:994](../crates/rw-blocks/src/widgets.rs#L994) | `[midiNote, extensionId?]`, default extension `music` | Auditions through the VM extension’s `PLAY_NOTE` handler. |
-| `stageEyedropper.start` | [rw-blocks/src/widgets.rs:1012](../crates/rw-blocks/src/widgets.rs#L1012) | `[]` | Enables pointer sampling and selection. |
+| `playNote` | [rw-blocks/src/widgets.rs:1004](../crates/rw-blocks/src/widgets.rs#L1004) | `[midiNote, extensionId?]`, default extension `music` | Auditions through the VM extension’s `PLAY_NOTE` handler. |
+| `stageEyedropper.start` | [rw-blocks/src/widgets.rs:1022](../crates/rw-blocks/src/widgets.rs#L1022) | `[]` | Enables pointer sampling and selection. |
 | `stageEyedropper.sample` | Public bridge method | `[x, y]` in viewport CSS pixels | Emits the color and a 40×40 RGBA loupe image. |
 | `stageEyedropper.cancel` | Public bridge method | `[]` | Ends sampling. |
 
@@ -93,9 +93,9 @@ Send `{"type":"raw","method":"…","args_json":"…"}`. Serialize positional arg
 | `deleteSprite` | [rw-gui/src/target_pane/sprite_list.rs:98](../crates/rw-gui/src/target_pane/sprite_list.rs#L98) | `[id]` | Deletes a sprite and records its undo callback. |
 | `reorderTarget` | [rw-gui/src/target_pane/sprite_list.rs:168](../crates/rw-gui/src/target_pane/sprite_list.rs#L168) | `[from, to]`, including stage index 0 | Reorders targets. |
 | `exportSprite` | [rw-gui/src/target_pane/sprite_list.rs:129](../crates/rw-gui/src/target_pane/sprite_list.rs#L129) | `[id]` | Downloads the VM’s `.sprite3` archive. |
-| `addSprite` | [rw-gui/src/modals/library.rs:1054](../crates/rw-gui/src/modals/library.rs#L1054) | `[sprite JSON object, JSON string, or sprite3 bytes]` | Imports a sprite. |
-| `addCostumeFromLibrary` | [rw-gui/src/modals/library.rs:1069](../crates/rw-gui/src/modals/library.rs#L1069) | `[md5ext, costume]` | Loads a library costume using the VM library import path. |
-| `addBackdrop` | [rw-gui/src/modals/library.rs:1088](../crates/rw-gui/src/modals/library.rs#L1088) | `[md5ext, costume]` | Adds a stage backdrop. |
+| `addSprite` | [rw-gui/src/modals/library.rs:1044](../crates/rw-gui/src/modals/library.rs#L1044) | `[sprite JSON object, JSON string, or sprite3 bytes]` | Imports a sprite. |
+| `addCostumeFromLibrary` | [rw-gui/src/modals/library.rs:1059](../crates/rw-gui/src/modals/library.rs#L1059) | `[md5ext, costume]` | Loads a library costume using the VM library import path. |
+| `addBackdrop` | [rw-gui/src/modals/library.rs:1078](../crates/rw-gui/src/modals/library.rs#L1078) | `[md5ext, costume]` | Adds a stage backdrop. |
 | `setCostume` | [rw-gui/src/asset_list.rs:339](../crates/rw-gui/src/asset_list.rs#L339) | `[index, target?]` | Sets the current costume. |
 | `renameCostume` | [rw-paint/src/editor.rs:347](../crates/rw-paint/src/editor.rs#L347) | `[index, name, target?]` | Renames the costume. |
 | `reorderCostume` | [rw-gui/src/asset_list.rs:269](../crates/rw-gui/src/asset_list.rs#L269) | `[target, from, to]` | Reorders costumes. |
@@ -110,9 +110,9 @@ Send `{"type":"raw","method":"…","args_json":"…"}`. Serialize positional arg
 | `updateBitmap` | [rw-paint/src/editor.rs:544](../crates/rw-paint/src/editor.rs#L544) | `[index, PNG data URL or {width,height,data}, centerX, centerY, resolution, target?]` | Updates the costume and waits for encoded PNG bytes. |
 | `getSoundBuffer` | [rw-sound/src/editor/mod.rs:379](../crates/rw-sound/src/editor/mod.rs#L379) | `[index, target?]` | Emits `soundData` with channel 0 PCM and asset metadata. |
 | `updateSoundBuffer` | [rw-sound/src/editor/mod.rs:1558](../crates/rw-sound/src/editor/mod.rs#L1558) | `[index, {sampleRate, channels}, target?]` or `{index, samples, sampleRate}` | Replaces the sound buffer and encodes WAV. |
-| `playSoundPreview` | [rw-gui/src/modals/library.rs:161](../crates/rw-gui/src/modals/library.rs#L161) | `[md5ext]` | Decodes and plays the library asset through the shared audio context. |
+| `playSoundPreview` | [rw-gui/src/modals/library.rs:161](../crates/rw-gui/src/modals/library.rs#L161) | `[md5ext]` | Decodes through scratch-audio and plays through the shared audio context. |
 | `stopSoundPreview` | [rw-gui/src/modals/library.rs:122](../crates/rw-gui/src/modals/library.rs#L122) | `[]` | Stops playback and discards any in-flight preview. |
-| `addSound` | [rw-gui/src/modals/library.rs:1110](../crates/rw-gui/src/modals/library.rs#L1110), [rw-sound/src/editor/mod.rs:1572](../crates/rw-sound/src/editor/mod.rs#L1572) | `[sound, target?]` or `{name, samples, sampleRate}` | Loads a library sound or encodes supplied PCM. |
+| `addSound` | [rw-gui/src/modals/library.rs:1100](../crates/rw-gui/src/modals/library.rs#L1100), [rw-sound/src/editor/mod.rs:1572](../crates/rw-sound/src/editor/mod.rs#L1572) | `[sound, target?]` or `{name, samples, sampleRate}` | Loads a library sound or encodes supplied PCM. |
 | `uploadSprite` | [rw-gui/src/target_pane.rs:151](../crates/rw-gui/src/target_pane.rs#L151) | `[]` | Opens the browser chooser and imports selected files. |
 | `surpriseSprite` | [rw-gui/src/target_pane.rs:156](../crates/rw-gui/src/target_pane.rs#L156) | `[]` | Adds a randomly selected library asset. |
 | `paintNewSprite` | [rw-gui/src/target_pane.rs:161](../crates/rw-gui/src/target_pane.rs#L161) | `[]` | Creates a blank SVG asset. |
@@ -124,7 +124,7 @@ Send `{"type":"raw","method":"…","args_json":"…"}`. Serialize positional arg
 | `paintNewCostume` | [rw-gui/src/asset_list.rs:462](../crates/rw-gui/src/asset_list.rs#L462) | `[]` | Creates a blank SVG asset. |
 | `uploadSound` | [rw-gui/src/asset_list.rs:480](../crates/rw-gui/src/asset_list.rs#L480) | `[]` | Opens the browser chooser and imports selected files. |
 | `surpriseSound` | [rw-gui/src/asset_list.rs:486](../crates/rw-gui/src/asset_list.rs#L486) | `[]` | Adds a randomly selected library asset. |
-| `recordSound` | [rw-gui/src/asset_list.rs:492](../crates/rw-gui/src/asset_list.rs#L492), [rw-blocks/src/widgets.rs:980](../crates/rw-blocks/src/widgets.rs#L980) | `[]` | Opens the recorder and requests microphone access. |
+| `recordSound` | [rw-gui/src/asset_list.rs:492](../crates/rw-gui/src/asset_list.rs#L492), [rw-blocks/src/widgets.rs:958](../crates/rw-blocks/src/widgets.rs#L958) | `[]` | Opens the recorder and requests microphone access. |
 | `soundRecorder.listen` | [rw-gui/src/modals/sound_recorder.rs:20](../crates/rw-gui/src/modals/sound_recorder.rs#L20) | `[]` | Requests microphone input and emits RMS levels. |
 | `soundRecorder.start` | [rw-gui/src/modals/sound_recorder.rs:60](../crates/rw-gui/src/modals/sound_recorder.rs#L60) | `[]` | Starts PCM capture after `soundRecorderReady`. |
 | `soundRecorder.stop` | [rw-gui/src/modals/sound_recorder.rs:56](../crates/rw-gui/src/modals/sound_recorder.rs#L56) | `[]` | Stops capture and emits PCM, RMS envelope, and trim suggestions. |

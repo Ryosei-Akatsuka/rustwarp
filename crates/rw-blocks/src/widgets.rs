@@ -912,7 +912,15 @@ impl Editor {
         let color = arg.kind == "field_colour_slider";
         let matrix = arg.kind == "field_matrix";
         let note = arg.kind == "field_note";
-        let note_extension = block.opcode.split('_').next().unwrap_or("music").to_owned();
+        let note_extension = note.then(|| {
+            model
+                .blocks
+                .values()
+                .find(|parent| parent.children().any(|child| child == &edit.block))
+                .and_then(|parent| parent.opcode.split_once('_'))
+                .map_or("music", |(extension, _)| extension)
+                .to_owned()
+        });
         let sound_menu = block.opcode == "sound_sounds_menu";
         let matrix_off = definitions::definition(&self.definitions, &block.opcode)
             .map(|definition| palette.block(definition)[2])
@@ -944,8 +952,14 @@ impl Editor {
                             .max_height(240.0)
                             .show(ui, |ui| {
                                 for (label, value) in options {
-                                    if ui.selectable_label(edit.value == value, &label).clicked() {
-                                        selected = Some((label, value));
+                                    let record = sound_menu && value.is_empty() && label == "record...";
+                                    if ui.selectable_label(!record && edit.value == value, &label).clicked() {
+                                        if record {
+                                            raw(rt, "recordSound", json!([]));
+                                            close = true;
+                                        } else {
+                                            selected = Some((label, value));
+                                        }
                                     }
                                 }
                                 if arg.kind == "field_variable" {
@@ -976,10 +990,6 @@ impl Editor {
                                     }
                                 }
                             });
-                        if sound_menu && ui.button("Record…").clicked() {
-                            raw(rt, "recordSound", json!([]));
-                            close = true;
-                        }
                     }
                     if matrix {
                         crate::special_fields::edit_matrix(

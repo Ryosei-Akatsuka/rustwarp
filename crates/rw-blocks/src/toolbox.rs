@@ -667,6 +667,7 @@ pub(crate) fn menu_options(
             choices.extend(sprites);
         }
         "soundsMenu" => {
+            let record = std::mem::take(&mut choices);
             choices.extend(
                 state
                     .editing()
@@ -674,6 +675,7 @@ pub(crate) fn menu_options(
                     .flat_map(|t| &t.sounds)
                     .map(|s| pair(&s.name)),
             );
+            choices.extend(record);
         }
         "costumesMenu" => choices.extend(
             state

@@ -25,10 +25,12 @@ export function audioMethods(vm, emit, addSound) {
         const asset = await storage.load(storage.AssetType.Sound, md5ext.slice(0, split), md5ext.slice(split + 1));
         if (request !== previewRequest) return;
         if (!asset) throw new Error(`Sound preview ${md5ext} is unavailable`);
-        const buffer = await context().decodeAudioData(new Uint8Array(asset.data).buffer);
+        const player = await vm.runtime.audioEngine.decodeSoundPlayer({
+            md5: md5ext, name: md5ext, data: new Uint8Array(asset.data),
+        });
         if (request !== previewRequest) return;
         const source = context().createBufferSource();
-        source.buffer = buffer;
+        source.buffer = player.buffer;
         source.connect(context().destination);
         source.onended = () => {
             source.disconnect();

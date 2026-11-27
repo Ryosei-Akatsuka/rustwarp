@@ -174,7 +174,11 @@ try {
     assert.ok(await event('procedureReturnsEnabled'));
 
     await raw('loadExtensionURL', 'music');
+    await page.evaluate(() => {
+        window.vm.runtime.once('PLAY_NOTE', (note, category) => { window.testNote = [note, category]; });
+    });
     await raw('playNote', 60, 'music');
+    assert.deepEqual(await page.evaluate(() => window.testNote), [60, 'Music']);
     const extension = `data:application/javascript,${encodeURIComponent(
         "Scratch.extensions.register({getInfo(){return {id:'smoketest',name:'Smoke test',blocks:[]}}})"
     )}`;
