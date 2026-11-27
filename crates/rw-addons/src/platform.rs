@@ -1,0 +1,404 @@
+use serde_json::Value;
+
+use crate::settings::SettingsStore;
+
+#[cfg(target_arch = "wasm32")]
+pub use web::Platform;
+
+#[cfg(not(target_arch = "wasm32"))]
+pub struct Platform;
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Platform {
+    pub fn new() -> Self {
+        Self
+    }
+
+    pub fn load(&mut self) -> SettingsStore {
+        SettingsStore::default()
+    }
+
+    pub fn is_settings_page(&self) -> bool {
+        false
+    }
+
+    pub fn settings_search(&self) -> Option<String> {
+        None
+    }
+
+    pub fn clear_search(&self) {}
+    pub fn bind_context(&self, _: &egui::Context) {}
+
+    pub fn stored(&self) -> Option<SettingsStore> {
+        None
+    }
+    pub fn receive(&self) -> Vec<Value> {
+        Vec::new()
+    }
+    pub fn publish(&self, _: &SettingsStore, _: &SettingsStore, _: bool) {}
+    pub fn invoke(&self, _: &str, _: &Value) -> Option<Value> {
+        None
+    }
+    pub fn runtime_state(&self) -> Option<crate::runtime::RuntimeState> {
+        None
+    }
+    pub fn reload(&self) -> bool {
+        false
+    }
+    pub fn import_file(&self) -> bool {
+        false
+    }
+    pub fn receive_import(&self) -> Option<Result<String, String>> {
+        None
+    }
+    pub fn export_file(&self, _: &str) -> bool {
+        false
+    }
+    pub fn copy_png(&self, _: &[u8]) -> bool {
+        false
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use js_sys::{Array, Function, Reflect};
+    use serde_json::json;
+    use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+    use wasm_bindgen_futures::{JsFuture, spawn_local};
+    use web_sys::{
+        BroadcastChannel, CustomEvent, CustomEventInit, HtmlAnchorElement, HtmlInputElement,
+        MessageEvent,
+    };
+
+    use super::*;
+    use crate::catalog::{CATALOG, STORAGE_KEY};
+    use crate::settings::Capabilities;
+
+    #[derive(Default)]
+    pub struct Platform {
+        change: Option<BroadcastChannel>,
+        reload: Option<BroadcastChannel>,
+        received: Rc<RefCell<Vec<Value>>>,
+        capabilities: Capabilities,
+        context: Rc<RefCell<Option<egui::Context>>>,
+        imported: Rc<RefCell<Option<Result<String, String>>>>,
+        on_change: Option<Closure<dyn FnMut(MessageEvent)>>,
+    }
+
+    impl Platform {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
+        pub fn load(&mut self) -> SettingsStore {
+            let Some(window) = web_sys::window() else {
+                return SettingsStore::default();
+            };
+            let browser = JsValue::from(window.clone());
+            let has = |key| Reflect::has(&browser, &JsValue::from_str(key)).unwrap_or(false);
+            let get = |value: &JsValue, key| {
+                Reflect::get(value, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
+            };
+            let capabilities = Capabilities {
+                touch: has("ontouchstart"),
+                clipboard_write: get(&get(&get(&browser, "navigator"), "clipboard"), "write")
+                    .is_function(),
+                media_recorder: get(&browser, "MediaRecorder").is_function(),
+                scratch_desktop: false,
+            };
+            self.capabilities = capabilities;
+            self.reload = BroadcastChannel::new("addons-reload").ok();
+            if let Some(query) = window
+                .location()
+                .search()
+                .ok()
+                .and_then(|query| web_sys::UrlSearchParams::new_with_str(&query).ok())
+                .and_then(|params| params.get("addons"))
+            {
+                let mut store = SettingsStore::new(capabilities);
+                store.force_enabled(&query);
+                return store;
+            }
+            self.change = BroadcastChannel::new("addons-change").ok();
+            if let Some(channel) = &self.change {
+                let received = self.received.clone();
+                let context = self.context.clone();
+                let handler: Closure<dyn FnMut(MessageEvent)> =
+                    Closure::new(move |event: MessageEvent| {
+                        if let Some(data) = js_sys::JSON::stringify(&event.data())
+                            .ok()
+                            .and_then(|json| json.as_string())
+                            .and_then(|json| serde_json::from_str::<Value>(&json).ok())
+                            && data.get("version").and_then(Value::as_str)
+                                == Some(CATALOG.revision.as_str())
+                            && let Some(store) = data.get("store").filter(|value| value.is_object())
+                        {
+                            received.borrow_mut().push(store.clone());
+                            if let Some(ctx) = context.borrow().as_ref() {
+                                ctx.request_repaint();
+                            }
+                        }
+                    });
+                channel.set_onmessage(Some(handler.as_ref().unchecked_ref()));
+                self.on_change = Some(handler);
+            }
+            self.stored()
+                .unwrap_or_else(|| SettingsStore::new(capabilities))
+        }
+
+        pub fn bind_context(&self, ctx: &egui::Context) {
+            let mut context = self.context.borrow_mut();
+            if context.is_none() {
+                *context = Some(ctx.clone());
+            }
+        }
+
+        pub fn stored(&self) -> Option<SettingsStore> {
+            let storage = web_sys::window()?.local_storage().ok()??;
+            let raw = storage.get_item(STORAGE_KEY).ok()?.unwrap_or_default();
+            Some(SettingsStore::from_local_storage(&raw, self.capabilities))
+        }
+
+        pub fn is_settings_page(&self) -> bool {
+            web_sys::window().is_some_and(|window| {
+                window
+                    .location()
+                    .pathname()
+                    .is_ok_and(|path| path.ends_with("/addons.html"))
+            })
+        }
+
+        pub fn settings_search(&self) -> Option<String> {
+            let hash = web_sys::window()?.location().hash().ok()?;
+            let raw = hash.strip_prefix('#')?;
+            js_sys::decode_uri_component(raw).ok()?.as_string()
+        }
+
+        pub fn clear_search(&self) {
+            if let Some(window) = web_sys::window()
+                && window.location().hash().is_ok_and(|hash| !hash.is_empty())
+                && let Ok(history) = window.history()
+                && let (Ok(path), Ok(search)) =
+                    (window.location().pathname(), window.location().search())
+            {
+                let _ = history.replace_state_with_url(&JsValue::NULL, "", Some(&(path + &search)));
+            }
+        }
+
+        pub fn receive(&self) -> Vec<Value> {
+            std::mem::take(&mut *self.received.borrow_mut())
+        }
+
+        pub fn publish(&self, desired: &SettingsStore, active: &SettingsStore, broadcast: bool) {
+            let Some(window) = web_sys::window() else {
+                return;
+            };
+            if !desired.is_forced()
+                && let Ok(Some(storage)) = window.local_storage()
+            {
+                let _ = storage.set_item(STORAGE_KEY, &desired.local_storage_json());
+            }
+            let snapshot = active.runtime_snapshot();
+            let init = CustomEventInit::new();
+            init.set_detail(&JsValue::from_str(
+                &Value::Object(snapshot.clone()).to_string(),
+            ));
+            if let Ok(event) =
+                CustomEvent::new_with_event_init_dict("rustwarp:addon-settings", &init)
+            {
+                let _ = window.dispatch_event(&event);
+            }
+            if broadcast
+                && let Some(channel) = &self.change
+                && let Ok(message) = js_sys::JSON::parse(
+                    &json!({
+                        "version": CATALOG.revision,
+                        "store": desired.channel_snapshot(),
+                    })
+                    .to_string(),
+                )
+            {
+                let _ = channel.post_message(&message);
+            }
+        }
+
+        fn controller(&self) -> Option<JsValue> {
+            let window = web_sys::window()?;
+            let host = Reflect::get(&window, &JsValue::from_str("rustwarpHost")).ok()?;
+            Reflect::get(&host, &JsValue::from_str("addons"))
+                .ok()
+                .filter(JsValue::is_object)
+        }
+
+        pub fn invoke(&self, method: &str, args: &Value) -> Option<Value> {
+            let controller = self.controller()?;
+            let invoke = Reflect::get(&controller, &JsValue::from_str("invoke"))
+                .ok()?
+                .dyn_into::<Function>()
+                .ok()?;
+            let result = invoke
+                .call2(
+                    &controller,
+                    &JsValue::from_str(method),
+                    &JsValue::from_str(&args.to_string()),
+                )
+                .ok()?;
+            let result = js_sys::JSON::stringify(&result).ok()?.as_string()?;
+            serde_json::from_str(&result).ok()
+        }
+
+        pub fn runtime_state(&self) -> Option<crate::runtime::RuntimeState> {
+            let controller = self.controller()?;
+            let state = Reflect::get(&controller, &JsValue::from_str("state"))
+                .ok()?
+                .dyn_into::<Function>()
+                .ok()?;
+            let text = state.call0(&controller).ok()?.as_string()?;
+            serde_json::from_str(&text).ok()
+        }
+
+        pub fn reload(&self) -> bool {
+            if let Some(channel) = &self.reload {
+                let _ = channel.post_message(&JsValue::NULL);
+            }
+            if let Some(window) = web_sys::window() {
+                if window
+                    .location()
+                    .pathname()
+                    .is_ok_and(|path| path.ends_with("/addons.html"))
+                {
+                    return self.reload.is_some();
+                }
+                return window.location().reload().is_ok();
+            }
+            false
+        }
+
+        pub fn import_file(&self) -> bool {
+            let Some(input) = web_sys::window()
+                .and_then(|window| window.document())
+                .and_then(|document| document.create_element("input").ok())
+                .and_then(|element| element.dyn_into::<HtmlInputElement>().ok())
+            else {
+                return false;
+            };
+            input.set_type("file");
+            input.set_accept(".json,application/json");
+            let imported = self.imported.clone();
+            let context = self.context.clone();
+            let handler = Closure::once_into_js(move |event: web_sys::Event| {
+                if let Some(input) = event
+                    .target()
+                    .and_then(|target| target.dyn_into::<HtmlInputElement>().ok())
+                    && let Some(file) = input.files().and_then(|files| files.get(0))
+                {
+                    spawn_local(async move {
+                        let result = JsFuture::from(file.text())
+                            .await
+                            .ok()
+                            .and_then(|value| value.as_string())
+                            .ok_or_else(|| "Could not read the addon settings file.".to_owned());
+                        *imported.borrow_mut() = Some(result);
+                        if let Some(ctx) = context.borrow().as_ref() {
+                            ctx.request_repaint();
+                        }
+                    });
+                }
+            });
+            input.set_onchange(Some(handler.unchecked_ref()));
+            input.click();
+            true
+        }
+
+        pub fn receive_import(&self) -> Option<Result<String, String>> {
+            self.imported.borrow_mut().take()
+        }
+
+        pub fn copy_png(&self, png: &[u8]) -> bool {
+            let Some(window) = web_sys::window() else {
+                return false;
+            };
+            let get =
+                |value: &JsValue, key: &str| Reflect::get(value, &JsValue::from_str(key)).ok();
+            let Some(navigator) = get(&window, "navigator") else {
+                return false;
+            };
+            let Some(clipboard) = get(&navigator, "clipboard") else {
+                return false;
+            };
+            let Some(write) =
+                get(&clipboard, "write").and_then(|value| value.dyn_into::<Function>().ok())
+            else {
+                return false;
+            };
+            let Some(constructor) =
+                get(&window, "ClipboardItem").and_then(|value| value.dyn_into::<Function>().ok())
+            else {
+                return false;
+            };
+            let options = web_sys::BlobPropertyBag::new();
+            options.set_type("image/png");
+            let parts = Array::of1(&js_sys::Uint8Array::from(png));
+            let Ok(blob) = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options)
+            else {
+                return false;
+            };
+            let item = js_sys::Object::new();
+            if Reflect::set(&item, &JsValue::from_str("image/png"), &blob).is_err() {
+                return false;
+            }
+            let Ok(item) = Reflect::construct(&constructor, &Array::of1(&item)) else {
+                return false;
+            };
+            if let Ok(promise) = write.call1(&clipboard, &Array::of1(&item))
+                && let Ok(promise) = promise.dyn_into::<js_sys::Promise>()
+            {
+                spawn_local(async move {
+                    let _ = JsFuture::from(promise).await;
+                });
+                return true;
+            }
+            false
+        }
+
+        pub fn export_file(&self, data: &str) -> bool {
+            let Some(anchor) = web_sys::window()
+                .and_then(|window| window.document())
+                .and_then(|document| document.create_element("a").ok())
+                .and_then(|anchor| anchor.dyn_into::<HtmlAnchorElement>().ok())
+            else {
+                return false;
+            };
+            let parts = Array::of1(&JsValue::from_str(data));
+            let options = web_sys::BlobPropertyBag::new();
+            options.set_type("application/json");
+            let Ok(blob) = web_sys::Blob::new_with_str_sequence_and_options(&parts, &options)
+            else {
+                return false;
+            };
+            let Ok(url) = web_sys::Url::create_object_url_with_blob(&blob) else {
+                return false;
+            };
+            anchor.set_href(&url);
+            anchor.set_download("turbowarp-addons-settings.json");
+            anchor.click();
+            let _ = web_sys::Url::revoke_object_url(&url);
+            true
+        }
+    }
+
+    impl Drop for Platform {
+        fn drop(&mut self) {
+            if let Some(channel) = &self.change {
+                channel.set_onmessage(None);
+                channel.close();
+            }
+            if let Some(channel) = &self.reload {
+                channel.close();
+            }
+        }
+    }
+}

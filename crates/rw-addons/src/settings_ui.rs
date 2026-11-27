@@ -1,0 +1,1129 @@
+//! Port of TurboWarp's addon settings view and search ranking.
+//!
+//! Copyright (C) 2021-2023 Thomas Weber
+//! SPDX-License-Identifier: GPL-3.0-only
+
+use std::collections::{BTreeSet, HashMap};
+
+use egui::{
+    Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Id, Label, Layout, Margin, Rect,
+    Response, RichText, Sense, Shadow, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, pos2, vec2,
+};
+use rw_theme::{Mode, Theme};
+use serde_json::{Value, json};
+use unicode_normalization::UnicodeNormalization;
+
+use crate::catalog::{CATALOG, Manifest, Setting, SettingKind, manifest};
+use crate::locales::{Locale, display_value};
+use crate::platform::Platform;
+use crate::settings::SettingsStore;
+
+macro_rules! icon {
+    ($name:literal) => {
+        egui::Image::from_bytes(
+            concat!("bytes://addon-settings/", $name, ".svg"),
+            include_bytes!(concat!("../assets/icons/", $name, ".svg")).as_slice(),
+        )
+    };
+}
+
+#[derive(Default)]
+pub struct SettingsPage {
+    locale: Locale,
+    search: String,
+    closed_groups: BTreeSet<&'static str>,
+    open_danger: bool,
+    debug: bool,
+    first_frame: bool,
+    drafts: HashMap<Id, String>,
+    dialog: Option<Dialog>,
+    error: Option<String>,
+    json: String,
+}
+
+enum Dialog {
+    ResetAll,
+    Danger(String),
+    Import,
+    Export,
+}
+
+struct Colors<'a> {
+    theme: &'a Theme,
+    page: Color32,
+    text: Color32,
+    input: Color32,
+    shadow: Shadow,
+}
+
+impl<'a> Colors<'a> {
+    fn new(theme: &'a Theme) -> Self {
+        let dark = theme.mode == Mode::Dark;
+        Self {
+            theme,
+            page: if dark { rgb(0x111111) } else { Color32::WHITE },
+            text: if dark { rgb(0xeeeeee) } else { Color32::BLACK },
+            input: if dark { rgb(0x1e1e1e) } else { Color32::WHITE },
+            shadow: Shadow {
+                offset: [0, 2],
+                blur: 5,
+                spread: 0,
+                color: Color32::from_black_alpha(38),
+            },
+        }
+    }
+
+    fn border(&self) -> Stroke {
+        Stroke::new(1.0, self.theme.ui_black_transparent)
+    }
+
+    fn text(&self, text: impl Into<String>, size: f32) -> RichText {
+        RichText::new(text).size(size).color(self.text)
+    }
+}
+
+pub(crate) struct PageState<'a> {
+    pub store: &'a mut SettingsStore,
+    pub dirty: &'a BTreeSet<String>,
+    pub reload_required: bool,
+    pub platform: &'a Platform,
+}
+
+impl SettingsPage {
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut Ui,
+        state: PageState<'_>,
+        theme: &Theme,
+        locale: &str,
+    ) -> bool {
+        self.locale.set(locale);
+        if let Some(result) = state.platform.receive_import() {
+            match result.and_then(|text| self.import(state.store, &text)) {
+                Ok(()) => self.search.clear(),
+                Err(error) => self.error = Some(error),
+            }
+        }
+
+        let colors = Colors::new(theme);
+        let area = ui.available_rect_before_wrap();
+        ui.painter().rect_filled(area, 0, colors.page);
+        let gutter = if area.width() <= 700.0 { 5.0 } else { 20.0 };
+        let width = (area.width() - gutter * 2.0).clamp(0.0, 1280.0);
+        let left = area.center().x - width * 0.5;
+        let header = Rect::from_min_size(area.min, vec2(area.width(), 54.0));
+        ui.painter().add(colors.shadow.as_shape(header, 0));
+        ui.painter().rect_filled(header, 0, theme.ui_secondary);
+        if !self.first_frame {
+            self.search = state
+                .platform
+                .settings_search()
+                .map(|query| {
+                    manifest(&query).map_or(query.clone(), |addon| {
+                        self.locale.addon(&addon.id, "name", &addon.name).to_owned()
+                    })
+                })
+                .unwrap_or_default();
+        }
+
+        self.header(ui, header, left, &colors, state.platform);
+        let reload = if state.reload_required {
+            self.dirty_notice(ui, header, &colors)
+        } else {
+            false
+        };
+        let list = Rect::from_min_max(pos2(left, header.max.y), pos2(left + width, area.max.y));
+        let mut body = ui.new_child(
+            UiBuilder::new()
+                .max_rect(list)
+                .layout(Layout::top_down(Align::Min)),
+        );
+        body.set_clip_rect(list.intersect(ui.clip_rect()));
+        body.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        body.visuals_mut().override_text_color = Some(colors.text);
+
+        egui::ScrollArea::vertical()
+            .id_salt("addons-list")
+            .auto_shrink([false; 2])
+            .show(&mut body, |ui| {
+                ui.set_min_width(width);
+                ui.add_space(10.0);
+                self.list(ui, state.store, state.dirty, &colors);
+                self.footer(ui, state.store, &colors, state.platform);
+                ui.add_space(10.0);
+            });
+        self.dialogs(ui, state.store, &colors);
+        ui.advance_cursor_after_rect(area);
+        self.first_frame = true;
+        reload
+    }
+
+    fn header(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        left: f32,
+        colors: &Colors<'_>,
+        platform: &Platform,
+    ) {
+        let search = Rect::from_min_size(pos2(left, rect.min.y + 8.0), vec2(203.0, 38.0));
+        let tip = self.locale.label("search");
+        let search_id = ui.make_persistent_id("addon-search");
+        let holder = ui.interact(search, search_id.with("box"), Sense::hover());
+        if ui.memory(|memory| memory.has_focus(search_id)) {
+            ui.painter()
+                .rect_filled(search.expand(3.0), 7, colors.theme.looks_transparent);
+        }
+        ui.painter().rect(
+            search,
+            4,
+            colors.theme.ui_secondary,
+            colors.border(),
+            StrokeKind::Inside,
+        );
+        let field = Rect::from_min_max(search.min + vec2(16.0, 0.0), search.max - vec2(37.0, 0.0));
+        let response = ui
+            .put(
+                field,
+                TextEdit::singleline(&mut self.search)
+                    .id(search_id)
+                    .frame(Frame::NONE)
+                    .margin(Margin::ZERO)
+                    .font(FontId::proportional(14.0))
+                    .text_color(colors.text)
+                    .align(Align2::LEFT_CENTER)
+                    .hint_text(tip),
+            )
+            .on_hover_text(tip);
+        if response.changed() {
+            platform.clear_search();
+        }
+        if (!self.first_frame && self.search.is_empty())
+            || (!response.has_focus()
+                && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)))
+        {
+            response.request_focus();
+        }
+        let button = Rect::from_min_size(search.right_top() - vec2(37.0, -1.0), vec2(36.0, 36.0));
+        let clear = ui.interact(button, holder.id.with("clear"), Sense::click());
+        let mark = if self.search.is_empty() {
+            icon!("search")
+        } else {
+            icon!("clear")
+        };
+        mark.tint(colors.text).paint_at(
+            ui,
+            Rect::from_center_size(button.center(), vec2(16.0, 16.0)),
+        );
+        if clear.clicked() {
+            self.search.clear();
+            platform.clear_search();
+            response.request_focus();
+        }
+        let title = self.locale.label("addonFeedback");
+        let text_width = width_of(ui, title, 12.0);
+        let feedback = Rect::from_min_size(
+            search.right_top() + vec2(10.0, 1.0),
+            vec2(text_width + 26.0, 36.0),
+        );
+        if ui
+            .put(
+                feedback,
+                button_text(title, colors).min_size(feedback.size()),
+            )
+            .clicked()
+        {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(
+                "https://scratch.mit.edu/users/GarboMuffin/#comments",
+            ));
+        }
+    }
+
+    fn list(
+        &mut self,
+        ui: &mut Ui,
+        store: &mut SettingsStore,
+        dirty: &BTreeSet<String>,
+        colors: &Colors<'_>,
+    ) {
+        if !self.search.is_empty() {
+            let terms = words(&self.search);
+            let mut matches: Vec<_> = CATALOG
+                .addons
+                .iter()
+                .filter(|addon| store.supported(addon))
+                .filter_map(|addon| rank(addon, &terms, &self.locale).map(|score| (addon, score)))
+                .collect();
+            matches.sort_by(|a, b| b.1.total_cmp(&a.1));
+            if matches.is_empty() {
+                ui.with_layout(Layout::top_down(Align::Center), |ui| {
+                    ui.label(colors.text(self.locale.label("noResults"), 16.0).italics());
+                });
+            }
+            for (addon, _) in matches.into_iter().take(20) {
+                self.card(ui, addon, store, dirty, colors);
+            }
+            return;
+        }
+
+        for category in ["new", "others", "danger"] {
+            let group: Vec<_> = CATALOG
+                .addons
+                .iter()
+                .filter(|addon| store.supported(addon) && category_for(addon) == category)
+                .collect();
+            if group.is_empty() {
+                continue;
+            }
+            let open = if category == "danger" {
+                self.open_danger
+            } else {
+                !self.closed_groups.contains(category)
+            };
+            let key = match category {
+                "new" => "groupNew",
+                "danger" => "groupDanger",
+                _ => "groupOthers",
+            };
+            let label = self
+                .locale
+                .label(key)
+                .replace("{number}", &group.len().to_string());
+            let (rect, response) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+            if response.clicked() {
+                if category == "danger" {
+                    self.open_danger = !open;
+                } else if open {
+                    self.closed_groups.insert(category);
+                } else {
+                    self.closed_groups.remove(category);
+                }
+            }
+            let image_rect = Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(24.0, 24.0));
+            if response.hovered() {
+                ui.painter()
+                    .rect_filled(image_rect, 5, colors.theme.ui_black_transparent);
+            }
+            paint_expand(ui, image_rect, colors.text, open, 24.0);
+            let x = rect.min.x + 38.0;
+            let galley = ui.painter().text(
+                pos2(x, rect.center().y),
+                Align2::LEFT_CENTER,
+                label,
+                FontId::proportional(13.33),
+                colors.text,
+            );
+            if galley.right() + 16.0 < rect.right() - 6.0 {
+                ui.painter().hline(
+                    galley.right() + 16.0..=rect.right() - 6.0,
+                    rect.center().y,
+                    colors.border(),
+                );
+            }
+            if open {
+                ui.add_space(10.0);
+                for addon in group {
+                    self.card(ui, addon, store, dirty, colors);
+                }
+            } else {
+                ui.add_space(10.0);
+            }
+        }
+    }
+
+    fn card(
+        &mut self,
+        ui: &mut Ui,
+        addon: &Manifest,
+        store: &mut SettingsStore,
+        dirty: &BTreeSet<String>,
+        colors: &Colors<'_>,
+    ) {
+        ui.push_id(&addon.id, |ui| {
+            Frame::new()
+                .fill(if dirty.contains(&addon.id) {
+                    colors.theme.ui_tertiary
+                } else {
+                    colors.page
+                })
+                .stroke(colors.border())
+                .corner_radius(5)
+                .shadow(colors.shadow)
+                .show(ui, |ui| {
+                    ui.set_min_width(ui.available_width());
+                    let (header, _) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
+                    let enabled = store.enabled(&addon.id);
+                    let x = header.left() + 10.0;
+                    let switch =
+                        Rect::from_center_size(pos2(x + 20.0, header.center().y), vec2(40.0, 22.0));
+                    paint_switch(ui, switch, enabled, colors);
+                    let glyph = if addon.tags.iter().any(|tag| tag == "theme") {
+                        icon!("brush")
+                    } else {
+                        icon!("extension")
+                    };
+                    let glyph_rect = Rect::from_center_size(
+                        pos2(switch.right() + 16.0, header.center().y),
+                        vec2(16.0, 16.0),
+                    );
+                    glyph.tint(colors.text).paint_at(ui, glyph_rect);
+                    let name = self.locale.addon(&addon.id, "name", &addon.name);
+                    let title_text = if self.debug {
+                        format!("{name}  ({})", addon.id)
+                    } else {
+                        name.to_owned()
+                    };
+                    let title = ui.painter().text(
+                        pos2(glyph_rect.right() + 8.0, header.center().y),
+                        Align2::LEFT_CENTER,
+                        title_text,
+                        FontId::proportional(14.0),
+                        colors.text,
+                    );
+                    let toggle = Rect::from_min_max(
+                        switch.min,
+                        pos2(title.right().min(header.right()), switch.max.y),
+                    );
+                    let toggle = ui.interact(toggle, ui.scope_id().with("enabled"), Sense::click());
+                    if toggle.clicked() {
+                        if !enabled && addon.tags.iter().any(|tag| tag == "danger") {
+                            self.dialog = Some(Dialog::Danger(addon.id.clone()));
+                        } else {
+                            let _ = store.set_enabled(&addon.id, Some(!enabled));
+                        }
+                    }
+                    let end = header.right() - 10.0;
+                    if enabled && !addon.settings.is_empty() {
+                        let reset = Rect::from_center_size(
+                            pos2(end - 14.0, header.center().y),
+                            vec2(28.0, 20.0),
+                        );
+                        let reset_button = ui
+                            .interact(reset, ui.scope_id().with("reset"), Sense::click())
+                            .on_hover_text(self.locale.label("reset"));
+                        if reset_button.hovered() {
+                            ui.painter()
+                                .rect_filled(reset, 4, colors.theme.ui_black_transparent);
+                        }
+                        icon!("undo")
+                            .tint(colors.text)
+                            .paint_at(ui, Rect::from_center_size(reset.center(), vec2(16.0, 16.0)));
+                        if reset_button.clicked() {
+                            let _ = store.reset_addon(&addon.id, false);
+                            self.drafts.clear();
+                        }
+                    }
+
+                    let tag_end = if enabled && !addon.settings.is_empty() {
+                        end - 32.0
+                    } else {
+                        end
+                    };
+                    let text_left = self.tags(ui, addon, title.right(), header, tag_end);
+                    if !enabled && text_left + 10.0 < end {
+                        let text = self
+                            .locale
+                            .addon(&addon.id, "description", &addon.description);
+                        let rect = Rect::from_min_max(
+                            pos2(text_left + 10.0, header.top()),
+                            pos2(end, header.bottom()),
+                        );
+                        let text = colors
+                            .text(text, 14.0)
+                            .color(colors.text.gamma_multiply(0.7));
+                        ui.put(rect, Label::new(text).truncate());
+                    }
+                    if enabled {
+                        self.details(ui, addon, store, colors);
+                    }
+                });
+            ui.add_space(10.0);
+        });
+    }
+
+    fn tags(&self, ui: &Ui, addon: &Manifest, mut x: f32, header: Rect, right: f32) -> f32 {
+        for (tag, key, fill, border, text) in [
+            (
+                "recommended",
+                "tagRecommended",
+                0x175ef8,
+                0x0e44b8,
+                Color32::WHITE,
+            ),
+            ("theme", "tagTheme", 0x9ad4cf, 0x628f8c, Color32::BLACK),
+            ("beta", "tagBeta", 0xfd662b, 0xd84a12, Color32::WHITE),
+            ("new", "tagNew", 0xb117f8, 0x6f0073, Color32::WHITE),
+            ("danger", "tagDanger", 0xfd2b2b, 0xd81212, Color32::WHITE),
+        ] {
+            if (header.width() <= 550.0 && tag != "beta")
+                || !addon.tags.iter().any(|item| item == tag)
+            {
+                continue;
+            }
+            let message = self.locale.label(key);
+            let rect = Rect::from_min_size(
+                pos2(x + 10.0, header.center().y - 11.0),
+                vec2(width_of(ui, message, 14.0) + 10.0, 22.0),
+            );
+            if rect.right() >= right {
+                return right;
+            }
+            ui.painter().rect_filled(rect, 4, rgb(border));
+            ui.painter().rect_filled(
+                Rect::from_min_max(rect.min, rect.max - vec2(0.0, 2.0)),
+                4,
+                rgb(fill),
+            );
+            ui.painter().text(
+                rect.center() - vec2(0.0, 1.0),
+                Align2::CENTER_CENTER,
+                message,
+                FontId::proportional(14.0),
+                text,
+            );
+            x = rect.right();
+        }
+        x
+    }
+
+    fn details(
+        &mut self,
+        ui: &mut Ui,
+        addon: &Manifest,
+        store: &mut SettingsStore,
+        colors: &Colors<'_>,
+    ) {
+        Frame::new()
+            .inner_margin(Margin {
+                left: 20,
+                right: 20,
+                top: 0,
+                bottom: 10,
+            })
+            .show(ui, |ui| {
+                let description = self
+                    .locale
+                    .addon(&addon.id, "description", &addon.description);
+                ui.label(colors.text(description, 14.0));
+                if !addon.credits.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        ui.label(colors.text(self.locale.label("credits"), 14.0));
+                        for (i, credit) in addon.credits.iter().enumerate() {
+                            let comma = if i + 1 == addon.credits.len() {
+                                ""
+                            } else {
+                                ","
+                            };
+                            let text = colors.text(format!("{}{comma}", credit.name), 14.0);
+                            if let Some(link) = &credit.link {
+                                ui.hyperlink_to(text, link);
+                            } else {
+                                ui.label(text);
+                            }
+                        }
+                    });
+                }
+                for info in &addon.info {
+                    let message =
+                        self.locale
+                            .addon(&addon.id, &format!("info-{}", info.id), &info.text);
+                    notice(ui, message);
+                }
+                if addon.no_compiler {
+                    notice(ui, self.locale.label("noCompiler"));
+                }
+                if !addon.settings.is_empty() {
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(20.0, 0.0);
+                        for setting in &addon.settings {
+                            if store.condition(&addon.id, setting.condition.as_ref()) {
+                                ui.push_id(&setting.id, |ui| {
+                                    self.setting(ui, addon, setting, store, colors)
+                                });
+                            }
+                        }
+                    });
+                }
+                if !addon.presets.is_empty() {
+                    ui.add_space(10.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = vec2(10.0, 4.0);
+                        ui.label(
+                            colors
+                                .text(self.locale.label("presets").to_uppercase(), 12.0)
+                                .strong(),
+                        );
+                        for preset in &addon.presets {
+                            let label = self.locale.addon(
+                                &addon.id,
+                                &format!("preset-name-{}", preset.id),
+                                &preset.name,
+                            );
+                            let tip = self.locale.addon(
+                                &addon.id,
+                                &format!("preset-description-{}", preset.id),
+                                &preset.description,
+                            );
+                            if ui
+                                .add(button_text(label, colors))
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                let _ = store.apply_preset(&addon.id, &preset.id);
+                                self.drafts.clear();
+                            }
+                        }
+                    });
+                }
+            });
+    }
+
+    fn setting(
+        &mut self,
+        ui: &mut Ui,
+        addon: &Manifest,
+        setting: &Setting,
+        store: &mut SettingsStore,
+        colors: &Colors<'_>,
+    ) {
+        let name = self.locale.addon(
+            &addon.id,
+            &format!("settings-name-{}", setting.id),
+            &setting.name,
+        );
+        let value = store
+            .setting(&addon.id, &setting.id)
+            .unwrap_or(&setting.default)
+            .clone();
+        let mut update = None;
+        Frame::new()
+            .inner_margin(Margin {
+                left: 10,
+                right: 10,
+                top: 10,
+                bottom: 10,
+            })
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    ui.set_min_height(35.0);
+                    ui.label(colors.text(name.to_uppercase(), 12.0).strong());
+                    ui.add_space(10.0);
+                    match setting.kind {
+                        SettingKind::Boolean => {
+                            let mut checked = value.as_bool().unwrap_or(false);
+                            if ui.checkbox(&mut checked, "").changed() {
+                                update = Some(json!(checked));
+                            }
+                        }
+                        SettingKind::Select => {
+                            for choice in &setting.potential_values {
+                                let key = format!(
+                                    "settings-select-{}-{}",
+                                    setting.id,
+                                    display_value(&choice.id)
+                                );
+                                let label = self.locale.addon(&addon.id, &key, &choice.name);
+                                let mut button =
+                                    button_text(label, colors).min_size(vec2(0.0, 35.0));
+                                if choice.id == value {
+                                    button = Button::new(
+                                        RichText::new(label).size(13.33).color(Color32::WHITE),
+                                    )
+                                    .fill(colors.theme.looks_secondary)
+                                    .min_size(vec2(0.0, 35.0));
+                                }
+                                if ui.add(button).clicked() {
+                                    update = Some(choice.id.clone());
+                                }
+                            }
+                        }
+                        SettingKind::Color => {
+                            let [r, g, b, _] = color_from_json(&value)
+                                .unwrap_or(Color32::BLACK)
+                                .to_srgba_unmultiplied();
+                            let mut color = [r, g, b];
+                            if ui
+                                .scope(|ui| {
+                                    ui.spacing_mut().interact_size = vec2(100.0, 30.0);
+                                    ui.color_edit_button_srgb(&mut color)
+                                })
+                                .inner
+                                .changed()
+                            {
+                                let [r, g, b] = color;
+                                update = Some(json!(format!("#{r:02x}{g:02x}{b:02x}")));
+                            }
+                            if reset_button(ui, colors, self.locale.label("reset"), false) {
+                                update = Some(Value::Null);
+                            }
+                        }
+                        SettingKind::Integer
+                        | SettingKind::PositiveInteger
+                        | SettingKind::Untranslated
+                        | SettingKind::String
+                        | SettingKind::Key => {
+                            let id = ui.scope_id().with("value");
+                            let draft = self
+                                .drafts
+                                .entry(id)
+                                .or_insert_with(|| display_value(&value).into_owned());
+                            let frame = Frame::new()
+                                .fill(colors.input)
+                                .stroke(colors.border())
+                                .corner_radius(CornerRadius {
+                                    nw: 20,
+                                    sw: 20,
+                                    ..CornerRadius::ZERO
+                                });
+                            let response = ui.add_sized(
+                                vec2(75.0, 35.0),
+                                TextEdit::singleline(draft)
+                                    .id(id)
+                                    .font(FontId::proportional(14.0))
+                                    .frame(frame)
+                                    .margin(Margin::symmetric(12, 0))
+                                    .align(Align2::LEFT_CENTER),
+                            );
+                            if response.lost_focus() {
+                                if matches!(
+                                    setting.kind,
+                                    SettingKind::Integer | SettingKind::PositiveInteger
+                                ) {
+                                    let min = if setting.kind == SettingKind::PositiveInteger {
+                                        0.0
+                                    } else {
+                                        setting.min.unwrap_or(f64::MIN)
+                                    };
+                                    let draft = draft.trim();
+                                    if let Ok(number) =
+                                        (if draft.is_empty() { "0" } else { draft }).parse::<f64>()
+                                        && number.is_finite()
+                                    {
+                                        let max = setting.max.unwrap_or(f64::MAX);
+                                        update = Some(json!(
+                                            (number.clamp(min, max) + 0.5).floor() as i64
+                                        ));
+                                    }
+                                } else {
+                                    update = Some(json!(draft));
+                                }
+                            }
+                            if !response.has_focus() {
+                                self.drafts.remove(&id);
+                            }
+                            if reset_button(ui, colors, self.locale.label("reset"), true) {
+                                self.drafts.remove(&id);
+                                update = Some(Value::Null);
+                            }
+                        }
+                    }
+                });
+            });
+        if let Some(value) = update {
+            let _ = store.set_setting(&addon.id, &setting.id, value);
+        }
+    }
+
+    fn footer(
+        &mut self,
+        ui: &mut Ui,
+        store: &SettingsStore,
+        colors: &Colors<'_>,
+        platform: &Platform,
+    ) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(10.0, 4.0);
+            if ui
+                .add(button_text(self.locale.label("resetAll"), colors))
+                .clicked()
+            {
+                self.dialog = Some(Dialog::ResetAll);
+            }
+            if ui
+                .add(button_text(self.locale.label("export"), colors))
+                .clicked()
+            {
+                let data = store.export(colors.theme.mode != Mode::Dark).to_string();
+                if !platform.export_file(&data) {
+                    self.json = data;
+                    self.dialog = Some(Dialog::Export);
+                }
+            }
+            if ui
+                .add(button_text(self.locale.label("import"), colors))
+                .clicked()
+                && !platform.import_file()
+            {
+                self.json.clear();
+                self.dialog = Some(Dialog::Import);
+            }
+        });
+        ui.add_space(10.0);
+        let unsupported: Vec<_> = CATALOG
+            .addons
+            .iter()
+            .filter(|addon| !store.supported(addon))
+            .map(|addon| self.locale.addon(&addon.id, "name", &addon.name))
+            .collect();
+        if !unsupported.is_empty() {
+            ui.label(colors.text(
+                format!(
+                    "{} {}",
+                    self.locale.label("unsupported"),
+                    unsupported.join(", ")
+                ),
+                16.0,
+            ));
+            ui.add_space(10.0);
+        }
+        let version = if self.debug {
+            format!(
+                "You have enabled debug mode. (Addons version {})",
+                CATALOG.revision
+            )
+        } else {
+            format!("Addons version {}", CATALOG.revision)
+        };
+        if ui
+            .add(Label::new(colors.text(version, 16.0)).sense(Sense::click()))
+            .clicked()
+        {
+            self.debug = !self.debug;
+        }
+    }
+
+    fn dirty_notice(&self, ui: &mut Ui, header: Rect, colors: &Colors<'_>) -> bool {
+        let message = self.locale.label("dirty");
+        let button = self.locale.label("dirtyButton");
+        let width = width_of(ui, message, 16.0) + width_of(ui, button, 14.0) + 48.0;
+        let area = Rect::from_center_size(
+            pos2(header.center().x, header.bottom() - 32.0),
+            vec2(width, 48.0),
+        );
+        ui.scope_builder(
+            UiBuilder::new().max_rect(area).layer_id(egui::LayerId::new(
+                egui::Order::Foreground,
+                ui.scope_id().with("reload"),
+            )),
+            |ui| {
+                Frame::new()
+                    .fill(colors.theme.ui_tertiary)
+                    .shadow(colors.shadow)
+                    .corner_radius(4)
+                    .inner_margin(8)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+                            ui.label(colors.text(message, 16.0));
+                            ui.add(button_text(button, colors)).clicked()
+                        })
+                        .inner
+                    })
+                    .inner
+            },
+        )
+        .inner
+    }
+
+    fn import(&self, store: &mut SettingsStore, text: &str) -> Result<(), String> {
+        let data = serde_json::from_str::<Value>(text).map_err(|error| error.to_string())?;
+        store.import(&data).map_err(|error| error.to_string())
+    }
+
+    fn dialogs(&mut self, ui: &Ui, store: &mut SettingsStore, colors: &Colors<'_>) {
+        if let Some(error) = &self.error {
+            let outcome =
+                egui::Modal::new(ui.scope_id().with("addon-settings-error")).show(ui.ctx(), |ui| {
+                    ui.label(colors.text(error, 14.0));
+                    ui.button("OK").clicked()
+                });
+            if outcome.inner || outcome.should_close() {
+                self.error = None;
+            }
+            return;
+        }
+        let Some(dialog) = &self.dialog else { return };
+        let outcome =
+            egui::Modal::new(ui.scope_id().with("addon-settings-confirm")).show(ui.ctx(), |ui| {
+                match dialog {
+                    Dialog::ResetAll => {
+                        ui.label(self.locale.label("confirmResetAll"));
+                    }
+                    Dialog::Danger(_) => {
+                        ui.label(self.locale.label("enableDangerous"));
+                    }
+                    Dialog::Import | Dialog::Export => {
+                        let export = matches!(dialog, Dialog::Export);
+                        ui.heading(self.locale.label(if export { "export" } else { "import" }));
+                        ui.add(
+                            TextEdit::multiline(&mut self.json)
+                                .desired_rows(10)
+                                .desired_width(420.0),
+                        );
+                    }
+                }
+                ui.horizontal(|ui| {
+                    let cancel = ui.button("Cancel").clicked();
+                    let accept = ui
+                        .button(match dialog {
+                            Dialog::ResetAll => self.locale.label("resetAll"),
+                            Dialog::Danger(_) => "Enable",
+                            Dialog::Import => self.locale.label("import"),
+                            Dialog::Export => "Copy",
+                        })
+                        .clicked();
+                    (cancel, accept)
+                })
+                .inner
+            });
+        let (cancel, accept) = outcome.inner;
+        if accept {
+            match dialog {
+                Dialog::ResetAll => {
+                    store.reset_all();
+                    self.search.clear();
+                    self.drafts.clear();
+                }
+                Dialog::Danger(id) => {
+                    let _ = store.set_enabled(id, Some(true));
+                }
+                Dialog::Import => match self.import(store, &self.json) {
+                    Ok(()) => {
+                        self.search.clear();
+                        self.drafts.clear();
+                    }
+                    Err(error) => self.error = Some(error),
+                },
+                Dialog::Export => ui.ctx().copy_text(self.json.clone()),
+            }
+        }
+        if cancel || accept || outcome.should_close() {
+            self.dialog = None;
+        }
+    }
+}
+
+fn rgb(rgb: u32) -> Color32 {
+    Color32::from_rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+}
+
+pub(crate) fn color_from_json(value: &Value) -> Option<Color32> {
+    let color = value.as_str()?.strip_prefix('#')?;
+    match color.len() {
+        6 => u32::from_str_radix(color, 16).ok().map(rgb),
+        8 => {
+            let rgba = u32::from_str_radix(color, 16).ok()?;
+            Some(Color32::from_rgba_unmultiplied(
+                (rgba >> 24) as u8,
+                (rgba >> 16) as u8,
+                (rgba >> 8) as u8,
+                rgba as u8,
+            ))
+        }
+        _ => None,
+    }
+}
+
+fn button_text<'a>(label: &str, colors: &Colors<'_>) -> Button<'a> {
+    Button::new(colors.text(label, 14.0))
+        .fill(colors.theme.ui_secondary)
+        .stroke(colors.border())
+        .corner_radius(4)
+        .min_size(vec2(0.0, 32.0))
+}
+
+fn reset_button(ui: &mut Ui, colors: &Colors<'_>, label: &str, text_field: bool) -> bool {
+    let height = if text_field { 35.0 } else { 30.0 };
+    let radius = if text_field { 20 } else { 4 };
+    let response: Response = ui.add_sized(
+        vec2(44.0, height),
+        Button::image(
+            icon!("undo")
+                .tint(colors.text)
+                .fit_to_exact_size(vec2(20.0, 20.0)),
+        )
+        .fill(colors.input)
+        .stroke(colors.border())
+        .corner_radius(CornerRadius {
+            ne: radius,
+            se: radius,
+            ..CornerRadius::ZERO
+        }),
+    );
+    response.on_hover_text(label).clicked()
+}
+
+fn paint_switch(ui: &Ui, rect: Rect, enabled: bool, colors: &Colors<'_>) {
+    let fill = if enabled {
+        colors.theme.looks_secondary
+    } else {
+        rgb(0x333333)
+    };
+    ui.painter()
+        .rect(rect, 12, fill, colors.border(), StrokeKind::Inside);
+    let x = if enabled {
+        rect.right() - 10.0
+    } else {
+        rect.left() + 11.0
+    };
+    ui.painter()
+        .circle_filled(pos2(x, rect.center().y), 6.0, Color32::WHITE);
+}
+
+fn paint_expand(ui: &Ui, rect: Rect, color: Color32, expanded: bool, size: f32) {
+    let icon = icon!("expand").tint(color);
+    let icon = if expanded {
+        icon.uv(Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0)))
+    } else {
+        icon
+    };
+    icon.paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
+}
+
+fn notice(ui: &mut Ui, text: &str) {
+    ui.add_space(10.0);
+    Frame::new()
+        .fill(Color32::from_rgba_unmultiplied(154, 212, 207, 179))
+        .corner_radius(5)
+        .inner_margin(10)
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_width(ui.available_width());
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.add(icon!("info").fit_to_exact_size(vec2(16.0, 16.0)));
+                ui.label(
+                    RichText::new(text)
+                        .size(14.0)
+                        .color(Color32::BLACK)
+                        .strong(),
+                );
+            });
+        });
+}
+
+fn width_of(ui: &Ui, label: &str, size: f32) -> f32 {
+    ui.painter()
+        .layout_no_wrap(label.to_owned(), FontId::proportional(size), Color32::WHITE)
+        .size()
+        .x
+}
+
+fn category_for(addon: &Manifest) -> &'static str {
+    if addon.tags.iter().any(|tag| tag == "new") {
+        "new"
+    } else if addon.no_compiler || addon.tags.iter().any(|tag| tag == "danger") {
+        "danger"
+    } else {
+        "others"
+    }
+}
+
+fn words(text: &str) -> Vec<String> {
+    let normalized: String = text
+        .nfd()
+        .filter(|c| !matches!(*c, '\u{0300}'..='\u{036f}'))
+        .flat_map(char::to_lowercase)
+        .map(|ch| if "'\"()-+,./[]".contains(ch) { ' ' } else { ch })
+        .collect();
+    normalized
+        .trim()
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn rank(addon: &Manifest, terms: &[String], locale: &Locale) -> Option<f32> {
+    let mut fields = Vec::new();
+    let mut add = |weight, text: &str| fields.push((weight, words(text)));
+    add(1.0, &addon.id);
+    add(1.0, &addon.name);
+    add(1.0, locale.addon(&addon.id, "name", &addon.name));
+    add(0.5, &addon.description);
+    add(
+        0.5,
+        locale.addon(&addon.id, "description", &addon.description),
+    );
+    for setting in &addon.settings {
+        add(0.25, &setting.name);
+        add(
+            0.25,
+            locale.addon(
+                &addon.id,
+                &format!("settings-name-{}", setting.id),
+                &setting.name,
+            ),
+        );
+    }
+    for preset in &addon.presets {
+        add(0.1, &preset.name);
+        add(0.1, &preset.description);
+        add(
+            0.1,
+            locale.addon(
+                &addon.id,
+                &format!("preset-name-{}", preset.id),
+                &preset.name,
+            ),
+        );
+        add(
+            0.1,
+            locale.addon(
+                &addon.id,
+                &format!("preset-description-{}", preset.id),
+                &preset.description,
+            ),
+        );
+    }
+    for info in &addon.info {
+        add(0.25, &info.text);
+        add(
+            0.25,
+            locale.addon(&addon.id, &format!("info-{}", info.id), &info.text),
+        );
+    }
+    let mut score = 0.0;
+    for term in terms {
+        let mut max: f32 = 0.0;
+        for (weight, words) in &fields {
+            for word in words {
+                if let Some(index) = word.find(term) {
+                    max = max.max(weight * if index == 0 { 1.5 } else { 1.0 });
+                }
+            }
+        }
+        if max == 0.0 {
+            return None;
+        }
+        score += max;
+    }
+    (score > 0.0).then_some(score)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_draw_at_the_reference_viewport_and_mobile_width() {
+        let mut addons = crate::Addons::default();
+        let theme = Theme::default();
+        for width in [1280.0, 320.0] {
+            let ctx = egui::Context::default();
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 720.0))),
+                    ..Default::default()
+                },
+                |ui| addons.show_settings(ui, &theme, "en"),
+            );
+            output.textures_delta.clear();
+            assert!(output.shapes.len() > 20);
+        }
+    }
+}
