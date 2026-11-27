@@ -1,7 +1,7 @@
 import {mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {platform, release, arch} from 'node:os';
-import {profiles, referenceDir, root, screenshot, selection, settle, viewport, withBrowser, withPage, writeJson} from './common.mjs';
+import {launchBrowser, profiles, referenceDir, root, screenshot, selection, settle, viewport, withPage, writeJson} from './common.mjs';
 import {layoutJson, platformFonts, readLayout} from './layout.mjs';
 import {withReference} from './reference-source.mjs';
 
@@ -141,7 +141,7 @@ async function capture(page, dir, editor, state, profile, provenance) {
             });
             for (const image of images) image.loading = 'eager';
             const failures = await Promise.race([
-                Promise.all(images.map(image => image.decode().then(() => null, () => image.currentSrc))),
+                Promise.all(images.map(image => image.decode().then(() => null, () => image.currentSrc || image.src))),
                 new Promise((_, reject) => setTimeout(() => reject(new Error('Library images did not finish loading')), 15000))
             ]);
             const missing = failures.filter(Boolean);
@@ -155,6 +155,7 @@ async function capture(page, dir, editor, state, profile, provenance) {
         });
     }
     const layout = await readLayout(page, state.masks ?? []);
+    if (!layout.elements.length) throw new Error('The visible layout is empty.');
     layout.state = state.name;
     layout.profile = profile;
     layout.viewport = viewport;
@@ -166,27 +167,40 @@ async function capture(page, dir, editor, state, profile, provenance) {
     await writeFile(join(dir, 'layout.json'), layoutJson(layout));
 }
 
-await withReference((editor, provenance) => withBrowser(async browser => {
+await withReference(async (editor, provenance) => {
     let failures = 0;
-    for (const profile of names) {
-        const profileDir = referenceDir(profile, provenance.source);
-        await mkdir(profileDir, {recursive: true});
-        const metadata = {
-            ...provenance, profile, ...profiles[profile], viewport,
-            browser: `Chromium ${browser.version()}`, os: platform(), osRelease: release(), arch: arch()
-        };
-        await writeJson(join(profileDir, 'capture.json'), metadata);
-        for (const state of states) {
-            const dir = join(profileDir, state.name);
-            try {
-                await withPage(browser, profile, page =>
+    let browser = await launchBrowser();
+    try {
+        for (const profile of names) {
+            const profileDir = referenceDir(profile, provenance.source);
+            await mkdir(profileDir, {recursive: true});
+            const metadata = {
+                ...provenance, profile, ...profiles[profile], viewport,
+                browser: `Chromium ${browser.version()}`, os: platform(), osRelease: release(), arch: arch()
+            };
+            await writeJson(join(profileDir, 'capture.json'), metadata);
+            for (const state of states) {
+                const dir = join(profileDir, state.name);
+                const run = () => withPage(browser, profile, page =>
                     capture(page, dir, editor, state, profile, provenance));
-                console.log(`Captured ${profile}/${state.name}`);
-            } catch (error) {
-                failures++;
-                console.error(`${profile}/${state.name}: ${error.message}`);
+                try {
+                    try {
+                        await run();
+                    } catch (error) {
+                        if (browser.isConnected()) throw error;
+                        console.warn(`${profile}/${state.name}: Chromium disconnected. Restarting once.`);
+                        browser = await launchBrowser();
+                        await run();
+                    }
+                    console.log(`Captured ${profile}/${state.name}`);
+                } catch (error) {
+                    failures++;
+                    console.error(`${profile}/${state.name}: ${error.message}`);
+                }
             }
         }
+    } finally {
+        await browser.close();
     }
     if (failures) process.exitCode = 1;
-}));
+});

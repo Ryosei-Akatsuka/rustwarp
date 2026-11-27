@@ -9,6 +9,7 @@ export async function readLayout(page, masks) {
         const styles = [];
         const visible = [];
         const clips = new Map();
+        const transparentElements = new Set();
         const intersect = (a, b) => ({
             left: Math.max(a.left, b.left), top: Math.max(a.top, b.top),
             right: Math.min(a.right, b.right), bottom: Math.min(a.bottom, b.bottom)
@@ -16,19 +17,20 @@ export async function readLayout(page, masks) {
         const rectData = rect => [rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top];
         const viewport = {left: 0, top: 0, right: innerWidth, bottom: innerHeight};
         for (const element of document.querySelectorAll('body, body *')) {
-            const parentClip = clips.get(element.parentElement) ?? viewport;
             const style = getComputedStyle(element);
+            const parentClip = style.position === 'fixed' ? viewport : clips.get(element.parentElement) ?? viewport;
             const rect = element.getBoundingClientRect();
             const clipped = intersect(rect, parentClip);
-            const transparent = style.opacity === '0';
-            clips.set(element, transparent
-                ? {left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity}
-                : {
-                    left: style.overflowX === 'visible' ? parentClip.left : clipped.left,
-                    right: style.overflowX === 'visible' ? parentClip.right : clipped.right,
-                    top: style.overflowY === 'visible' ? parentClip.top : clipped.top,
-                    bottom: style.overflowY === 'visible' ? parentClip.bottom : clipped.bottom
-                });
+            const transparent = style.opacity === '0' || transparentElements.has(element.parentElement);
+            if (transparent) transparentElements.add(element);
+            // Body overflow is propagated to the root viewport. Modal portals can have
+            // a zero-height body while fixed overlays still fill the viewport.
+            clips.set(element, element === document.body ? viewport : {
+                left: style.overflowX === 'visible' ? parentClip.left : clipped.left,
+                right: style.overflowX === 'visible' ? parentClip.right : clipped.right,
+                top: style.overflowY === 'visible' ? parentClip.top : clipped.top,
+                bottom: style.overflowY === 'visible' ? parentClip.bottom : clipped.bottom
+            });
             if (transparent || style.visibility !== 'visible' || clipped.right <= clipped.left ||
                 clipped.bottom <= clipped.top) continue;
             const values = properties.map(property => style[property]);
@@ -62,7 +64,9 @@ export async function readLayout(page, masks) {
         const masks = maskDefinitions.map(({selector, reason}) => {
             const element = document.querySelector(selector);
             if (!element) throw new Error(`Missing mask target: ${selector}`);
-            return {selector, reason, rect: rectData(intersect(element.getBoundingClientRect(), viewport))};
+            const rect = rectData(intersect(element.getBoundingClientRect(), viewport));
+            if (rect[2] <= 0 || rect[3] <= 0) throw new Error(`Empty mask target: ${selector}`);
+            return {selector, reason, rect};
         });
         return {styleProperties: properties, styles, elements: visible, masks};
     }, masks);

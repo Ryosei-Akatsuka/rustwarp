@@ -13,6 +13,6 @@ rm -rf "$build_dir"
 mkdir "$build_dir"
 tar -xf "$archive" -C "$build_dir"
 cd "$build_dir"
-npm ci
-SOURCEMAP=false npm run build
+NODE_ENV=development npm ci
+NODE_ENV=development SOURCEMAP=false npm run build
 printf '%s\n' "$commit" > .pixel-reference-commit

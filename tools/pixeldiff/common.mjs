@@ -39,11 +39,15 @@ export async function writeJson(path, data) {
     await writeFile(path, JSON.stringify(data, null, 2) + '\n');
 }
 
-export async function withBrowser(callback) {
-    const browser = await chromium.launch({
+export function launchBrowser() {
+    return chromium.launch({
         channel: 'chromium',
         args: ['--enable-unsafe-swiftshader', '--enable-unsafe-webgpu']
     });
+}
+
+export async function withBrowser(callback) {
+    const browser = await launchBrowser();
     try {
         await callback(browser);
     } finally {
