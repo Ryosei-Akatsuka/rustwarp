@@ -249,7 +249,7 @@ impl SettingsStore {
 
 pub fn tint_onion_rgba(pixels: &mut [u8], color: Color32) {
     let [r, g, b, _] = color.to_srgba_unmultiplied();
-    for pixel in pixels.chunks_exact_mut(4) {
+    for pixel in pixels.as_chunks_mut::<4>().0 {
         if pixel[3] == 0 {
             continue;
         }

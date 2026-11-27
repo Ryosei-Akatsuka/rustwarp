@@ -486,7 +486,9 @@ impl BlockAddons {
             .fixed_pos(popup.position)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    let width = (settings.number_setting("middle-click-popup", "popup_width")
+                    let width = (settings
+                        .number_setting("middle-click-popup", "popup_width")
+                        .clamp(1.0, 100.0)
                         * 16.0) as f32;
                     ui.set_width(width);
                     let search = ui.add(
@@ -521,7 +523,9 @@ impl BlockAddons {
                     {
                         popup.query.clone_from(&choice.label);
                     }
-                    let max = (settings.number_setting("middle-click-popup", "popup_max_height")
+                    let max = (settings
+                        .number_setting("middle-click-popup", "popup_max_height")
+                        .clamp(1.0, 100.0)
                         * 16.0) as f32;
                     egui::ScrollArea::vertical().max_height(max).show(ui, |ui| {
                         for (i, choice) in items.iter().enumerate() {

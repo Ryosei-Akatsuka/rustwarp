@@ -39,7 +39,7 @@ pub struct Addons {
 
 impl Default for Addons {
     fn default() -> Self {
-        let mut platform = Platform::default();
+        let mut platform = Platform::new();
         let desired = platform.load();
         let active = desired.active_copy();
         Self {

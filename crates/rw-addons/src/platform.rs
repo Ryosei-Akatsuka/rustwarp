@@ -6,11 +6,14 @@ use crate::settings::SettingsStore;
 pub use web::Platform;
 
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Default)]
 pub struct Platform;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Platform {
+    pub fn new() -> Self {
+        Self
+    }
+
     pub fn load(&mut self) -> SettingsStore {
         SettingsStore::default()
     }
@@ -86,6 +89,10 @@ mod web {
     }
 
     impl Platform {
+        pub fn new() -> Self {
+            Self::default()
+        }
+
         pub fn load(&mut self) -> SettingsStore {
             let Some(window) = web_sys::window() else {
                 return SettingsStore::default();
