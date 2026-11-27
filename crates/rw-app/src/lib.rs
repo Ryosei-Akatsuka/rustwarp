@@ -1,9 +1,68 @@
-//! アプリの外枠。scratch-gui の components/gui/gui.jsx に相当する配置を行う。
-//! 配置の細部（pixel 単位の位置合わせ）は layout 担当が gui.css に合わせて仕上げる。
+//! アプリの外枠。scratch-gui の `components/gui/gui.jsx` + `gui.css` の配置、
+//! ステージヘッダー、ステージ枠を再現する。
+//!
+//! 1280x720 の基準ビューポートでは次の矩形になる（CSS px、左上原点）。
+//!
+//! ```text
+//! menu bar        0,   0   1280 x 48
+//! body            0,  48   1280 x 672
+//! editor column   0,  48    782 x 672
+//! tab list        0,  48    250 x 44
+//! tab panel       0,  92    782 x 628
+//! stage column  782,  48    498 x 672   (padding 8px)
+//! stage header  790,  48    482 x 44
+//! stage border  790,  92    482 x 362
+//! stage canvas  791,  93    480 x 360
+//! target pane   790, 462    482 x 258
+//! ```
 
+use egui::{
+    pos2, vec2, Align, Color32, CornerRadius, FontId, Rect, Sense, Stroke, StrokeKind, Ui,
+    UiBuilder,
+};
 use rw_bridge::Runtime;
-use rw_core::{AppState, EditorTab};
+use rw_core::{AppState, EditorTab, StageSize, StageSizeMode};
 use rw_theme::{metrics, Theme};
+
+use rw_gui::stage_header::icons::{self, Filter, Icon};
+use rw_gui::stage_header::{StageHeaderLayout, HEADER_HEIGHT};
+
+/// `STAGE_DISPLAY_SCALE_METADATA[constrained].scale`
+const CONSTRAINED_SCALE: f32 = 0.85;
+/// `UNCONSTRAINED_NON_STAGE_WIDTH + FIXED_WIDTH`。ウィンドウがこれ以上なら full をそのまま表示する。
+const UNCONSTRAINED_WIDTH: f32 = 1096.0;
+/// `FIXED_WIDTH`（large ステージの幅）
+const FIXED_WIDTH: f32 = 480.0;
+/// `.tab-list { width: 250px }`（ツールボックスと同じ幅）
+const TAB_LIST_WIDTH: f32 = 250.0;
+/// `.tab { border-radius: 1rem 1rem 0 0 }`
+const TAB_RADIUS: u8 = 16;
+/// `$stage-standard-border-width` / `$stage-full-screen-border-width` = 0.0625rem
+const STAGE_BORDER: f32 = 1.0;
+/// `.stage { border-radius: $space }`
+const STAGE_RADIUS: u8 = 8;
+/// `$stage-full-screen-stage-padding` = 0.1875rem
+const FULLSCREEN_STAGE_PADDING: f32 = 3.0;
+/// `STAGE_DIMENSION_DEFAULTS.fullScreenSpacingBorderAdjustment`
+const FULLSCREEN_SPACING_ADJUSTMENT: f32 = 8.0;
+/// `.page-wrapper` の `minWidth` / `minHeight` の基準値。
+const PAGE_MIN_WIDTH: f32 = 1024.0;
+const PAGE_MIN_HEIGHT: f32 = 640.0;
+
+/// `STAGE_DISPLAY_SIZES`
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DisplaySize {
+    Large,
+    Small,
+    Constrained,
+    Full,
+}
+
+impl DisplaySize {
+    fn is_small(self) -> bool {
+        self == Self::Small
+    }
+}
 
 pub struct RustWarpApp {
     state: AppState,
@@ -19,7 +78,10 @@ impl RustWarpApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         Self {
-            state: AppState { project_title: "Project".into(), ..Default::default() },
+            state: AppState {
+                project_title: "Project".into(),
+                ..Default::default()
+            },
             rt: rw_bridge::default_runtime(),
             theme: Theme::default(),
             blocks: Default::default(),
@@ -40,64 +102,690 @@ impl RustWarpApp {
     }
 }
 
+/// 画面全体の配置。すべて CSS px（= egui の point）。
+#[derive(Clone, Copy, Debug)]
+struct Layout {
+    menu_bar: Rect,
+    body: Rect,
+    tab_list: Rect,
+    tab_panel: Rect,
+    stage_header: Rect,
+    stage_frame: Rect,
+    stage_rect: Rect,
+    target_wrapper: Rect,
+    display: DisplaySize,
+    custom: StageSize,
+}
+
+impl Layout {
+    fn new(viewport: Rect, custom: StageSize, mode: StageSizeMode) -> Self {
+        let custom = clamp_stage_size(custom);
+        let unconstrained =
+            viewport.width() >= UNCONSTRAINED_WIDTH + (custom.width - FIXED_WIDTH).max(0.0);
+        let display = resolve_stage_size(mode, unconstrained);
+        let (stage_width, stage_height) = stage_dimensions(display, custom);
+
+        // `.page-wrapper { min-width: 1024px + max(0, customStageSize.width - 480);
+        //                 min-height: 640px + max(0, customStageSize.height - 360) }`
+        let page_width = viewport
+            .width()
+            .max(PAGE_MIN_WIDTH + (custom.width - FIXED_WIDTH).max(0.0));
+        let page_height = viewport
+            .height()
+            .max(PAGE_MIN_HEIGHT + (custom.height - metrics::STAGE_HEIGHT).max(0.0));
+
+        let menu_bar = Rect::from_min_size(
+            viewport.min,
+            vec2(viewport.width(), metrics::MENU_BAR_HEIGHT),
+        );
+        let body = Rect::from_min_size(
+            pos2(viewport.min.x, viewport.min.y + metrics::MENU_BAR_HEIGHT),
+            vec2(page_width, page_height - metrics::MENU_BAR_HEIGHT),
+        );
+
+        // `.editor-wrapper { flex-basis: calc(1024px - 408px - (($space + 1px) * 2)) }` は
+        // flex-grow 1 で伸び、右列はステージ幅 + 左右の $space で決まる。
+        let stage_outer_width = stage_width.max(min_stage_width(display)) + 2.0;
+        let right_width = stage_outer_width + metrics::SPACE * 2.0;
+        let stage_target = Rect::from_min_max(
+            pos2(body.max.x - right_width, body.min.y),
+            pos2(body.max.x, body.max.y),
+        );
+        let editor = Rect::from_min_max(body.min, pos2(stage_target.min.x, body.max.y));
+
+        let tab_list = Rect::from_min_size(
+            editor.min,
+            vec2(TAB_LIST_WIDTH.min(editor.width()), HEADER_HEIGHT),
+        );
+        let tab_panel = Rect::from_min_max(
+            pos2(editor.min.x, tab_list.max.y),
+            pos2(editor.max.x, editor.max.y),
+        );
+
+        let stage_wrapper = Rect::from_min_size(
+            pos2(stage_target.min.x + metrics::SPACE, body.min.y),
+            vec2(right_width - metrics::SPACE * 2.0, body.height()),
+        );
+        let stage_header = Rect::from_min_size(
+            stage_wrapper.min,
+            vec2(stage_wrapper.width(), HEADER_HEIGHT),
+        );
+        // `.stage { border: 1px ... }` は content-box なので、枠の外側は +2px。
+        let stage_frame = Rect::from_min_size(
+            pos2(stage_wrapper.min.x, stage_header.max.y),
+            vec2(
+                stage_width + STAGE_BORDER * 2.0,
+                stage_height + STAGE_BORDER * 2.0,
+            ),
+        );
+        let stage_rect = stage_frame.shrink(STAGE_BORDER);
+        // `.target-wrapper { padding-top: $space }`
+        let target_wrapper = Rect::from_min_max(
+            pos2(stage_wrapper.min.x, stage_frame.max.y + metrics::SPACE),
+            pos2(stage_wrapper.max.x, body.max.y),
+        );
+
+        Self {
+            menu_bar,
+            body,
+            tab_list,
+            tab_panel,
+            stage_header,
+            stage_frame,
+            stage_rect,
+            target_wrapper,
+            display,
+            custom,
+        }
+    }
+
+    /// `.stage-menu-wrapper`（ヘッダー内の 44px の行）。
+    fn stage_menu(&self) -> Rect {
+        self.stage_header
+    }
+
+    /// 固定 large ステージを選べるか（`StageHeader.showFixedLargeSize`）。
+    fn show_fixed_large(&self) -> bool {
+        show_fixed_large_size(self.custom)
+    }
+}
+
+/// 0 除算や負のサイズでレイアウトが壊れないようにする。
+fn clamp_stage_size(custom: StageSize) -> StageSize {
+    StageSize {
+        width: custom.width.max(1.0),
+        height: custom.height.max(1.0),
+    }
+}
+
+/// `resolveStageSize`
+fn resolve_stage_size(mode: StageSizeMode, unconstrained: bool) -> DisplaySize {    match mode {
+        StageSizeMode::Small => DisplaySize::Small,
+        StageSizeMode::Large => DisplaySize::Large,
+        StageSizeMode::Full => {
+            if unconstrained {
+                DisplaySize::Full
+            } else {
+                DisplaySize::Constrained
+            }
+        }
+        // 表示専用の解決済み状態。トグルからは選ばれない。
+        StageSizeMode::Constrained => DisplaySize::Constrained,
+    }
+}
+
+/// `showFixedLargeSize`: constrained の方が固定 large より広いときだけ large を出す。
+fn show_fixed_large_size(custom: StageSize) -> bool {
+    custom.width * CONSTRAINED_SCALE > FIXED_WIDTH
+}
+
+/// `getStageDimensions`（全画面でないとき）。端数は CSS と同じく四捨五入する。
+fn stage_dimensions(display: DisplaySize, custom: StageSize) -> (f32, f32) {
+    let (width, height) = match display {
+        DisplaySize::Large => {
+            let scale = FIXED_WIDTH / custom.width;
+            (FIXED_WIDTH, scale * custom.height)
+        }
+        DisplaySize::Small => {
+            let width = FIXED_WIDTH * 0.5;
+            (width, (width / custom.width) * custom.height)
+        }
+        DisplaySize::Constrained => (
+            CONSTRAINED_SCALE * custom.width,
+            CONSTRAINED_SCALE * custom.height,
+        ),
+        DisplaySize::Full => (custom.width, custom.height),
+    };
+    (width.round(), height.round())
+}
+
+/// `getMinWidth`: ステージ領域の最小幅（枠の 2px は含まない）。
+fn min_stage_width(display: DisplaySize) -> f32 {
+    match display {
+        DisplaySize::Large => FIXED_WIDTH,
+        DisplaySize::Small => FIXED_WIDTH * 0.5,
+        DisplaySize::Constrained => FIXED_WIDTH * CONSTRAINED_SCALE,
+        DisplaySize::Full => FIXED_WIDTH,
+    }
+}
+
+/// `getStageDimensions(..., isFullScreen = true)`。
+fn fullscreen_stage_dimensions(viewport: Rect, custom: StageSize) -> (f32, f32) {
+    let custom = clamp_stage_size(custom);
+    let mut height =
+        (viewport.height() - HEADER_HEIGHT - FULLSCREEN_SPACING_ADJUSTMENT).max(0.0);
+    let mut width = height * (custom.width / custom.height);
+    if width > viewport.width() {
+        width = viewport.width();
+        height = width * (custom.height / custom.width);
+    }
+    (width.round(), height.round())
+}
+
 impl eframe::App for RustWarpApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = &ui.ctx().clone();
+        let ctx = ui.ctx().clone();
         self.pump_events();
-        self.addons.before_frame(ctx, &mut self.state, self.rt.as_mut());
+        self.addons
+            .before_frame(&ctx, &mut self.state, self.rt.as_mut());
         let theme = self.theme.clone();
         let rt = self.rt.as_mut();
         let state = &mut self.state;
 
-        egui::Panel::top("menu_bar")
-            .exact_size(metrics::MENU_BAR_HEIGHT)
-            .frame(egui::Frame::NONE)
-            .show(ui, |ui| rw_gui::menu_bar::show(ui, state, rt, &theme));
+        // `StageHeader.checkInvalidStageSizeMode`: large が選べない環境では full にする。
+        if state.stage_size == StageSizeMode::Large
+            && !show_fixed_large_size(state.custom_stage_size)
+        {
+            state.stage_size = StageSizeMode::Full;
+        }
 
+        let viewport = ui.max_rect();
 
-        // 右列: ステージとスプライト一覧
-        egui::Panel::right("stage_and_target")
-            .exact_size(metrics::STAGE_WIDTH + metrics::SPACE * 2.0 + 2.0)
-            .resizable(false)
-            .frame(egui::Frame::NONE.fill(theme.ui_primary))
-            .show(ui, |ui| {
-                let header = ui.allocate_ui(egui::vec2(ui.available_width(), metrics::STAGE_MENU_HEIGHT), |ui| {
-                    rw_gui::stage_header::show(ui, state, rt, &theme)
-                });
-                let _ = header;
-                let (stage_rect, _) = ui.allocate_exact_size(
-                    egui::vec2(metrics::STAGE_WIDTH, metrics::STAGE_HEIGHT),
-                    egui::Sense::hover(),
-                );
-                state.stage_rect = Some([stage_rect.min.x, stage_rect.min.y, stage_rect.width(), stage_rect.height()]);
-                rw_gui::target_pane::show(ui, state, rt, &theme);
+        if state.fullscreen {
+            // 全画面時は通常のエディター UI を描かない（DOM 上は後ろに残るが、
+            // オーバーレイが全面を覆うので見えない）。同じ widget ID の重複も避ける。
+            show_fullscreen(ui, state, rt, &theme, viewport);
+        } else {
+            let layout = Layout::new(viewport, state.custom_stage_size, state.stage_size);
+
+            // メニューバー
+            component_ui(ui, layout.menu_bar, |ui| {
+                rw_gui::menu_bar::show(ui, state, rt, &theme);
             });
 
-        egui::CentralPanel::default()
-            .frame(egui::Frame::NONE.fill(theme.ui_primary))
-            .show(ui, |ui| {
-                // タブ（コード / コスチューム / 音）
-                ui.horizontal(|ui| {
-                    ui.set_height(metrics::STAGE_MENU_HEIGHT);
-                    for (tab, label) in [
-                        (EditorTab::Code, rw_i18n::t("gui.gui.codeTab", "Code")),
-                        (EditorTab::Costumes, rw_i18n::t("gui.gui.costumesTab", "Costumes")),
-                        (EditorTab::Sounds, rw_i18n::t("gui.gui.soundsTab", "Sounds")),
-                    ] {
-                        if ui.selectable_label(state.tab == tab, label).clicked() {
-                            state.tab = tab;
-                        }
-                    }
-                });
-                match state.tab {
-                    EditorTab::Code => self.blocks.show(ui, state, rt, &theme),
-                    EditorTab::Costumes => self.paint.show(ui, state, rt, &theme),
-                    EditorTab::Sounds => self.sound.show(ui, state, rt, &theme),
-                }
+            // `.body-wrapper { background-color: $ui-primary }`。
+            // ステージの矩形は透明のまま残し、下の scratch-render canvas を見せる。
+            paint_stage_surround(ui, layout.body, layout.stage_frame, theme.ui_primary);
+
+            // タブパネル（ブロック / コスチューム / 音）
+            let tab_panel = layout.tab_panel;
+            component_ui(ui, tab_panel, |ui| match state.tab {
+                EditorTab::Code => self.blocks.show(ui, state, rt, &theme),
+                EditorTab::Costumes => self.paint.show(ui, state, rt, &theme),
+                EditorTab::Sounds => self.sound.show(ui, state, rt, &theme),
             });
 
-        rw_gui::modals::show(ctx, state, rt, &theme);
+            // `.extension-button-container`（コードタブの左下）
+            if state.tab == EditorTab::Code {
+                paint_extension_button(ui, tab_panel, &theme);
+            }
+
+            // タブ（パネルの上に 1px 重なる）
+            show_tabs(ui, state, &theme, layout.tab_list);
+
+            // ステージヘッダー
+            let header_layout = StageHeaderLayout::editor(
+                layout.stage_menu(),
+                layout.display.is_small(),
+                layout.show_fixed_large(),
+            );
+            component_ui(ui, layout.stage_header, |ui| {
+                rw_gui::stage_header::show(ui, state, rt, &theme, header_layout);
+            });
+
+            // ステージ枠（透明な stage_rect の周りだけを塗る）
+            draw_stage_frame(ui, layout.stage_frame, &theme);
+
+            // スプライト一覧 / ステージセレクター
+            let target_wrapper = layout.target_wrapper;
+            if target_wrapper.is_positive() {
+                component_ui(ui, target_wrapper, |ui| {
+                    rw_gui::target_pane::show(ui, state, rt, &theme);
+                });
+            }
+
+            state.stage_rect = Some(rect_to_array(layout.stage_rect));
+        }
+
+        rw_gui::modals::show(&ctx, state, rt, &theme);
         rt.set_stage_rect(state.stage_rect);
+    }
+}
+
+/// 全画面表示を描き、`state.stage_rect` を全画面のステージに更新する。
+fn show_fullscreen(
+    ui: &mut egui::Ui,
+    state: &mut AppState,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+    viewport: Rect,
+) {
+    let custom = state.custom_stage_size;
+    let (stage_width, stage_height) = fullscreen_stage_dimensions(viewport, custom);
+
+    // `.stage-header-wrapper-overlay { position: fixed; top: 0; left: 0; right: 0 }`
+    let header_rect = Rect::from_min_size(viewport.min, vec2(viewport.width(), HEADER_HEIGHT));
+    // `.stage-menu-wrapper { width: stageDimensions.width; margin: auto }`
+    let menu_rect = Rect::from_min_size(
+        pos2((viewport.width() - stage_width) / 2.0, viewport.min.y),
+        vec2(stage_width, HEADER_HEIGHT),
+    );
+
+    // `.stage-wrapper.full-screen { top: $stage-menu-height; left: 0; right: 0; bottom: 0;
+    //                              background-color: $fullscreen-background; padding: 3px }`
+    let wrapper = Rect::from_min_max(
+        pos2(viewport.min.x, viewport.min.y + HEADER_HEIGHT),
+        viewport.max,
+    );
+    let frame = Rect::from_min_size(
+        pos2(
+            (viewport.width() - (stage_width + STAGE_BORDER * 2.0)) / 2.0,
+            wrapper.min.y + FULLSCREEN_STAGE_PADDING,
+        ),
+        vec2(
+            stage_width + STAGE_BORDER * 2.0,
+            stage_height + STAGE_BORDER * 2.0,
+        ),
+    );
+    // ステージの矩形は透明のまま残す（下の canvas を見せる）。
+    paint_stage_surround(ui, wrapper, frame, theme.ui_white);
+
+    let header_layout = StageHeaderLayout::overlay(menu_rect, false);
+    component_ui(ui, header_rect, |ui| {
+        rw_gui::stage_header::show(ui, state, rt, theme, header_layout);
+    });
+
+    // `align-items: center` で横方向だけ中央寄せ。上は padding 3px。
+    draw_stage_frame(ui, frame, theme);
+    state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
+
+    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        state.fullscreen = false;
+    }
+}
+
+fn rect_to_array(rect: Rect) -> [f32; 4] {
+    [rect.min.x, rect.min.y, rect.width(), rect.height()]
+}
+
+/// 子 UI を `rect` に固定して描く。クリップも `rect` に合わせる。
+fn component_ui<R>(ui: &mut egui::Ui, rect: Rect, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let mut child = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(Align::Min)),
+    );
+    child.set_clip_rect(rect.intersect(child.clip_rect()));
+    add_contents(&mut child)
+}
+
+/// `area` を `color` で塗る。`frame`（ステージの外枠）の内側は透明のまま残し、
+/// 下の scratch-render canvas を見せる。角丸の外側だけを塗る。
+fn paint_stage_surround(ui: &Ui, area: Rect, frame: Rect, color: Color32) {
+    let painter = ui.painter();
+    let strips = [
+        // 上
+        Rect::from_min_max(area.min, pos2(area.max.x, frame.min.y)),
+        // 下
+        Rect::from_min_max(pos2(area.min.x, frame.max.y), area.max),
+        // 左
+        Rect::from_min_max(
+            pos2(area.min.x, frame.min.y),
+            pos2(frame.min.x, frame.max.y),
+        ),
+        // 右
+        Rect::from_min_max(
+            pos2(frame.max.x, frame.min.y),
+            pos2(area.max.x, frame.max.y),
+        ),
+    ];
+    for strip in strips {
+        let strip = strip.intersect(area);
+        if strip.is_positive() {
+            painter.rect_filled(strip, 0.0, color);
+        }
+    }
+
+    // ステージ枠の角（角丸の外側）を背景で埋める。
+    if frame.intersects(area) {
+        paint_rounded_corner_masks(painter, frame, STAGE_RADIUS as f32, color);
+    }
+}
+
+/// 角丸矩形の 4 つの角について、外接矩形と角丸の間の隙間を塗る。
+fn paint_rounded_corner_masks(painter: &egui::Painter, rect: Rect, radius: f32, color: Color32) {
+    const SEGMENTS: usize = 8;
+    let corners = [
+        (
+            rect.min,
+            pos2(rect.min.x + radius, rect.min.y + radius),
+            180.0_f32,
+        ),
+        (
+            pos2(rect.max.x, rect.min.y),
+            pos2(rect.max.x - radius, rect.min.y + radius),
+            270.0,
+        ),
+        (
+            rect.max,
+            pos2(rect.max.x - radius, rect.max.y - radius),
+            0.0,
+        ),
+        (
+            pos2(rect.min.x, rect.max.y),
+            pos2(rect.min.x + radius, rect.max.y - radius),
+            90.0,
+        ),
+    ];
+    for (corner, center, start) in corners {
+        let mut mesh = egui::epaint::Mesh::default();
+        let corner_index = mesh.vertices.len() as u32;
+        mesh.colored_vertex(corner, color);
+        let mut previous: Option<u32> = None;
+        for step in 0..=SEGMENTS {
+            let angle = (start + 90.0 * step as f32 / SEGMENTS as f32).to_radians();
+            let point = center + vec2(angle.cos(), angle.sin()) * radius;
+            let index = mesh.vertices.len() as u32;
+            mesh.colored_vertex(point, color);
+            if let Some(previous) = previous {
+                mesh.add_triangle(corner_index, previous, index);
+            }
+            previous = Some(index);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+/// `.stage { border: 1px solid $ui-black-transparent; border-radius: $space }`
+fn draw_stage_frame(ui: &Ui, frame: Rect, theme: &Theme) {
+    ui.painter().rect_stroke(
+        frame,
+        CornerRadius::same(STAGE_RADIUS),
+        Stroke::new(STAGE_BORDER, theme.ui_black_transparent),
+        StrokeKind::Inside,
+    );
+}
+
+/// `gui.css` の `.extension-button-container` / `.extension-button`。
+/// ブロックタブの左下に出る「拡張機能を追加」ボタン。
+fn paint_extension_button(ui: &Ui, panel: Rect, theme: &Theme) {
+    // width: 3.75rem; height: 3.25rem; border: 1px; box-sizing: content-box
+    const WIDTH: f32 = 3.75 * 16.0;
+    const HEIGHT: f32 = 3.25 * 16.0;
+    let rect = Rect::from_min_size(
+        pos2(panel.min.x, panel.max.y - (HEIGHT + 2.0)),
+        vec2(WIDTH + 2.0, HEIGHT + 2.0),
+    );
+    let painter = ui.painter();
+    painter.rect_filled(rect, 0.0, theme.looks_secondary);
+    painter.rect_stroke(
+        rect,
+        0.0,
+        Stroke::new(1.0, theme.looks_secondary),
+        StrokeKind::Inside,
+    );
+
+    // `:before` の 15px のフェード（上は透明、下は rgba(0,0,0,0.15)）
+    let fade = Rect::from_min_max(
+        pos2(rect.min.x, rect.min.y - 15.0),
+        pos2(rect.min.x + WIDTH + 0.5, rect.min.y),
+    );
+    let transparent = Color32::TRANSPARENT;
+    let dark = Color32::from_rgba_unmultiplied(0, 0, 0, 38);
+    let mut mesh = egui::epaint::Mesh::default();
+    mesh.colored_vertex(fade.left_top(), transparent);
+    mesh.colored_vertex(fade.right_top(), transparent);
+    mesh.colored_vertex(fade.left_bottom(), dark);
+    mesh.colored_vertex(fade.right_bottom(), dark);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(2, 1, 3);
+    painter.add(egui::Shape::mesh(mesh));
+
+    icons::paint(
+        ui,
+        Icon::Extensions,
+        Filter::None,
+        theme.looks_secondary,
+        Rect::from_center_size(rect.center(), vec2(28.0, 28.0)),
+    );
+}
+
+/// Code / Costumes / Sounds のタブ。react-tabs + gui.css の見た目を再現する。
+fn show_tabs(ui: &mut Ui, state: &mut AppState, theme: &Theme, list: Rect) {
+    let target_is_stage = state
+        .editing()
+        .map(|target| target.is_stage)
+        .unwrap_or(false);
+    let costumes_label = if target_is_stage {
+        rw_i18n::t("gui.gui.backdropsTab", "Backdrops")
+    } else {
+        rw_i18n::t("gui.gui.costumesTab", "Costumes")
+    };
+    let items: [(EditorTab, String, Icon); 3] = [
+        (
+            EditorTab::Code,
+            rw_i18n::t("gui.gui.codeTab", "Code"),
+            Icon::Code,
+        ),
+        (EditorTab::Costumes, costumes_label, Icon::Costumes),
+        (
+            EditorTab::Sounds,
+            rw_i18n::t("gui.gui.soundsTab", "Sounds"),
+            Icon::Sounds,
+        ),
+    ];
+
+    // `.tab-list` の幅に対して flex-grow:1 で等分する。ただし nowrap の
+    // 最小幅よりは縮まないので、だいたい内容幅で並ぶ。
+    let font = FontId::proportional(12.0);
+    let base_widths: Vec<f32> = items
+        .iter()
+        .map(|(_, label, _)| {
+            let text_width = ui
+                .painter()
+                .layout_no_wrap(label.clone(), font.clone(), Color32::WHITE)
+                .size()
+                .x;
+            // 左右 padding 20px + 左右 border 1px + アイコン 22px + margin 2px
+            42.0 + 22.0 + 2.0 + text_width
+        })
+        .collect();
+    let margins = [0.0_f32, -metrics::SPACE, -metrics::SPACE];
+    let occupied: f32 = base_widths
+        .iter()
+        .zip(margins)
+        .map(|(width, margin)| width + margin)
+        .sum();
+    let free = list.width() - occupied;
+    let grow = if free > 0.0 { free / 3.0 } else { 0.0 };
+
+    let selected = state.tab;
+    let mut rects = [Rect::ZERO; 3];
+    let mut x = list.min.x;
+    for (index, width) in base_widths.iter().enumerate() {
+        if index > 0 {
+            x += margins[index];
+        }
+        let width = width + grow;
+        let height = list.height() * if items[index].0 == selected { 0.9 } else { 0.8 };
+        // react-tabs の `.react-tabs__tab { bottom: -1px }`
+        let bottom = list.max.y + 1.0;
+        rects[index] = Rect::from_min_size(pos2(x, bottom - height), vec2(width, height));
+        x += width;
+    }
+
+    // z-index: 右のタブほど下、選択中は最前面。
+    let order = [2_usize, 1, 0];
+    for index in order {
+        if items[index].0 != selected {
+            draw_tab(ui, state, &items[index], rects[index], false, theme, &font);
+        }
+    }
+    if let Some(index) = items.iter().position(|item| item.0 == selected) {
+        draw_tab(ui, state, &items[index], rects[index], true, theme, &font);
+    }
+}
+
+fn draw_tab(
+    ui: &mut Ui,
+    state: &mut AppState,
+    item: &(EditorTab, String, Icon),
+    rect: Rect,
+    selected: bool,
+    theme: &Theme,
+    font: &FontId,
+) {
+    let (tab, label, icon) = (&item.0, &item.1, item.2);
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(("gui_tab", item.0 as u8)),
+        Sense::click(),
+    );
+    let hovered = response.hovered();
+
+    let radius = CornerRadius {
+        nw: TAB_RADIUS,
+        ne: TAB_RADIUS,
+        sw: 0,
+        se: 0,
+    };
+    let background = if selected {
+        theme.ui_white
+    } else if hovered {
+        // `.tab:hover { background-color: $ui-primary }`
+        theme.ui_primary
+    } else {
+        theme.ui_tertiary
+    };
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, background);
+    painter.rect_stroke(
+        rect,
+        radius,
+        Stroke::new(1.0, theme.ui_black_transparent),
+        StrokeKind::Inside,
+    );
+
+    // padding: 0.125rem 1.25rem 0; border 1px
+    let content = Rect::from_min_max(
+        pos2(rect.min.x + 1.0 + 20.0, rect.min.y + 1.0 + 2.0),
+        pos2(rect.max.x - 1.0 - 20.0, rect.max.y - 1.0),
+    );
+    let text_width = painter
+        .layout_no_wrap(label.clone(), font.clone(), Color32::WHITE)
+        .size()
+        .x;
+    let group_width = 22.0 + 2.0 + text_width;
+    let group_left = content.center().x - group_width / 2.0;
+    let center_y = content.center().y;
+
+    let icon_rect = Rect::from_min_size(pos2(group_left, center_y - 11.0), vec2(22.0, 22.0));
+    let filter = if selected {
+        Filter::Accent
+    } else {
+        Filter::Gray
+    };
+    icons::paint(ui, icon, filter, theme.looks_secondary, icon_rect);
+
+    let text_color = if selected {
+        theme.looks_secondary
+    } else {
+        let c = theme.text_primary;
+        Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 191)
+    };
+    painter.text(
+        pos2(group_left + 24.0, center_y),
+        egui::Align2::LEFT_CENTER,
+        label,
+        font.clone(),
+        text_color,
+    );
+
+    if response.clicked() {
+        state.tab = *tab;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn viewport(width: f32, height: f32) -> Rect {
+        Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height))
+    }
+
+    fn assert_close(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 0.01, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn layout_1280x720_full_stage() {
+        let layout = Layout::new(viewport(1280.0, 720.0), StageSize::default(), StageSizeMode::Full);
+        assert_eq!(layout.menu_bar, Rect::from_min_max(pos2(0.0, 0.0), pos2(1280.0, 48.0)));
+        assert_eq!(layout.body, Rect::from_min_max(pos2(0.0, 48.0), pos2(1280.0, 720.0)));
+        assert_eq!(layout.tab_list, Rect::from_min_max(pos2(0.0, 48.0), pos2(250.0, 92.0)));
+        assert_eq!(layout.tab_panel, Rect::from_min_max(pos2(0.0, 92.0), pos2(782.0, 720.0)));
+        assert_eq!(layout.stage_header, Rect::from_min_max(pos2(790.0, 48.0), pos2(1272.0, 92.0)));
+        assert_eq!(layout.stage_frame, Rect::from_min_size(pos2(790.0, 92.0), vec2(482.0, 362.0)));
+        assert_eq!(layout.stage_rect, Rect::from_min_size(pos2(791.0, 93.0), vec2(480.0, 360.0)));
+        assert_eq!(layout.target_wrapper, Rect::from_min_max(pos2(790.0, 462.0), pos2(1272.0, 720.0)));
+    }
+
+    #[test]
+    fn layout_small_stage() {
+        let layout = Layout::new(viewport(1280.0, 720.0), StageSize::default(), StageSizeMode::Small);
+        assert_eq!(layout.stage_rect, Rect::from_min_size(pos2(1031.0, 93.0), vec2(240.0, 180.0)));
+        assert_eq!(layout.stage_frame, Rect::from_min_size(pos2(1030.0, 92.0), vec2(242.0, 182.0)));
+        // 右列は 242 + 左右の $space 8px。
+        assert_eq!(layout.tab_panel.max.x, 1280.0 - 258.0);
+        assert_eq!(layout.target_wrapper.min, pos2(1030.0, 282.0));
+    }
+
+    #[test]
+    fn layout_constrained_when_narrow() {
+        let layout = Layout::new(viewport(1000.0, 668.0), StageSize::default(), StageSizeMode::Full);
+        // `.page-wrapper { min-width: 1024px }`
+        assert_eq!(layout.body.max.x, 1024.0);
+        assert_eq!(layout.display, DisplaySize::Constrained);
+        // 0.85 * 480 x 0.85 * 360
+        assert_eq!(layout.stage_rect, Rect::from_min_size(pos2(607.0, 93.0), vec2(408.0, 306.0)));
+    }
+
+    #[test]
+    fn layout_custom_stage_size() {
+        let custom = StageSize { width: 640.0, height: 480.0 };
+        let layout = Layout::new(viewport(1440.0, 900.0), custom, StageSizeMode::Full);
+        // 1440 >= 1096 + (640 - 480) なので full。
+        assert_eq!(layout.display, DisplaySize::Full);
+        assert_eq!(layout.stage_rect, Rect::from_min_size(pos2(791.0, 93.0), vec2(640.0, 480.0)));
+        assert_eq!(
+            layout.stage_frame,
+            Rect::from_min_size(pos2(790.0, 92.0), vec2(642.0, 482.0))
+        );
+    }
+
+    #[test]
+    fn fullscreen_dimensions_match_screen_utils() {
+        let (width, height) = fullscreen_stage_dimensions(viewport(1280.0, 720.0), StageSize::default());
+        // (720 - 44 - 8) * 480 / 360 = 890.67 -> 891
+        assert_close(width, 891.0);
+        assert_close(height, 668.0);
+    }
+
+    #[test]
+    fn fixed_large_is_only_offered_for_wide_custom_stages() {
+        assert!(!show_fixed_large_size(StageSize::default()));
+        assert!(show_fixed_large_size(StageSize { width: 640.0, height: 480.0 }));
     }
 }
 
@@ -112,6 +800,10 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
         .ok_or("canvas not found")?
         .dyn_into::<web_sys::HtmlCanvasElement>()?;
     eframe::WebRunner::new()
-        .start(canvas, eframe::WebOptions::default(), Box::new(|cc| Ok(Box::new(RustWarpApp::new(cc)))))
+        .start(
+            canvas,
+            eframe::WebOptions::default(),
+            Box::new(|cc| Ok(Box::new(RustWarpApp::new(cc)))),
+        )
         .await
 }
