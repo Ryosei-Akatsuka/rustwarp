@@ -1,4 +1,7 @@
-use kurbo::{BezPath, Cap, Ellipse, Join, PathEl, Point, Rect, Shape, Stroke, StrokeOpts};
+use kurbo::{
+    BezPath, Cap, Ellipse, Join, ParamCurve, ParamCurveNearest, PathEl, PathSeg, Point, Rect,
+    Shape, Stroke, StrokeOpts,
+};
 use linesweeper::{FillRule, topology::Topology};
 
 pub(crate) fn rectangle(a: Point, b: Point) -> BezPath {
@@ -52,26 +55,77 @@ fn closed(path: &BezPath) -> BezPath {
     result
 }
 
+#[cfg(test)]
 pub(crate) fn difference(path: &BezPath, eraser: &BezPath, even_odd: bool) -> BezPath {
+    let mut combined = BezPath::new();
+    for piece in difference_contours(path, eraser, even_odd) {
+        combined.extend(piece.elements().iter().copied());
+    }
+    combined
+}
+
+/// Subtract `eraser` from `path` using exact Bezier topology and separate disconnected outer
+/// contours (each paired with any holes it encloses), matching paper.js `separateCompoundPath`.
+pub(crate) fn difference_contours(path: &BezPath, eraser: &BezPath, even_odd: bool) -> Vec<BezPath> {
     let rule = if even_odd {
         FillRule::EvenOdd
     } else {
         FillRule::NonZero
     };
     let Ok(topology) = Topology::from_paths_binary(&closed(path), &closed(eraser), 1e-5) else {
-        return path.clone();
+        return vec![path.clone()];
     };
     // Keep untouched shapes intact, including their original SVG representation.
-    if topology.is_disjoint(FillRule::NonZero) {
-        return path.clone();
+    if topology.is_disjoint(rule) {
+        return vec![path.clone()];
     }
-    BezPath::from_vec(
-        topology
-            .contours(|winding| rule.is_inside(winding.shape_a) && winding.shape_b == 0)
-            .into_contours()
-            .flat_map(|contour| contour.path)
-            .collect(),
-    )
+    let contours: Vec<BezPath> = topology
+        .contours(|winding| rule.is_inside(winding.shape_a) && winding.shape_b == 0)
+        .into_contours()
+        .map(|contour| contour.path)
+        .filter(|contour| !contour.is_empty())
+        .collect();
+    if contours.len() <= 1 {
+        return contours;
+    }
+    separate_contours(contours)
+}
+
+fn separate_contours(contours: Vec<BezPath>) -> Vec<BezPath> {
+    let mut outer = Vec::new();
+    let mut holes = Vec::new();
+    for contour in contours {
+        let area = contour.area();
+        if area.abs() < 1e-6 {
+            continue;
+        }
+        if area > 0.0 {
+            outer.push((area, contour));
+        } else {
+            holes.push((area.abs(), contour));
+        }
+    }
+    if outer.is_empty() {
+        return holes.into_iter().map(|(_, path)| path).collect();
+    }
+    // Sort smallest outer contour first so nested islands claim their own holes before larger ones.
+    outer.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut remaining_holes = holes;
+    let mut separated = Vec::with_capacity(outer.len());
+    for (_, mut shape) in outer {
+        let mut kept = Vec::new();
+        for (hole_area, hole) in remaining_holes {
+            let sample = hole.elements().iter().copied().find_map(endpoint);
+            if sample.is_some_and(|point| shape.contains(point)) {
+                shape.extend(hole.elements().iter().copied());
+            } else {
+                kept.push((hole_area, hole));
+            }
+        }
+        remaining_holes = kept;
+        separated.push(shape);
+    }
+    separated
 }
 
 pub(crate) fn endpoint(element: PathEl) -> Option<Point> {
@@ -139,17 +193,147 @@ pub(crate) fn control_handles(path: &BezPath, anchor: usize) -> [Option<Control>
     [incoming, outgoing]
 }
 
-pub(crate) fn move_control(path: &BezPath, control: Control, point: Point) -> BezPath {
+pub(crate) fn move_control(
+    path: &BezPath,
+    anchor: usize,
+    control: Control,
+    point: Point,
+    break_collinear: bool,
+) -> BezPath {
     let mut elements = path.elements().to_vec();
-    if let Some(element) = elements.get_mut(control.index) {
-        *element = match *element {
-            PathEl::CurveTo(a, _, end) if control.second => PathEl::CurveTo(a, point, end),
-            PathEl::CurveTo(_, b, end) => PathEl::CurveTo(point, b, end),
-            PathEl::QuadTo(_, end) => PathEl::QuadTo(point, end),
-            other => other,
-        };
+    let anchor_point = elements.get(anchor).copied().and_then(endpoint);
+    let opposite = (!break_collinear)
+        .then(|| {
+            let [incoming, outgoing] = control_handles(path, anchor);
+            if control.index == anchor && control.second {
+                outgoing
+            } else {
+                incoming
+            }
+        })
+        .flatten();
+    let mirror = anchor_point.zip(opposite).and_then(|(center, other)| {
+        let old_dir = control.point - center;
+        let other_dir = other.point - center;
+        let old_len = old_dir.hypot();
+        let other_len = other_dir.hypot();
+        let new_dir = point - center;
+        let new_len = new_dir.hypot();
+        if old_len < 1e-6 || other_len < 1e-6 || new_len < 1e-6 {
+            return None;
+        }
+        let cross = (old_dir.cross(other_dir) / (old_len * other_len)).abs();
+        let dot = old_dir.dot(other_dir);
+        (cross < 0.05 && dot < 0.0).then_some((other, center - new_dir * (other_len / new_len)))
+    });
+    let apply = |elements: &mut [PathEl], target: Control, value: Point| {
+        if let Some(element) = elements.get_mut(target.index) {
+            *element = match *element {
+                PathEl::CurveTo(a, _, end) if target.second => PathEl::CurveTo(a, value, end),
+                PathEl::CurveTo(_, b, end) => PathEl::CurveTo(value, b, end),
+                PathEl::QuadTo(_, end) => PathEl::QuadTo(value, end),
+                other => other,
+            };
+        }
+    };
+    apply(&mut elements, control, point);
+    if let Some((other, mirrored)) = mirror {
+        apply(&mut elements, other, mirrored);
     }
     BezPath::from_vec(elements)
+}
+
+/// Insert a new anchor point on the closest curve segment within `tolerance`, matching
+/// `PointTool.addPoint` (smoothing straight segments automatically).
+pub(crate) fn insert_point_on_curve(
+    path: &BezPath,
+    point: Point,
+    tolerance: f64,
+) -> Option<(BezPath, usize)> {
+    let elements = path.elements();
+    let mut start = Point::ORIGIN;
+    let mut current = Point::ORIGIN;
+    let mut best: Option<(usize, PathSeg, f64, f64)> = None;
+    for (index, &element) in elements.iter().enumerate() {
+        let seg = match element {
+            PathEl::MoveTo(p) => {
+                start = p;
+                current = p;
+                continue;
+            }
+            PathEl::LineTo(p) => {
+                let s = PathSeg::Line(kurbo::Line::new(current, p));
+                current = p;
+                s
+            }
+            PathEl::QuadTo(c, p) => {
+                let s = PathSeg::Quad(kurbo::QuadBez::new(current, c, p));
+                current = p;
+                s
+            }
+            PathEl::CurveTo(a, b, p) => {
+                let s = PathSeg::Cubic(kurbo::CubicBez::new(current, a, b, p));
+                current = p;
+                s
+            }
+            PathEl::ClosePath => {
+                if current.distance(start) < 1e-6 {
+                    continue;
+                }
+                let s = PathSeg::Line(kurbo::Line::new(current, start));
+                current = start;
+                s
+            }
+        };
+        let nearest = seg.nearest(point, 1e-3);
+        if nearest.distance_sq <= tolerance * tolerance
+            && best.is_none_or(|(_, _, _, d2)| nearest.distance_sq < d2)
+        {
+            best = Some((index, seg, nearest.t, nearest.distance_sq));
+        }
+    }
+    let (index, seg, t, _) = best?;
+    let t = t.clamp(0.01, 0.99);
+    let first = seg.subsegment(0.0..t);
+    let second = seg.subsegment(t..1.0);
+    let was_line = matches!(seg, PathSeg::Line(_));
+    let mut next = elements.to_vec();
+    let seg_to_el = |s: PathSeg| match s {
+        PathSeg::Line(l) => PathEl::LineTo(l.p1),
+        PathSeg::Quad(q) => PathEl::QuadTo(q.p1, q.p2),
+        PathSeg::Cubic(c) => PathEl::CurveTo(c.p1, c.p2, c.p3),
+    };
+    if matches!(elements[index], PathEl::ClosePath) {
+        next.insert(index, seg_to_el(first));
+        next.insert(index + 1, seg_to_el(second));
+    } else {
+        next[index] = seg_to_el(first);
+        next.insert(index + 1, seg_to_el(second));
+    }
+    let mut result = BezPath::from_vec(next);
+    if was_line {
+        result = set_curved(&result, index, true);
+    }
+    Some((result, index))
+}
+
+/// Remove an anchor point from a path, returning `None` if fewer than 2 anchors remain.
+pub(crate) fn remove_anchor(path: &BezPath, index: usize) -> Option<BezPath> {
+    let mut elements = path.elements().to_vec();
+    if index >= elements.len() || endpoint(elements[index]).is_none() {
+        return Some(path.clone());
+    }
+    if matches!(elements[index], PathEl::MoveTo(_)) {
+        let next_pos = elements[index + 1..].iter().copied().find_map(endpoint)?;
+        elements.remove(index);
+        if let Some(first) = elements.get_mut(index) {
+            *first = PathEl::MoveTo(next_pos);
+        }
+    } else {
+        elements.remove(index);
+    }
+    let anchor_count = elements.iter().filter(|&&el| endpoint(el).is_some()).count();
+    (anchor_count >= 2).then(|| BezPath::from_vec(elements))
 }
 
 pub(crate) fn set_curved(path: &BezPath, index: usize, curved: bool) -> BezPath {
@@ -221,11 +405,41 @@ mod tests {
     fn moving_one_control_handle_keeps_other_path_points() {
         let path = BezPath::from_svg("M0 0 C0 5 5 5 5 10 C5 15 10 15 10 20").unwrap();
         let outgoing = control_handles(&path, 1)[1].unwrap();
-        let moved = move_control(&path, outgoing, (7.0, 14.0).into());
+        let moved = move_control(&path, 1, outgoing, (7.0, 14.0).into(), true);
         assert_eq!(
             moved,
             BezPath::from_svg("M0 0 C0 5 5 5 5 10 C7 14 10 15 10 20").unwrap()
         );
+    }
+
+    #[test]
+    fn moving_collinear_control_handle_mirrors_opposite_unless_alt_held() {
+        let path = BezPath::from_svg("M0 0 C0 5 5 5 5 10 C5 15 10 15 10 20").unwrap();
+        let outgoing = control_handles(&path, 1)[1].unwrap();
+        let mirrored = move_control(&path, 1, outgoing, (10.0, 10.0).into(), false);
+        let handles = control_handles(&mirrored, 1);
+        let incoming = handles[0].unwrap().point;
+        assert!((incoming.x - 0.0).abs() < 1e-6);
+        assert!((incoming.y - 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn eraser_splits_rectangle_into_two_independent_shapes() {
+        let rect = rectangle((0.0, 0.0).into(), (100.0, 40.0).into());
+        let cut = rectangle((45.0, -10.0).into(), (55.0, 50.0).into());
+        let pieces = difference_contours(&rect, &cut, false);
+        assert_eq!(pieces.len(), 2);
+        assert!(pieces.iter().any(|p| p.contains((20.0, 20.0).into())));
+        assert!(pieces.iter().any(|p| p.contains((80.0, 20.0).into())));
+    }
+
+    #[test]
+    fn inserting_and_removing_anchor_updates_path() {
+        let path = rectangle((0.0, 0.0).into(), (100.0, 100.0).into());
+        let (divided, inserted) = insert_point_on_curve(&path, (50.0, 0.0).into(), 4.0).unwrap();
+        assert!(divided.elements().len() > path.elements().len());
+        let removed = remove_anchor(&divided, inserted).unwrap();
+        assert_eq!(removed.elements().len(), path.elements().len());
     }
 
     #[test]

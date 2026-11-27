@@ -6,7 +6,7 @@ use kurbo::{Point, Rect, Vec2};
 use rw_theme::Theme;
 
 use crate::{
-    editor::{Document, Editor, GestureKind, Handle, Mode, Selection, View},
+    editor::{Action, Document, Editor, GestureKind, Handle, Mode, Selection, View},
     geometry, vector, workspace,
 };
 
@@ -120,6 +120,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         modifiers,
         scroll,
         pinch,
+        now,
     ) = ui.input(|input| {
         (
             input.pointer.interact_pos(),
@@ -132,6 +133,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
             input.modifiers,
             input.smooth_scroll_delta(),
             input.zoom_delta(),
+            input.time,
         )
     });
     let hovered = position.is_some_and(|point| {
@@ -141,6 +143,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
                 .flatten()
                 .any(|thumb| thumb.expand(4.0).contains(point))
     });
+    if editor.eyedropper.is_some() && pressed && !hovered {
+        editor.eyedropper = None;
+    }
     if let Some(position) = position {
         let world = mapping.to_world(position);
         if hovered && editor.gesture.is_none() {
@@ -165,6 +170,13 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
             if editor.eyedropper.is_some() && released {
                 editor.sample(world);
             } else if editor.eyedropper.is_none() && editor.ready() && (pressed || middle_pressed) {
+                let double_clicked = pressed
+                    && editor
+                        .last_click
+                        .is_some_and(|(t, p)| now - t < 0.25 && p.distance(position) <= 4.0);
+                if pressed {
+                    editor.last_click = Some((now, position));
+                }
                 ui.memory_mut(|memory| {
                     if let Some(id) = memory.focused() {
                         memory.surrender_focus(id);
@@ -181,7 +193,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
                 } else {
                     let action_bounds = editor.action_bounds(mapping.visible());
                     if action_bounds.contains(world) {
-                        press(editor, mapping, world, position, modifiers);
+                        press(editor, mapping, world, position, modifiers, double_clicked);
                     }
                 }
             }
@@ -226,21 +238,11 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
     painter.rect_filled(rect, 0.0, theme.ui_white);
     let checker = Checkerboard::new(editor.board, editor.document.is_bitmap(), dark);
     checker.show(ui, &painter, mapping);
-    let drag_center = editor.gesture.as_ref().is_some_and(|gesture| {
-        matches!(
-            gesture.kind,
-            GestureKind::Transform {
-                handle: Handle::Center,
-                ..
-            }
-        )
-    });
-    crosshair(
-        &painter,
-        mapping.to_screen(editor.board.center()),
-        drag_center,
-    );
+    crosshair(&painter, mapping.to_screen(editor.board.center()), 41);
     image(editor, ui, &painter, mapping);
+    if let Some(alpha) = drag_crosshair_alpha(editor) {
+        crosshair(&painter, mapping.to_screen(editor.board.center()), alpha);
+    }
     let artboard = mapping.rect(editor.board);
     painter.rect_stroke(
         artboard.expand((editor.view.zoom * 2.5) as f32),
@@ -264,7 +266,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         ),
         StrokeKind::Middle,
     );
-    guides(editor, &painter, mapping);
+    guides(editor, &painter, mapping, hovered.then_some(position).flatten());
     for thumb in thumbs.into_iter().flatten() {
         painter.rect_filled(
             thumb,
@@ -305,8 +307,43 @@ fn press(
     world: Point,
     screen: Pos2,
     modifiers: egui::Modifiers,
+    double_clicked: bool,
 ) {
     if editor.mode == Mode::Text {
+        if editor.text.is_none()
+            && let Some(bounds) = editor.selection_bounds()
+        {
+            let rect = mapping.rect(bounds);
+            if let Some(handle) = handle_hit(rect, screen) {
+                editor.begin(
+                    world,
+                    GestureKind::Transform {
+                        handle,
+                        bounds,
+                        last: world,
+                    },
+                );
+                return;
+            }
+            if rect.contains(screen) && !modifiers.shift {
+                if double_clicked {
+                    let items = editor.selection.items();
+                    if items.len() == 1 && editor.open_text_item(items[0]) {
+                        return;
+                    }
+                }
+                editor.begin(
+                    world,
+                    GestureKind::Transform {
+                        handle: Handle::Move,
+                        bounds,
+                        last: world,
+                    },
+                );
+                editor.clone_on_drag(modifiers.alt);
+                return;
+            }
+        }
         editor.begin_text(world);
         return;
     }
@@ -315,7 +352,9 @@ fn press(
         return;
     }
     if !matches!(editor.mode, Mode::Select | Mode::Reshape) {
-        editor.clear_selection();
+        if editor.mode != Mode::Eraser || editor.document.is_bitmap() {
+            editor.clear_selection();
+        }
         editor.begin(
             world,
             GestureKind::Paint {
@@ -350,6 +389,7 @@ fn press(
     }
 
     if editor.mode == Mode::Reshape {
+        let mut insert_hit = None;
         if let Document::Vector(vector) = &editor.document {
             if let Some((item, index)) = editor.anchor
                 && let Some((path, transform)) = vector.anchors(item)
@@ -382,6 +422,10 @@ fn press(
                     })
                 {
                     editor.anchor = Some((item, index));
+                    if double_clicked {
+                        editor.action(Action::Delete);
+                        return;
+                    }
                     editor.begin(
                         world,
                         GestureKind::Anchor {
@@ -393,14 +437,31 @@ fn press(
                     return;
                 }
             }
+            for &item in editor.selection.items() {
+                if let Some((path, transform)) = vector.anchors(item)
+                    && transform.determinant().abs() > 1e-9
+                {
+                    let c = transform.as_coeffs();
+                    let scale = c[0].hypot(c[1]).max(c[2].hypot(c[3])).max(1e-6);
+                    let tol = 6.25 / (editor.view.zoom * scale);
+                    let local = transform.inverse() * world;
+                    if let Some((next_path, inserted)) =
+                        geometry::insert_point_on_curve(&path, local, tol)
+                    {
+                        insert_hit = Some((item, next_path, inserted));
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some((item, next_path, inserted)) = insert_hit {
+            editor.insert_anchor(item, &next_path, inserted, world);
+            return;
         }
         editor.anchor = None;
     } else if let Some(bounds) = editor.selection_bounds() {
         let rect = mapping.rect(bounds);
-        let handle = handles(rect)
-            .into_iter()
-            .find_map(|(handle, pos)| (pos.distance(screen) <= 6.0).then_some(handle));
-        if let Some(handle) = handle {
+        if let Some(handle) = handle_hit(rect, screen) {
             editor.begin(
                 world,
                 GestureKind::Transform {
@@ -412,6 +473,14 @@ fn press(
             return;
         }
         if rect.contains(screen) && !modifiers.shift {
+            if double_clicked
+                && let Some(item) = editor.hit(world)
+                && editor.is_editable_text(item)
+            {
+                editor.set_mode(Mode::Text);
+                editor.open_text_item(item);
+                return;
+            }
             editor.begin(
                 world,
                 GestureKind::Transform {
@@ -426,6 +495,14 @@ fn press(
     }
 
     if let Some(item) = editor.hit(world) {
+        if double_clicked
+            && matches!(editor.mode, Mode::Select | Mode::Reshape)
+            && editor.is_editable_text(item)
+        {
+            editor.set_mode(Mode::Text);
+            editor.open_text_item(item);
+            return;
+        }
         if editor.select_hit(item, modifiers.shift)
             && matches!(editor.mode, Mode::Select | Mode::Reshape)
             && let Some(bounds) = editor.selection_bounds()
@@ -454,6 +531,17 @@ fn press(
     }
 }
 
+fn handle_hit(rect: egui::Rect, pos: Pos2) -> Option<Handle> {
+    handles(rect).into_iter().find_map(|(handle, p)| {
+        let radius = if matches!(handle, Handle::Rotate) {
+            10.0
+        } else {
+            6.0
+        };
+        (p.distance(pos) <= radius).then_some(handle)
+    })
+}
+
 fn handle_cursor(handle: Handle, dragging: bool) -> CursorIcon {
     match handle {
         Handle::Scale { x: 0, .. } => CursorIcon::ResizeVertical,
@@ -469,26 +557,18 @@ fn hover_cursor(editor: &Editor, map: Mapping, pointer: Pos2, alt: bool) -> Curs
     if editor.eyedropper.is_some() {
         return CursorIcon::None;
     }
-    if matches!(editor.mode, Mode::Select | Mode::Reshape) {
-        if alt && map.to_screen(editor.board.center()).distance(pointer) <= 9.0 {
-            return CursorIcon::Grab;
-        }
-        if editor.mode == Mode::Select
-            && let Some(bounds) = editor.selection_bounds()
-        {
-            let rect = map.rect(bounds);
-            if let Some((handle, _)) = handles(rect)
-                .into_iter()
-                .find(|(_, p)| p.distance(pointer) <= 6.0)
-            {
-                return handle_cursor(handle, false);
-            }
-            if rect.contains(pointer) {
-                return CursorIcon::Grab;
-            }
-        }
-        if editor.hit(map.to_world(pointer)).is_some() {
-            return CursorIcon::Grab;
+    if matches!(editor.mode, Mode::Select | Mode::Reshape)
+        && alt
+        && map.to_screen(editor.board.center()).distance(pointer) <= 9.0
+    {
+        return CursorIcon::Grab;
+    }
+    if (editor.mode == Mode::Select || (editor.mode == Mode::Text && editor.text.is_none()))
+        && let Some(bounds) = editor.selection_bounds()
+    {
+        let rect = map.rect(bounds);
+        if let Some(handle) = handle_hit(rect, pointer) {
+            return handle_cursor(handle, false);
         }
     }
     cursor(editor)
@@ -786,13 +866,19 @@ fn loupe(editor: &Editor, ui: &Ui, map: Mapping, checker: Checkerboard, position
         Color32::WHITE,
     );
     let color = editor.color_at(center).unwrap_or_default();
-    painter.circle_stroke(position, RADIUS - 4.25, Stroke::new(7.5, color));
+    painter.circle_stroke(position, RADIUS - 3.75, Stroke::new(7.5, color));
     let border = Color32::from_gray(if checker.dark { 136 } else { 34 });
     painter.circle_stroke(position, RADIUS, Stroke::new(1.0, border));
-    painter.rect_stroke(
+    let center_border = if checker.dark {
+        Color32::from_gray(136)
+    } else {
+        Color32::BLACK
+    };
+    painter.rect(
         egui::Rect::from_center_size(position, vec2(5.0, 5.0)),
         0.0,
-        Stroke::new(1.0, border),
+        color,
+        Stroke::new(1.0, center_border),
         StrokeKind::Middle,
     );
 }
@@ -892,8 +978,37 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
     }
 }
 
-fn crosshair(painter: &egui::Painter, point: Pos2, dragging: bool) {
-    let alpha = if dragging { 191 } else { 41 };
+fn drag_crosshair_alpha(editor: &Editor) -> Option<u8> {
+    let gesture = editor.gesture.as_ref()?;
+    match gesture.kind {
+        GestureKind::Transform {
+            handle: Handle::Center,
+            ..
+        } => Some(191),
+        GestureKind::Transform {
+            handle: Handle::Move,
+            ..
+        } => {
+            let bounds = editor.selection_bounds()?;
+            let center = editor.board.center();
+            let clamped = Point::new(
+                center.x.clamp(bounds.x0, bounds.x1),
+                center.y.clamp(bounds.y0, bounds.y1),
+            );
+            let dist = center.distance(clamped) * editor.view.zoom;
+            if dist <= 0.0 {
+                Some(191)
+            } else if dist < 10.0 {
+                Some(((1.0 - dist / 10.0) * 191.0).round() as u8)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn crosshair(painter: &egui::Painter, point: Pos2, alpha: u8) {
     for (color, width) in [(255, 4.8), (0, 1.6)] {
         let stroke = Stroke::new(
             width,
@@ -920,7 +1035,93 @@ fn handles(rect: egui::Rect) -> [(Handle, Pos2); 9] {
     ]
 }
 
-fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping) {
+fn paint_path_outline(
+    painter: &egui::Painter,
+    map: Mapping,
+    path: &kurbo::BezPath,
+    transform: kurbo::Affine,
+    stroke: Stroke,
+) {
+    let mut start = Pos2::ZERO;
+    let mut previous = Pos2::ZERO;
+    kurbo::flatten(path.iter(), 0.25, |element| match element {
+        kurbo::PathEl::MoveTo(point) => {
+            start = map.to_screen(transform * point);
+            previous = start;
+        }
+        kurbo::PathEl::LineTo(point) => {
+            let next = map.to_screen(transform * point);
+            painter.line_segment([previous, next], stroke);
+            previous = next;
+        }
+        kurbo::PathEl::ClosePath => {
+            painter.line_segment([previous, start], stroke);
+        }
+        _ => {}
+    });
+}
+
+fn paint_dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke) {
+    let corners = [
+        rect.left_top(),
+        rect.right_top(),
+        rect.right_bottom(),
+        rect.left_bottom(),
+    ];
+    for edge in 0..4 {
+        let a = corners[edge];
+        let b = corners[(edge + 1) % 4];
+        let delta = b - a;
+        let len = delta.length();
+        if len <= 0.0 {
+            continue;
+        }
+        let dir = delta / len;
+        let mut t = 0.0_f32;
+        while t < len {
+            let end = (t + 4.0).min(len);
+            painter.line_segment([a + dir * t, a + dir * end], stroke);
+            t += 7.0;
+        }
+    }
+}
+
+fn paint_rotate_handle(painter: &egui::Painter, center: Pos2) {
+    let stroke = Stroke::new(1.5, GUIDE);
+    let r = 6.5_f32;
+    let mut arc = Vec::with_capacity(13);
+    for i in 0..=12 {
+        let angle =
+            std::f32::consts::FRAC_PI_4 + (i as f32 / 12.0) * std::f32::consts::FRAC_PI_2;
+        arc.push(pos2(
+            center.x + r * angle.cos(),
+            center.y + r * angle.sin() - 2.0,
+        ));
+    }
+    painter.add(egui::Shape::line(arc.clone(), stroke));
+    if let (Some(&first), Some(&last)) = (arc.first(), arc.last()) {
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                first + vec2(3.0, -3.5),
+                first + vec2(-2.5, -1.5),
+                first + vec2(1.5, 2.5),
+            ],
+            GUIDE,
+            Stroke::NONE,
+        ));
+        painter.add(egui::Shape::convex_polygon(
+            vec![
+                last + vec2(-3.0, -3.5),
+                last + vec2(2.5, -1.5),
+                last + vec2(-1.5, 2.5),
+            ],
+            GUIDE,
+            Stroke::NONE,
+        ));
+    }
+}
+
+fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Option<Pos2>) {
     let stroke = Stroke::new(1.0, GUIDE);
     if let Some(gesture) = &editor.gesture {
         if let GestureKind::Marquee { end, .. } = gesture.kind {
@@ -944,29 +1145,85 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping) {
             }
         }
     }
+
+    if editor.gesture.is_none()
+        && editor.eyedropper.is_none()
+        && editor.text.is_none()
+        && let Some(pointer) = pointer
+    {
+        let world = map.to_world(pointer);
+        if matches!(editor.mode, Mode::Select | Mode::Reshape | Mode::Fill)
+            && let Some(item) = editor.hit(world)
+            && !editor.selection.items().contains(&item)
+            && let Document::Vector(vector) = &editor.document
+        {
+            if let Some((path, transform)) = vector.anchors(item) {
+                paint_path_outline(painter, map, &path, transform, Stroke::new(1.5, GUIDE));
+            } else if let Some(bounds) = editor
+                .scene
+                .as_deref()
+                .and_then(|tree| vector::bounds(tree, item))
+            {
+                painter.rect_stroke(
+                    map.rect(bounds),
+                    0.0,
+                    Stroke::new(1.5, GUIDE),
+                    StrokeKind::Middle,
+                );
+            }
+        }
+        if matches!(editor.mode, Mode::Brush | Mode::Eraser) {
+            let diameter = match (editor.mode, editor.document.is_bitmap()) {
+                (Mode::Brush, false) => editor.vector_brush,
+                (Mode::Brush, true) => editor.bitmap_brush,
+                (Mode::Eraser, false) => editor.vector_eraser,
+                (Mode::Eraser, true) => editor.bitmap_eraser,
+                _ => 0.0,
+            };
+            let radius = (diameter * editor.view.zoom / 2.0) as f32;
+            if radius >= 1.5 {
+                painter.circle_stroke(
+                    pointer,
+                    radius,
+                    Stroke::new(1.0, Color32::from_black_alpha(128)),
+                );
+                if radius >= 2.5 {
+                    painter.circle_stroke(
+                        pointer,
+                        radius - 1.0,
+                        Stroke::new(1.0, Color32::from_white_alpha(128)),
+                    );
+                }
+            }
+        }
+        if editor.mode == Mode::Line
+            && let Document::Vector(vector) = &editor.document
+            && let Some(snap) = vector.snap_endpoint(world, 6.0 / editor.view.zoom)
+        {
+            painter.circle(
+                map.to_screen(snap),
+                4.0,
+                Color32::WHITE,
+                Stroke::new(1.5, GUIDE),
+            );
+        }
+    }
+
+    if editor.text.is_some() {
+        if let Some(bounds) = editor.selection_bounds() {
+            let rect = map.rect(bounds).expand(8.0);
+            paint_dashed_rect(painter, rect, Stroke::new(1.5, GUIDE));
+        }
+        return;
+    }
+
     if editor.mode == Mode::Reshape {
         if let Document::Vector(vector) = &editor.document {
             for &index in editor.selection.items() {
                 let Some((path, transform)) = vector.anchors(index) else {
                     continue;
                 };
-                let mut start = Pos2::ZERO;
-                let mut previous = Pos2::ZERO;
-                kurbo::flatten(path.iter(), 0.25, |element| match element {
-                    kurbo::PathEl::MoveTo(point) => {
-                        start = map.to_screen(transform * point);
-                        previous = start;
-                    }
-                    kurbo::PathEl::LineTo(point) => {
-                        let next = map.to_screen(transform * point);
-                        painter.line_segment([previous, next], stroke);
-                        previous = next;
-                    }
-                    kurbo::PathEl::ClosePath => {
-                        painter.line_segment([previous, start], stroke);
-                    }
-                    _ => {}
-                });
+                paint_path_outline(painter, map, &path, transform, stroke);
                 if let Some((item, anchor)) = editor.anchor
                     && item == index
                     && let Some(point) = path
@@ -981,7 +1238,16 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping) {
                     {
                         let control = map.to_screen(transform * control.point);
                         painter.line_segment([map.to_screen(transform * point), control], stroke);
-                        painter.circle(control, 3.0, Color32::WHITE, stroke);
+                        painter.add(egui::Shape::convex_polygon(
+                            vec![
+                                control + vec2(0.0, -3.5),
+                                control + vec2(3.5, 0.0),
+                                control + vec2(0.0, 3.5),
+                                control + vec2(-3.5, 0.0),
+                            ],
+                            Color32::WHITE,
+                            stroke,
+                        ));
                     }
                 }
                 for (anchor, point) in path
@@ -994,11 +1260,7 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping) {
                     } else {
                         Color32::WHITE
                     };
-                    let rect = egui::Rect::from_center_size(
-                        map.to_screen(transform * point),
-                        vec2(8.0, 8.0),
-                    );
-                    painter.rect(rect, 0.0, color, stroke, StrokeKind::Middle);
+                    painter.circle(map.to_screen(transform * point), 4.0, color, stroke);
                 }
             }
         }
@@ -1011,8 +1273,11 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping) {
         }
         for (handle, point) in handles(rect) {
             if matches!(handle, Handle::Rotate) {
-                painter.line_segment([pos2(rect.center().x, rect.bottom()), point], stroke);
-                painter.circle(point, 4.0, GUIDE, Stroke::NONE);
+                painter.line_segment(
+                    [pos2(rect.center().x, rect.bottom()), point - vec2(0.0, 4.0)],
+                    stroke,
+                );
+                paint_rotate_handle(painter, point);
             } else {
                 painter.circle_filled(point, 5.5, Color32::from_black_alpha(31));
                 painter.circle_filled(point, 4.0, GUIDE);

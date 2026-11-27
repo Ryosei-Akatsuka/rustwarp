@@ -272,6 +272,8 @@ pub struct Editor {
     fit_conversion_bounds: Option<Rect>,
     capture_state: Option<(bool, Mode)>,
     pub(crate) capture_picker: Option<ColorField>,
+    pub(crate) font_preview: Option<(String, Document)>,
+    pub(crate) last_click: Option<(f64, egui::Pos2)>,
 }
 
 impl Default for Editor {
@@ -316,6 +318,8 @@ impl Default for Editor {
             fit_conversion_bounds: None,
             capture_state: None,
             capture_picker: None,
+            font_preview: None,
+            last_click: None,
         }
     }
 }
@@ -430,7 +434,7 @@ impl Editor {
         match event {
             Event::CostumeFontsChanged { fonts } => {
                 self.project_fonts = crate::fonts::ProjectFonts::new(fonts);
-                if !crate::fonts::FAMILIES.contains(&self.font.as_str())
+                if !crate::fonts::is_builtin(&self.font)
                     && !self
                         .project_fonts
                         .options
@@ -760,25 +764,76 @@ impl Editor {
 
     pub(crate) fn set_mode(&mut self, mode: Mode) {
         if self.mode != mode {
+            self.cancel_font_preview();
             self.commit_text();
+            let single_text = (mode == Mode::Text)
+                .then(|| {
+                    let items = self.selection.items();
+                    (items.len() == 1).then_some(items[0]).filter(|&idx| {
+                        matches!(&self.document, Document::Vector(v) if v.items.get(idx).and_then(|item| item.editable_text()).is_some())
+                    })
+                })
+                .flatten();
+            let keep_selection = mode == Mode::Eraser && !self.document.is_bitmap();
             self.mode = mode;
-            self.clear_selection();
+            if let Some(index) = single_text {
+                self.open_text_item(index);
+            } else if !keep_selection {
+                self.clear_selection();
+            }
             self.anchor = None;
         }
     }
 
-    pub(crate) fn set_font(&mut self, font: &str) {
+    pub(crate) fn begin_font_preview(&mut self) {
+        if self.font_preview.is_none() {
+            self.font_preview = Some((self.font.clone(), self.document.clone()));
+        }
+    }
+
+    pub(crate) fn preview_font(&mut self, font: &str) {
+        self.begin_font_preview();
+        if self.font == font {
+            return;
+        }
         self.font = font.to_owned();
         if self.text.is_some() {
             self.preview_text();
             return;
         }
-        let before = self.document.clone();
-        if let Document::Vector(vector) = &mut self.document {
+        if let Document::Vector(vector) = &mut self.document
+            && !self.selection.items().is_empty()
+        {
+            vector.apply_property(self.selection.items(), "font-family", font);
+            self.invalidate();
+        }
+    }
+
+    pub(crate) fn commit_font(&mut self, font: &str) {
+        let saved = self.font_preview.take();
+        self.font = font.to_owned();
+        if self.text.is_some() {
+            self.preview_text();
+            return;
+        }
+        let before = saved.map_or_else(|| self.document.clone(), |(_, doc)| doc);
+        if let Document::Vector(vector) = &mut self.document
+            && !self.selection.items().is_empty()
+        {
             vector.apply_property(self.selection.items(), "font-family", font);
             if self.document != before {
                 self.invalidate();
                 self.record(before);
+            }
+        }
+    }
+
+    pub(crate) fn cancel_font_preview(&mut self) {
+        if let Some((font, doc)) = self.font_preview.take() {
+            self.font = font;
+            if self.document != doc {
+                self.document = doc;
+                self.invalidate();
             }
         }
     }
@@ -852,7 +907,7 @@ impl Editor {
                 }
                 (Document::Bitmap(bitmap), Selection::Bitmap(rect)) => {
                     let pixels = if let Some(floating) = &self.floating {
-                        let mut selected = Bitmap::default();
+                        let mut selected = Bitmap::new(self.board);
                         selected.place(&floating.pixels, floating.transform);
                         selected.copy(*rect)
                     } else {
@@ -879,18 +934,17 @@ impl Editor {
                     (Document::Vector(vector), Selection::Vector(indices)) => {
                         if let Some((item, index)) = self.anchor {
                             if let Some((path, _)) = vector.anchors(item) {
-                                let mut el = path.elements().to_vec();
-                                if index < el.len()
-                                    && !matches!(el[index], kurbo::PathEl::MoveTo(_))
-                                {
-                                    el.remove(index);
-                                    vector.replace_path(item, &kurbo::BezPath::from_vec(el));
+                                if let Some(next) = geometry::remove_anchor(&path, index) {
+                                    vector.replace_path(item, &next);
                                 } else {
-                                    vector.delete(indices);
+                                    vector.delete(&[item]);
+                                    self.clear_selection();
                                 }
+                                self.anchor = None;
                             }
                         } else {
                             vector.delete(indices);
+                            self.clear_selection();
                         }
                     }
                     (Document::Bitmap(bitmap), Selection::Bitmap(rect)) => {
@@ -899,11 +953,13 @@ impl Editor {
                         } else {
                             bitmap.clear(*rect);
                         }
+                        self.clear_selection();
                     }
                     _ => {}
                 }
-                self.clear_selection();
-                self.anchor = None;
+                if self.selection.is_empty() {
+                    self.anchor = None;
+                }
             }
             Action::Flip(horizontal) => {
                 if self.selection.is_empty() {
@@ -1120,6 +1176,42 @@ impl Editor {
         });
     }
 
+    pub(crate) fn insert_anchor(
+        &mut self,
+        item: usize,
+        path: &kurbo::BezPath,
+        index: usize,
+        world: Point,
+    ) {
+        let before = self.document.clone();
+        if let Document::Vector(vector) = &mut self.document {
+            vector.replace_path(item, path);
+        }
+        self.anchor = Some((item, index));
+        self.invalidate();
+        self.record(before);
+        self.begin(
+            world,
+            GestureKind::Anchor {
+                item,
+                index,
+                control: None,
+            },
+        );
+    }
+
+    pub(crate) fn is_editable_text(&self, index: usize) -> bool {
+        matches!(
+            &self.document,
+            Document::Vector(vector)
+                if vector
+                    .items
+                    .get(index)
+                    .and_then(|item| item.editable_text())
+                    .is_some()
+        )
+    }
+
     pub(crate) fn clone_on_drag(&mut self, enabled: bool) {
         if let Some(gesture) = &mut self.gesture {
             gesture.clone_selection = enabled;
@@ -1170,12 +1262,29 @@ impl Editor {
                             if self.document.is_bitmap() {
                                 movement = Vec2::new(movement.x.round(), movement.y.round());
                             }
-                            if gesture.clone_selection
-                                && let Document::Vector(vector) = &mut self.document
-                            {
-                                let copied = vector.copy(self.selection.items());
-                                self.selection =
-                                    Selection::Vector(vector.paste(&copied, Vec2::ZERO));
+                            if gesture.clone_selection {
+                                match (&mut self.document, &self.selection) {
+                                    (Document::Vector(vector), Selection::Vector(items)) => {
+                                        let copied = vector.copy(items);
+                                        self.selection =
+                                            Selection::Vector(vector.paste(&copied, Vec2::ZERO));
+                                    }
+                                    (Document::Bitmap(bitmap), Selection::Bitmap(rect)) => {
+                                        let pixels = if let Some(floating) = &self.floating {
+                                            let mut selected = Bitmap::new(self.board);
+                                            selected.place(&floating.pixels, floating.transform);
+                                            selected.copy(*rect)
+                                        } else {
+                                            bitmap.copy(*rect)
+                                        };
+                                        self.floating = Some(FloatingBitmap::new(
+                                            bitmap.clone(),
+                                            pixels,
+                                            rect.origin(),
+                                        ));
+                                    }
+                                    _ => {}
+                                }
                             }
                             Affine::translate(movement)
                         }
@@ -1216,7 +1325,7 @@ impl Editor {
                 {
                     let moved = if let Some(control) = control {
                         let point = transform.inverse() * (transform * control.point + delta);
-                        geometry::move_control(&path, *control, point)
+                        geometry::move_control(&path, *index, *control, point, modifiers.alt)
                     } else {
                         let Some(anchor) = path
                             .elements()
@@ -1377,8 +1486,17 @@ impl Editor {
                 let path = match self.mode {
                     Mode::Brush => geometry::brush(points, self.vector_brush),
                     Mode::Eraser => {
-                        if finished {
-                            vector.erase(&geometry::brush(points, self.vector_eraser));
+                        if finished
+                            && let Some(next_sel) = vector.erase(
+                                &geometry::brush(points, self.vector_eraser),
+                                self.selection.items(),
+                            )
+                        {
+                            self.selection = if next_sel.is_empty() {
+                                Selection::None
+                            } else {
+                                Selection::Vector(next_sel)
+                            };
                         }
                         self.invalidate();
                         return;
@@ -1457,6 +1575,31 @@ impl Editor {
         }
     }
 
+    pub(crate) fn open_text_item(&mut self, index: usize) -> bool {
+        let existing = match &self.document {
+            Document::Vector(vector) => vector
+                .items
+                .get(index)
+                .and_then(|item| item.editable_text()),
+            Document::Bitmap(_) => None,
+        };
+        let Some((point, text, family, size)) = existing else {
+            return false;
+        };
+        self.selection = Selection::Vector(vec![index]);
+        self.refresh_styles();
+        self.font.clone_from(&family);
+        self.text = Some(TextEntry {
+            point,
+            text,
+            focus: true,
+            size,
+            item: Some(index),
+            original: Some((self.document.clone(), family)),
+        });
+        true
+    }
+
     pub(crate) fn begin_text(&mut self, point: Point) {
         let was_editing = self.text.is_some();
         self.commit_text();
@@ -1474,22 +1617,12 @@ impl Editor {
                                 .contains(point)
                         })
                         .and_then(|_| item.editable_text())
-                        .map(|text| (index, text))
+                        .map(|_| index)
                 }),
             _ => None,
         };
-        if let Some((index, (point, text, family, size))) = existing {
-            self.selection = Selection::Vector(vec![index]);
-            self.refresh_styles();
-            self.font.clone_from(&family);
-            self.text = Some(TextEntry {
-                point,
-                text,
-                focus: true,
-                size,
-                item: Some(index),
-                original: Some((self.document.clone(), family)),
-            });
+        if let Some(index) = existing {
+            self.open_text_item(index);
         } else if !was_editing {
             self.clear_selection();
             self.text = Some(TextEntry {
@@ -1506,20 +1639,13 @@ impl Editor {
     pub(crate) fn preview_text(&mut self) {
         if let Some(entry) = &self.text
             && let Some(index) = entry.item
-            && let Some((Document::Vector(original), original_font)) = &entry.original
             && let Document::Vector(vector) = &mut self.document
+            && let Some(item) = vector.items.get_mut(index)
         {
-            let item = &mut vector.items[index];
-            *item = original.items[index].clone();
-            let content_changed = item
+            let font_changed = item
                 .editable_text()
-                .is_some_and(|(_, text, _, _)| text != entry.text);
-            if content_changed || self.font != *original_font {
-                item.replace_text(
-                    &entry.text,
-                    (self.font != *original_font).then_some(self.font.as_str()),
-                );
-            }
+                .is_some_and(|(_, _, family, _)| family != self.font);
+            item.replace_text(&entry.text, font_changed.then_some(self.font.as_str()));
             self.invalidate();
         }
     }
@@ -1593,8 +1719,8 @@ impl Editor {
                     0.5 - point.x as f32 * scale,
                     0.5 - point.y as f32 * scale,
                 )?;
-                let color = pixmap.pixel(0, 0)?;
-                Some(Color32::from_rgba_premultiplied(
+                let color = pixmap.pixel(0, 0)?.demultiply();
+                Some(Color32::from_rgba_unmultiplied(
                     color.red(),
                     color.green(),
                     color.blue(),
@@ -1840,6 +1966,64 @@ mod tests {
             Vec::new()
         }
         fn set_stage_rect(&mut self, _: Option<[f32; 4]>) {}
+    }
+
+    #[test]
+    fn live_fill_change_survives_subsequent_typing_during_text_edit() {
+        let original = Element::text(Point::new(100.0, 100.0), "Hi", "Sans Serif");
+        let mut vector = Vector::default();
+        vector.items.push(Item::new(original));
+        let mut editor = Editor {
+            document: Document::Vector(vector),
+            ..Default::default()
+        };
+        editor.invalidate();
+        assert!(editor.open_text_item(0));
+        editor.style(ColorField::Fill, Paint::solid(Some(Color32::RED)));
+        editor.text.as_mut().unwrap().text = "Hello".into();
+        editor.preview_text();
+        editor.commit_text();
+        let style = vector::selection_style(editor.scene.as_deref().unwrap(), &[0]).unwrap();
+        assert_eq!(style.fill, Some(Paint::solid(Some(Color32::RED))));
+    }
+
+    #[test]
+    fn font_preview_cancel_restores_original_font_and_document() {
+        let original = Element::text(Point::new(100.0, 100.0), "Test", "Sans Serif");
+        let mut vector = Vector::default();
+        vector.items.push(Item::new(original));
+        let mut editor = Editor {
+            document: Document::Vector(vector),
+            selection: Selection::Vector(vec![0]),
+            ..Default::default()
+        };
+        editor.invalidate();
+        editor.preview_font("Marker");
+        assert_eq!(editor.font, "Marker");
+        editor.cancel_font_preview();
+        assert_eq!(editor.font, "Sans Serif");
+        let Document::Vector(vector) = &editor.document else {
+            panic!("Vector costume expected");
+        };
+        assert_eq!(vector.items[0].editable_text().unwrap().2, "Sans Serif");
+    }
+
+    #[test]
+    fn switching_to_text_mode_with_selected_text_starts_editing() {
+        let original = Element::text(Point::new(100.0, 100.0), "Editable", "Serif");
+        let mut vector = Vector::default();
+        vector.items.push(Item::new(original));
+        let mut editor = Editor {
+            document: Document::Vector(vector),
+            selection: Selection::Vector(vec![0]),
+            mode: Mode::Select,
+            ..Default::default()
+        };
+        editor.invalidate();
+        editor.set_mode(Mode::Text);
+        assert!(editor.text.is_some());
+        assert_eq!(editor.text.as_ref().unwrap().text, "Editable");
+        assert_eq!(editor.font, "Serif");
     }
 
     #[test]

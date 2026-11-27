@@ -131,12 +131,19 @@ impl Element {
 
     fn text_content(&self) -> String {
         let mut result = String::new();
+        let mut last_y: Option<&str> = self.get("y");
         for child in &self.children {
             match child {
                 Content::Text(text) => result.push_str(text),
                 Content::Element(span) => {
-                    if span.get("dy").is_some_and(|dy| dy != "0") && !result.is_empty() {
+                    let y = span.get("y");
+                    let new_line = span.get("dy").is_some_and(|dy| dy != "0")
+                        || (y.is_some() && last_y.is_some() && y != last_y);
+                    if new_line && !result.is_empty() {
                         result.push('\n');
+                    }
+                    if y.is_some() {
+                        last_y = y;
                     }
                     result.push_str(&span.text_content());
                 }
@@ -370,19 +377,17 @@ impl Element {
         false
     }
 
-    fn erase(&self, eraser: &BezPath) -> Option<Self> {
+    fn erase(&self, eraser: &BezPath, inherited: InheritedStyle<'_>) -> Option<(Vec<Self>, bool)> {
         let transform = self.affine();
         if transform.determinant().abs() < f64::EPSILON {
-            return Some(self.clone());
+            return Some((vec![self.clone()], false));
         }
+        let style = inherited.resolve(self);
         let eraser = transform.inverse() * eraser;
         if let Some(path) = self.bezier() {
-            let has_fill = self.property("fill") != Some("none") && self.tag != "line";
-            let has_stroke = self.property("stroke").is_some_and(|value| value != "none");
-            let width = self
-                .property("stroke-width")
-                .and_then(|width| width.parse().ok())
-                .unwrap_or(1.0);
+            let has_fill = style.fill != Some("none") && self.tag != "line";
+            let has_stroke = style.stroke.is_some_and(|value| value != "none");
+            let width = style.stroke_width;
             if (has_fill || has_stroke)
                 && path
                     .bounding_box()
@@ -391,63 +396,72 @@ impl Element {
                     .area()
                     > 0.0
             {
-                let mut replacement = Self::new("g");
-                if let Some(transform) = self.get("transform") {
-                    replacement.set("transform", transform);
-                }
-                let fill = has_fill.then(|| {
-                    geometry::difference(
-                        &path,
-                        &eraser,
-                        self.property("fill-rule") == Some("evenodd"),
-                    )
-                });
-                let stroke = has_stroke.then(|| geometry::stroke(&path, width));
-                let remainder = stroke
-                    .as_ref()
-                    .map(|stroke| geometry::difference(stroke, &eraser, false));
-                if fill.as_ref().is_none_or(|fill| *fill == path) && remainder == stroke {
-                    return Some(self.clone());
-                }
-                if let Some(fill) = fill.filter(|fill| !fill.is_empty()) {
-                    let mut node = self.with_path(&fill);
-                    node.remove("transform");
-                    node.set_property("stroke", "none");
-                    replacement.push(node);
-                }
-                if let Some(remainder) = remainder {
-                    if !remainder.is_empty() {
-                        let mut node = self.with_path(&remainder);
-                        node.remove("id");
-                        node.remove("transform");
-                        node.set_property("fill", self.property("stroke").unwrap_or("none"));
-                        if let Some(opacity) = self.property("stroke-opacity") {
-                            node.set_property("fill-opacity", opacity);
-                        }
-                        node.set_property("stroke", "none");
-                        replacement.push(node);
+                if has_fill {
+                    let pieces =
+                        geometry::difference_contours(&path, &eraser, style.fill_rule == Some("evenodd"));
+                    if pieces.len() == 1 && pieces[0] == path {
+                        return Some((vec![self.clone()], false));
                     }
+                    let elements: Vec<Self> = pieces
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, piece)| {
+                            let mut node = self.with_path(&piece);
+                            if index > 0 {
+                                node.remove("id");
+                            }
+                            node
+                        })
+                        .collect();
+                    return (!elements.is_empty()).then_some((elements, true));
                 }
-                return (!replacement.children.is_empty()).then_some(replacement);
+                if has_stroke && width > 0.0 {
+                    let stroke_outline = geometry::stroke(&path, width);
+                    let pieces = geometry::difference_contours(&stroke_outline, &eraser, false);
+                    if pieces.len() == 1 && pieces[0] == stroke_outline {
+                        return Some((vec![self.clone()], false));
+                    }
+                    let elements: Vec<Self> = pieces
+                        .into_iter()
+                        .map(|piece| {
+                            let mut node = self.with_path(&piece);
+                            node.remove("id");
+                            node.set_property("fill", style.stroke.unwrap_or("none"));
+                            if let Some(opacity) = style.stroke_opacity {
+                                node.set_property("fill-opacity", opacity);
+                            }
+                            node.set_property("stroke", "none");
+                            node
+                        })
+                        .collect();
+                    return (!elements.is_empty()).then_some((elements, true));
+                }
             }
         }
         let mut node = self.clone();
         if matches!(node.tag.as_str(), "g" | "a" | "svg" | "switch") {
-            node.children = self
-                .children
-                .iter()
-                .filter_map(|child| match child {
+            let mut changed = false;
+            let mut next_children = Vec::with_capacity(self.children.len());
+            for child in &self.children {
+                match child {
                     Content::Element(child) if !resource(&child.tag) => {
-                        child.erase(&eraser).map(Content::Element)
+                        if let Some((pieces, child_changed)) = child.erase(&eraser, style) {
+                            changed |= child_changed;
+                            next_children.extend(pieces.into_iter().map(Content::Element));
+                        } else {
+                            changed = true;
+                        }
                     }
-                    _ => Some(child.clone()),
-                })
-                .collect();
-            if node.children.is_empty() {
+                    _ => next_children.push(child.clone()),
+                }
+            }
+            if next_children.is_empty() {
                 return None;
             }
+            node.children = next_children;
+            return Some((vec![node], changed));
         }
-        Some(node)
+        Some((vec![node], false))
     }
 
     fn write(&self, output: &mut String) {
@@ -470,6 +484,42 @@ impl Element {
             }
         }
         let _ = write!(output, "</{}>", self.tag);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct InheritedStyle<'a> {
+    fill: Option<&'a str>,
+    stroke: Option<&'a str>,
+    stroke_width: f64,
+    stroke_opacity: Option<&'a str>,
+    fill_rule: Option<&'a str>,
+}
+
+impl<'a> Default for InheritedStyle<'a> {
+    fn default() -> Self {
+        Self {
+            fill: None,
+            stroke: None,
+            stroke_width: 1.0,
+            stroke_opacity: None,
+            fill_rule: None,
+        }
+    }
+}
+
+impl<'a> InheritedStyle<'a> {
+    fn resolve(self, element: &'a Element) -> Self {
+        Self {
+            fill: element.property("fill").or(self.fill),
+            stroke: element.property("stroke").or(self.stroke),
+            stroke_width: element
+                .property("stroke-width")
+                .and_then(|width| width.parse().ok())
+                .unwrap_or(self.stroke_width),
+            stroke_opacity: element.property("stroke-opacity").or(self.stroke_opacity),
+            fill_rule: element.property("fill-rule").or(self.fill_rule),
+        }
     }
 }
 
@@ -924,20 +974,51 @@ impl Vector {
         }
     }
 
-    pub fn erase(&mut self, eraser: &BezPath) {
-        self.items = self
-            .items
-            .iter()
-            .filter_map(|item| {
+    pub fn erase(&mut self, eraser: &BezPath, selection: &[usize]) -> Option<Vec<usize>> {
+        let run = |items: &[Item], only: Option<&[usize]>| -> (Vec<Item>, Vec<usize>, bool) {
+            let mut next = Vec::with_capacity(items.len());
+            let mut next_selection = Vec::new();
+            let mut changed = false;
+            for (index, item) in items.iter().enumerate() {
+                let targeted = only.is_none_or(|indices| indices.contains(&index));
                 let transform = item.transform;
-                if transform.determinant().abs() < f64::EPSILON {
-                    return Some(item.clone());
+                if !targeted || transform.determinant().abs() < f64::EPSILON {
+                    if only.is_some_and(|indices| indices.contains(&index)) {
+                        next_selection.push(next.len());
+                    }
+                    next.push(item.clone());
+                    continue;
                 }
-                item.node
-                    .erase(&(transform.inverse() * eraser))
-                    .map(|node| Item { node, transform })
-            })
-            .collect();
+                if let Some((pieces, item_changed)) =
+                    item.node
+                        .erase(&(transform.inverse() * eraser), InheritedStyle::default())
+                {
+                    changed |= item_changed;
+                    for node in pieces {
+                        if only.is_some() {
+                            next_selection.push(next.len());
+                        }
+                        next.push(Item { node, transform });
+                    }
+                } else {
+                    changed = true;
+                }
+            }
+            (next, next_selection, changed)
+        };
+        if !selection.is_empty() {
+            let (next, next_selection, changed) = run(&self.items, Some(selection));
+            if changed {
+                self.items = next;
+                return Some(next_selection);
+            }
+        }
+        let (next, _, changed) = run(&self.items, None);
+        if changed {
+            self.items = next;
+            return Some(Vec::new());
+        }
+        None
     }
 
     pub fn anchors(&self, index: usize) -> Option<(BezPath, Affine)> {
@@ -1412,6 +1493,26 @@ mod tests {
             Bitmap::from_pixmap(pixmap).pixels() == bitmap.pixels(),
             "embedded PNG changed the rendered pixels"
         );
+    }
+
+    #[test]
+    fn erasing_inherited_stroked_group_and_splitting_shapes_works() {
+        let svg = r#"<svg width="100" height="100">
+            <g fill="none" stroke="black" stroke-width="6">
+                <line x1="10" y1="50" x2="90" y2="50"/>
+            </g>
+            <rect x="10" y="10" width="80" height="20" fill="red"/>
+        </svg>"#;
+        let mut vector = Vector::import(svg, (50.0, 50.0).into(), ARTBOARD).unwrap();
+        // Cut vertically down the middle of the artboard.
+        let eraser = geometry::rectangle(
+            (ARTBOARD.center().x - 10.0, 0.0).into(),
+            (ARTBOARD.center().x + 10.0, 720.0).into(),
+        );
+        let erased = vector.erase(&eraser, &[]);
+        assert!(erased.is_some());
+        // The rectangle splits into 2 top-level items plus the group with 2 split stroke halves.
+        assert_eq!(vector.items.len(), 3);
     }
 
     #[test]

@@ -13,6 +13,42 @@ pub(crate) const FAMILIES: [&str; 7] = [
     "Scratch",
 ];
 
+pub(crate) const CHINESE: &str = r#""Microsoft YaHei", "微软雅黑", STXihei, "华文细黑""#;
+pub(crate) const JAPANESE: &str = r#""ヒラギノ角ゴ Pro W3", "Hiragino Kaku Gothic Pro", Osaka, "メイリオ", Meiryo, "ＭＳ Ｐゴシック", "MS PGothic""#;
+pub(crate) const KOREAN: &str = "Malgun Gothic";
+
+pub(crate) const CJK_FAMILIES: [(&str, &str); 3] = [
+    ("中文", CHINESE),
+    ("日本語", JAPANESE),
+    ("한국어", KOREAN),
+];
+
+pub(crate) fn is_builtin(family: &str) -> bool {
+    FAMILIES.contains(&family) || CJK_FAMILIES.iter().any(|&(_, f)| f == family)
+}
+
+pub(crate) fn display_name<'a>(family: &'a str, project: &'a ProjectFonts) -> &'a str {
+    if family == "Scratch" {
+        return "Mopeds";
+    }
+    if let Some(&(label, _)) = CJK_FAMILIES.iter().find(|&&(_, f)| f == family) {
+        return label;
+    }
+    if let Some((name, _)) = project.options.iter().find(|(_, f)| f == family) {
+        return name;
+    }
+    family
+}
+
+fn primary_family_name(family: &str) -> &str {
+    family
+        .split(',')
+        .next()
+        .unwrap_or(family)
+        .trim()
+        .trim_matches(|ch| ch == '"' || ch == '\'')
+}
+
 const FONT_FILES: [&[u8]; 7] = [
     include_bytes!("../assets/fonts/NotoSans-Medium.ttf"),
     include_bytes!("../assets/fonts/SourceSerifPro-Regular.ttf"),
@@ -56,6 +92,10 @@ impl ProjectFonts {
                     .copied()
                 {
                     result.data.push((font.name.clone(), id));
+                    let primary = primary_family_name(&font.family);
+                    if !primary.is_empty() && !primary.eq_ignore_ascii_case(&font.name) {
+                        result.data.push((primary.to_owned(), id));
+                    }
                 }
             }
         }

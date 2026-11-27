@@ -609,40 +609,66 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
             }
         }
         Mode::Text => {
-            let title = editor
-                .project_fonts
-                .options
-                .iter()
-                .find(|(_, family)| family == &editor.font)
-                .map_or(editor.font.as_str(), |(name, _)| name);
-            let response = dropdown(
+            let title = crate::fonts::display_name(&editor.font, &editor.project_fonts).to_owned();
+            let button_style = costume_font_style(&editor.font, 12.8);
+            let response = dropdown_styled(
                 ui,
                 Rect::from_min_size(pos2(x, center), vec2(136.0, 32.0)),
                 "paint-font",
-                title,
+                &title,
+                button_style,
                 theme,
             );
-            if let Some(popup) = popup(&response, theme, false).show(|ui| {
+            let mut hovered_font: Option<String> = None;
+            let shown = popup(&response, theme, false).show(|ui| {
+                editor.begin_font_preview();
                 let mut chosen = None;
                 egui::ScrollArea::vertical()
                     .max_height(288.0)
                     .show(ui, |ui| {
                         for font in rw_theme::text::CostumeFont::ALL {
+                            let label = crate::fonts::display_name(font.name(), &editor.project_fonts);
                             let style = TextStyle::new(rw_theme::text::Font::Costume(font), 16.0);
-                            if menu_row(ui, font.name(), None, true, theme, style) {
+                            let (clicked, hovered) =
+                                font_menu_row(ui, label, theme, style);
+                            if hovered {
+                                hovered_font = Some(font.name().to_owned());
+                            }
+                            if clicked {
                                 chosen = Some(font.name().to_owned());
                             }
                         }
+                        for (label, family) in crate::fonts::CJK_FAMILIES {
+                            let (clicked, hovered) =
+                                font_menu_row(ui, label, theme, TextStyle::gui(16.0));
+                            if hovered {
+                                hovered_font = Some(family.to_owned());
+                            }
+                            if clicked {
+                                chosen = Some(family.to_owned());
+                            }
+                        }
                         for (name, family) in &editor.project_fonts.options {
-                            if menu_item(ui, name, None, true, theme) {
+                            let (clicked, hovered) =
+                                font_menu_row(ui, name, theme, TextStyle::gui(16.0));
+                            if hovered {
+                                hovered_font = Some(family.clone());
+                            }
+                            if clicked {
                                 chosen = Some(family.clone());
                             }
                         }
                     });
                 chosen
-            }) && let Some(font) = popup.inner
-            {
-                editor.set_font(&font);
+            });
+            if let Some(popup) = shown {
+                if let Some(font) = popup.inner {
+                    editor.commit_font(&font);
+                } else if let Some(font) = hovered_font {
+                    editor.preview_font(&font);
+                }
+            } else if editor.font_preview.is_some() {
+                editor.cancel_font_preview();
             }
         }
         _ => {}
@@ -1615,7 +1641,7 @@ fn number(
             ui.painter(),
             rect.center(),
             Align2::CENTER_CENTER,
-            &format!("{value:.0}"),
+            format!("{value:.0}"),
             TextStyle::gui(12.0).bold(),
             theme.text_primary.gamma_multiply(0.3),
         );
@@ -1701,7 +1727,28 @@ fn dashed(painter: &egui::Painter, from: Pos2, to: Pos2, theme: &Theme) {
     }
 }
 
+fn costume_font_style(family: &str, size: f32) -> TextStyle {
+    rw_theme::text::CostumeFont::ALL
+        .into_iter()
+        .find(|font| font.name().eq_ignore_ascii_case(family))
+        .map_or_else(
+            || TextStyle::gui(size),
+            |font| TextStyle::new(rw_theme::text::Font::Costume(font), size),
+        )
+}
+
 fn dropdown(ui: &Ui, rect: Rect, key: &str, title: &str, theme: &Theme) -> Response {
+    dropdown_styled(ui, rect, key, title, TextStyle::gui(12.8), theme)
+}
+
+fn dropdown_styled(
+    ui: &Ui,
+    rect: Rect,
+    key: &str,
+    title: &str,
+    style: TextStyle,
+    theme: &Theme,
+) -> Response {
     let response = ui
         .interact(rect, ui.scope_id().with(key), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
@@ -1711,14 +1758,49 @@ fn dropdown(ui: &Ui, rect: Rect, key: &str, title: &str, theme: &Theme) -> Respo
         Stroke::new(1.0, theme.ui_black_transparent),
         StrokeKind::Inside,
     );
-    label(ui, rect.left_center() + vec2(8.0, 0.0), title, theme, 12.8);
+    let label_clip = Rect::from_min_max(
+        pos2(rect.left() + 9.0, rect.top()),
+        pos2(rect.right() - 20.0, rect.bottom()),
+    );
+    text::paint_aligned(
+        &ui.painter().with_clip_rect(label_clip),
+        pos2(rect.left() + 9.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        style,
+        theme.text_primary,
+    );
     CARET.paint(
         ui,
-        Rect::from_center_size(rect.right_center() - vec2(12.0, 0.0), Vec2::splat(8.0)),
+        Rect::from_center_size(rect.right_center() - vec2(13.0, 0.0), Vec2::splat(8.0)),
         Some(theme.looks_secondary),
         255,
     );
     response
+}
+
+fn font_menu_row(ui: &mut Ui, title: &str, theme: &Theme, style: TextStyle) -> (bool, bool) {
+    let (rect, response) = ui.allocate_exact_size(vec2(136.0, 36.0), Sense::click());
+    let hovered = response.hovered();
+    if hovered {
+        ui.painter().rect_filled(rect, 0.0, theme.looks_secondary);
+    }
+    text::paint_aligned(
+        ui.painter(),
+        pos2(rect.left() + 12.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        title,
+        style,
+        if hovered {
+            Color32::WHITE
+        } else {
+            theme.text_primary
+        },
+    );
+    (
+        response.on_hover_cursor(CursorIcon::PointingHand).clicked(),
+        hovered,
+    )
 }
 
 fn triangle(ui: &Ui, pos: Pos2, color: Color32) {
