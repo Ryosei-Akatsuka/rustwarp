@@ -1,20 +1,45 @@
-//! TODO: docs/ownership.md の担当範囲を実装する。
+//! # RustWarp サウンドエディタ
+//!
+//! TurboWarp (scratch-gui) の「音」タブ右側のサウンドエディタを再現する。
+//! サウンド一覧（asset panel）は `rw-gui::asset_list` の担当で、このクレートは詳細ペインだけを描く。
+//!
+//! ## ランタイムとの契約
+//!
+//! JS ブリッジ（`rw-bridge` / `web/`）は `Command::Raw` の `method` と `args_json` を解釈する。
+//! `args_json` は scratch-vm のメソッド引数に対応した JSON。
+//!
+//! | method | args_json | 意味 |
+//! |---|---|---|
+//! | `getSoundBuffer` | `[soundIndex]` | 選択サウンドの PCM を要求。応答は `Event::SoundData` |
+//! | `updateSoundBuffer` | `{"index":n,"samples":[f32...],"sampleRate":r}` | 編集後の PCM を反映（JS 側で AudioBuffer と WAV を作る） |
+//! | `renameSound` | `[soundIndex, name]` | 名前変更 |
+//! | `addSound` | `{"name":"...","samples":[f32...],"sampleRate":r}` | Copy to New。新しいサウンドを追加 |
+//! | `duplicateSound` | `[soundIndex]` | （一覧側が使う。参考） |
+//! | `deleteSound` | `[soundIndex]` | （一覧側が使う。参考） |
+//!
+//! ブリッジは次のイベントを返す:
+//!
+//! - `Event::SoundData { target, index, name, samples, rate, channels, size }`
+//!   サウンドの PCM（モノラル、0 チャンネル）。`channels` は AudioBuffer のチャンネル数、
+//!   `size` は WAV アセットのバイト数。
+//! - `Event::TargetsUpdate` — 名前・サンプル数・レートの更新に使う。
+//!
+//! JS 側は `updateSoundBuffer` で従来どおり `wav-encoder` を使って WAV を作ること
+//! （[`audio::AudioBuffer::encode_wav`] と同じバイト列になる）。編集の結果として
+//! `SoundData` を送り返す必要はない（ローカルのバッファが正であり、送ると再生が止まる）。
+//!
+//! ## 使い方
+//!
+//! `rw-app` は Sounds タブが選択されている間、毎フレーム [`Editor::show`] を呼ぶ。
+//! サウンド一覧で選択が変わったら [`Editor::set_selected_index`] を呼ぶ。
+//! ランタイムから届いたイベントは [`Editor::on_event`] に渡す。
 
-use rw_bridge::Runtime;
-use rw_core::AppState;
-use rw_theme::Theme;
+pub mod audio;
+pub mod demo;
+pub mod effects;
+pub mod player;
+pub mod waveform;
 
-#[derive(Default)]
-pub struct Editor {}
+mod editor;
 
-impl Editor {
-    pub fn show(&mut self, ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
-        let _ = (state, rt);
-        ui.painter().rect_filled(ui.max_rect(), 0.0, theme.ui_white);
-    }
-
-    /// ランタイムからの通知を受け取る。
-    pub fn on_event(&mut self, ev: &rw_core::Event) {
-        let _ = ev;
-    }
-}
+pub use editor::Editor;
