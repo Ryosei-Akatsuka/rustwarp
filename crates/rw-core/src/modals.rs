@@ -255,6 +255,9 @@ pub struct LibraryUiState {
     pub next_rotate_at: f64,
     pub scroll_to_top: bool,
     pub favorites: Vec<String>,
+    /// 開いた時点のお気に入り（`library.jsx` の `initialFavorites`）。
+    /// 「すべて」表示の先頭セクションはこれを使うので、お気に入りにしても並びが跳ねない。
+    pub initial_favorites: Vec<String>,
 }
 
 impl Default for LibraryUiState {
@@ -270,6 +273,7 @@ impl Default for LibraryUiState {
             next_rotate_at: 0.0,
             scroll_to_top: true,
             favorites: Vec::new(),
+            initial_favorites: Vec::new(),
         }
     }
 }
@@ -390,6 +394,8 @@ pub struct Modals {
     /// 開いているライブラリの種類（`stack` と同期）。
     pub library_kind: Option<LibraryKind>,
     pub library: LibraryUiState,
+    /// ライブラリを閉じても保持するお気に入り（localStorage の代わりにメモリ保持）。
+    pub library_favorites: Vec<String>,
     pub prompt: Option<PromptRequest>,
     prompt_results: Vec<PromptOutcome>,
     pub confirm: Option<ConfirmRequest>,
@@ -414,6 +420,8 @@ impl Modals {
     /// ライブラリを開く。検索・タグ・ホバー状態はリセットされる。
     pub fn open_library(&mut self, kind: LibraryKind) {
         self.library = LibraryUiState::default();
+        self.library.favorites = self.library_favorites.clone();
+        self.library.initial_favorites = self.library_favorites.clone();
         self.library_kind = Some(kind);
         self.open(ModalKind::Library(kind));
     }
@@ -435,6 +443,7 @@ impl Modals {
         match kind {
             ModalKind::Library(_) => {
                 self.library_kind = None;
+                self.library_favorites = self.library.favorites.clone();
                 self.library = LibraryUiState::default();
             }
             ModalKind::Prompt => self.prompt = None,

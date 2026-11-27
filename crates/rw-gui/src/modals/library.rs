@@ -231,6 +231,12 @@ fn is_favorite(lib: &LibraryUiState, item: &Item) -> bool {
     lib.favorites.iter().any(|f| f == favorite_key(item))
 }
 
+fn is_initial_favorite(lib: &LibraryUiState, item: &Item) -> bool {
+    lib.initial_favorites
+        .iter()
+        .any(|f| f == favorite_key(item))
+}
+
 fn toggle_favorite(lib: &mut LibraryUiState, item: &Item) {
     let key = favorite_key(item).to_string();
     if let Some(pos) = lib.favorites.iter().position(|f| *f == key) {
@@ -256,7 +262,7 @@ fn cells(items: &[Item], lib: &LibraryUiState) -> Vec<Option<(usize, bool)>> {
         let favorites: Vec<(usize, bool)> = items
             .iter()
             .enumerate()
-            .filter(|(_, item)| !item.separator && is_favorite(lib, item))
+            .filter(|(_, item)| !item.separator && is_initial_favorite(lib, item))
             .map(|(index, _)| (index, true))
             .collect();
         if !favorites.is_empty() {
@@ -278,7 +284,7 @@ fn cells(items: &[Item], lib: &LibraryUiState) -> Vec<Option<(usize, bool)>> {
         if item.separator || !item.has_tag(&lib.selected_tag) || !item.matches(&lib.filter_query) {
             continue;
         }
-        if is_favorite(lib, item) {
+        if is_initial_favorite(lib, item) {
             favorites.push(Some((index, true)));
         } else {
             others.push(Some((index, false)));
