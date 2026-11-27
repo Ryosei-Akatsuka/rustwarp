@@ -1,0 +1,257 @@
+//! TurboWarp's `tw:theme` local-storage format and system defaults.
+
+use serde::Serialize;
+use serde_json::Value;
+
+use crate::{Accent, Mode, Theme, blocks::BlockTheme};
+
+pub const STORAGE_KEY: &str = "tw:theme";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Preferences {
+    pub mode: Mode,
+    pub accent: Accent,
+    pub blocks: BlockTheme,
+}
+
+impl Preferences {
+    /// TurboWarp gives the system high-contrast preference priority over dark mode.
+    pub fn from_system(dark: bool, high_contrast: bool) -> Self {
+        if high_contrast {
+            Self {
+                blocks: BlockTheme::HighContrast,
+                ..Self::default()
+            }
+        } else if dark {
+            Self {
+                mode: Mode::Dark,
+                ..Self::default()
+            }
+        } else {
+            Self::default()
+        }
+    }
+
+    /// Decode a saved preference relative to the current system defaults.
+    pub fn from_storage(saved: Option<&str>, system: Self) -> Self {
+        let Some(saved) = saved else {
+            return system;
+        };
+        match saved {
+            "dark" => {
+                return Self {
+                    mode: Mode::Dark,
+                    ..Self::default()
+                };
+            }
+            "light" => return Self::default(),
+            _ => {}
+        }
+        let Ok(Value::Object(fields)) = serde_json::from_str(saved) else {
+            return system;
+        };
+
+        // The upstream uses JS truthiness for missing preferences before validating each enum.
+        let setting = |name| {
+            fields.get(name).filter(|value| match value {
+                Value::Null => false,
+                Value::Bool(value) => *value,
+                Value::Number(value) => value.as_f64() != Some(0.0),
+                Value::String(value) => !value.is_empty(),
+                _ => true,
+            })
+        };
+        let mode = setting("gui").map_or(system.mode, |value| match value.as_str() {
+            Some("dark") => Mode::Dark,
+            _ => Mode::Light,
+        });
+        let accent = setting("accent").map_or(system.accent, |value| match value.as_str() {
+            Some("blue") => Accent::Blue,
+            Some("purple") => Accent::Purple,
+            Some("rainbow") => Accent::Rainbow,
+            _ => Accent::Red,
+        });
+        let blocks = setting("blocks").map_or(system.blocks, |value| match value.as_str() {
+            Some("dark") => BlockTheme::Dark,
+            Some("high-contrast") => BlockTheme::HighContrast,
+            Some("custom") => BlockTheme::Custom,
+            _ => BlockTheme::Three,
+        });
+        Self {
+            mode,
+            accent,
+            blocks,
+        }
+    }
+
+    /// Encode only preferences that differ from the system. `None` removes the key.
+    pub fn to_storage(self, system: Self) -> Option<String> {
+        #[derive(Serialize)]
+        struct Overrides {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            accent: Option<&'static str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            gui: Option<&'static str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            blocks: Option<&'static str>,
+        }
+        let accent = (self.accent != system.accent).then_some(match self.accent {
+            Accent::Red => "red",
+            Accent::Purple => "purple",
+            Accent::Blue => "blue",
+            Accent::Rainbow => "rainbow",
+        });
+        let gui = (self.mode != system.mode).then_some(match self.mode {
+            Mode::Light => "light",
+            Mode::Dark => "dark",
+        });
+        let blocks = (self.blocks != system.blocks && self.blocks != BlockTheme::Custom).then_some(
+            match self.blocks {
+                BlockTheme::Three => "three",
+                BlockTheme::Dark => "dark",
+                BlockTheme::HighContrast => "high-contrast",
+                BlockTheme::Custom => "custom",
+            },
+        );
+
+        if accent.is_none() && gui.is_none() && blocks.is_none() {
+            return None;
+        }
+        serde_json::to_string(&Overrides {
+            accent,
+            gui,
+            blocks,
+        })
+        .ok()
+    }
+
+    pub fn theme(self) -> Theme {
+        Theme::new(self.mode, self.accent, self.blocks)
+    }
+}
+
+impl From<&Theme> for Preferences {
+    fn from(theme: &Theme) -> Self {
+        Self {
+            mode: theme.mode,
+            accent: theme.accent,
+            blocks: theme.blocks,
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+mod web {
+
+    use wasm_bindgen::{JsCast, closure::Closure};
+    use web_sys::{Event, MediaQueryList, Storage};
+
+    use super::*;
+
+    const DARK_QUERY: &str = "(prefers-color-scheme: dark)";
+    const HIGH_CONTRAST_QUERY: &str = "(prefers-contrast: more)";
+
+    fn media(query: &str) -> Option<MediaQueryList> {
+        web_sys::window()?.match_media(query).ok().flatten()
+    }
+
+    fn storage() -> Option<Storage> {
+        web_sys::window()?.local_storage().ok().flatten()
+    }
+
+    impl Preferences {
+        pub fn system() -> Self {
+            Self::from_system(
+                media(DARK_QUERY).is_some_and(|query| query.matches()),
+                media(HIGH_CONTRAST_QUERY).is_some_and(|query| query.matches()),
+            )
+        }
+
+        pub fn detect() -> Self {
+            let saved = storage().and_then(|storage| storage.get_item(STORAGE_KEY).ok().flatten());
+            Self::from_storage(saved.as_deref(), Self::system())
+        }
+
+        pub fn persist(self) {
+            if let Some(storage) = storage() {
+                let _ = match self.to_storage(Self::system()) {
+                    Some(saved) => storage.set_item(STORAGE_KEY, &saved),
+                    None => storage.remove_item(STORAGE_KEY),
+                };
+            }
+        }
+    }
+
+    /// Keeps the browser's preference-change listeners alive until dropped.
+    pub struct SystemPreferenceListener {
+        queries: [MediaQueryList; 2],
+        handler: Closure<dyn FnMut(Event)>,
+    }
+
+    impl SystemPreferenceListener {
+        pub fn new(on_change: impl Fn(Preferences) + 'static) -> Option<Self> {
+            let queries = [media(DARK_QUERY)?, media(HIGH_CONTRAST_QUERY)?];
+            let handler =
+                Closure::wrap(Box::new(move |_: Event| on_change(Preferences::detect()))
+                    as Box<dyn FnMut(Event)>);
+            let listener = Self { queries, handler };
+            for query in &listener.queries {
+                query
+                    .add_event_listener_with_callback(
+                        "change",
+                        listener.handler.as_ref().unchecked_ref(),
+                    )
+                    .ok()?;
+            }
+            Some(listener)
+        }
+    }
+
+    impl Drop for SystemPreferenceListener {
+        fn drop(&mut self) {
+            for query in &self.queries {
+                let _ = query.remove_event_listener_with_callback(
+                    "change",
+                    self.handler.as_ref().unchecked_ref(),
+                );
+            }
+        }
+    }
+
+    /// Reflect values from guiHelpers.js that the browser itself consumes.
+    pub(crate) fn apply_document(theme: &Theme) {
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            return;
+        };
+        let scheme = if theme.color_scheme == Mode::Dark {
+            "dark"
+        } else {
+            "light"
+        };
+        if let Some(root) = document.document_element() {
+            if let Some(root) = root.dyn_ref::<web_sys::HtmlElement>() {
+                let _ = root.style().set_property("color-scheme", scheme);
+            }
+        }
+        let Some(head) = document.head() else { return };
+        let meta = head
+            .query_selector("meta[name=theme-color]")
+            .ok()
+            .flatten()
+            .or_else(|| {
+                let meta = document.create_element("meta").ok()?;
+                meta.set_attribute("name", "theme-color").ok()?;
+                head.append_child(&meta).ok()?;
+                Some(meta)
+            });
+        if let Some(meta) = meta {
+            let [r, g, b, _] = theme.menu_bar_background.to_srgba_unmultiplied();
+            let _ = meta.set_attribute("content", &format!("#{r:02x}{g:02x}{b:02x}"));
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use web::SystemPreferenceListener;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use web::apply_document;
