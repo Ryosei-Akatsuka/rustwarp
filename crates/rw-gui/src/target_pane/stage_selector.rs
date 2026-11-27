@@ -145,7 +145,7 @@ pub fn show(
         Pos2::new(rect.center().x, rect.bottom() - 12.0 - MAIN_BUTTON / 2.0),
         Vec2::splat(MAIN_BUTTON),
     );
-    let spec = ActionMenuSpec {
+    let mut spec = ActionMenuSpec {
         title: rw_i18n::t(
             "gui.spriteSelector.addBackdropFromLibrary",
             "Choose a Backdrop",
@@ -179,6 +179,7 @@ pub fn show(
         ],
         tooltip_place: TooltipPlace::Left,
     };
+    super::action_menu::apply_default(ui.ctx(), "backdrop", &mut spec);
     action_menu::show(ui, id.with("add"), main_rect, &spec, rt, theme);
 
     if response.clicked()

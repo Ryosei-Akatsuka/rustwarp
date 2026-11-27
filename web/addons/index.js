@@ -75,6 +75,7 @@ export function installAddons(vm, host) {
     scripts.set("mute-project", ({ addon }) => runtime.enableMute(addon));
     scripts.set("vol-slider", ({ addon }) => runtime.enableVolume(addon));
     scripts.set("debugger", ({ addon }) => runtime.enableDebugger(addon));
+    scripts.set("editor-stepping", ({ addon }) => runtime.enableStepping(addon));
     scripts.set("tw-disable-cloud-variables", () => {
         if (host.setCloudEnabled) host.setCloudEnabled(false);
         else vm.setCloudProvider(null);
@@ -148,6 +149,8 @@ export function installAddons(vm, host) {
         }
         for (const notify of notifications) notify();
         for (const record of records.values()) run(record, late);
+        const stage = page.document?.getElementById("stage");
+        if (stage) stage.style.borderRadius = records.get("remove-curved-stage-border").enabled ? "0" : "";
     }
 
     function listen(name, handle) {

@@ -2,6 +2,7 @@
 //! `components/controls` の再現。緑の旗・停止・Turbo Mode ラベルを並べる。
 
 use egui::{pos2, vec2, Color32, CornerRadius, FontId, Pos2, Rect, Sense, Ui};
+use rw_addons::{Addons, stage::ProjectMode};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command};
 use rw_theme::Theme;
@@ -19,6 +20,7 @@ const CONTROL_PRIMARY: Color32 = Color32::from_rgb(0xFF, 0xAB, 0x19);
 pub const HEIGHT: f32 = BUTTON_SIZE;
 
 /// `origin`（左上）から緑の旗・停止ボタン・Turbo Mode を描く。
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut Ui,
     state: &mut AppState,
@@ -26,9 +28,13 @@ pub fn show(
     theme: &Theme,
     origin: Pos2,
     small: bool,
+    mode: ProjectMode,
+    addons: &Addons,
 ) {
     let y = origin.y;
-    let mut x = origin.x;
+    let reverse = addons.active().reverse_stage_controls();
+    let step = if reverse { -BUTTON_SIZE } else { BUTTON_SIZE };
+    let mut x = if reverse { origin.x - BUTTON_SIZE } else { origin.x };
 
     // 緑の旗
     let green_flag = Rect::from_min_size(pos2(x, y), vec2(BUTTON_SIZE, BUTTON_SIZE));
@@ -52,7 +58,7 @@ pub fn show(
         theme.looks_secondary,
         green_flag.shrink(ICON_PADDING),
     );
-    if response.clicked() {
+    if response.clicked() && !addons.green_flag_click(ui.input(|input| input.modifiers)) {
         // TW: shift+クリックで Turbo Mode、右クリックで FPS 切り替え。
         let shift = ui.input(|i| i.modifiers.shift);
         if shift {
@@ -63,7 +69,12 @@ pub fn show(
             rt.send(Command::GreenFlag);
         }
     }
-    x += BUTTON_SIZE;
+    x += step;
+    if addons.active().enabled("pause") {
+        let rect = Rect::from_min_size(pos2(x, y), vec2(BUTTON_SIZE, BUTTON_SIZE));
+        addons.show_pause_button(&mut super::row(ui, rect, reverse), theme);
+        x += step;
+    }
 
     // 停止
     let stop_all = Rect::from_min_size(pos2(x, y), vec2(BUTTON_SIZE, BUTTON_SIZE));
@@ -90,7 +101,16 @@ pub fn show(
     if response.clicked() {
         rt.send(Command::StopAll);
     }
-    x += BUTTON_SIZE;
+    x += step;
+
+    let row = if reverse {
+        Rect::from_min_max(pos2(ui.min_rect().left(), y), pos2(x + BUTTON_SIZE, y + HEIGHT))
+    } else {
+        Rect::from_min_max(pos2(x, y), pos2(ui.max_rect().right(), y + HEIGHT))
+    };
+    let mut indicators = super::row(ui, row, reverse);
+    addons.show_stage_indicators(&mut indicators, theme, state, mode);
+    x = if reverse { indicators.min_rect().left() - BUTTON_SIZE } else { indicators.min_rect().right() };
 
     // Turbo Mode（`.turbo-container { padding: 0.25rem }` + アイコンの 0.25rem マージン）
     if state.turbo {

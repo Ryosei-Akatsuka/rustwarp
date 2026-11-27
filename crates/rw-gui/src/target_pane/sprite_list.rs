@@ -87,7 +87,8 @@ pub fn show(
             details: None,
             number: None,
             selected: selected == Some(sprite.id.as_str()),
-            show_delete: true,
+            show_delete: rw_addons::Addons::settings_for(ui.ctx())
+                .is_none_or(|settings| settings.show_asset_delete(rw_addons::theme::AssetKind::Sprite)),
             thumbnail,
             placeholder: None,
         };
@@ -177,6 +178,9 @@ pub fn show(
             drag.active = false;
         }
         if item.response.clicked() && !item.response.dragged() {
+            if ui.input(|input| input.modifiers.shift) {
+                rw_addons::Addons::move_sprite_to_front(ui.ctx(), &sprite.id);
+            }
             rt.send(Command::SetEditingTarget {
                 id: sprite.id.clone(),
             });

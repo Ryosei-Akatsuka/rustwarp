@@ -27,22 +27,24 @@ async function thumbnail(url) {
     return fromBase64(canvas.toDataURL("image/png").split(",")[1]);
 }
 
-function makeScript(vm, target, rootId) {
+function makeScript(vm, target, rootId, blockIds) {
     const root = target.blocks.getBlock(rootId);
     if (!root || root.shadow) throw new Error("The script is no longer in the workspace.");
     const blocks = [];
     const seen = new Set();
+    const included = blockIds && new Set(blockIds);
     function visit(id, parent) {
-        if (!id || seen.has(id)) return;
+        if (!id || seen.has(id) || (included && !included.has(id))) return;
         const block = target.blocks.getBlock(id);
         if (!block) return;
         seen.add(id);
-        blocks.push({ ...block, topLevel: parent === null, parent });
+        const next = included && !included.has(block.next) ? null : block.next;
+        blocks.push({ ...block, topLevel: parent === null, parent, next });
         for (const { block: input, shadow } of Object.values(block.inputs)) {
             visit(input, id);
             visit(shadow, id);
         }
-        visit(block.next, id);
+        visit(next, id);
     }
     visit(rootId, null);
     return new TextEncoder().encode(JSON.stringify(vm.exportStandaloneBlocks(blocks))).buffer;
@@ -136,7 +138,7 @@ export function installBackpack(vm) {
         const type = source.kind;
         let bodyData, thumbnailData, name, mime;
         if (type === "script") {
-            bodyData = makeScript(vm, target, source.block);
+            bodyData = makeScript(vm, target, source.block, source.blockIds);
             thumbnailData = await thumbnail("data:image/svg+xml," + encodeURIComponent(source.thumbnail));
             name = "code";
             mime = "application/json";

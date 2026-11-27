@@ -98,6 +98,7 @@ impl Layout {
     ) -> Self {
         let mut result = Self::default();
         let mut measures = BTreeMap::new();
+        let settings = rw_addons::Addons::settings_for(ctx);
         for root in &workspace.roots {
             let mut pending = vec![(root, false)];
             while let Some((id, ready)) = pending.pop() {
@@ -118,6 +119,7 @@ impl Layout {
                         home,
                         definitions,
                         palette,
+                        settings.as_deref(),
                         &measures,
                         &choices,
                     );
@@ -387,16 +389,31 @@ impl Measure {
         def: Definition,
         definitions: &Definitions,
         palette: Palette,
+        settings: Option<&rw_addons::SettingsStore>,
         measured: &BTreeMap<Id, Arc<Measure>>,
         choices: &impl Fn(&Block, &Arg) -> Vec<(String, String)>,
     ) -> Self {
-        let shape = block.shape(definitions);
+        let square_setting = match block.opcode.as_str() {
+            "text" | "argument_editor_string_number" => Some("text"),
+            "math_number" | "math_integer" | "math_whole_number" | "math_positive_number" | "math_angle" | "note" => Some("number"),
+            "colour_picker" => Some("color"),
+            _ => None,
+        };
+        let square = settings.is_some_and(|settings| {
+            settings.enabled("editor-square-inputs") && square_setting.is_some_and(|key| settings.bool_setting("editor-square-inputs", key))
+        });
+        let shape = if square { Shape::Square } else { block.shape(definitions) };
         let shadow_field = block.shadow && !block.opcode.starts_with("argument_reporter_");
         let input_text = block.opcode == "text" || block.opcode.starts_with("math_");
         let define_hat = block.opcode == "procedures_definition";
         let mut colors = palette.block(&def);
+        let block_colors = settings.and_then(|settings| settings.block_colors(&def.category, def.extension.then_some(colors[0])));
+        let field_colors = settings.and_then(rw_addons::SettingsStore::field_colors);
+        if let Some(custom) = block_colors {
+            colors = [custom.primary, custom.secondary, custom.tertiary];
+        }
         if input_text {
-            colors.fill(palette.get("textField"));
+            colors.fill(field_colors.map_or_else(|| palette.get("textField"), |custom| custom.input));
         } else if block.opcode == "colour_picker" {
             colors[0] = block
                 .fields
@@ -406,7 +423,11 @@ impl Measure {
         } else if shadow_field {
             colors[0] = colors[1];
         }
-        let text_color = palette.get(if input_text { "textFieldText" } else { "text" });
+        let text_color = if input_text {
+            field_colors.map_or_else(|| palette.get("textFieldText"), |custom| custom.input_text)
+        } else {
+            block_colors.map_or_else(|| palette.get("text"), |custom| custom.text)
+        };
         let rows = rows(block, &def);
         let has_mouth = rows.iter().any(|row| row.statement.is_some());
         let mut width = if has_mouth {

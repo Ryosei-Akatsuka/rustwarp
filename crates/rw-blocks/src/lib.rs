@@ -1,5 +1,6 @@
 //! TurboWarp's vertical block editor. See the crate README for runtime and addon integration.
 
+mod addon_hooks;
 mod connect;
 mod definitions;
 mod export;
@@ -111,6 +112,7 @@ pub struct AddonAction {
 /// A script copied from the workspace to an external drop zone.
 pub struct ScriptDrop {
     pub block: String,
+    pub block_ids: Vec<String>,
     pub thumbnail: String,
 }
 
@@ -162,6 +164,7 @@ struct FieldEdit {
     from_flyout: bool,
     field: FieldHit,
     value: String,
+    search: String,
     anchor: Rect,
     fresh: bool,
     touch: bool,
@@ -189,7 +192,12 @@ impl History {
 
 /// Editable block workspace connected through [Runtime].
 pub struct Editor {
+    base_options: RenderOptions,
     options: RenderOptions,
+    addon_settings: Option<Arc<rw_addons::SettingsStore>>,
+    flyout_lock: Option<bool>,
+    flyout_visible: bool,
+    insert_at: Option<Pos2>,
     format: Option<wgpu::TextureFormat>,
     hooks: Option<Arc<dyn Hooks>>,
     addon_actions: Vec<AddonAction>,
@@ -227,8 +235,9 @@ pub struct Editor {
     dialog: Option<widgets::Dialog>,
     sequence: u64,
     instance_key: String,
-    clipboard: Option<(Workspace, Id)>,
+    clipboard: Option<(Workspace, Id, bool)>,
     highlights: BTreeSet<Id>,
+    executing_blocks: Vec<Id>,
     report: Option<(Id, String)>,
 }
 
@@ -252,7 +261,12 @@ impl Editor {
         #[cfg(target_arch = "wasm32")]
         let time = (js_sys::Date::now() as u64) ^ (js_sys::Math::random() * u32::MAX as f64) as u64;
         Self {
+            base_options: RenderOptions::default(),
             options: RenderOptions::default(),
+            addon_settings: None,
+            flyout_lock: None,
+            flyout_visible: false,
+            insert_at: None,
             format,
             hooks: None,
             addon_actions: Vec::new(),
@@ -292,15 +306,17 @@ impl Editor {
             instance_key: format!("rw-{time:x}-{instance:x}"),
             clipboard: None,
             highlights: BTreeSet::new(),
+            executing_blocks: Vec::new(),
             report: None,
         }
     }
 
     pub fn render_options(&self) -> &RenderOptions {
-        &self.options
+        &self.base_options
     }
 
     pub fn set_render_options(&mut self, options: RenderOptions) {
+        self.base_options.clone_from(&options);
         self.options = options;
         self.zoom = self.zoom.clamp(self.min_zoom(), self.max_zoom());
     }
@@ -337,6 +353,13 @@ impl Editor {
             self.highlights.insert(block_id.to_owned());
         } else {
             self.highlights.remove(block_id);
+        }
+    }
+
+    pub fn set_executing_blocks(&mut self, ids: &[String]) {
+        if self.executing_blocks != ids {
+            self.executing_blocks.clear();
+            self.executing_blocks.extend_from_slice(ids);
         }
     }
 
@@ -544,6 +567,7 @@ impl Editor {
                 rect.bottom(),
             ),
         );
+        self.refresh_addon_options(ui, categories, flyout);
         let workspace = Rect::from_min_max(
             if self.options.show_flyout {
                 flyout.right_top()
@@ -560,9 +584,9 @@ impl Editor {
         );
         self.synchronize(state, rt);
         self.rebuild(ui.ctx(), state, theme, palette);
-        self.input(
-            ui, &response, workspace, flyout, categories, state, rt, palette,
-        );
+        if !self.block_gesture(ui, &response, workspace) {
+            self.input(ui, &response, workspace, flyout, categories, state, rt, palette);
+        }
         self.rebuild(ui.ctx(), state, theme, palette);
         self.draw(ui, workspace, flyout, categories, state, rt, theme, palette);
         self.context_menu(ui, &response, workspace, rt);
@@ -719,17 +743,27 @@ impl Editor {
         let at = self.view(workspace).world(start) - offset;
         let source = source.clone();
         let mut floating = Workspace::default();
-        let (root, before) = if from_flyout {
-            let Some(root) = floating.import(&source, &id, Pos2::ZERO, true, || self.new_id())
+        let modifiers = ctx.input(|input| input.modifiers);
+        let behavior = self.addon_settings.as_deref().map(|settings| settings.block_drag(rw_addons::blocks::DragGesture {
+            modifiers, flyout: from_flyout, context_menu_duplicate: false, already_duplicating: false,
+            procedure_definition: source.blocks[&id].opcode == "procedures_definition",
+            has_parent: source.parents().contains_key(id.as_str()), shadow: source.blocks[&id].shadow,
+        }));
+        let single = behavior.is_some_and(|behavior| behavior.single_block);
+        let (root, before) = if from_flyout || behavior.is_some_and(|behavior| behavior.duplicate) {
+            let Some(root) = floating.import(&source, &id, Pos2::ZERO, !single, || self.new_id())
             else {
                 return;
             };
             (root, None)
         } else {
-            let ids = source.descendants(&id);
+            if single {
+                self.heal_next(&id);
+            }
+            let ids = self.workspace.descendants(&id);
             floating.blocks.extend(
                 ids.iter()
-                    .map(|id| ((*id).to_owned(), source.blocks[*id].clone())),
+                    .map(|id| ((*id).to_owned(), self.workspace.blocks[*id].clone())),
             );
             floating.comments.extend(
                 source
@@ -778,18 +812,24 @@ impl Editor {
     fn remove_block(&mut self, id: &str, heal: bool, rt: &mut dyn Runtime) {
         let old = self.workspace.clone();
         if heal {
-            let parent = old.parents().get(id).cloned();
-            let at = self.layout.block(id).map_or(Pos2::ZERO, |block| block.at);
-            if let Some(next) = old.blocks.get(id).and_then(|b| b.next.clone()) {
-                self.workspace.detach(&next, at);
-                if let Some(parent) = parent {
-                    self.workspace.connect(&next, &parent, true, at);
-                }
-            }
+            self.heal_next(id);
         }
         self.workspace.remove_tree(id);
         self.selected_block = None;
         self.finish(old, rt);
+    }
+
+    fn heal_next(&mut self, id: &str) {
+        let Some(next) = self.workspace.blocks.get(id).and_then(|block| block.next.clone()) else {
+            return;
+        };
+        let parent = self.workspace.parents().get(id).cloned();
+        let at = self.layout.block(id).map_or(Pos2::ZERO, |block| block.at);
+        self.workspace.detach(&next, at);
+        if let Some(parent) = parent {
+            self.workspace.detach(id, at);
+            self.workspace.connect(&next, &parent, true, at);
+        }
     }
 }
 

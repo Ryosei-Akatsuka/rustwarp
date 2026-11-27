@@ -31,6 +31,7 @@ enum Entry {
 }
 
 pub(crate) struct Category {
+    pub id: String,
     pub name: String,
     pub color: [Color32; 2],
     pub y: f32,
@@ -352,6 +353,7 @@ impl Flyout {
             [colors[0], colors[2]]
         };
         self.categories.push(Category {
+            id,
             name,
             color,
             y: 0.0,

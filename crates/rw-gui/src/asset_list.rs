@@ -130,6 +130,7 @@ pub fn show_kind(
         return selected;
     };
     let is_stage = target.is_stage;
+    let settings = rw_addons::Addons::settings_for(ui.ctx());
     let count = match kind {
         AssetKind::Costumes => target.costumes.len(),
         AssetKind::Sounds => target.sounds.len(),
@@ -223,10 +224,13 @@ pub fn show_kind(
                 )
             }
         };
-        let show_delete = match kind {
+        let show_delete = (match kind {
             AssetKind::Costumes => count > 1,
             AssetKind::Sounds => true,
-        };
+        }) && settings.as_ref().is_none_or(|settings| settings.show_asset_delete(match kind {
+            AssetKind::Costumes => rw_addons::theme::AssetKind::Costume,
+            AssetKind::Sounds => rw_addons::theme::AssetKind::Sound,
+        }));
         let options = ItemOptions {
             name,
             details: details.as_deref(),
@@ -244,7 +248,7 @@ pub fn show_kind(
         } else if item.response.secondary_clicked()
             && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos())
         {
-            open_item_menu(ui, menu_id, pos, kind, index, count > 1);
+            open_item_menu(ui, menu_id, pos, kind, index, (count, &target.id));
         }
         if item.response.drag_started() {
             let (backpack_kind, asset_id) = match kind {
@@ -328,7 +332,13 @@ pub fn show_kind(
         Pos2::new(rect.center().x, rect.bottom() - 12.0 - MAIN_BUTTON / 2.0),
         Vec2::splat(MAIN_BUTTON),
     );
-    let spec = action_spec(kind, is_stage);
+    let mut spec = action_spec(kind, is_stage);
+    let asset = match kind {
+        AssetKind::Costumes if is_stage => "backdrop",
+        AssetKind::Costumes => "costume",
+        AssetKind::Sounds => "sound",
+    };
+    action_menu::apply_default(ui.ctx(), asset, &mut spec);
     action_menu::show(ui, menu_id.with("add"), main_rect, &spec, rt, theme);
 
     // 削除・選択の反映
@@ -378,7 +388,7 @@ fn open_item_menu(
     pos: Pos2,
     kind: AssetKind,
     index: usize,
-    can_delete: bool,
+    (count, target): (usize, &str),
 ) {
     let (duplicate, export) = match kind {
         AssetKind::Costumes => ("duplicateCostume", "exportCostume"),
@@ -402,7 +412,23 @@ fn open_item_menu(
             command: raw(export, format!("{{\"index\":{index}}}")),
         },
     ];
-    if can_delete {
+    if rw_addons::Addons::settings_for(ui.ctx()).is_some_and(|settings| settings.enabled("move-to-top-bottom")) {
+        let method = match kind {
+            AssetKind::Costumes => "reorderCostume",
+            AssetKind::Sounds => "reorderSound",
+        };
+        for (destination, label) in [(0, "Move to top"), (count - 1, "Move to bottom")] {
+            if index != destination {
+                items.push(ContextMenuItem {
+                    label: label.to_owned(),
+                    dangerous: false,
+                    bordered: false,
+                    command: raw(method, serde_json::json!([target, index, destination]).to_string()),
+                });
+            }
+        }
+    }
+    if count > 1 {
         items.push(ContextMenuItem {
             label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDelete", "delete"),
             dangerous: true,

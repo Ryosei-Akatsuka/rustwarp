@@ -135,6 +135,8 @@ enum MenuAction {
     Rename(Id),
     DeleteVariable(Id),
     EditProcedure(Id),
+    BlockAddon(rw_addons::blocks::BlockAction),
+    Switch(&'static rw_addons::switches::BlockSwitch),
     Addon(String),
 }
 
@@ -166,7 +168,8 @@ impl Editor {
                 workspace
             };
             let grid_painter = painter.with_clip_rect(painter.clip_rect().intersect(grid_rect));
-            grid(&grid_painter, grid_rect, view, palette.get("gridColor"));
+            let grid_size = self.addon_settings.as_deref().and_then(rw_addons::SettingsStore::script_grid).unwrap_or(40.0);
+            grid(&grid_painter, grid_rect, view, palette.get("gridColor"), grid_size);
         }
         render::draw(
             painter,
@@ -188,6 +191,19 @@ impl Editor {
                     outline,
                     Stroke::new(4.0 * view.zoom, palette.get("stackGlow")),
                 ));
+            }
+        }
+        if let Some(color) = self.addon_settings.as_deref()
+            .filter(|settings| settings.enabled("editor-stepping"))
+            .and_then(|settings| settings.color_setting("editor-stepping", "highlight-color"))
+        {
+            for id in &self.executing_blocks {
+                if let Some(block) = self.layout.block(id) {
+                    wp.add(egui::Shape::closed_line(
+                        block.measure.path.iter().map(|point| view.point(block.at + point.to_vec2())).collect(),
+                        Stroke::new(4.0 * view.zoom, color),
+                    ));
+                }
             }
         }
         self.draw_comments(&wp, view);
@@ -455,12 +471,16 @@ impl Editor {
                 inner.rect_filled(row, 0.0, palette.get("toolboxSelected"));
             }
             let center = pos2(row.center().x, row.top() + 16.0);
+            let colors = self.addon_settings.as_deref().and_then(|settings| settings.block_colors(&category.id, None));
             inner.circle(
                 center,
                 9.5,
-                category.color[0],
-                Stroke::new(1.0, category.color[1]),
+                colors.map_or(category.color[0], |custom| custom.icon_background),
+                Stroke::new(1.0, colors.map_or(category.color[1], |custom| custom.icon_border)),
             );
+            if let Some(icon) = self.addon_settings.as_deref().and_then(|settings| settings.palette_icon(&category.id)) {
+                egui::Image::new(icon).paint_at(ui, Rect::from_center_size(center, vec2(12.0, 12.0)));
+            }
             render::paint_text(
                 &inner,
                 pos2(center.x, row.top() + 34.0),
@@ -655,8 +675,26 @@ impl Editor {
         if let Some(hooks) = &self.hooks {
             hooks.context_menu(block_view, &mut items);
         }
+        use rw_addons::blocks::{BlockAction, Menu};
+        let settings = self.addon_settings.clone();
+        let block = self.context_block.as_deref().and_then(|id| self.workspace.blocks.get(id));
+        let menu = block.map_or(Menu::Workspace { has_clipboard: self.clipboard.is_some() }, |block| Menu::Block {
+            is_shadow: block.shadow,
+            at_root: self.context_block.as_ref().is_some_and(|id| self.workspace.roots.contains(id)),
+            is_reporter: block.shape(&self.definitions).reporter(),
+        });
+        let mut popup = egui::Popup::context_menu(response);
+        let menu_colors = settings.as_deref().filter(|settings| settings.enabled("editor-colored-context-menus"))
+            .and_then(|_| self.context_block.as_deref()).and_then(|id| self.layout.block(id))
+            .map(|block| block.measure.colors);
+        if let Some([fill, _, border]) = menu_colors {
+            popup = popup.frame(egui::Frame::popup(ui.style()).fill(fill).stroke(Stroke::new(1.0, border)));
+        }
         let mut chosen = None;
-        response.context_menu(|ui| {
+        popup.show(|ui| {
+            if menu_colors.is_some() {
+                ui.visuals_mut().override_text_color = Some(Color32::WHITE);
+            }
             let mut entry = |ui: &mut egui::Ui, enabled, label: &str, action| {
                 if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
                     chosen = Some(action);
@@ -737,6 +775,25 @@ impl Editor {
                 };
                 entry(ui, count > 0, &label, MenuAction::DeleteAll);
             }
+            if let Some(settings) = settings.as_deref() {
+                if let Some(block) = block.filter(|block| !block.shadow) {
+                    let procedure = block.mutation.as_ref().and_then(|mutation| mutation.attr("proccode"));
+                    for rule in settings.block_switches(&block.opcode, procedure) {
+                        let label = rule.msg.clone().unwrap_or_else(|| {
+                            rule.opcode.as_deref().and_then(|opcode| definitions::definition(&self.definitions, opcode))
+                                .and_then(|definition| definition.rows.first())
+                                .map(|(label, _)| label.clone())
+                                .unwrap_or_else(|| block.opcode.replace('_', " "))
+                        });
+                        entry(ui, true, &label, MenuAction::Switch(rule));
+                    }
+                }
+                for action in settings.block_menu(menu) {
+                    if !matches!(action, BlockAction::CopyReporter | BlockAction::SaveImage | BlockAction::RenameMessage) {
+                        entry(ui, true, action.label(), MenuAction::BlockAddon(action));
+                    }
+                }
+            }
             for item in items {
                 entry(ui, item.enabled, &item.label, MenuAction::Addon(item.id));
             }
@@ -808,6 +865,27 @@ impl Editor {
                 };
                 if let Some(mutation) = mutation {
                     self.dialog = Some(Dialog::Procedure(Procedure::from_mutation(mutation)));
+                }
+            }
+            Some(MenuAction::BlockAddon(action)) => {
+                match action {
+                    BlockAction::Paste => self.paste_blocks(self.context_at, rt),
+                    BlockAction::CleanUpPlus => self.cleanup_plus(None, rt),
+                    BlockAction::MakeSpace => self.cleanup_plus(self.context_block.clone().as_deref(), rt),
+                    BlockAction::CopyAll | BlockAction::CopyBlock | BlockAction::CutBlock => {
+                        if let Some(id) = self.context_block.clone() {
+                            self.clipboard = Some((self.workspace.clone(), id.clone(), action == BlockAction::CopyAll));
+                            if action == BlockAction::CutBlock {
+                                self.remove_block(&id, true, rt);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some(MenuAction::Switch(rule)) => {
+                if let Some(id) = self.context_block.clone() {
+                    self.switch_block(&id, rule, rt);
                 }
             }
             Some(MenuAction::Addon(id)) => self.addon_actions.push(AddonAction {
@@ -882,7 +960,8 @@ impl Editor {
             arg.kind.as_str(),
             "field_number" | "field_numberdropdown" | "field_angle"
         );
-        let touch = numeric && edit.touch;
+        let settings = self.addon_settings.clone();
+        let touch = numeric && (edit.touch || settings.as_deref().is_some_and(|settings| settings.enabled("number-pad")));
         let options = if menu {
             toolbox::menu_options(&self.workspace, state, block, arg)
         } else {
@@ -901,6 +980,14 @@ impl Editor {
             .show(ui.ctx(), |ui| {
                 style.show(ui, |ui| {
                     if menu {
+                        let options = if let Some(settings) = settings.as_deref().filter(|settings| settings.enabled("editor-searchable-dropdowns"))
+                            && options.len() > 1
+                        {
+                            let search = ui.add(egui::TextEdit::singleline(&mut edit.search).hint_text("Search"));
+                            if edit.fresh && arg.kind != "field_numberdropdown" { search.request_focus(); }
+                            settings.filter_dropdown(&edit.search, options.into_iter().map(|(label, value)| (value, label)))
+                                .into_iter().map(|(value, label)| (label, value)).collect()
+                        } else { options };
                         egui::ScrollArea::vertical()
                             .max_height(240.0)
                             .show(ui, |ui| {
@@ -962,6 +1049,10 @@ impl Editor {
                             edit.value = format!("#{r:02x}{g:02x}{b:02x}");
                             edit.hsv = Some(hsv);
                         }
+                        if let Some(color) = settings.as_deref().and_then(|settings| rw_addons::blocks::hex_color_input(ui, settings, rgb)) {
+                            edit.value = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
+                            edit.hsv = None;
+                        }
                     } else if !menu || arg.kind == "field_numberdropdown" {
                         let response = ui.add(
                             egui::TextEdit::singleline(&mut edit.value)
@@ -985,6 +1076,9 @@ impl Editor {
                                 ));
                                 egui::TextEdit::store_state(ui.ctx(), response.id, edit_state);
                             }
+                        }
+                        if numeric && response.has_focus() && let Some(settings) = settings.as_deref() {
+                            settings.step_number(ui, &mut edit.value);
                         }
                         if arg.kind == "field_angle" {
                             let mut angle: f32 = edit.value.parse().unwrap_or(0.0);
@@ -1823,11 +1917,12 @@ fn theme_frame(palette: Palette) -> Frame {
         .stroke(Stroke::new(1.0, palette.get("contextMenuBorder")))
 }
 
-fn grid(painter: &Painter, rect: Rect, view: View, color: Color32) {
-    let spacing = 40.0 * view.zoom;
+fn grid(painter: &Painter, rect: Rect, view: View, color: Color32, grid_size: f32) {
+    let spacing = grid_size * view.zoom;
     let extent = 2.0 * view.zoom;
-    let mut x = rect.left() + (view.origin.x - rect.left() + 20.5 * view.zoom).rem_euclid(spacing);
-    let start_y = rect.top() + (view.origin.y - rect.top() + 20.5 * view.zoom).rem_euclid(spacing);
+    let offset = (grid_size * 0.5 + 0.5) * view.zoom;
+    let mut x = rect.left() + (view.origin.x - rect.left() + offset).rem_euclid(spacing);
+    let start_y = rect.top() + (view.origin.y - rect.top() + offset).rem_euclid(spacing);
     while x < rect.right() {
         let mut y = start_y;
         while y < rect.bottom() {

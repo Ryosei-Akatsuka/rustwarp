@@ -316,6 +316,78 @@ impl SettingsStore {
             })
             .collect()
     }
+
+    pub fn step_number(&self, ui: &Ui, value: &mut String) -> bool {
+        let addon = "editor-number-arrow-keys";
+        let Some((current, places)) = decimal(value).filter(|_| self.enabled(addon)) else {
+            return false;
+        };
+        let modifiers = ui.input(|input| input.modifiers);
+        let mode = if modifiers.shift {
+            "shift"
+        } else if modifiers.alt {
+            "alt"
+        } else {
+            "regular"
+        };
+        let step = if self.bool_setting(addon, "useCustom") {
+            let number = self.string_setting(addon, &format!("{mode}Custom"));
+            if number.is_empty() { "0" } else { number }
+        } else {
+            match self.string_setting(addon, mode) {
+                "hundredth" => "0.01",
+                "tenth" => "0.1",
+                "one" => "1",
+                "ten" => "10",
+                _ => "0",
+            }
+        };
+        let Some((step, step_places)) = decimal(step) else {
+            return false;
+        };
+        let scale = step_places.max(places);
+        let Some(current) = current.checked_mul(10_i128.pow(scale - places)) else {
+            return false;
+        };
+        let Some(step) = step.abs().checked_mul(10_i128.pow(scale - step_places)) else {
+            return false;
+        };
+        let direction = ui.input_mut(|input| {
+            if input.consume_key(modifiers, Key::ArrowUp) {
+                1
+            } else if input.consume_key(modifiers, Key::ArrowDown) {
+                -1
+            } else {
+                0
+            }
+        });
+        let Some(next) = current
+            .checked_add(direction * step)
+            .filter(|_| direction != 0)
+        else {
+            return false;
+        };
+        let magnitude = next.unsigned_abs();
+        let unit = 10_u128.pow(scale);
+        *value = format!("{}{}", if next < 0 { "-" } else { "" }, magnitude / unit);
+        let remainder = magnitude % unit;
+        if remainder != 0 {
+            let decimal = format!("{remainder:0width$}", width = scale as usize);
+            value.push('.');
+            value.push_str(decimal.trim_end_matches('0'));
+        }
+        true
+    }
+}
+
+fn decimal(value: &str) -> Option<(i128, u32)> {
+    if value.is_empty() || value.len() > 30 {
+        return None;
+    }
+    let decimal_places = value
+        .split_once('.')
+        .map_or(0, |(_, rest)| rest.len() as u32);
+    Some((value.replacen('.', "", 1).parse().ok()?, decimal_places))
 }
 
 impl BlockAddons {

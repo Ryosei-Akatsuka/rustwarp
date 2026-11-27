@@ -6,6 +6,7 @@
 //! 全画面時は `.stage-header-wrapper-overlay`（背景 `$fullscreen-accent`）になる。
 
 use egui::{pos2, vec2, Color32, CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui};
+use rw_addons::{Addons, stage::ProjectMode};
 use rw_bridge::Runtime;
 use rw_core::{AppState, StageSizeMode};
 use rw_theme::{metrics, Theme};
@@ -77,16 +78,19 @@ pub fn show(
     rt: &mut dyn Runtime,
     theme: &Theme,
     layout: StageHeaderLayout,
+    addons: &mut Addons,
 ) {
     if layout.overlay {
         // `.stage-header-wrapper-overlay { background-color: $fullscreen-accent }`
         ui.painter()
             .rect_filled(ui.max_rect(), 0.0, FULLSCREEN_ACCENT);
-        show_controls(ui, state, rt, theme, layout);
-        show_fullscreen_exit_button(ui, state, theme, layout);
+        show_controls(ui, state, rt, theme, layout, addons);
+        show_fullscreen_exit_button(ui, state, theme, layout, addons.active().reverse_stage_controls());
     } else {
-        show_controls(ui, state, rt, theme, layout);
-        show_editor_buttons(ui, state, theme, layout);
+        if !addons.stage_hidden() {
+            show_controls(ui, state, rt, theme, layout, addons);
+        }
+        show_editor_buttons(ui, state, theme, layout, addons);
     }
 }
 
@@ -96,13 +100,15 @@ fn show_controls(
     rt: &mut dyn Runtime,
     theme: &Theme,
     layout: StageHeaderLayout,
+    addons: &Addons,
 ) {
     let menu = layout.menu_rect;
     let y = menu_y(menu, controls::HEIGHT);
-    let x = menu.min.x;
+    let x = if addons.active().reverse_stage_controls() { menu.right() } else { menu.left() };
     // `.stage-menu-wrapper { padding-top/bottom: $space }` の中身は 28px だが、
     // ボタンは align-items: center で 44px の中央に置かれる。
-    controls::show(ui, state, rt, theme, pos2(x, y), layout.small);
+    let mode = if layout.overlay { ProjectMode::Player } else { ProjectMode::Editor };
+    controls::show(ui, state, rt, theme, pos2(x, y), layout.small, mode, addons);
 }
 
 fn show_fullscreen_exit_button(
@@ -110,11 +116,12 @@ fn show_fullscreen_exit_button(
     state: &mut AppState,
     theme: &Theme,
     layout: StageHeaderLayout,
+    reverse: bool,
 ) {
     let menu = layout.menu_rect;
     let y = menu_y(menu, BUTTON_SIZE);
     let rect = Rect::from_min_size(
-        pos2(menu.max.x - BUTTON_SIZE, y),
+        pos2(if reverse { menu.left() } else { menu.right() - BUTTON_SIZE }, y),
         vec2(BUTTON_SIZE, BUTTON_SIZE),
     );
     if fullscreen_button(ui, rect, Icon::Unfullscreen, theme).clicked() {
@@ -127,13 +134,15 @@ fn show_editor_buttons(
     state: &mut AppState,
     theme: &Theme,
     layout: StageHeaderLayout,
+    addons: &mut Addons,
 ) {
     let menu = layout.menu_rect;
     let y = menu_y(menu, BUTTON_SIZE);
+    let reverse = addons.active().reverse_stage_controls() && !addons.stage_hidden();
 
     // 全画面ボタン（`.stage-size-row > div > .stage-button`）
     let fullscreen_rect = Rect::from_min_size(
-        pos2(menu.max.x - BUTTON_SIZE, y),
+        pos2(if reverse { menu.left() } else { menu.right() - BUTTON_SIZE }, y),
         vec2(BUTTON_SIZE, BUTTON_SIZE),
     );
     if fullscreen_button(ui, fullscreen_rect, Icon::Fullscreen, theme).clicked() {
@@ -156,9 +165,12 @@ fn show_editor_buttons(
     if layout.show_fixed_large {
         buttons.insert(1, (StageSizeMode::Large, Icon::LargeStage));
     }
+    if reverse {
+        buttons.reverse();
+    }
 
     let group_width = BUTTON_SIZE * buttons.len() as f32;
-    let group_left = group_right - group_width;
+    let group_left = if reverse { fullscreen_rect.right() + TOGGLE_GAP } else { group_right - group_width };
     // `.stage-size-row > * { background-color: $ui-white; border-radius: $form-radius }`
     let group_rect = Rect::from_min_size(pos2(group_left, y), vec2(group_width, BUTTON_SIZE));
     ui.painter()
@@ -206,6 +218,22 @@ fn show_editor_buttons(
             state.stage_size = *mode;
         }
     }
+    let hide_width = if addons.active().enabled("hide-stage") { BUTTON_SIZE } else { 0.0 };
+    let width = hide_width + addons.stage_tools_width();
+    if width > 0.0 {
+        let left = if reverse { group_rect.right() + TOGGLE_GAP } else { group_left - TOGGLE_GAP - width };
+        let mut tools = row(ui, Rect::from_min_size(pos2(left, y), vec2(width, BUTTON_SIZE)), reverse);
+        addons.show_stage_hide_button(&mut tools, theme);
+        addons.show_stage_tools(&mut tools, theme);
+    }
+}
+
+pub(super) fn row(ui: &mut Ui, rect: Rect, reverse: bool) -> Ui {
+    let layout = if reverse { egui::Layout::right_to_left(egui::Align::Center) }
+        else { egui::Layout::left_to_right(egui::Align::Center) };
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+    child.spacing_mut().item_spacing.x = 0.0;
+    child
 }
 
 /// `.stage-button`（全画面 / 全画面解除）。

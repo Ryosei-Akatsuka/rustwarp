@@ -21,6 +21,7 @@ use egui::{
     UiBuilder,
 };
 use rw_bridge::Runtime;
+use rw_addons::blocks::Location;
 use rw_core::{AppState, EditorTab, StageSize, StageSizeMode};
 use rw_theme::{metrics, Theme};
 
@@ -76,6 +77,9 @@ pub struct RustWarpApp {
     addons: rw_addons::Addons,
     backpack: Backpack,
     asset_selection: Option<(EditorTab, String, usize)>,
+    pending_block: Option<(String, String)>,
+    fullscreen_exit: u32,
+    browser_fullscreen: bool,
 }
 
 impl RustWarpApp {
@@ -97,11 +101,18 @@ impl RustWarpApp {
             addons: Default::default(),
             backpack: Backpack::default(),
             asset_selection: None,
+            pending_block: None,
+            fullscreen_exit: 0,
+            browser_fullscreen: false,
         }
     }
 
     fn pump_events(&mut self) {
         for ev in self.rt.poll() {
+            if matches!(ev, rw_core::Event::ProjectLoaded) {
+                self.pending_block = None;
+                self.asset_selection = None;
+            }
             self.state.apply(&ev);
             self.blocks.on_event(&ev);
             self.paint.on_event(&ev);
@@ -213,6 +224,23 @@ impl Layout {
         self.stage_header
     }
 
+    fn move_stage_left(&mut self) {
+        let stage_shift = vec2(self.body.left() + metrics::SPACE - self.stage_header.left(), 0.0);
+        let editor_shift = vec2(self.stage_header.width() + 2.0 * metrics::SPACE, 0.0);
+        self.stage_header = self.stage_header.translate(stage_shift);
+        self.stage_frame = self.stage_frame.translate(stage_shift);
+        self.stage_rect = self.stage_rect.translate(stage_shift);
+        self.target_wrapper = self.target_wrapper.translate(stage_shift);
+        self.tab_list = self.tab_list.translate(editor_shift);
+        self.tab_panel = self.tab_panel.translate(editor_shift);
+    }
+
+    fn hide_stage(&mut self) {
+        self.tab_list = Rect::from_min_size(self.body.min, self.tab_list.size());
+        self.tab_panel = Rect::from_min_max(pos2(self.body.left(), self.tab_list.bottom()), self.body.max);
+        self.stage_header = Rect::from_min_max(self.body.min, pos2(self.body.right() - metrics::SPACE, self.tab_list.bottom()));
+    }
+
     /// 固定 large ステージを選べるか（`StageHeader.showFixedLargeSize`）。
     fn show_fixed_large(&self) -> bool {
         show_fixed_large_size(self.custom)
@@ -313,6 +341,10 @@ impl eframe::App for RustWarpApp {
         let theme = self.theme.clone();
         let rt = self.rt.as_mut();
         let state = &mut self.state;
+        if self.fullscreen_exit != self.addons.runtime().fullscreen_exit {
+            self.fullscreen_exit = self.addons.runtime().fullscreen_exit;
+            state.fullscreen = false;
+        }
 
         // `StageHeader.checkInvalidStageSizeMode`: large が選べない環境では full にする。
         if state.stage_size == StageSizeMode::Large
@@ -322,14 +354,22 @@ impl eframe::App for RustWarpApp {
         }
 
         let viewport = ui.max_rect();
+        let mut location = None;
 
         if state.fullscreen {
             self.backpack.layout(&ctx, Rect::NOTHING, self.addons.active(), false);
             // 全画面時は通常のエディター UI を描かない（DOM 上は後ろに残るが、
             // オーバーレイが全面を覆うので見えない）。同じ widget ID の重複も避ける。
-            show_fullscreen(ui, state, rt, &theme, viewport);
+            show_fullscreen(ui, state, rt, &theme, viewport, &mut self.addons);
         } else {
-            let layout = Layout::new(viewport, state.custom_stage_size, state.stage_size);
+            let mut layout = Layout::new(viewport, state.custom_stage_size, state.stage_size);
+            let stage_hidden = self.addons.stage_hidden();
+            let stage_radius = self.addons.active().stage_radius(STAGE_RADIUS as f32);
+            if stage_hidden {
+                layout.hide_stage();
+            } else if self.addons.active().stage_on_left() {
+                layout.move_stage_left();
+            }
 
             // メニューバー
             component_ui(ui, layout.menu_bar, |ui| {
@@ -338,7 +378,11 @@ impl eframe::App for RustWarpApp {
 
             // `.body-wrapper { background-color: $ui-primary }`。
             // ステージの矩形は透明のまま残し、下の scratch-render canvas を見せる。
-            paint_stage_surround(ui, layout.body, layout.stage_frame, theme.ui_primary);
+            if stage_hidden {
+                ui.painter().rect_filled(layout.body, 0.0, theme.ui_primary);
+            } else {
+                paint_stage_surround(ui, layout.body, layout.stage_frame, theme.ui_primary, stage_radius);
+            }
 
             // タブパネル（ブロック / コスチューム / 音）
             let strip = self.backpack.layout(&ctx, layout.tab_panel, self.addons.active(), self.addons.show_backpack());
@@ -346,11 +390,22 @@ impl eframe::App for RustWarpApp {
             component_ui(ui, tab_panel, |ui| match state.tab {
                 EditorTab::Code => {
                     self.blocks.set_script_drop_zone(self.backpack.script_drop_zone(&ctx));
+                    self.blocks.set_executing_blocks(&self.addons.runtime().executing_blocks);
                     self.blocks.show(ui, state, rt, &theme);
+                    let (settings, tools) = self.addons.blocks();
+                    self.blocks.show_insert(&ctx, settings, tools, rt);
+                    location = tools.find_history(&ctx, settings);
+                    if let Some((target, block)) = self.pending_block.as_ref()
+                        && self.blocks.current_target() == Some(target)
+                        && self.blocks.focus_block(block)
+                    {
+                        self.pending_block = None;
+                        ctx.request_repaint();
+                    }
                     if let Some(target) = state.editing_target.as_deref()
                         && let Some(script) = self.blocks.take_script_drop()
                     {
-                        self.backpack.save_script(&ctx, target, script.block, script.thumbnail);
+                        self.backpack.save_script(&ctx, target, script.block, script.block_ids, script.thumbnail);
                     }
                     if let Some(pointer) = ctx.input(|input| input.pointer.interact_pos())
                         && let Some((rect, position)) = self.blocks.workspace_drop(pointer)
@@ -392,7 +447,14 @@ impl eframe::App for RustWarpApp {
             }
 
             // タブ（パネルの上に 1px 重なる）
-            show_tabs(ui, state, &theme, layout.tab_list);
+            let tabs_end = show_tabs(ui, state, &theme, layout.tab_list);
+            let (settings, tools) = self.addons.blocks();
+            if settings.enabled("find-bar") && tabs_end + 160.0 < layout.tab_panel.right() {
+                let area = Rect::from_min_size(pos2(tabs_end + 8.0, layout.tab_list.top() + 12.0), vec2(164.0, 26.0));
+                let items = self.blocks.find_items(state);
+                let choice = component_ui(ui, area, |ui| tools.show_find(ui, settings, &items));
+                location = choice.or(location);
+            }
 
             // ステージヘッダー
             let header_layout = StageHeaderLayout::editor(
@@ -401,26 +463,59 @@ impl eframe::App for RustWarpApp {
                 layout.show_fixed_large(),
             );
             component_ui(ui, layout.stage_header, |ui| {
-                rw_gui::stage_header::show(ui, state, rt, &theme, header_layout);
+                rw_gui::stage_header::show(ui, state, rt, &theme, header_layout, &mut self.addons);
             });
 
             // ステージ枠（透明な stage_rect の周りだけを塗る）
-            draw_stage_frame(ui, layout.stage_frame, &theme);
+            if !stage_hidden {
+                draw_stage_frame(ui, layout.stage_frame, &theme, stage_radius);
+                self.addons.paint_gamepad_cursor(ui, layout.stage_rect, layout.custom.width, layout.custom.height);
+            }
 
             // スプライト一覧 / ステージセレクター
             let target_wrapper = layout.target_wrapper;
-            if target_wrapper.is_positive() {
+            if !stage_hidden && target_wrapper.is_positive() {
                 component_ui(ui, target_wrapper, |ui| {
                     rw_gui::target_pane::show(ui, state, rt, &theme);
                 });
             }
             self.backpack.show(ui, strip, &theme, self.addons.active(), state.tab == EditorTab::Code && self.blocks.dragging_script());
 
-            state.stage_rect = Some(rect_to_array(layout.stage_rect));
+            state.stage_rect = (!stage_hidden).then(|| rect_to_array(layout.stage_rect));
+        }
+
+        if let Some(location) = self.addons.show_stage_dialogs(&ctx).or(location) {
+            let (tab, target) = match location {
+                Location::Block { target, block } => {
+                    self.pending_block = Some((target.clone(), block));
+                    (EditorTab::Code, target)
+                }
+                Location::Costume { target, index } => {
+                    self.asset_selection = Some((EditorTab::Costumes, target.clone(), index));
+                    (EditorTab::Costumes, target)
+                }
+                Location::Sound { target, index } => {
+                    self.asset_selection = Some((EditorTab::Sounds, target.clone(), index));
+                    (EditorTab::Sounds, target)
+                }
+            };
+            if state.targets.iter().any(|item| item.id == target) {
+                state.tab = tab;
+                if state.editing_target.as_deref() != Some(target.as_str()) {
+                    rt.send(rw_core::Command::SetEditingTarget { id: target });
+                }
+                ctx.request_repaint();
+            }
         }
 
         rw_gui::modals::show(&ctx, state, rt, &theme);
         rt.set_stage_rect(state.stage_rect);
+        let browser_fullscreen = state.fullscreen && self.addons.active().enabled("fullscreen")
+            && self.addons.active().bool_setting("fullscreen", "browserFullscreen");
+        if browser_fullscreen != self.browser_fullscreen {
+            self.browser_fullscreen = browser_fullscreen;
+            self.addons.set_browser_fullscreen(browser_fullscreen);
+        }
     }
 }
 
@@ -431,9 +526,18 @@ fn show_fullscreen(
     rt: &mut dyn Runtime,
     theme: &Theme,
     viewport: Rect,
+    addons: &mut rw_addons::Addons,
 ) {
     let custom = state.custom_stage_size;
-    let (stage_width, stage_height) = fullscreen_stage_dimensions(viewport, custom);
+    let toolbar = if addons.active().enabled("fullscreen") {
+        addons.active().string_setting("fullscreen", "toolbar")
+    } else { "show" };
+    let toolbar_in_layout = toolbar != "hide" && toolbar != "hover";
+    let header_height = if toolbar_in_layout { HEADER_HEIGHT } else { 0.0 };
+    let toolbar_visible = toolbar_in_layout || (toolbar == "hover"
+        && ui.ctx().pointer_hover_pos().is_some_and(|pointer| pointer.y <= viewport.top() + HEADER_HEIGHT));
+    let stage_viewport = Rect::from_min_max(viewport.min, viewport.max + vec2(0.0, HEADER_HEIGHT - header_height));
+    let (stage_width, stage_height) = fullscreen_stage_dimensions(stage_viewport, custom);
 
     // `.stage-header-wrapper-overlay { position: fixed; top: 0; left: 0; right: 0 }`
     let header_rect = Rect::from_min_size(viewport.min, vec2(viewport.width(), HEADER_HEIGHT));
@@ -446,7 +550,7 @@ fn show_fullscreen(
     // `.stage-wrapper.full-screen { top: $stage-menu-height; left: 0; right: 0; bottom: 0;
     //                              background-color: $fullscreen-background; padding: 3px }`
     let wrapper = Rect::from_min_max(
-        pos2(viewport.min.x, viewport.min.y + HEADER_HEIGHT),
+        pos2(viewport.min.x, viewport.min.y + header_height),
         viewport.max,
     );
     let frame = Rect::from_min_size(
@@ -460,15 +564,19 @@ fn show_fullscreen(
         ),
     );
     // ステージの矩形は透明のまま残す（下の canvas を見せる）。
-    paint_stage_surround(ui, wrapper, frame, theme.ui_white);
+    let stage_radius = addons.active().stage_radius(STAGE_RADIUS as f32);
+    paint_stage_surround(ui, wrapper, frame, theme.ui_white, stage_radius);
 
     let header_layout = StageHeaderLayout::overlay(menu_rect, false);
-    component_ui(ui, header_rect, |ui| {
-        rw_gui::stage_header::show(ui, state, rt, theme, header_layout);
-    });
+    if toolbar_visible {
+        component_ui(ui, header_rect, |ui| {
+            rw_gui::stage_header::show(ui, state, rt, theme, header_layout, addons);
+        });
+    }
 
     // `align-items: center` で横方向だけ中央寄せ。上は padding 3px。
-    draw_stage_frame(ui, frame, theme);
+    draw_stage_frame(ui, frame, theme, stage_radius);
+    addons.paint_gamepad_cursor(ui, frame.shrink(STAGE_BORDER), custom.width, custom.height);
     state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
 
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -493,7 +601,7 @@ fn component_ui<R>(ui: &mut egui::Ui, rect: Rect, add_contents: impl FnOnce(&mut
 
 /// `area` を `color` で塗る。`frame`（ステージの外枠）の内側は透明のまま残し、
 /// 下の scratch-render canvas を見せる。角丸の外側だけを塗る。
-fn paint_stage_surround(ui: &Ui, area: Rect, frame: Rect, color: Color32) {
+fn paint_stage_surround(ui: &Ui, area: Rect, frame: Rect, color: Color32, radius: f32) {
     let painter = ui.painter();
     let strips = [
         // 上
@@ -520,10 +628,10 @@ fn paint_stage_surround(ui: &Ui, area: Rect, frame: Rect, color: Color32) {
 
     // ステージ枠の角（角丸の外側）を背景で埋める。
     if frame.intersects(area) {
-        paint_rounded_corner_masks(painter, frame, STAGE_RADIUS as f32, color);
+        paint_rounded_corner_masks(painter, frame, radius, color);
         // 枠の 1px リングも背景で埋める。CSS では border が親の背景色の上に
         // 半透明で乗るので、透明な egui canvas のままだと色が変わってしまう。
-        paint_stage_ring(painter, frame, STAGE_RADIUS as f32, STAGE_BORDER, color);
+        paint_stage_ring(painter, frame, radius, STAGE_BORDER, color);
     }
 }
 
@@ -639,10 +747,10 @@ fn paint_rounded_corner_masks(painter: &egui::Painter, rect: Rect, radius: f32, 
 }
 
 /// `.stage { border: 1px solid $ui-black-transparent; border-radius: $space }`
-fn draw_stage_frame(ui: &Ui, frame: Rect, theme: &Theme) {
+fn draw_stage_frame(ui: &Ui, frame: Rect, theme: &Theme, radius: f32) {
     ui.painter().rect_stroke(
         frame,
-        CornerRadius::same(STAGE_RADIUS),
+        CornerRadius::same(radius as u8),
         Stroke::new(STAGE_BORDER, theme.ui_black_transparent),
         StrokeKind::Inside,
     );
@@ -693,7 +801,7 @@ fn paint_extension_button(ui: &Ui, panel: Rect, theme: &Theme) {
 }
 
 /// Code / Costumes / Sounds のタブ。react-tabs + gui.css の見た目を再現する。
-fn show_tabs(ui: &mut Ui, state: &mut AppState, theme: &Theme, list: Rect) {
+fn show_tabs(ui: &mut Ui, state: &mut AppState, theme: &Theme, list: Rect) -> f32 {
     let target_is_stage = state
         .editing()
         .map(|target| target.is_stage)
@@ -766,6 +874,7 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, theme: &Theme, list: Rect) {
     if let Some(index) = items.iter().position(|item| item.0 == selected) {
         draw_tab(ui, state, &items[index], rects[index], true, theme, &font);
     }
+    x
 }
 
 fn draw_tab(

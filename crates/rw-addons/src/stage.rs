@@ -123,6 +123,29 @@ impl Addons {
         self.stage.hide = self.active.enabled("hide-stage") && hidden;
     }
 
+    pub fn show_stage_hide_button(&mut self, ui: &mut Ui, theme: &Theme) {
+        if self.active.enabled("hide-stage") {
+            let label = if self.stage_hidden() {
+                "Show Stage"
+            } else {
+                "Hide Stage"
+            };
+            if stage_icon(ui, theme, 34.0, 24.0, icon!("hide-stage"), label).clicked() {
+                self.set_stage_hidden(!self.stage_hidden());
+            }
+        }
+    }
+
+    pub fn stage_tools_width(&self) -> f32 {
+        (u8::from(self.active.enabled("debugger")) + u8::from(self.show_gamepad_button())) as f32
+            * 32.0
+    }
+
+    fn show_gamepad_button(&self) -> bool {
+        self.active.enabled("gamepad")
+            && (self.runtime.gamepad.connected || !self.active.bool_setting("gamepad", "hide"))
+    }
+
     pub fn block_count(&self) -> Option<u32> {
         self.active
             .enabled("block-count")
@@ -300,8 +323,7 @@ impl Addons {
         {
             self.stage.debugger = !self.stage.debugger;
         }
-        if self.active.enabled("gamepad")
-            && (self.runtime.gamepad.connected || !self.active.bool_setting("gamepad", "hide"))
+        if self.show_gamepad_button()
             && stage_icon(ui, theme, 32.0, 20.0, icon!("gamepad"), "Gamepad settings").clicked()
         {
             self.stage.gamepad = !self.stage.gamepad;

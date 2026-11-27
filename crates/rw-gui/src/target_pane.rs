@@ -141,7 +141,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         ),
         egui::Vec2::splat(widgets::MAIN_BUTTON),
     );
-    let spec = action_menu::ActionMenuSpec {
+    let mut spec = action_menu::ActionMenuSpec {
         title: rw_i18n::t("gui.spriteSelector.addSpriteFromLibrary", "Choose a Sprite"),
         main_icon: rw_theme::gui_asset!("components/action-menu/icon--sprite.svg"),
         main_action: widgets::raw("openSpriteLibrary", "{}".to_string()),
@@ -169,6 +169,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         ],
         tooltip_place: widgets::TooltipPlace::Left,
     };
+    action_menu::apply_default(ui.ctx(), "sprite", &mut spec);
     action_menu::show(
         ui,
         egui::Id::unique("rw_sprite_add_menu"),

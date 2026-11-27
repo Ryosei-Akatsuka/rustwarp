@@ -206,12 +206,19 @@ impl Backpack {
         ctx.data(|data| data.get_temp(drop_area_id()))
     }
 
-    pub fn save_script(&self, ctx: &Context, target: &str, block: String, thumbnail: String) {
+    pub fn save_script(
+        &self,
+        ctx: &Context,
+        target: &str,
+        block: String,
+        block_ids: Vec<String>,
+        thumbnail: String,
+    ) {
         enqueue(
             ctx,
             "save",
             json!({
-                "kind": Kind::Script, "target": target, "block": block, "thumbnail": thumbnail,
+                "kind": Kind::Script, "target": target, "block": block, "blockIds": block_ids, "thumbnail": thumbnail,
             }),
         );
     }
@@ -334,7 +341,7 @@ impl Backpack {
         if let Some(error) = &self.error {
             let title = t("gui.backpack.errorBackpack", "Error loading backpack");
             draw_status(ui, rect, &format!("{title}\n{error}"), theme.text_primary);
-        } else if self.pending {
+        } else if self.pending && self.contents.items.is_empty() {
             draw_status(
                 ui,
                 rect,
@@ -517,13 +524,14 @@ impl Backpack {
         if commands.is_empty() && !self.refresh {
             return;
         }
+        let needs_list = self.refresh || commands.iter().any(|command| command.method != "restore");
         self.error = None;
         self.pending = true;
         self.refresh = false;
         platform::dispatch(
             ctx,
             commands,
-            self.expanded.then_some(self.limit.max(PAGE_SIZE)),
+            (self.expanded && needs_list).then_some(self.limit.max(PAGE_SIZE)),
         );
         ctx.request_repaint();
     }

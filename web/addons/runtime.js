@@ -13,6 +13,9 @@ export function installEditorRuntime(vm, host) {
     let blockCount = 0;
     let pauseReady = false;
     let audioReady = false;
+    let executingBlocks = [];
+    let ownedFullscreen = false;
+    let fullscreenExit = 0;
     const logs = [];
     const broadcastUndo = new Map();
     let nextBroadcastUndo = 0;
@@ -21,6 +24,13 @@ export function installEditorRuntime(vm, host) {
         generation++;
         broadcastUndo.clear();
         logs.length = 0;
+        executingBlocks = [];
+    });
+    globalThis.document?.addEventListener("fullscreenchange", () => {
+        if (ownedFullscreen && !document.fullscreenElement) {
+            ownedFullscreen = false;
+            fullscreenExit++;
+        }
     });
 
     function refreshProject() {
@@ -89,6 +99,21 @@ export function installEditorRuntime(vm, host) {
             break;
         case "stageColor":
             return runtime.renderer?.extractColor(args.x, args.y, 20)?.color;
+        case "moveSpriteToFront": {
+            const target = runtime.getTargetById(args.target);
+            if (!target || target.isStage) return false;
+            target.goToFront();
+            runtime.emitProjectChanged();
+            return true;
+        }
+        case "browserFullscreen":
+            if (args.enabled && !document.fullscreenElement && document.documentElement.requestFullscreen) {
+                document.documentElement.requestFullscreen().then(() => { ownedFullscreen = true; }).catch(() => {});
+            } else if (!args.enabled && ownedFullscreen && document.fullscreenElement) {
+                ownedFullscreen = false;
+                document.exitFullscreen().catch(() => {});
+            }
+            return true;
         case "renameBroadcast":
             return renameBroadcast(args.id, args.name);
         case "setBroadcastRedo": {
@@ -139,6 +164,8 @@ export function installEditorRuntime(vm, host) {
             volume: audioReady ? volume.getVolume() : 1,
             clones: runtime._cloneCounter || 0,
             blockCount,
+            executingBlocks,
+            fullscreenExit,
             maxClones: Number.isFinite(runtime.runtimeOptions.maxClones) ? runtime.runtimeOptions.maxClones : null,
             mouse: [mouse.getScratchX() || 0, mouse.getScratchY() || 0],
             debugger: logs,
@@ -204,6 +231,19 @@ export function installEditorRuntime(vm, host) {
             reset();
             addon.self.addEventListener("disabled", () => volume.setVolume(1));
             addon.self.addEventListener("reenabled", reset);
+        },
+        enableStepping(addon) {
+            const original = runtime._step;
+            runtime._step = function (...args) {
+                original.apply(this, args);
+                if (!addon.self.disabled) {
+                    executingBlocks = this.threads
+                        .filter(thread => thread !== pause.getRunningThread() && !thread.isCompiled && !thread.target.blocks.forceNoGlow)
+                        .map(thread => thread.peekStack())
+                        .filter(Boolean);
+                }
+            };
+            addon.self.addEventListener("disabled", () => { executingBlocks = []; });
         },
         enableDebugger(addon) {
             preparePause(addon);

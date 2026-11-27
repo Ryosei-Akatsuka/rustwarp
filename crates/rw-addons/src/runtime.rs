@@ -8,6 +8,8 @@ pub struct RuntimeState {
     pub volume: f32,
     pub clones: u32,
     pub block_count: u32,
+    pub executing_blocks: Vec<String>,
+    pub fullscreen_exit: u32,
     pub max_clones: Option<u32>,
     pub mouse: [f64; 2],
     pub debugger: Vec<DebuggerEntry>,
