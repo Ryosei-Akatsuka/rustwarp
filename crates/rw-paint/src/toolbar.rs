@@ -367,31 +367,9 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool)
 
 fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool) {
     let bitmap = editor.document.is_bitmap();
-    let fill_enabled =
-        editor.ready() && editor.mode != Mode::Eraser && (!bitmap || editor.mode != Mode::Select);
-    let stroke_enabled =
-        editor.ready() && !matches!(editor.mode, Mode::Text | Mode::Brush | Mode::Fill);
-    let mut x = color_indicator(
-        editor,
-        ui,
-        row,
-        row.left(),
-        ColorField::Fill,
-        fill_enabled,
-        wide,
-        theme,
-    );
+    let mut x = color_indicator(editor, ui, row, row.left(), ColorField::Fill, wide, theme);
     if !bitmap {
-        x = color_indicator(
-            editor,
-            ui,
-            row,
-            x + 8.0,
-            ColorField::Stroke,
-            stroke_enabled,
-            wide,
-            theme,
-        );
+        x = color_indicator(editor, ui, row, x + 8.0, ColorField::Stroke, wide, theme);
         let rect = Rect::from_min_size(pos2(x, field_y(row, wide)), vec2(48.0, 32.0));
         if let Some(width) = number(
             ui,
@@ -399,7 +377,7 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
             "paint-outline-width",
             editor.stroke_width,
             0.0,
-            stroke_enabled,
+            color_enabled(editor, ColorField::Stroke),
             theme,
         ) {
             editor.outline_width(width);
@@ -741,16 +719,27 @@ fn field_y(row: Rect, wide: bool) -> f32 {
     }
 }
 
+fn color_enabled(editor: &Editor, field: ColorField) -> bool {
+    editor.ready()
+        && match field {
+            ColorField::Fill => {
+                editor.mode != Mode::Eraser
+                    && (!editor.document.is_bitmap() || editor.mode != Mode::Select)
+            }
+            ColorField::Stroke => !matches!(editor.mode, Mode::Text | Mode::Brush | Mode::Fill),
+        }
+}
+
 fn color_indicator(
     editor: &mut Editor,
     ui: &Ui,
     row: Rect,
     mut x: f32,
     field: ColorField,
-    enabled: bool,
     wide: bool,
     theme: &Theme,
 ) -> f32 {
+    let enabled = color_enabled(editor, field);
     let outline = field == ColorField::Stroke;
     let title = if outline {
         t("paint.paintEditor.stroke", "Outline")

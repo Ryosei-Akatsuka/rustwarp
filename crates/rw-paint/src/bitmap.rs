@@ -161,10 +161,10 @@ impl Bitmap {
 
     pub fn brush(&mut self, points: &[Point], width: f64, color: Option<Color32>, erase: bool) {
         let color = rgba(color);
-        let mut pixels = Arc::make_mut(&mut self.pixels);
+        let pixels = Arc::make_mut(&mut self.pixels);
         let first = points[0];
         stamp(
-            &mut pixels,
+            pixels,
             first.x.floor() as i32,
             first.y.floor() as i32,
             width,
@@ -189,7 +189,7 @@ impl Bitmap {
                     error += dx;
                     y += sy;
                 }
-                stamp(&mut pixels, x, y, width, color, erase);
+                stamp(pixels, x, y, width, color, erase);
             }
         }
     }

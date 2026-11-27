@@ -154,7 +154,7 @@ impl Element {
             .filter_map(|declaration| declaration.split_once(':'))
             .filter(|(key, _)| key.trim() == name)
             .map(|(_, value)| value.trim())
-            .last()
+            .next_back()
             .or_else(|| self.get(name))
     }
 
@@ -515,23 +515,12 @@ impl Item {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Default)]
 pub(crate) struct Vector {
     pub items: Vec<Item>,
     resources: Vec<Element>,
     root_attrs: Vec<(String, String)>,
     next_gradient: u64,
-}
-
-impl Default for Vector {
-    fn default() -> Self {
-        Self {
-            items: Vec::new(),
-            resources: Vec::new(),
-            root_attrs: Vec::new(),
-            next_gradient: 0,
-        }
-    }
 }
 
 impl Vector {
@@ -1073,7 +1062,12 @@ pub(crate) fn hit(tree: &usvg::Tree, count: usize, point: Point, tolerance: f64)
             4.5 + (bbox.y() - point.y as f32) * scale,
         );
         resvg::render_node(node, transform, &mut pixmap.as_mut());
-        pixmap.data().chunks_exact(4).any(|pixel| pixel[3] > 0)
+        pixmap
+            .data()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|pixel| pixel[3] > 0)
     })
 }
 

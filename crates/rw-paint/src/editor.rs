@@ -333,22 +333,21 @@ impl Editor {
         });
         self.sync(costume, runtime);
         toolbar::show(self, ui, theme);
-        if let Some(active) = &mut self.active {
-            if active.loaded
-                && self.name != active.last_name
-                && (ui.memory(|memory| memory.focused()) != Some(toolbar::name_id())
-                    || ui.input(|input| input.key_pressed(egui::Key::Enter)))
-            {
-                if self.name.trim().is_empty() {
-                    self.name.clone_from(&active.last_name);
-                } else {
-                    raw(
-                        runtime,
-                        "renameCostume",
-                        json!([active.key.index, self.name, active.key.target]),
-                    );
-                    active.last_name.clone_from(&self.name);
-                }
+        if let Some(active) = &mut self.active
+            && active.loaded
+            && self.name != active.last_name
+            && (ui.memory(|memory| memory.focused()) != Some(toolbar::name_id())
+                || ui.input(|input| input.key_pressed(egui::Key::Enter)))
+        {
+            if self.name.trim().is_empty() {
+                self.name.clone_from(&active.last_name);
+            } else {
+                raw(
+                    runtime,
+                    "renameCostume",
+                    json!([active.key.index, self.name, active.key.target]),
+                );
+                active.last_name.clone_from(&self.name);
             }
         }
         self.flush(runtime);
@@ -437,37 +436,37 @@ impl Editor {
                 index,
             });
         }
-        if let Some(active) = &mut self.active {
-            if self.name == active.last_name && active.last_name != costume.name {
-                self.name.clone_from(&costume.name);
-                active.last_name.clone_from(&costume.name);
-            }
+        if let Some(active) = &mut self.active
+            && self.name == active.last_name
+            && active.last_name != costume.name
+        {
+            self.name.clone_from(&costume.name);
+            active.last_name.clone_from(&costume.name);
         }
-        if let Some((received, data_url)) = self.awaiting_asset.take() {
-            if received == key {
-                let center = Point::new(costume.rotation_center_x, costume.rotation_center_y);
-                let result = bitmap::decode_data_url(&data_url).and_then(|bytes| {
-                    if costume.data_format.eq_ignore_ascii_case("svg") {
-                        let svg = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
-                        Vector::import(svg, center).map(Document::Vector)
-                    } else {
-                        Bitmap::import(&bytes, center, costume.bitmap_resolution)
-                            .map(Document::Bitmap)
-                    }
-                });
-                match result {
-                    Ok(document) => {
-                        self.document = document;
-                        if self.mode == Mode::Reshape && self.document.is_bitmap() {
-                            self.mode = Mode::Select;
-                        }
-                        self.invalidate();
-                        if let Some(active) = &mut self.active {
-                            active.loaded = true;
-                        }
-                    }
-                    Err(error) => self.error = Some(error),
+        if let Some((received, data_url)) = self.awaiting_asset.take()
+            && received == key
+        {
+            let center = Point::new(costume.rotation_center_x, costume.rotation_center_y);
+            let result = bitmap::decode_data_url(&data_url).and_then(|bytes| {
+                if costume.data_format.eq_ignore_ascii_case("svg") {
+                    let svg = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+                    Vector::import(svg, center).map(Document::Vector)
+                } else {
+                    Bitmap::import(&bytes, center, costume.bitmap_resolution).map(Document::Bitmap)
                 }
+            });
+            match result {
+                Ok(document) => {
+                    self.document = document;
+                    if self.mode == Mode::Reshape && self.document.is_bitmap() {
+                        self.mode = Mode::Select;
+                    }
+                    self.invalidate();
+                    if let Some(active) = &mut self.active {
+                        active.loaded = true;
+                    }
+                }
+                Err(error) => self.error = Some(error),
             }
         }
     }
@@ -595,17 +594,17 @@ impl Editor {
         *slot = paint;
         *mixed = false;
         let before = self.document.clone();
-        if let Document::Vector(vector) = &mut self.document {
-            if !self.selection.is_empty() {
-                let property = if field == ColorField::Fill {
-                    "fill"
-                } else {
-                    "stroke"
-                };
-                vector.apply_paint(self.selection.items(), property, paint);
-                self.invalidate();
-                self.record(before);
-            }
+        if let Document::Vector(vector) = &mut self.document
+            && !self.selection.is_empty()
+        {
+            let property = if field == ColorField::Fill {
+                "fill"
+            } else {
+                "stroke"
+            };
+            vector.apply_paint(self.selection.items(), property, paint);
+            self.invalidate();
+            self.record(before);
         }
     }
 
@@ -812,13 +811,13 @@ impl Editor {
                         Action::Ungroup => vector.ungroup(indices),
                         Action::Order { forward, end } => vector.order(indices, forward, end),
                         Action::Curve(curved) => {
-                            if let Some((item, index)) = self.anchor {
-                                if let Some((path, _)) = vector.anchors(item) {
-                                    vector.replace_path(
-                                        item,
-                                        &geometry::set_curved(&path, index, curved),
-                                    );
-                                }
+                            if let Some((item, index)) = self.anchor
+                                && let Some((path, _)) = vector.anchors(item)
+                            {
+                                vector.replace_path(
+                                    item,
+                                    &geometry::set_curved(&path, index, curved),
+                                );
                             }
                             indices.to_vec()
                         }
@@ -1004,33 +1003,31 @@ impl Editor {
                 index,
                 control,
             } => {
-                if let Document::Vector(vector) = &gesture.original {
-                    if let Some((path, transform)) = vector.anchors(*item) {
-                        if transform.determinant().abs() > 1e-9 {
-                            let moved = if let Some(control) = control {
-                                let point =
-                                    transform.inverse() * (transform * control.point + delta);
-                                geometry::move_control(&path, *control, point)
-                            } else {
-                                let Some(anchor) = path
-                                    .elements()
-                                    .get(*index)
-                                    .copied()
-                                    .and_then(geometry::endpoint)
-                                else {
-                                    self.gesture = Some(gesture);
-                                    return;
-                                };
-                                let point = transform.inverse() * (transform * anchor + delta);
-                                geometry::move_point(&path, *index, point)
-                            };
-                            self.document = gesture.original.clone();
-                            if let Document::Vector(vector) = &mut self.document {
-                                vector.replace_path(*item, &moved);
-                            }
-                            self.invalidate();
-                        }
+                if let Document::Vector(vector) = &gesture.original
+                    && let Some((path, transform)) = vector.anchors(*item)
+                    && transform.determinant().abs() > 1e-9
+                {
+                    let moved = if let Some(control) = control {
+                        let point = transform.inverse() * (transform * control.point + delta);
+                        geometry::move_control(&path, *control, point)
+                    } else {
+                        let Some(anchor) = path
+                            .elements()
+                            .get(*index)
+                            .copied()
+                            .and_then(geometry::endpoint)
+                        else {
+                            self.gesture = Some(gesture);
+                            return;
+                        };
+                        let point = transform.inverse() * (transform * anchor + delta);
+                        geometry::move_point(&path, *index, point)
+                    };
+                    self.document = gesture.original.clone();
+                    if let Document::Vector(vector) = &mut self.document {
+                        vector.replace_path(*item, &moved);
                     }
+                    self.invalidate();
                 }
             }
             GestureKind::Paint {
@@ -1201,10 +1198,11 @@ impl Editor {
                 None
             }
         };
-        if finished && matches!(self.mode, Mode::Oval | Mode::Rectangle | Mode::Line) {
-            if let Some(index) = item {
-                self.selection = Selection::Vector(vec![index]);
-            }
+        if finished
+            && matches!(self.mode, Mode::Oval | Mode::Rectangle | Mode::Line)
+            && let Some(index) = item
+        {
+            self.selection = Selection::Vector(vec![index]);
         }
         self.invalidate();
     }

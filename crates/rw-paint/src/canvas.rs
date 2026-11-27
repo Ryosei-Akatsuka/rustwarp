@@ -347,23 +347,23 @@ fn press(
                 return;
             }
             for &item in editor.selection.items() {
-                if let Some((path, transform)) = vector.anchors(item) {
-                    if let Some((index, _)) = path.iter().enumerate().find(|&(_, element)| {
+                if let Some((path, transform)) = vector.anchors(item)
+                    && let Some((index, _)) = path.iter().enumerate().find(|&(_, element)| {
                         geometry::endpoint(element).is_some_and(|point| {
                             mapping.to_screen(transform * point).distance(screen) <= 6.0
                         })
-                    }) {
-                        editor.anchor = Some((item, index));
-                        editor.begin(
-                            world,
-                            GestureKind::Anchor {
-                                item,
-                                index,
-                                control: None,
-                            },
-                        );
-                        return;
-                    }
+                    })
+                {
+                    editor.anchor = Some((item, index));
+                    editor.begin(
+                        world,
+                        GestureKind::Anchor {
+                            item,
+                            index,
+                            control: None,
+                        },
+                    );
+                    return;
                 }
             }
         }
@@ -398,17 +398,18 @@ fn press(
     }
 
     if let Some(item) = editor.hit(world) {
-        if editor.select_hit(item, modifiers.shift) && editor.mode == Mode::Select {
-            if let Some(bounds) = editor.selection_bounds() {
-                editor.begin(
-                    world,
-                    GestureKind::Transform {
-                        handle: Handle::Move,
-                        bounds,
-                        last: world,
-                    },
-                );
-            }
+        if editor.select_hit(item, modifiers.shift)
+            && editor.mode == Mode::Select
+            && let Some(bounds) = editor.selection_bounds()
+        {
+            editor.begin(
+                world,
+                GestureKind::Transform {
+                    handle: Handle::Move,
+                    bounds,
+                    last: world,
+                },
+            );
         }
     } else {
         if !modifiers.shift {
@@ -715,15 +716,16 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping) {
                 StrokeKind::Middle,
             );
         }
-        if editor.mode == Mode::Eraser && !editor.document.is_bitmap() {
-            if let GestureKind::Paint { ref points, .. } = gesture.kind {
-                for point in points {
-                    painter.circle_filled(
-                        map.to_screen(*point),
-                        (editor.vector_eraser * editor.view.zoom / 2.0) as f32,
-                        Color32::from_white_alpha(100),
-                    );
-                }
+        if editor.mode == Mode::Eraser
+            && !editor.document.is_bitmap()
+            && let GestureKind::Paint { ref points, .. } = gesture.kind
+        {
+            for point in points {
+                painter.circle_filled(
+                    map.to_screen(*point),
+                    (editor.vector_eraser * editor.view.zoom / 2.0) as f32,
+                    Color32::from_white_alpha(100),
+                );
             }
         }
     }
