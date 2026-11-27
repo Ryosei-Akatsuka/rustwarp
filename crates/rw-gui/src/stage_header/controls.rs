@@ -174,6 +174,8 @@ pub(super) fn show_with_addons(
         }
     }
 
+    let hide_siblings = addons.is_some_and(|addons| addons.vol_slider_hover_expanded(ui.ctx()));
+
     let indicator_style = TextStyle::gui(10.0).bold();
 
     // Turbo Mode（`.turbo-container { padding: 0.25rem }` + `.turbo-icon { margin: 0.25rem }`）
@@ -190,26 +192,28 @@ pub(super) fn show_with_addons(
         // container padding 4+4 + icon 16 + icon margin 4+4 + label_w
         let total_w = 32.0 + label_w;
         let container = next_rect(&mut cursor, total_w, HEIGHT, 0.0);
-        let icon = if rtl {
-            Rect::from_min_size(pos2(container.right() - 8.0 - 16.0, y + 8.0), vec2(16.0, 16.0))
-        } else {
-            Rect::from_min_size(pos2(container.left() + 8.0, y + 8.0), vec2(16.0, 16.0))
-        };
-        icons::paint(ui, Icon::Turbo, Filter::None, theme.looks_secondary, icon);
-        if let Some(label) = label {
-            let (pos, align) = if rtl {
-                (pos2(icon.left() - 4.0, y + HEIGHT / 2.0), Align2::RIGHT_CENTER)
+        if !hide_siblings {
+            let icon = if rtl {
+                Rect::from_min_size(pos2(container.right() - 8.0 - 16.0, y + 8.0), vec2(16.0, 16.0))
             } else {
-                (pos2(icon.right() + 4.0, y + HEIGHT / 2.0), Align2::LEFT_CENTER)
+                Rect::from_min_size(pos2(container.left() + 8.0, y + 8.0), vec2(16.0, 16.0))
             };
-            text::paint_aligned(
-                ui.painter(),
-                pos,
-                align,
-                label,
-                indicator_style,
-                theme.control_primary,
-            );
+            icons::paint(ui, Icon::Turbo, Filter::None, theme.looks_secondary, icon);
+            if let Some(label) = label {
+                let (pos, align) = if rtl {
+                    (pos2(icon.left() - 4.0, y + HEIGHT / 2.0), Align2::RIGHT_CENTER)
+                } else {
+                    (pos2(icon.right() + 4.0, y + HEIGHT / 2.0), Align2::LEFT_CENTER)
+                };
+                text::paint_aligned(
+                    ui.painter(),
+                    pos,
+                    align,
+                    label,
+                    indicator_style,
+                    theme.control_primary,
+                );
+            }
         }
     }
 

@@ -199,30 +199,37 @@ impl Addons {
     pub fn show_stage_indicators(
         &self,
         ui: &mut Ui,
-        theme: &Theme,
+        _theme: &Theme,
         state: &AppState,
         mode: ProjectMode,
     ) {
-        let small = state.stage_size == StageSizeMode::Small;
-        if self.active.enabled("vol-slider") {
-            self.volume_slider(ui, theme, small);
-        } else if self.active.enabled("mute-project") && self.runtime.volume == 0.0 {
-            let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-            icon!("mute").paint_at(ui, rect);
-        }
+        let small = state.stage_size == StageSizeMode::Small && !state.fullscreen;
+        let vol_expanded = if self.active.enabled("vol-slider") {
+            self.volume_slider(ui, small)
+        } else {
+            if self.active.enabled("mute-project") && self.runtime.volume == 0.0 {
+                let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+                icon!("mute").paint_at(ui, rect);
+            }
+            false
+        };
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(vol_slider_hover_id(), vol_expanded));
         if small {
             return;
         }
         if mode == ProjectMode::Editor && self.active.enabled("mouse-pos") {
             let (rect, _) = ui.allocate_exact_size(vec2(53.0, 24.0), Sense::hover());
-            let [x, y] = self.runtime.mouse.map(|value| (value + 0.5).floor() as i64);
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                format!("{x}, {y}"),
-                FontId::proportional(9.6),
-                Color32::from_rgb(0x5c, 0xb1, 0xd6),
-            );
+            if !vol_expanded {
+                let [x, y] = self.runtime.mouse.map(|value| (value + 0.5).floor() as i64);
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    format!("{x}, {y}"),
+                    FontId::proportional(9.6),
+                    Color32::from_rgb(0x5c, 0xb1, 0xd6),
+                );
+            }
         }
         let clones = self.runtime.clones;
         if clones > 0
@@ -245,22 +252,33 @@ impl Addons {
             let galley = ui.painter().layout_no_wrap(label, font, color);
             let (rect, _) =
                 ui.allocate_exact_size(vec2(36.0 + galley.size().x, 24.0), Sense::hover());
-            icon.paint_at(
-                ui,
-                Rect::from_min_size(rect.left_center() + vec2(8.0, -8.0), vec2(16.0, 16.0)),
-            );
-            ui.painter().galley(
-                rect.left_center() + vec2(28.0, -galley.size().y / 2.0),
-                galley,
-                color,
-            );
+            if !vol_expanded {
+                icon.paint_at(
+                    ui,
+                    Rect::from_min_size(rect.left_center() + vec2(8.0, -8.0), vec2(16.0, 16.0)),
+                );
+                ui.painter().galley(
+                    rect.left_center() + vec2(28.0, -galley.size().y / 2.0),
+                    galley,
+                    color,
+                );
+            }
         }
     }
 
-    fn volume_slider(&self, ui: &mut Ui, theme: &Theme, small: bool) {
+    /// True while the hover-mode volume slider is expanded over sibling indicators.
+    pub fn vol_slider_hover_expanded(&self, ctx: &egui::Context) -> bool {
+        self.active.enabled("vol-slider")
+            && !self.active.bool_setting("vol-slider", "always")
+            && ctx
+                .data(|d| d.get_temp::<bool>(vol_slider_hover_id()))
+                .unwrap_or(false)
+    }
+
+    fn volume_slider(&self, ui: &mut Ui, small: bool) -> bool {
         let volume = self.runtime.volume;
         if small && volume > 0.0 {
-            return;
+            return false;
         }
         let image = if volume == 0.0 {
             icon!("volume-mute")
@@ -269,51 +287,161 @@ impl Addons {
         } else {
             icon!("loud")
         };
-        let response = stage_icon(ui, theme, 20.0, 20.0, image, "Volume");
-        if response.clicked() {
+        let id = ui.scope_id().with("sa-vol-slider");
+        let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
+        let height = ui.available_height().clamp(24.0, 32.0);
+        let hover_only = !self.active.bool_setting("vol-slider", "always");
+
+        if small {
+            let (slot, _) = ui.allocate_exact_size(vec2(28.0, height), Sense::hover());
+            let icon_rect = Rect::from_center_size(slot.center(), vec2(20.0, 20.0));
+            image.paint_at(ui, icon_rect);
+            let resp = ui
+                .interact(icon_rect, id.with("icon"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.clicked() {
+                self.invoke("toggleMute", &json!({}));
+            }
+            return false;
+        }
+
+        if !hover_only {
+            // `.sa-vol-slider`: 4px pad + 20px icon + 3px gap + 50px track + 4px pad = 81px
+            let (slot, _) = ui.allocate_exact_size(vec2(81.0, height), Sense::hover());
+            let (icon_rect, track_rect) = if rtl {
+                let icon_rect = Rect::from_min_size(
+                    pos2(slot.right() - 4.0 - 20.0, slot.center().y - 10.0),
+                    vec2(20.0, 20.0),
+                );
+                let track_rect = Rect::from_min_max(
+                    pos2(icon_rect.left() - 3.0 - 50.0, slot.top()),
+                    pos2(icon_rect.left() - 3.0, slot.bottom()),
+                );
+                (icon_rect, track_rect)
+            } else {
+                let icon_rect = Rect::from_min_size(
+                    pos2(slot.left() + 4.0, slot.center().y - 10.0),
+                    vec2(20.0, 20.0),
+                );
+                let track_rect = Rect::from_min_max(
+                    pos2(icon_rect.right() + 3.0, slot.top()),
+                    pos2(icon_rect.right() + 3.0 + 50.0, slot.bottom()),
+                );
+                (icon_rect, track_rect)
+            };
+            image.paint_at(ui, icon_rect);
+            let resp = ui
+                .interact(icon_rect, id.with("icon"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if resp.clicked() {
+                self.invoke("toggleMute", &json!({}));
+            }
+            self.volume_track(ui, track_rect, id, volume);
+            return false;
+        }
+
+        // Hover mode: allocate 28px collapsed width (4px pad + 20px icon + 4px pad).
+        // Expand track onto foreground layer with a seamless combined hit zone (zero deadzone).
+        let (slot, _) = ui.allocate_exact_size(vec2(28.0, height), Sense::hover());
+        let icon_rect = Rect::from_center_size(slot.center(), vec2(20.0, 20.0));
+        image.paint_at(ui, icon_rect);
+        let icon_resp = ui
+            .interact(icon_rect, id.with("icon"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if icon_resp.clicked() {
             self.invoke("toggleMute", &json!({}));
         }
-        if small {
-            return;
-        }
-        let hover_only = !self.active.bool_setting("vol-slider", "always");
-        if hover_only {
-            let popup = egui::Popup::from_response(&response)
-                .id(response.id.with("slider"))
-                .open(
-                    response.hovered()
-                        || ui.ctx().is_pointer_over_egui()
-                            && ui
-                                .ctx()
-                                .read_response(response.id.with("volume-track"))
-                                .is_some_and(|track| track.hovered()),
-                )
-                .align(egui::RectAlign::RIGHT);
-            popup.show(|ui| self.volume_track(ui, response.id, volume));
+
+        let track_rect = if rtl {
+            Rect::from_min_max(
+                pos2(icon_rect.left() - 3.0 - 50.0, slot.top()),
+                pos2(icon_rect.left() - 3.0, slot.bottom()),
+            )
         } else {
-            self.volume_track(ui, response.id, volume);
+            Rect::from_min_max(
+                pos2(icon_rect.right() + 3.0, slot.top()),
+                pos2(icon_rect.right() + 3.0 + 50.0, slot.bottom()),
+            )
+        };
+        let hover_zone = slot.union(track_rect);
+        let state_id = id.with("hover-state");
+        let (was_open, was_dragging) = ui
+            .ctx()
+            .data(|d| d.get_temp::<(bool, bool)>(state_id))
+            .unwrap_or((false, false));
+        let pointer = ui.ctx().pointer_latest_pos();
+        let over_icon = pointer.is_some_and(|p| slot.contains(p));
+        let over_zone = pointer.is_some_and(|p| hover_zone.contains(p));
+        let open = if was_open || was_dragging {
+            over_zone || was_dragging
+        } else {
+            over_icon
+        };
+
+        let mut now_dragging = false;
+        if open {
+            now_dragging = ui
+                .scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(track_rect)
+                        .layer_id(egui::LayerId::new(
+                            egui::Order::Foreground,
+                            id.with("slider-layer"),
+                        )),
+                    |ui| self.volume_track(ui, track_rect, id, volume),
+                )
+                .inner;
         }
+
+        let next_open = open && (over_zone || now_dragging);
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(state_id, (next_open, now_dragging)));
+        if next_open != was_open {
+            ui.ctx().request_repaint();
+        }
+        open
     }
 
-    fn volume_track(&self, ui: &mut Ui, id: egui::Id, volume: f32) {
-        let (rect, _) = ui.allocate_exact_size(vec2(50.0, 20.0), Sense::hover());
-        let track = ui.interact(rect, id.with("volume-track"), Sense::click_and_drag());
-        if (track.dragged() || track.clicked())
+    fn volume_track(&self, ui: &mut Ui, rect: Rect, id: egui::Id, volume: f32) -> bool {
+        let track = ui
+            .interact(rect, id.with("volume-track"), Sense::click_and_drag())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let usable_min = rect.left() + 6.0;
+        let usable_max = rect.right() - 6.0;
+        let value_at = |x: f32| {
+            let fraction = ((x - usable_min) / (usable_max - usable_min).max(1.0)).clamp(0.0, 1.0);
+            (fraction * 50.0).round() / 50.0
+        };
+
+        let mut shown = volume.clamp(0.0, 1.0);
+        if track.drag_stopped() {
+            let value = track
+                .interact_pointer_pos()
+                .map(|p| value_at(p.x))
+                .unwrap_or(shown);
+            shown = value;
+            self.invoke("setVolume", &json!({ "value": value, "commit": true }));
+        } else if track.clicked() {
+            if let Some(pointer) = track.interact_pointer_pos() {
+                let value = value_at(pointer.x);
+                shown = value;
+                self.invoke("setVolume", &json!({ "value": value, "commit": true }));
+            }
+        } else if track.dragged()
             && let Some(pointer) = track.interact_pointer_pos()
         {
-            let fraction = ((pointer.x - rect.left()) / rect.width()).clamp(0.0, 1.0);
-            let value = (fraction * 50.0).round() / 50.0;
-            self.invoke("setVolume", &json!({ "value": value }));
+            let value = value_at(pointer.x);
+            shown = value;
+            self.invoke("setVolume", &json!({ "value": value, "commit": false }));
         }
+
         let bar = Rect::from_center_size(rect.center(), vec2(50.0, 6.0));
         ui.painter()
             .rect_filled(bar, 3, Color32::from_rgb(0xde, 0x91, 0xde));
-        let thumb = pos2(
-            egui::lerp(rect.x_range(), volume.clamp(0.0, 1.0)),
-            rect.center().y,
-        );
+        let thumb = pos2(egui::lerp(usable_min..=usable_max, shown), rect.center().y);
         ui.painter()
             .circle_filled(thumb, 6.0, Color32::from_rgb(0xc2, 0x34, 0xc2));
+        track.dragged()
     }
 
     /// Add after the stage size and fullscreen controls.
@@ -597,6 +725,10 @@ fn mapping_key(ui: &mut Ui, key: &mut Option<String>, label: &str) {
     if response.changed() {
         *key = (!text.is_empty()).then_some(text);
     }
+}
+
+fn vol_slider_hover_id() -> egui::Id {
+    egui::Id::unique("sa_vol_slider_hover_expanded")
 }
 
 fn stage_icon(

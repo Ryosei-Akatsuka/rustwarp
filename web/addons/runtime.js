@@ -93,8 +93,9 @@ export function installEditorRuntime(vm, host) {
             break;
         case "setVolume":
             if (audioReady) {
-                volume.setVolume(args.value);
-                if (args.value > 0) volume.setUnmutedVolume(args.value);
+                const next = Math.max(0, Math.min(1, Number(args.value) || 0));
+                volume.setVolume(next);
+                if (args.commit && next > 0) volume.setUnmutedVolume(next);
             }
             break;
         case "stageColor":
