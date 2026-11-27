@@ -335,7 +335,11 @@ fn show_mode(
     } else {
         rw_i18n::t("gui.menuBar.seeProjectPage", "See Project Page")
     };
-    let feedback_label = rw_i18n::t("tw.feedbackButton", "TurboWarp Feedback");
+    let feedback_label = rw_i18n::t_args(
+        "tw.feedbackButton",
+        "{APP_NAME} Feedback",
+        &[("APP_NAME", "TurboWarp")],
+    );
     let community_width = 12.0 + 20.0 + 8.0 + text_width(&ctx, &community_label) + 12.0;
     let feedback_width = 12.0 + text_width(&ctx, &feedback_label) + 12.0;
 
@@ -885,10 +889,10 @@ fn draw_title(
     theme: &Theme,
     pointer: Option<Pos2>,
 ) {
-    // `.title-field { padding: .5rem; border: 1px dashed; height: auto }`
+    // `.title-field { padding: .5rem; border: 1px dashed; height: auto }` (13px line + 16px padding + 2px border = 31px)
     let input_rect = Rect::from_min_size(
-        Pos2::new(item_rect.left(), item_rect.top() + 7.5),
-        Vec2::new(item_rect.width(), 33.0),
+        Pos2::new(item_rect.left() + 1.0, item_rect.top() + 8.5),
+        Vec2::new((item_rect.width() - 2.0).max(16.0), 31.0),
     );
     let id = egui::Id::unique(TITLE_ID);
     let focused = ui.memory(|memory| memory.has_focus(id));
@@ -918,7 +922,7 @@ fn draw_title(
         dashed_rounded_rect(ui.painter(), input_rect, 4.0, BLACK_15);
     }
 
-    let content = input_rect.shrink2(Vec2::new(9.0, 9.0));
+    let content = input_rect.shrink2(Vec2::new(8.0, 6.0));
     let text_color = if focused {
         theme.text_primary
     } else {

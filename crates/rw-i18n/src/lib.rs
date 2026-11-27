@@ -166,7 +166,12 @@ fn gui_message(id: &str) -> Option<&'static str> {
 /// `default` (the English string from the JSX) when the id is unknown or the
 /// current locale has no translation.
 pub fn t(id: &str, default: &'static str) -> String {
-    gui_message(id).unwrap_or(default).to_string()
+    let message = gui_message(id).unwrap_or(default);
+    if message.contains("{APP_NAME}") {
+        message.replace("{APP_NAME}", "TurboWarp")
+    } else {
+        message.to_string()
+    }
 }
 
 /// Like [`t`], but also expands ICU placeholders:

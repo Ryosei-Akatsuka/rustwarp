@@ -355,7 +355,7 @@ pub fn show_kind(
             }
             drag.active = false;
         }
-        if item.response.clicked() && !item.response.dragged() {
+        if !delete_this && item.response.clicked() && !item.response.dragged() {
             clicked_index = Some(index);
         }
 

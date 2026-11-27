@@ -290,7 +290,7 @@ struct Uniform {
     grid_color: [f32; 4],
     grid_pan: [f32; 2],
     grid_zoom: f32,
-    _pad: f32,
+    snap_text: f32,
 }
 
 #[repr(C)]
@@ -456,73 +456,12 @@ impl CallbackTrait for PaintWorkspace {
             });
         }
 
-        // 2. Write the 48-byte View + Grid uniform (the ONLY per-frame upload during pan/zoom!).
+        // 2. On wasm32, prepare/cache the world-space GPU Text Atlas & single quad buffer!
         let ppp = screen.pixels_per_point.max(0.001);
-        let left = (self.rect.min.x * ppp).round().max(0.0);
-        let top = (self.rect.min.y * ppp).round().max(0.0);
-        let right = (self.rect.max.x * ppp)
-            .round()
-            .min(screen.size_in_pixels[0] as f32);
-        let bottom = (self.rect.max.y * ppp)
-            .round()
-            .min(screen.size_in_pixels[1] as f32);
-        let vp_min = pos2(left / ppp, top / ppp);
-        let vp_size = [(right - left).max(1.0) / ppp, (bottom - top).max(1.0) / ppp];
-        let pan = self.view.origin - vp_min;
-        let (grid_size, grid_color, grid_pan, grid_zoom) = match self.grid {
-            Some(g) => {
-                let c = g.color.to_array();
-                let gp = g.view.origin - vp_min;
-                (
-                    g.size,
-                    [
-                        f32::from(c[0]) / 255.0,
-                        f32::from(c[1]) / 255.0,
-                        f32::from(c[2]) / 255.0,
-                        f32::from(c[3]) / 255.0,
-                    ],
-                    [gp.x, gp.y],
-                    g.view.zoom,
-                )
-            }
-            None => (0.0, [0.0; 4], [0.0, 0.0], 1.0),
-        };
-        let uniform = Uniform {
-            size: vp_size,
-            pan: [pan.x, pan.y],
-            zoom: self.view.zoom,
-            srgb: self.format.is_srgb() as u32,
-            grid_size,
-            ppp,
-            grid_color,
-            grid_pan,
-            grid_zoom,
-            _pad: 0.0,
-        };
-        let view_bgl = &pipelines.view_bgl;
-        let draw = gpu
-            .uniforms
-            .entry((self.slot, self.format))
-            .or_insert_with(|| {
-                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("RustWarp workspace view"),
-                    size: size_of::<Uniform>() as u64,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("RustWarp workspace view"),
-                    layout: view_bgl,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buffer.as_entire_binding(),
-                    }],
-                });
-                Uniforms { buffer, binding }
-            });
-        queue.write_buffer(&draw.buffer, 0, bytemuck::bytes_of(&uniform));
-
-        // 3. On wasm32, prepare/cache the world-space GPU Text Atlas & single quad buffer!
+        #[cfg(target_arch = "wasm32")]
+        let mut snap_text = false;
+        #[cfg(not(target_arch = "wasm32"))]
+        let snap_text = false;
         #[cfg(target_arch = "wasm32")]
         if self.draw_text && !self.text.runs.is_empty() {
             let atlas_bgl = &pipelines.atlas_bgl;
@@ -572,7 +511,75 @@ impl CallbackTrait for PaintWorkspace {
                     gpu.text_batches.insert(batch_key, batch);
                 }
             }
+            if let Some(batch) = gpu.text_batches.get(&batch_key) {
+                snap_text = (effective_scale - batch.built_scale).abs() < 0.02;
+            }
         }
+
+        // 3. Write the 64-byte View + Grid uniform (the ONLY per-frame upload during pan/zoom!).
+        let left = (self.rect.min.x * ppp).round().max(0.0);
+        let top = (self.rect.min.y * ppp).round().max(0.0);
+        let right = (self.rect.max.x * ppp)
+            .round()
+            .min(screen.size_in_pixels[0] as f32);
+        let bottom = (self.rect.max.y * ppp)
+            .round()
+            .min(screen.size_in_pixels[1] as f32);
+        let vp_min = pos2(left / ppp, top / ppp);
+        let vp_size = [(right - left).max(1.0) / ppp, (bottom - top).max(1.0) / ppp];
+        let pan = self.view.origin - vp_min;
+        let (grid_size, grid_color, grid_pan, grid_zoom) = match self.grid {
+            Some(g) => {
+                let c = g.color.to_array();
+                let gp = g.view.origin - vp_min;
+                (
+                    g.size,
+                    [
+                        f32::from(c[0]) / 255.0,
+                        f32::from(c[1]) / 255.0,
+                        f32::from(c[2]) / 255.0,
+                        f32::from(c[3]) / 255.0,
+                    ],
+                    [gp.x, gp.y],
+                    g.view.zoom,
+                )
+            }
+            None => (0.0, [0.0; 4], [0.0, 0.0], 1.0),
+        };
+        let uniform = Uniform {
+            size: vp_size,
+            pan: [pan.x, pan.y],
+            zoom: self.view.zoom,
+            srgb: self.format.is_srgb() as u32,
+            grid_size,
+            ppp,
+            grid_color,
+            grid_pan,
+            grid_zoom,
+            snap_text: if snap_text { 1.0 } else { 0.0 },
+        };
+        let view_bgl = &pipelines.view_bgl;
+        let draw = gpu
+            .uniforms
+            .entry((self.slot, self.format))
+            .or_insert_with(|| {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("RustWarp workspace view"),
+                    size: size_of::<Uniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("RustWarp workspace view"),
+                    layout: view_bgl,
+                    entries: &[wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buffer.as_entire_binding(),
+                    }],
+                });
+                Uniforms { buffer, binding }
+            });
+        queue.write_buffer(&draw.buffer, 0, bytemuck::bytes_of(&uniform));
 
         Vec::new()
     }

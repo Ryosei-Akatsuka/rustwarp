@@ -73,16 +73,12 @@ pub(crate) fn draw_with_thumbnail_limit(
     } else {
         black_transparent(theme)
     };
-    painter.rect(
-        rect,
-        8.0,
-        fill,
-        Stroke::new(2.0, border),
-        StrokeKind::Inside,
-    );
+    painter.rect_filled(rect, 8.0, fill);
 
     let inner = rect.shrink(2.0);
-    let info_h = 32.0;
+    // `.sprite-info`: padding 0.25rem (4px) + 10px line (~12px) = 20px;
+    // with `.sprite-details` (+2px gap + 8px line ~10px) = 32px.
+    let info_h = if options.details.is_some() { 32.0 } else { 20.0 };
     let image_area = Rect::from_min_max(
         inner.min,
         Pos2::new(inner.right(), (inner.bottom() - info_h).max(inner.top())),
@@ -96,11 +92,11 @@ pub(crate) fn draw_with_thumbnail_limit(
     let image_rect = Rect::from_center_size(image_area.center(), image_size);
     if let Some(source) = options.thumbnail.clone() {
         if image_rect.width() > 0.0 && image_rect.height() > 0.0 {
-            widgets::paint_image_contained(ui, image_rect, source);
+            widgets::paint_image_contained_in(painter, image_rect, source);
         }
     } else if let Some(placeholder) = options.placeholder.clone() {
         if image_rect.width() > 0.0 && image_rect.height() > 0.0 {
-            widgets::paint_image_contained(ui, image_rect, placeholder);
+            widgets::paint_image_contained_in(painter, image_rect, placeholder);
         }
     } else {
         // サムネイルが届くまでのプレースホルダー。
@@ -111,19 +107,25 @@ pub(crate) fn draw_with_thumbnail_limit(
         painter.rect_filled(ph, 4.0, theme.ui_tertiary);
     }
 
-    // 情報行
+    // 情報行（下部の角丸と 2px 外枠の間に白の AA 隙間が出ないよう 1px 重ねて塗る）
     if selected {
+        let info_fill = Rect::from_min_max(
+            Pos2::new(rect.left() + 1.0, image_area.bottom()),
+            Pos2::new(rect.right() - 1.0, rect.bottom() - 1.0),
+        );
         painter.rect_filled(
-            info_area,
+            info_fill,
             CornerRadius {
                 nw: 0,
                 ne: 0,
-                sw: 4,
-                se: 4,
+                sw: 7,
+                se: 7,
             },
             theme.looks_secondary,
         );
     }
+    painter.rect_stroke(rect, 8.0, Stroke::new(2.0, border), StrokeKind::Inside);
+
     let text_color = if selected {
         theme.ui_white
     } else {
@@ -171,32 +173,37 @@ pub(crate) fn draw_with_thumbnail_limit(
         draw_text(painter, pos, align, &number.to_string(), 10.0, number_color, true);
     }
 
-    // 削除ボタン（選択中だけ、LTR は右上、RTL は左上 `[dir="rtl"] .delete-button { left: -10px }`）
+    // 削除ボタン（選択中だけ。padding box 基準で `top: -0.625rem (-10px)`、
+    // LTR は `right: -0.625rem`、RTL は `left: -0.625rem`、サイズ `1.75rem (28px)`）
     let mut delete_clicked = false;
     if selected && options.show_delete {
+        const BUTTON_SIZE: f32 = 28.0;
+        const OFFSET: f32 = 10.0;
         let del_x = if rtl {
-            rect.left() - 10.0
+            (inner.left() - OFFSET).floor()
         } else {
-            rect.right() - 10.0 - 28.0
+            (inner.right() + OFFSET - BUTTON_SIZE).floor()
         };
-        let visible = Rect::from_min_size(Pos2::new(del_x, rect.top() - 10.0), Vec2::splat(28.0));
-        let delete_id = id.with("delete");
-        let delete_response = ui.interact(visible, delete_id, Sense::click());
-        if delete_response.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        let del_y = (inner.top() - OFFSET).floor();
+        let visible = Rect::from_min_size(Pos2::new(del_x, del_y), Vec2::splat(BUTTON_SIZE));
+        let hit_rect = visible.intersect(painter.clip_rect());
+        if hit_rect.is_positive() {
+            let delete_id = id.with("delete");
+            let delete_response = ui.interact(hit_rect, delete_id, Sense::click());
+            if delete_response.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if delete_response.clicked() {
+                delete_clicked = true;
+            }
         }
-        // スクロール領域のクリップを避けるため、ui 全体の painter で描く。
-        let overlay = ui.painter();
-        overlay.circle_filled(visible.center(), 14.0 + 2.0, looks_transparent(theme));
-        overlay.circle_filled(visible.center(), 14.0, theme.looks_secondary);
-        widgets::paint_icon(
-            ui,
-            Rect::from_center_size(visible.center(), Vec2::splat(16.0)),
+        painter.circle_filled(visible.center(), 14.0 + 2.0, looks_transparent(theme));
+        painter.circle_filled(visible.center(), 14.0, theme.looks_secondary);
+        widgets::paint_icon_in(
+            painter,
+            Rect::from_center_size(visible.center(), Vec2::splat(20.0)),
             rw_theme::gui_asset!("components/delete-button/icon--delete.svg"),
         );
-        if delete_response.clicked() {
-            delete_clicked = true;
-        }
     }
 
     ItemResponse {

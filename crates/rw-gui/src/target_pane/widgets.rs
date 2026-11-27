@@ -121,9 +121,10 @@ pub fn draw_text_truncated(
         if bold { style.bold() } else { style },
         Overflow::Ellipsis(rect.width()),
     );
+    let x = (rect.center().x - layout.size.x / 2.0).max(rect.left());
     layout.paint(
         painter,
-        Pos2::new(rect.left(), rect.center().y - layout.size.y / 2.0),
+        Pos2::new(x, rect.center().y - layout.size.y / 2.0),
         color,
     );
 }
@@ -149,9 +150,14 @@ pub fn recolored_svg(bytes: &'static [u8], name: &str, color: Color32) -> ImageS
 
 /// 元の縦横比を保ったまま `rect` に収める。
 pub fn paint_image_contained(ui: &Ui, rect: Rect, source: ImageSource<'static>) {
+    paint_image_contained_in(ui.painter(), rect, source);
+}
+
+/// 指定 `painter` のクリップ領域内で縦横比を保ったまま `rect` に収める。
+pub fn paint_image_contained_in(painter: &Painter, rect: Rect, source: ImageSource<'static>) {
     let image = egui::Image::new(source);
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
-        image.load_for_size(ui.ctx(), rect.size())
+        image.load_for_size(painter.ctx(), rect.size())
     {
         if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
             return;
@@ -160,13 +166,33 @@ pub fn paint_image_contained(ui: &Ui, rect: Rect, source: ImageSource<'static>) 
             .min(rect.height() / texture.size.y)
             .min(1.0);
         let dst = Rect::from_center_size(rect.center(), texture.size * scale);
-        egui::Image::new(ImageSource::Texture(texture)).paint_at(ui, dst);
+        painter.image(
+            texture.id,
+            dst,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
     }
 }
 
 /// 枠にぴったり（アスペクト比は無視）。
 pub fn paint_icon(ui: &Ui, rect: Rect, source: ImageSource<'static>) {
-    egui::Image::new(source).paint_at(ui, rect);
+    paint_icon_in(ui.painter(), rect, source);
+}
+
+/// 指定 `painter` のクリップ領域内で枠にぴったり描く。
+pub fn paint_icon_in(painter: &Painter, rect: Rect, source: ImageSource<'static>) {
+    let image = egui::Image::new(source);
+    if let Ok(egui::load::TexturePoll::Ready { texture }) =
+        image.load_for_size(painter.ctx(), rect.size())
+    {
+        painter.image(
+            texture.id,
+            rect,
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------

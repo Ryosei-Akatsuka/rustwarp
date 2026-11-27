@@ -46,7 +46,7 @@ pub fn show(
     } else {
         theme.ui_black_transparent
     };
-    let radius = if selected { 10.0 } else { 8.0 };
+    let radius: f32 = if selected { 10.0 } else { 8.0 };
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect(
         rect,
@@ -61,19 +61,23 @@ pub fn show(
         StrokeKind::Inside,
     );
 
-    // ヘッダー（$stage-menu-height - 2px）
+    // ヘッダー（$stage-menu-height - 2px、外枠 1px ボーダーの内側）
     let header_h = 42.0;
-    let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header_h));
+    let header = Rect::from_min_size(
+        Pos2::new(rect.left() + 1.0, rect.top() + 1.0),
+        Vec2::new((rect.width() - 2.0).max(0.0), header_h),
+    );
     let header_bg = if selected {
         theme.looks_secondary
     } else {
         theme.ui_white
     };
+    let inner_radius = (radius - 1.0).max(0.0) as u8;
     painter.rect_filled(
         header,
         CornerRadius {
-            nw: radius as u8,
-            ne: radius as u8,
+            nw: inner_radius,
+            ne: inner_radius,
             sw: 0,
             se: 0,
         },

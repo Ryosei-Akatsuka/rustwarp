@@ -8,7 +8,7 @@ struct View {
     grid_color: vec4<f32>,
     grid_pan: vec2<f32>,
     grid_zoom: f32,
-    _pad: f32,
+    snap_text: f32,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -119,7 +119,11 @@ struct TextOutput {
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
 ) -> TextOutput {
-    let xy = (position * view.zoom + view.pan) / view.size;
+    var px = (position * view.zoom + view.pan) * view.ppp;
+    if view.snap_text > 0.5 {
+        px = floor(px + vec2<f32>(0.25, 0.5001));
+    }
+    let xy = px / (view.size * view.ppp);
     return TextOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), uv, color);
 }
 

@@ -826,7 +826,7 @@ impl Editor {
             rect.min,
             pos2(
                 (rect.left() + CATEGORY_WIDTH).min(rect.right()),
-                rect.bottom(),
+                outer.bottom(),
             ),
         );
         let flyout = Rect::from_min_max(
