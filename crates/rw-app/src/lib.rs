@@ -459,7 +459,77 @@ fn paint_stage_surround(ui: &Ui, area: Rect, frame: Rect, color: Color32) {
     // ステージ枠の角（角丸の外側）を背景で埋める。
     if frame.intersects(area) {
         paint_rounded_corner_masks(painter, frame, STAGE_RADIUS as f32, color);
+        // 枠の 1px リングも背景で埋める。CSS では border が親の背景色の上に
+        // 半透明で乗るので、透明な egui canvas のままだと色が変わってしまう。
+        paint_stage_ring(painter, frame, STAGE_RADIUS as f32, STAGE_BORDER, color);
     }
+}
+
+/// 角丸矩形の外周と、そこから `width` 内側の角丸矩形の間のリングを塗る。
+fn paint_stage_ring(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    width: f32,
+    color: Color32,
+) {
+    const SEGMENTS: usize = 8;
+    let inner_radius = (radius - width).max(0.0);
+    let mut mesh = egui::epaint::Mesh::default();
+    let mut quad = |a: egui::Pos2, b: egui::Pos2, c: egui::Pos2, d: egui::Pos2| {
+        let base = mesh.vertices.len() as u32;
+        for point in [a, b, c, d] {
+            mesh.colored_vertex(point, color);
+        }
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base + 2, base + 1, base + 3);
+    };
+
+    // 直線部分
+    quad(
+        pos2(rect.min.x + radius, rect.min.y),
+        pos2(rect.max.x - radius, rect.min.y),
+        pos2(rect.min.x + radius, rect.min.y + width),
+        pos2(rect.max.x - radius, rect.min.y + width),
+    );
+    quad(
+        pos2(rect.min.x + radius, rect.max.y - width),
+        pos2(rect.max.x - radius, rect.max.y - width),
+        pos2(rect.min.x + radius, rect.max.y),
+        pos2(rect.max.x - radius, rect.max.y),
+    );
+    quad(
+        pos2(rect.min.x, rect.min.y + radius),
+        pos2(rect.min.x + width, rect.min.y + radius),
+        pos2(rect.min.x, rect.max.y - radius),
+        pos2(rect.min.x + width, rect.max.y - radius),
+    );
+    quad(
+        pos2(rect.max.x - width, rect.min.y + radius),
+        pos2(rect.max.x, rect.min.y + radius),
+        pos2(rect.max.x - width, rect.max.y - radius),
+        pos2(rect.max.x, rect.max.y - radius),
+    );
+
+    // 角のリング
+    let corners = [
+        (pos2(rect.min.x + radius, rect.min.y + radius), 180.0_f32),
+        (pos2(rect.max.x - radius, rect.min.y + radius), 270.0),
+        (pos2(rect.max.x - radius, rect.max.y - radius), 0.0),
+        (pos2(rect.min.x + radius, rect.max.y - radius), 90.0),
+    ];
+    for (center, start) in corners {
+        for step in 0..SEGMENTS {
+            let a0 = (start + 90.0 * step as f32 / SEGMENTS as f32).to_radians();
+            let a1 = (start + 90.0 * (step + 1) as f32 / SEGMENTS as f32).to_radians();
+            let outer0 = center + vec2(a0.cos(), a0.sin()) * radius;
+            let outer1 = center + vec2(a1.cos(), a1.sin()) * radius;
+            let inner0 = center + vec2(a0.cos(), a0.sin()) * inner_radius;
+            let inner1 = center + vec2(a1.cos(), a1.sin()) * inner_radius;
+            quad(outer0, outer1, inner0, inner1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// 角丸矩形の 4 つの角について、外接矩形と角丸の間の隙間を塗る。
