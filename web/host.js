@@ -197,6 +197,14 @@ export function createHost(editorCanvas) {
         setVariableValue: (...args) => vm.setVariableValue(...args),
     };
 
+    const rawObjects = {
+        addSound: raw.addSound,
+        updateSoundBuffer: raw.updateSoundBuffer,
+        'tw.newProject': raw.loadDefaultProject,
+        'tw.setProjectTitle': ({title}) => raw.setProjectTitle(title),
+        'tw.setLocale': ({locale}) => vm.setLocale(locale, {}),
+    };
+
     const commands = {
         greenFlag: () => vm.greenFlag(),
         stopAll: () => {
@@ -219,12 +227,12 @@ export function createHost(editorCanvas) {
         getCostumeThumbnail: command => emitCostumeThumbnail(vm, emit, command),
         getSoundSamples: command => emitSoundSamples(vm, emit, command),
         raw: ({method, args_json}) => {
-            if (!Object.hasOwn(raw, method)) throw new Error(`Unknown runtime method: ${method}`);
             const args = JSON.parse(args_json);
             if (args && typeof args === 'object' && !Array.isArray(args) &&
-                (method === 'addSound' || method === 'updateSoundBuffer')) {
-                return raw[method](args);
+                Object.hasOwn(rawObjects, method)) {
+                return rawObjects[method](args);
             }
+            if (!Object.hasOwn(raw, method)) throw new Error(`Unknown runtime method: ${method}`);
             if (!Array.isArray(args)) throw new Error('Raw command arguments must be an array');
             return raw[method](...args);
         },

@@ -52,6 +52,7 @@ The method is one of the following. Pass arguments as a JSON array in VM order u
 | `loadDefaultProject` | None |
 | `saveProject` | Optional filename |
 | `setProjectTitle` | Title used for subsequent downloads |
+| `tw.newProject`, `tw.setProjectTitle`, `tw.setLocale` | Menu bar object arguments. Pass `{}`, `{title}`, or `{locale}` respectively. |
 | `setCompilerOptions` | Partial options object with `enabled` and `warpTimer` booleans |
 | `setRuntimeOptions` | Partial options object with `fencing` and `miscLimits` booleans and numeric `maxClones`. Use `null` for an unlimited clone count. |
 | `setStageSize` | Width, height |
