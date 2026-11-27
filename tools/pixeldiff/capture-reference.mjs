@@ -1,0 +1,206 @@
+import {mkdir, writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {platform, release, arch} from 'node:os';
+import {launchBrowser, profiles, referenceDir, root, screenshot, selection, settle, viewport, withPage, writeJson} from './common.mjs';
+import {layoutJson, platformFonts, readLayout} from './layout.mjs';
+import {withReference} from './reference-source.mjs';
+
+const {names, states} = selection('all');
+const stage = '[class*="stage_stage_"] canvas';
+const loader = '[class*="loader_background_"]';
+// The pinned manifests enable these addons on a fresh profile.
+const enabledByDefault = [
+    'bitmap-copy', 'block-cherry-picking', 'block-switching', 'block-duplicate', 'color-picker',
+    'drag-drop', 'editor-searchable-dropdowns', 'editor-comment-previews', 'editor-devtools',
+    'find-bar', 'folders', 'jump-to-def', 'middle-click-popup', 'move-to-top-bottom', 'pause',
+    'mute-project', 'paint-skew', 'onion-skinning', 'pick-colors-from-stage', 'rename-broadcasts',
+    'reorder-custom-inputs'
+];
+const disabledAddons = Object.fromEntries(enabledByDefault.map(id => [id, {enabled: false}]));
+
+function stateUrl(editor, state, locale) {
+    const url = new URL(editor);
+    const hosted = url.origin === 'https://turbowarp.org';
+    if (state.page === 'addons') url.pathname = new URL(hosted ? 'addons' : 'addons.html', url).pathname;
+    if (state.page === 'player') url.pathname = new URL('./', url).pathname;
+    url.searchParams.set('lang', locale);
+    for (const [key, value] of Object.entries(state.query ?? {})) url.searchParams.set(key, value);
+    return url.href;
+}
+
+async function reduxAction(page, action) {
+    await page.evaluate(action => {
+        const element = document.querySelector('[class*="gui_page-wrapper_"]');
+        const fiberKey = Object.keys(element).find(key => key.startsWith('__reactInternalInstance$'));
+        for (let fiber = element[fiberKey]; fiber; fiber = fiber.return) {
+            const store = fiber.memoizedProps?.store;
+            if (store?.dispatch && store.getState().scratchGui) {
+                store.dispatch(action);
+                return;
+            }
+        }
+        throw new Error('Could not locate the pinned TurboWarp Redux provider.');
+    }, action);
+}
+
+async function applyStep(page, step) {
+    if (step.action === 'compileError') {
+        await reduxAction(page, {
+            type: 'tw/ADD_COMPILE_ERROR',
+            error: {id: 0, sprite: 'Sprite1', error: 'Example compiler error'}
+        });
+        return;
+    }
+    if (step.action === 'alert') {
+        await reduxAction(page, {type: 'scratch-gui/alerts/SHOW_ALERT', alertId: step.alertId});
+        return;
+    }
+    const matches = page.locator(step.selector);
+    const locator = step.index === undefined ? matches : matches.nth(step.index);
+    switch (step.action) {
+        case 'visible':
+            if (step.count !== undefined) await page.waitForFunction(
+                ([selector, count]) => document.querySelectorAll(selector).length === count,
+                [step.selector, step.count]);
+            else await locator.waitFor({state: 'visible'});
+            break;
+        case 'click':
+            await locator.click();
+            break;
+        case 'hover':
+            await locator.hover();
+            break;
+        case 'rightClick':
+            await locator.click({button: 'right', position: step.position});
+            break;
+        case 'uploadSound':
+            await locator.setInputFiles(join(root, 'fixtures', 'Pixel tone.wav'));
+            break;
+        case 'drag': {
+            await locator.waitFor();
+            const box = await locator.boundingBox();
+            if (!box) throw new Error(`Cannot drag hidden locator: ${step.selector}`);
+            await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+            await page.mouse.down();
+            await page.mouse.move(step.x, step.y, {steps: 12});
+            await page.mouse.up();
+            break;
+        }
+        default:
+            throw new Error(`Unknown action: ${step.action}`);
+    }
+}
+
+async function capture(page, dir, editor, state, profile, provenance) {
+    const {locale, deviceScaleFactor} = profiles[profile];
+    await page.addInitScript(({locale, storage}) => {
+        localStorage.setItem('tw:language', locale);
+        for (const [key, value] of Object.entries(storage)) localStorage.setItem(key, JSON.stringify(value));
+    }, {locale, storage: {
+        ...state.storage,
+        'tw:addons': {...disabledAddons, ...state.storage?.['tw:addons']}
+    }});
+    if (state.page === 'loading') await page.addInitScript(() => {
+        window.showOpenFilePicker = undefined;
+    });
+    await page.goto(stateUrl(editor, state, locale), {waitUntil: 'domcontentloaded', timeout: 20000});
+    if (state.page === 'addons') {
+        await page.locator('[class*="settings_addon-header_"]').first().waitFor();
+    } else {
+        await page.locator(stage).waitFor();
+        await page.locator(loader).first().waitFor({state: 'hidden'});
+        if (state.page !== 'player') {
+            await page.locator('.scratchCategoryMenuItem').first().waitFor();
+            await page.locator('[class*="sprite-selector-item_sprite-name_"]').first().waitFor();
+        }
+    }
+    if (state.page === 'loading') {
+        // Hold the normal FileReader callback so the real project loader remains on screen.
+        await page.evaluate(() => {
+            const read = FileReader.prototype.readAsArrayBuffer;
+            FileReader.prototype.readAsArrayBuffer = function (file) {
+                if (file.name !== 'Pixel fixture.sb3') return read.call(this, file);
+            };
+        });
+        const chooserPromise = page.waitForEvent('filechooser');
+        await page.locator('[class*="menu-bar_file-group_"] > [class*="menu-bar_menu-bar-item_"]').nth(1).click();
+        await page.locator('[class*="menu-bar_menu-bar-menu_"] li').nth(1).click();
+        await (await chooserPromise).setFiles({
+            name: 'Pixel fixture.sb3', mimeType: 'application/x.scratch.sb3', buffer: Buffer.alloc(0)
+        });
+        await page.locator(loader).waitFor();
+    }
+    for (const step of state.steps) await applyStep(page, step);
+    if (state.pointer !== 'keep') await page.mouse.move(1279, 719);
+    if (state.name.startsWith('library-')) {
+        await page.evaluate(async () => {
+            const images = [...document.querySelectorAll('[class*="library-item_"] img')].filter(image => {
+                const card = image.closest('[class*="library-item_library-item_"]');
+                const rect = card?.getBoundingClientRect();
+                return rect && rect.bottom > 0 && rect.top < innerHeight && image.getAttribute('src');
+            });
+            for (const image of images) image.loading = 'eager';
+            const failures = await Promise.race([
+                Promise.all(images.map(image => image.decode().then(() => null, () => image.currentSrc || image.src))),
+                new Promise((_, reject) => setTimeout(() => reject(new Error('Library images did not finish loading')), 15000))
+            ]);
+            const missing = failures.filter(Boolean);
+            if (missing.length) throw new Error(`Missing ${missing.length} library images, including ${missing[0]}`);
+        });
+    }
+    await settle(page);
+    if (state.page === 'loading') {
+        await page.locator(loader).evaluate(element => {
+            for (const animation of element.getAnimations({subtree: true})) animation.currentTime = 1499;
+        });
+    }
+    const layout = await readLayout(page, state.masks ?? []);
+    if (!layout.elements.length) throw new Error('The visible layout is empty.');
+    layout.state = state.name;
+    layout.profile = profile;
+    layout.viewport = viewport;
+    layout.locale = locale;
+    layout.devicePixelRatio = deviceScaleFactor;
+    layout.provenance = provenance;
+    if (state.name === 'editor-code') layout.platformFonts = await platformFonts(page);
+    await screenshot(page, dir, 'reference.png');
+    await writeFile(join(dir, 'layout.json'), layoutJson(layout));
+}
+
+await withReference(async (editor, provenance) => {
+    let failures = 0;
+    let browser = await launchBrowser();
+    try {
+        for (const profile of names) {
+            const profileDir = referenceDir(profile, provenance.source);
+            await mkdir(profileDir, {recursive: true});
+            const metadata = {
+                ...provenance, profile, ...profiles[profile], viewport,
+                browser: `Chromium ${browser.version()}`, os: platform(), osRelease: release(), arch: arch()
+            };
+            await writeJson(join(profileDir, 'capture.json'), metadata);
+            for (const state of states) {
+                const dir = join(profileDir, state.name);
+                const run = () => withPage(browser, profile, page =>
+                    capture(page, dir, editor, state, profile, provenance));
+                try {
+                    try {
+                        await run();
+                    } catch (error) {
+                        if (browser.isConnected()) throw error;
+                        console.warn(`${profile}/${state.name}: Chromium disconnected. Restarting once.`);
+                        browser = await launchBrowser();
+                        await run();
+                    }
+                    console.log(`Captured ${profile}/${state.name}`);
+                } catch (error) {
+                    failures++;
+                    console.error(`${profile}/${state.name}: ${error.message}`);
+                }
+            }
+        }
+    } finally {
+        await browser.close();
+    }
+    if (failures) process.exitCode = 1;
+});
