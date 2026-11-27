@@ -1104,3 +1104,25 @@ fn rank(addon: &Manifest, terms: &[String], locale: &Locale) -> Option<f32> {
     }
     (score > 0.0).then_some(score)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_draw_at_the_reference_viewport_and_mobile_width() {
+        let mut addons = crate::Addons::default();
+        let theme = Theme::default();
+        for width in [1280.0, 320.0] {
+            let ctx = egui::Context::default();
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(width, 720.0))),
+                    ..Default::default()
+                },
+                |ui| addons.show_settings(ui, &theme, "en"),
+            );
+            assert!(output.shapes.len() > 20);
+        }
+    }
+}
