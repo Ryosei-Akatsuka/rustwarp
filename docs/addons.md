@@ -3,7 +3,8 @@
 This inventory follows `scratch-gui/src/addons/generated/addon-manifests.js`
 and its generated manifest entries for TurboWarp Addons revision `ab799f7`.
 The App/UI integrations refer to RustWarp’s crate ownership. Category A runs
-in the host with the original userscript. B needs Rust editor integration.
+in the host with the original userscript. Disable Vibrations is in A because
+it wraps browser haptics and needs no editor APIs. B needs Rust editor integration.
 C has only userstyles, which map to layout, theme or painting changes.
 
 | Category | Count |
@@ -42,7 +43,7 @@ Defaults (subject to browser support)
   skips rejected individual settings. A six-digit color is stored, with an
   eight-digit import losing alpha.
 - Enable is live. Disable is live only with `dynamicDisable`. A setting
-  without `dynamic` marks an enabled addon for reload. An addon that has run
+  without `dynamic` marks the settings page for reload. An addon that has run
   gets `settings.change`, `self.disabled`, and `self.reenabled` as applicable.
   The settings page sends revisioned snapshots on `addons-change` and reloads
   editor tabs on `addons-reload`.
@@ -144,3 +145,225 @@ manifests also carry credits, tags, preset values and localization keys.
 | tw-disable-cloud-variables | B · rw-app | Disable cloud variables by default. You can still re-enable them using the Edit > Enable cloud variables menu. | `userscript.js` | — | `tab.redux.dispatch` | — | Off, reload to disable, Web only |
 | tw-disable-compiler | A · web/addons | Turns off the compiler by default in the script editor. It can still be manually enabled through the "Advanced" menu bar button. | `userscript.js` | — | `tab.traps.vm.setCompilerOptions` | — | Off, reload to disable, editor only |
 | editor-stepping | B · rw-blocks | Adds a colored highlight to the blocks that are currently being executed in a project. | `userscript.js` | — | `Blockly.getMainWorkspace`, `document.body.appendChild`, `document.createElementNS`, `tab.traps.vm`, `vm.runtime._step`, `vm.runtime.threads.filter`, `workspace.getBlockById` | `highlight-color` color `"#0000ff"` | Off, live disable, requires interpreter, editor only |
+
+## Build and wire the ports
+
+The settings catalog lives in `web/addons/manifests.json`. Rust and JavaScript
+both read it. It comes from the generated per-addon manifest objects in the
+order of `generated/addon-manifests.js`. Browser support checks from the
+generated module tails live in the Rust and JS readers. The settings page uses
+the upstream settings translations and icons. The runtime scripts under
+`web/addons/upstream` come from the same revision.
+
+### Host and app shell
+
+- In `web/main.js`, call `installAddons(vm, window.rustwarpHost)` from
+  `web/addons/index.js` after creating the VM, before loading the first project.
+  The bridge branch already calls the export when present. Call
+  `host.addons.setEditorMode(is_editor: boolean)` at editor/player transitions.
+  The returned controller contains `state(): string` and
+  `invoke(method: string, argsJson: string): unknown`. Rust reads these
+  through `window.rustwarpHost.addons`. A host that supplies cloud providers
+  must expose `host.setCloudEnabled(false)` for the Disable Cloud Variables
+  addon to turn off network updates.
+- In `RustWarpApp::ui` after `pump_events`, keep
+  `addons.before_frame(ctx, &mut state, rt)`. In the settings route, hide the
+  stage with `rt.set_stage_rect(None)`, draw
+  `addons.show_settings(ui: &mut egui::Ui, theme: &rw_theme::Theme, locale: &str)`
+  in the full-area central UI, then return before laying out the editor.
+  `addons.is_settings_page() -> bool` recognizes `/addons.html` on wasm.
+  Point the Settings menu's Addons link at that route and serve the app canvas
+  entry there. Native callers can use an app-local route to the same view.
+  Keep the egui SVG image loaders installed for this route.
+- In the app's stage/target column layout, use
+  `addons.active().stage_on_left() -> bool`. Use
+  `addons.stage_hidden() -> bool` to omit both stage and sprite pane and send
+  `None` to the runtime. Call `addons.set_stage_hidden(hidden: bool)` from
+  the extra size button when `addons.active().enabled("hide-stage")`.
+  Preserve ordinary resize and fullscreen behavior. Apply
+  `addons.active().stage_radius(original: f32) -> f32` to the stage canvas
+  clip and click-to-start cover, including the host canvas border radius.
+- In the stage drag handler, before starting a sprite press or selecting the
+  dragged target, test `addons.active().allow_dragging_sprite(draggable: bool,
+  running: bool, shift: bool) -> bool`. For external files call
+  `addons.active().file_drop(name: &str, mime: &str) -> Option<FileDrop>`
+  and dispatch to the destination pane's existing upload or text import
+  action. These functions supply policy and file classification.
+
+### Stage header, menu bar and asset lists
+
+- In `rw_gui::stage_header::show`, handle a modified green flag
+  click/context click with `addons.green_flag_click(modifiers: egui::Modifiers)
+  -> bool` before sending Green Flag or opening its menu. Skip the standard
+  action when this returns true.
+- In the stage control row call `addons.show_pause_button(ui, theme)`
+  after the green flag, then `addons.show_stage_indicators(ui, theme, state,
+  mode: stage::ProjectMode)` after Stop. Use
+  `addons.active().reverse_stage_controls() -> bool` to reverse the controls
+  row and the separate stage-size group. Call `addons.show_stage_tools(ui,
+  theme)` next to the fullscreen buttons. Call
+  `addons.show_stage_dialogs(ctx) -> Option<blocks::Location>` after laying
+  out the editor and route its location to the block navigator.
+- When painting overlays above the stage, call `addons.paint_gamepad_cursor(ui:
+  &egui::Ui, stage: egui::Rect, width: f32, height: f32)` with the VM stage
+  dimensions. Gamepad input and the virtual cursor are updated by the host.
+- In `rw_gui::menu_bar::show`, call
+  `addons.active().menu_labels(viewport_width: f32) -> theme::MenuLabels`
+  to pick which parts of the menu triggers to paint. Use
+  `addons.block_count() -> Option<u32>` to render the count in the main menu.
+  Call `addons.show_feedback() -> bool` for the editor feedback link and
+  `addons.show_backpack() -> bool` for the backpack row in the app shell.
+- In the sprite, costume and sound tile renderers, call
+  `addons.active().show_asset_delete(kind: theme::AssetKind) -> bool` before
+  painting the tile delete button. The context menu delete action stays
+  available. In the costume and sound context menus, after Export, use
+  `addons.asset_move_options(index: usize, total: usize) -> [bool; 2]` to
+  offer Move to top and Move to bottom. Execute with
+  `addons.move_asset(target: &str, index: usize, sound: bool, end: bool) -> bool`.
+  In the Add action menu call `addons.active().default_add_asset(kind: &str)
+  -> stage::AddAsset` for `sprite`, `costume`, `backdrop` or `sound` and
+  dispatch the returned action when the main button is clicked.
+- Before painting the sprite, costume or sound grid, call
+  `settings.asset_rows(names) -> Vec<folders::AssetRow<'_>>` to group the
+  existing list and keep the original indices for selections and moves.
+  On rename or drop into/out of a folder, apply
+  `folders::rename_into_folder(name: &str, folder: Option<&str>) -> Option<String>`
+  via the VM's regular rename event. Folder previews, folder context menus,
+  creation in the current folder and grouped reordering still need editor
+  behavior.
+
+### Blocks
+
+- In `rw_app`'s tab strip beside Sounds, get `(settings, tools)` from
+  `addons.blocks() -> (&SettingsStore, &mut blocks::BlockAddons)`. Call
+  `tools.show_find(ui, settings, items: &[blocks::FindItem])
+  -> Option<blocks::Location>`. Build items from the block index and
+  each sprite's costume and sound lists. Route returned locations through the
+  existing target/tab change, then scroll/highlight the destination once its
+  model becomes available. Call `tools.find_history(ctx, settings)` in the
+  workspace shortcut handler. Record additional navigation with
+  `tools.visit(location)`.
+- In the code canvas pointer handler, before executing a clicked block, call
+  `settings.jump_to_definition(trigger: bool, procedure: Option<&str>,
+  definitions: &[blocks::Procedure<'_>]) -> Option<&str>` where `trigger` is
+  Shift or middle button and `procedure` comes from the enclosing procedure
+  call. Scroll to the matching definition and consume the click when found.
+  Otherwise feed Shift/middle-click on the canvas to
+  `tools.open_insert(settings, screen_position: egui::Pos2)`. After painting
+  the workspace call `tools.show_insert(ctx, settings, canvas: egui::Rect,
+  choices: &[blocks::BlockChoice]) -> Option<blocks::InsertBlock>`. Pass the
+  flyout's constructible blocks. Insert at the output screen position through
+  the same event/undo path as a flyout insertion.
+- At the workspace, block and broadcast dropdown menu construction call
+  `settings.block_menu(menu: blocks::Menu) -> Vec<blocks::BlockAction>` and
+  render the available actions with `action.label()`. A Paste action uses
+  the editor clipboard at the context click. The keyboard paste path uses
+  `settings.paste_at_cursor() -> bool`. Copy All copies the stack downstream,
+  Copy Block selects one block with its inputs and Cut Block heals the
+  original stack after copying. Clean Up Blocks + and Make Space use
+  `blocks::clean_up(scripts: &[blocks::ScriptBounds<'_>], make_space_for:
+  Option<&str>, keep_orphans: bool) -> blocks::CleanUp<'_>`. Confirm deletion
+  of returned orphan reporters and use `blocks::unused_locals` on workspace
+  variable/list references. Commit layout, deletions and comment repositioning
+  through the editor's undo group. Copy Reporter and Save as image still need
+  the editor's serialization and image export actions.
+- In the block menu before Developer Tools entries, insert
+  `settings.block_switches(opcode: &str, procedure: Option<&str>)`.
+  `switches::BlockSwitch` describes opcode, input/shadow renames, disconnections,
+  field/mutation changes and new shadows. Apply them as one edit, preserve the
+  parent connection and leave detached non-shadow inputs on the canvas. For
+  custom arguments also call
+  `settings.argument_switches(current: &str, arguments: impl IntoIterator<Item = &str>)`
+  with arguments of the same shape and scope selected by `customargsmode`.
+- In the broadcast dropdown's rename dialog, call
+  `addons.rename_broadcast(id: &str, name: &str) -> Option<u64>`. The VM
+  updates or merges message references and emits a workspace refresh. Keep
+  the token in a single editor undo entry and invoke
+  `addons.set_broadcast_redo(token: u64, redo: bool) -> bool` for that entry.
+  Clear those entries when a new project loads.
+- In the drag initializer call `settings.block_drag(gesture: blocks::DragGesture)
+  -> blocks::DragBehavior`. Clone before detaching when requested. For a
+  single block drag, heal the original stack and leave following blocks behind.
+  Finish top-level drag with `settings.snap_script(position: egui::Pos2) -> egui::Pos2`
+  and render grid spacing with `settings.script_grid() -> Option<f32>`.
+- In the procedure input modal, call `settings.update_procedure_order(inputs:
+  &mut Vec<T>, from: usize, to: usize) -> bool` on drag release for complete
+  argument records, including their IDs. In field dropdowns call
+  `settings.filter_dropdown(query, choices)` with label/value pairs and keep
+  static entries such as create, rename and delete in their usual positions.
+  In the color field popup add `blocks::hex_color_input(ui, settings, color)
+  -> Option<egui::Color32>` below the HSB controls and commit through the
+  regular field change event.
+- In the block painter use `settings.block_colors(category: &str,
+  extension_color: Option<egui::Color32>) -> Option<theme::BlockColors>`
+  and `settings.field_colors() -> Option<theme::FieldColors>` for the addon
+  palette. Use category foreground and border for toolbox bubbles and draw
+  `settings.palette_icon(category: &str) -> Option<egui::ImageSource<'static>>`
+  over the existing bubble. Apply `settings.block_opacity(appearance:
+  theme::StackAppearance) -> f32` to a whole root stack, including inputs,
+  labels and shadows, after determining whether it is under a hat, in the
+  palette or being dragged. Query `settings.shape_scale()` when constructing
+  paths and `settings.zebra_color(color, same_color_depth)` at connected
+  block levels.
+- In the workspace zoom controller apply `settings.custom_zoom() -> Option<blocks::Zoom>`
+  when creating or resizing the workspace. During hover on a collapsed block
+  comment or procedure use `settings.comment_delay(is_procedure: bool) -> Option<f32>`,
+  then draw `blocks::paint_comment_preview(ui, anchor, text, opaque)`. The
+  caller tracks the hover timer and chooses a pointer or block anchor.
+
+### Costume and sound editors
+
+- Next to costume zoom, get `(settings, tools)` from
+  `addons.paint() -> (&SettingsStore, &mut paint::PaintAddons)` and call
+  `tools.show_onion_controls(ui, settings, theme)`. Before painting the
+  costume, call `tools.onion_layers(settings, index: usize, total: usize)
+  -> Vec<paint::OnionLayer>`. Reuse the costume source and center transforms
+  for these layers without adding them to the editable scene or exported
+  costume. Render each layer's `behind` flag and opacity. For a tinted
+  raster call `paint::tint_onion_rgba(pixels: &mut [u8], color: egui::Color32)`
+  on a copy of the source texture. This works for SVG after rasterization.
+- On Ctrl/Command drag of a vector side-center scale handle, call
+  `settings.paint_shear(bounds: egui::Rect, handle: egui::Pos2,
+  delta: egui::Vec2, centered: bool) -> Option<(egui::Pos2, egui::Vec2)>`
+  with Alt selecting the center pivot. Apply
+  `paint::shear_point(point, pivot, shear)` to the pre-gesture geometry
+  on each drag frame and commit one transform on release.
+- At costume tool initialization read `settings.paint_defaults()` for fill,
+  stroke and width. Honor `persist_last_colors` on canvas changes. Pass
+  normal bitmap paste displacement through `settings.paste_offset(offset)`.
+  After a single bitmap is copied to the editor clipboard, call
+  `addons.copy_bitmap(png: &[u8]) -> bool` inside the browser key gesture.
+  During a user-activated eyedropper gesture, call
+  `addons.pick_stage_color(stage: egui::Rect, pointer: egui::Pos2)
+  -> Option<egui::Color32>` on a stage click and apply the returned color
+  through the same tool state as a costume sample.
+- The sound editor uses the same asset list hooks for delete visibility and
+  moving assets. No sound waveform hook is needed by the moves.
+
+## Port status
+
+The four A scripts are included byte-for-byte. The egui settings view can
+configure all 81 addons and has browser import/export. The view uses CSS
+dimensions and upstream icons where available. Font, native input rendering
+and screenshots have not been compared against the canonical viewport.
+
+The listed hooks implement behavior in the addon crate and VM host. They still
+need editor call sites. The debugger currently handles log, warn, error,
+breakpoints, pause and single step. Its thread, timing and performance tabs
+are pending. Gamepad handles automatic mappings, keyboard/mouse input, the
+virtual cursor, and a settings panel that edits and stores controller mappings
+using TurboWarp's project comment format. Its layout still needs a visual
+comparison against TurboWarp.
+
+The following B addons are currently catalog and settings only. Their owners
+are in the inventory above.
+
+`cat-blocks`, `data-category-tweaks-v2`, `hide-flyout`, `mediarecorder`,
+`remove-sprite-confirm`, `paint-snap`, `2d-color-picker`,
+`better-img-uploads`, `editor-square-inputs`, `editor-compact`,
+`custom-block-text`, `editor-colored-context-menus`, `variable-manager`,
+`search-sprites`, `sprite-properties`, `editor-sounds`,
+`hide-new-variables`, `editor-extra-keys`, `no-script-bumping`,
+`move-to-top-layer`, `swap-local-global`, `columns`, `number-pad`,
+`editor-number-arrow-keys`, `expanded-backpack`, `fullscreen`,
+`tw-straighten-comments` and `editor-stepping`.

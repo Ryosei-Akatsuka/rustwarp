@@ -1,18 +1,195 @@
-//! TurboWarp に同梱されている Scratch Addons の再実装と、その設定。
-//! TODO(addons 担当): docs/addons.md の方針で実装する。
+//! TurboWarp addon settings and Rust editor hooks.
+
+pub mod blocks;
+pub mod catalog;
+pub mod folders;
+mod locales;
+pub mod paint;
+mod platform;
+pub mod runtime;
+mod settings;
+mod settings_ui;
+pub mod stage;
+pub mod switches;
+pub mod theme;
+
+use std::collections::BTreeSet;
 
 use rw_bridge::Runtime;
 use rw_core::AppState;
+use serde_json::Value;
 
-#[derive(Default)]
-pub struct Addons {}
+pub use settings::{Capabilities, SettingChange, SettingsError, SettingsStore};
+
+use platform::Platform;
+use runtime::RuntimeState;
+
+pub struct Addons {
+    desired: SettingsStore,
+    active: SettingsStore,
+    platform: Platform,
+    reload_required: bool,
+    dirty: BTreeSet<String>,
+    runtime: RuntimeState,
+    blocks: blocks::BlockAddons,
+    paint: paint::PaintAddons,
+    stage: stage::StageAddons,
+    page: settings_ui::SettingsPage,
+}
+
+impl Default for Addons {
+    fn default() -> Self {
+        let mut platform = Platform::default();
+        let desired = platform.load();
+        let active = desired.active_copy();
+        Self {
+            desired,
+            active,
+            platform,
+            reload_required: false,
+            page: settings_ui::SettingsPage::default(),
+            dirty: BTreeSet::new(),
+            blocks: blocks::BlockAddons::default(),
+            paint: paint::PaintAddons::default(),
+            stage: stage::StageAddons::default(),
+            runtime: RuntimeState {
+                volume: 1.0,
+                ..RuntimeState::default()
+            },
+        }
+    }
+}
 
 impl Addons {
-    /// 毎フレーム、各 UI を描く前に呼ぶ。
-    pub fn before_frame(&mut self, ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime) {
-        let _ = (ctx, state, rt);
+    pub fn settings(&self) -> &SettingsStore {
+        &self.desired
     }
-    pub fn on_event(&mut self, ev: &rw_core::Event) {
-        let _ = ev;
+
+    pub fn settings_mut(&mut self) -> &mut SettingsStore {
+        &mut self.desired
+    }
+
+    pub fn active(&self) -> &SettingsStore {
+        &self.active
+    }
+
+    pub fn runtime(&self) -> &RuntimeState {
+        &self.runtime
+    }
+
+    pub fn reload_required(&self) -> bool {
+        self.reload_required
+            || self
+                .desired
+                .changes()
+                .iter()
+                .any(|change| change.reload_required)
+    }
+
+    pub fn is_settings_page(&self) -> bool {
+        self.platform.is_settings_page()
+    }
+
+    /// Draw the entire addon settings page in the caller's central UI.
+    pub fn show_settings(&mut self, ui: &mut egui::Ui, theme: &rw_theme::Theme, locale: &str) {
+        self.platform.bind_context(ui.ctx());
+        let reload = self.page.show(
+            ui,
+            settings_ui::PageState {
+                store: &mut self.desired,
+                dirty: &self.dirty,
+                reload_required: self.reload_required,
+                platform: &self.platform,
+            },
+            theme,
+            locale,
+        );
+        self.commit_settings();
+        if reload {
+            self.reload();
+        }
+    }
+
+    pub fn reload(&mut self) {
+        if !self.platform.reload() {
+            self.active = self.desired.active_copy();
+        }
+        self.reload_required = false;
+        self.dirty.clear();
+    }
+
+    pub fn commit_settings(&mut self) {
+        let (modified, changes) = self.desired.take_changes();
+        if !modified && changes.is_empty() {
+            return;
+        }
+        let mut broadcast = false;
+        for change in changes {
+            self.dirty.insert(change.addon_id.clone());
+            if change.reload_required {
+                self.reload_required = true;
+            } else {
+                self.active.apply_live(&self.desired, &change);
+                broadcast = true;
+            }
+        }
+        self.platform
+            .publish(&self.desired, &self.active, broadcast);
+    }
+
+    pub fn before_frame(
+        &mut self,
+        ctx: &egui::Context,
+        _state: &mut AppState,
+        _: &mut dyn Runtime,
+    ) {
+        self.platform.bind_context(ctx);
+        self.commit_settings();
+        for snapshot in self.platform.receive() {
+            if let Some(snapshot) = snapshot.as_object() {
+                self.active.apply_remote(snapshot);
+                if let Some(stored) = self.platform.stored() {
+                    self.desired = stored;
+                }
+                self.dirty.clear();
+            }
+        }
+        if let Some(state) = self.platform.runtime_state() {
+            self.blocks.reset_for_project(state.generation);
+            self.runtime = state;
+            if [
+                "mouse-pos",
+                "clones",
+                "gamepad",
+                "debugger",
+                "pause",
+                "mute-project",
+                "vol-slider",
+            ]
+            .iter()
+            .any(|id| self.active.enabled(id))
+            {
+                ctx.request_repaint_after(std::time::Duration::from_millis(32));
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let wants_input = ctx.egui_wants_keyboard_input();
+        #[cfg(not(target_arch = "wasm32"))]
+        if !wants_input
+            && self.active.enabled("pause")
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::X))
+        {
+            self.invoke("togglePause", &serde_json::json!({}));
+        }
+    }
+
+    pub fn on_event(&mut self, event: &rw_core::Event) {
+        if matches!(event, rw_core::Event::ProjectLoaded) {
+            self.blocks = blocks::BlockAddons::default();
+        }
+    }
+
+    pub(crate) fn invoke(&self, method: &str, args: &Value) -> Option<Value> {
+        self.platform.invoke(method, args)
     }
 }

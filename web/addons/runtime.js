@@ -6,6 +6,8 @@ export function installEditorRuntime(vm, host) {
     const runtime = vm.runtime;
     let generation = 0;
     let gamepad = null;
+    let gamepadComment;
+    let storeGamepad;
     let cursor = null;
     let connected = false;
     let blockCount = 0;
@@ -108,9 +110,23 @@ export function installEditorRuntime(vm, host) {
             break;
         case "resetGamepad":
             gamepad?.resetControls();
+            if (gamepadComment?.()) storeGamepad(gamepad.gamepads.get(args.id), true);
             break;
         case "clearGamepad":
             gamepad?.clearControls();
+            if (gamepadComment?.()) storeGamepad(gamepad.gamepads.get(args.id), true);
+            break;
+        case "setGamepadMapping": {
+            const controller = gamepad?.gamepads.get(args.id);
+            if (!controller) return false;
+            const mappings = args.axis ? controller.axesMappings : controller.buttonMappings;
+            if (!mappings[args.index]) return false;
+            mappings[args.index] = args.mapping;
+            if (gamepadComment?.()) storeGamepad(controller, true);
+            return true;
+        }
+        case "storeGamepad":
+            storeGamepad?.(gamepad?.gamepads.get(args.id), args.enabled);
             break;
         }
     }
@@ -126,7 +142,12 @@ export function installEditorRuntime(vm, host) {
             maxClones: Number.isFinite(runtime.runtimeOptions.maxClones) ? runtime.runtimeOptions.maxClones : null,
             mouse: [mouse.getScratchX() || 0, mouse.getScratchY() || 0],
             debugger: logs,
-            gamepad: { connected, cursor },
+            gamepad: {
+                connected, cursor, stored: Boolean(gamepadComment?.()),
+                controllers: [...(gamepad?.gamepads || [])].map(([id, controller]) => ({
+                    id, buttons: controller.buttonMappings, axes: controller.axesMappings,
+                })),
+            },
         });
     }
 
@@ -143,7 +164,11 @@ export function installEditorRuntime(vm, host) {
     return {
         invoke,
         state,
-        setGamepad(controller) { gamepad = controller; },
+        setGamepad(controller, getComment, storeMappings) {
+            gamepad = controller;
+            gamepadComment = getComment;
+            storeGamepad = storeMappings;
+        },
         setGamepadConnected(value) { connected = value; },
         setCursor(value) { cursor = value; },
         enableBlockCount(addon) {

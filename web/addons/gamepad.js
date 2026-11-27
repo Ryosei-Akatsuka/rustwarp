@@ -14,7 +14,29 @@ export function startGamepad(addon, bridge) {
     const vm = addon.tab.traps.vm;
     const runtime = vm.runtime;
     const gamepad = new GamepadLib();
-    bridge.setGamepad(gamepad);
+    const getConfigComment = () =>
+        Object.values(runtime.getTargetForStage()?.comments || {}).find(comment => comment.text.includes(magic));
+
+    function storeMappings(controller, enabled) {
+        const stage = runtime.getTargetForStage();
+        if (!stage) return;
+        const comment = getConfigComment();
+        if (enabled && controller) {
+            const buttons = controller.buttonMappings.map(({ deadZone, low, ...mapping }) => mapping);
+            const axes = controller.axesMappings;
+            const text = `Gamepad configuration\n${JSON.stringify({ buttons, axes })}${magic}`;
+            if (comment) comment.text = text;
+            else stage.createComment(Math.random().toString(), null, text, 50, 50, 350, 150, false);
+        } else if (comment && !enabled) {
+            delete stage.comments[comment.id];
+        } else {
+            return;
+        }
+        runtime.emitProjectChanged();
+        if (vm.editingTarget === stage) vm.emitWorkspaceUpdate();
+    }
+
+    bridge.setGamepad(gamepad, getConfigComment, storeMappings);
 
     gamepad.getUserHints = () => {
         const stage = runtime.getTargetForStage();
