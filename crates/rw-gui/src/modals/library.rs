@@ -155,14 +155,12 @@ pub fn show(
             }
         }
         Some(Action::Play(index)) => {
-            if let Some(item) = items.get(index) {
-                if let Some(md5) = &item.md5ext {
-                    rt.send(Command::Raw {
-                        method: "playSoundPreview".into(),
-                        args_json: serde_json::to_string(&[md5]).unwrap_or_default(),
-                    });
-                    state.modals.library.playing = Some(index);
-                }
+            if let Some(sound) = items.get(index).and_then(|item| item.sound.as_ref()) {
+                rt.send(Command::Raw {
+                    method: "playSoundPreview".into(),
+                    args_json: serde_json::json!([sound.md5ext]).to_string(),
+                });
+                state.modals.library.playing = Some(index);
             }
         }
         Some(Action::Stop) => {
@@ -716,7 +714,6 @@ fn ordinary_item(
             });
             return hovered;
         }
-
     }
 
     let favorite = is_favorite(lib, item);
