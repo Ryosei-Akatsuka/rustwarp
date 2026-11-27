@@ -9,7 +9,7 @@ use crate::{
     canvas,
     editor::{Action, ColorField, Editor, Mode},
     fonts,
-    vector::{Gradient, Paint, color_hex},
+    vector::{Gradient, Paint, color_css, color_hex},
 };
 
 macro_rules! asset {
@@ -370,7 +370,7 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
     let fill_enabled =
         editor.ready() && editor.mode != Mode::Eraser && (!bitmap || editor.mode != Mode::Select);
     let stroke_enabled =
-        editor.ready() && !matches!(editor.mode, Mode::Text | Mode::Brush | Mode::Eraser);
+        editor.ready() && !matches!(editor.mode, Mode::Text | Mode::Brush | Mode::Fill);
     let mut x = color_indicator(
         editor,
         ui,
@@ -753,9 +753,9 @@ fn color_indicator(
 ) -> f32 {
     let outline = field == ColorField::Stroke;
     let title = if outline {
-        t("paint.colorIndicator.stroke", "Outline")
+        t("paint.paintEditor.stroke", "Outline")
     } else {
-        t("paint.colorIndicator.fill", "Fill")
+        t("paint.paintEditor.fill", "Fill")
     };
     let y = field_y(row, wide);
     if !outline || wide {
@@ -933,15 +933,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
                 && kind != Gradient::Solid
                 && paint.colors[1].is_none()
             {
-                let first = paint.colors[0].unwrap_or(Color32::BLACK);
-                let mut hsv = egui::ecolor::Hsva::from(first);
-                hsv.h = (hsv.h + 0.12).fract();
-                hsv.v = if hsv.v > 0.6 {
-                    hsv.v - 0.25
-                } else {
-                    hsv.v + 0.25
-                };
-                paint.colors[1] = Some(Color32::from(hsv));
+                paint.colors[1] = Some(secondary_color(paint.colors[0]));
             }
             paint.gradient = kind;
             if kind == Gradient::Solid {
@@ -986,21 +978,24 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
         y += 43.0;
     }
     let active = paint.colors[stop].unwrap_or(Color32::BLACK);
-    let mut hsv = egui::ecolor::Hsva::from(active);
+    let mut hsv = egui::ecolor::HsvaGamma::from(active);
     let saved_hue = id.with(("hue", field == ColorField::Stroke, stop));
     if hsv.s == 0.0 {
         hsv.h = ui
             .ctx()
             .data(|data| data.get_temp::<f32>(saved_hue).unwrap_or(hsv.h));
     }
-    for i in 0..3 {
-        let title = [
-            t("paint.colorPicker.hue", "Color"),
-            t("paint.colorPicker.saturation", "Saturation"),
-            t("paint.colorPicker.brightness", "Brightness"),
-        ];
-        let value = [hsv.h, hsv.s, hsv.v][i];
-        let width = label(ui, pos2(left, y), &title[i], theme, 10.4);
+    for (i, title) in [
+        t("paint.paintEditor.hue", "Color"),
+        t("paint.paintEditor.saturation", "Saturation"),
+        t("paint.paintEditor.brightness", "Brightness"),
+        t("tw.paint.alpha", "Opacity"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let value = [hsv.h, hsv.s, hsv.v, hsv.a][i];
+        let width = label(ui, pos2(left, y), &title, theme, 10.4);
         label(
             ui,
             pos2(left + width + 4.0, y),
@@ -1022,9 +1017,12 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
                     next.v = 1.0;
                 }
                 1 => next.s = value,
-                _ => next.v = value,
+                2 => next.v = value,
+                _ => next.a = value,
             }
-            next.a = 1.0;
+            if i < 3 {
+                next.a = 1.0;
+            }
             Color32::from(next)
         };
         let mut mesh = egui::Mesh::default();
@@ -1059,9 +1057,9 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
             match i {
                 0 => hsv.h = value,
                 1 => hsv.s = value,
-                _ => hsv.v = value,
+                2 => hsv.v = value,
+                _ => hsv.a = value,
             }
-            hsv.a = 1.0;
             paint.colors[stop] = Some(Color32::from(hsv));
             ui.ctx().data_mut(|data| data.insert_temp(saved_hue, hsv.h));
         }
@@ -1104,24 +1102,22 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
     let mut hex = if ui.memory(|memory| memory.focused()) == Some(hex_id) {
         ui.ctx().data(|data| {
             data.get_temp::<String>(hex_id)
-                .unwrap_or_else(|| color_hex(active))
+                .unwrap_or_else(|| color_css(active))
         })
     } else {
-        color_hex(active)
+        color_css(active)
     };
     let rect = Rect::from_min_size(pos2(left + 70.0, y + 3.0), vec2(80.0, 32.0));
     let response = input(ui, rect, hex_id, &mut hex, theme, true);
     if response.changed() {
         ui.ctx()
             .data_mut(|data| data.insert_temp(hex_id, hex.clone()));
-        let code = hex.trim_start_matches('#');
-        if code.len() == 6
-            && let Ok(raw) = u32::from_str_radix(code, 16)
-        {
-            paint.colors[stop] = Some(Color32::from_rgb(
-                (raw >> 16) as u8,
-                (raw >> 8) as u8,
-                raw as u8,
+        if let Ok(color) = hex.parse::<svgtypes::Color>() {
+            paint.colors[stop] = Some(Color32::from_rgba_unmultiplied(
+                color.red,
+                color.green,
+                color.blue,
+                color.alpha,
             ));
         }
     }
@@ -1131,6 +1127,21 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
         Sense::hover(),
     );
     editor.style(field, paint);
+}
+
+fn secondary_color(first: Option<Color32>) -> Color32 {
+    let Some(first) = first.filter(|color| color.a() != 0) else {
+        return Color32::from_rgb(153, 102, 255);
+    };
+    let mut hsv = egui::ecolor::HsvaGamma::from(first);
+    let desaturated = hsv.s <= 0.15;
+    if desaturated || hsv.v <= 0.4 {
+        hsv.v = if hsv.v < 0.55 { 1.0 } else { 0.1 };
+    }
+    if !desaturated {
+        hsv.h = (hsv.h - 0.2).rem_euclid(1.0);
+    }
+    Color32::from(hsv)
 }
 
 fn input_frame(ui: &Ui, rect: Rect, id: Id, theme: &Theme) {

@@ -244,6 +244,24 @@ impl Element {
         })
     }
 
+    fn transparent_rect(&self) -> Option<Rect> {
+        if self.tag != "rect" {
+            return None;
+        }
+        let transparent = |name| {
+            self.property(name)
+                .and_then(|value| value.parse::<f64>().ok())
+                == Some(0.0)
+        };
+        if transparent("opacity")
+            || transparent("fill-opacity")
+            || self.property("fill") == Some("transparent")
+        {
+            return self.bezier().map(|path| path.bounding_box());
+        }
+        None
+    }
+
     fn with_path(&self, path: &BezPath) -> Self {
         let mut node = self.clone();
         node.tag = "path".into();
@@ -438,6 +456,15 @@ pub(crate) fn color_hex(color: Color32) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
+pub(crate) fn color_css(color: Color32) -> String {
+    let [r, g, b, alpha] = color.to_srgba_unmultiplied();
+    if alpha == 255 {
+        color_hex(color)
+    } else {
+        format!("#{r:02x}{g:02x}{b:02x}{alpha:02x}")
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Item {
     pub node: Element,
@@ -572,10 +599,19 @@ impl Vector {
     }
 
     pub fn export(&self, tree: Option<&usvg::Tree>) -> (String, Point) {
-        let bounds = tree
-            .and_then(|tree| union_bounds((0..self.items.len()).filter_map(|i| bounds(tree, i))))
-            .map(|bounds| bounds.intersect(WORKSPACE))
-            .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0);
+        let bounds = union_bounds(self.items.iter().enumerate().filter_map(|(index, item)| {
+            let drawn = tree.and_then(|tree| bounds(tree, index));
+            let transparent = item
+                .node
+                .transparent_rect()
+                .map(|rect| (item.transform * item.node.affine()).transform_rect_bbox(rect));
+            match (drawn, transparent) {
+                (Some(art), Some(padding)) => Some(art.union(padding)),
+                (art, padding) => art.or(padding),
+            }
+        }))
+        .map(|bounds| bounds.intersect(WORKSPACE))
+        .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0);
         let Some(bounds) = bounds else {
             return (
                 Self::default().svg([1.0, 1.0], Affine::IDENTITY, false),
@@ -607,7 +643,7 @@ impl Vector {
 
     pub fn paint(&mut self, paint: Paint) -> String {
         if paint.gradient == Gradient::Solid {
-            return paint.colors[0].map_or_else(|| "none".into(), color_hex);
+            return paint.colors[0].map_or_else(|| "none".into(), color_css);
         }
         let id = loop {
             let id = format!("rw_Paint_Gradient_{}", self.next_gradient);
@@ -631,6 +667,9 @@ impl Vector {
             stop.set("offset", index.to_string());
             if let Some(color) = color {
                 stop.set("stop-color", color_hex(color));
+                if color.a() < 255 {
+                    stop.set("stop-opacity", (f64::from(color.a()) / 255.0).to_string());
+                }
             } else {
                 stop.set(
                     "stop-color",
@@ -1041,6 +1080,16 @@ mod tests {
         let original = render(&tree, 300, 300, 1.0, -350.0, -220.0).unwrap();
         let round_trip = render(&rerender, 300, 300, 1.0, -350.0, -220.0).unwrap();
         assert_eq!(round_trip.data(), original.data());
+    }
+
+    #[test]
+    fn transparent_bounds_preserve_padding_and_rotation_metadata() {
+        let svg = "<svg width='60' height='50'><rect width='60' height='50' opacity='0'/><rect x='10' y='15' width='20' height='20'/></svg>";
+        let vector = Vector::import(svg, (23.0, 17.0).into()).unwrap();
+        let (svg, center) = vector.export(vector.tree().as_ref().ok());
+        assert!(svg.contains(r#"width="60" height="50""#));
+        assert!(svg.contains(r#"opacity="0""#));
+        assert_eq!(center, Point::new(23.0, 17.0));
     }
 
     #[test]
