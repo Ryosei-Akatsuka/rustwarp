@@ -32,6 +32,10 @@ pub struct Costume {
     pub bitmap_resolution: f64,
     pub rotation_center_x: f64,
     pub rotation_center_y: f64,
+    /// scratch-vm の `costume.size`（ピクセル単位の [幅, 高さ]）。
+    /// アセット一覧の「W x H」表示に使う。古いランタイムは送らないので Option。
+    #[serde(default)]
+    pub size: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -90,6 +94,9 @@ pub enum Event {
     RunningChanged { running: bool },
     TurboModeChanged { enabled: bool },
     ProjectSaved { bytes: Vec<u8> },
+    /// コスチューム（または背景）のサムネイル。PNG のバイト列。
+    /// `Command::Raw { method: "getCostumeThumbnail" }` への応答。
+    CostumeThumbnail { target: TargetId, index: usize, png: Vec<u8> },
     Error { message: String },
 }
 
@@ -107,6 +114,9 @@ pub struct AppState {
     /// ステージ（scratch-render の canvas）を置く領域。論理ピクセル、ウィンドウ左上原点。
     /// rw-app が毎フレーム書き込み、rw-bridge が DOM の canvas 位置に反映する。
     pub stage_rect: Option<[f32; 4]>,
+    /// サムネイルの PNG バイト列。`(target id, costume index)` をキーにする。
+    /// `Event::CostumeThumbnail` で届いたものを保持し、rw-gui がテクスチャにする。
+    pub costume_thumbnails: std::collections::HashMap<(TargetId, usize), Vec<u8>>,
 }
 
 impl AppState {
@@ -124,6 +134,9 @@ impl AppState {
             }
             Event::RunningChanged { running } => self.running = *running,
             Event::TurboModeChanged { enabled } => self.turbo = *enabled,
+            Event::CostumeThumbnail { target, index, png } => {
+                self.costume_thumbnails.insert((target.clone(), *index), png.clone());
+            }
             _ => {}
         }
     }
