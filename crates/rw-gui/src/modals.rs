@@ -19,33 +19,7 @@
 //! state.modals.alert(Alert::warn("Could not save"));
 //! ```
 //!
-//! # scratch-vm に送るメソッド名（`Command::Raw`）
-//!
-//! ライブラリ:
-//! - `addSprite` … 引数 `[JSON.stringify(sprite)]`（`x`/`y` はランダム化済み）
-//! - `addCostumeFromLibrary` … `[md5ext, {name, rotationCenterX, rotationCenterY, bitmapResolution, skinId: null}]`
-//! - `addBackdrop` … `[md5ext, {name, rotationCenterX, rotationCenterY, bitmapResolution, skinId: null}]`
-//! - `addSound` … `[{format, md5, rate, sampleCount, name}]`（`md5` は `md5ext`）
-//! - `extensionManager.loadExtensionURL` … `[url]`
-//! - `procedures.enableReturn` … `[]`（Custom Reporters）
-//! - `playSoundPreview` / `stopSoundPreview` … `[md5ext]`
-//!
-//! 設定（`containers/tw-settings-modal.jsx` と同じ呼び出し）:
-//! - `Command::SetFramerate` / `Command::SetInterpolation`
-//! - `renderer.setUseHighQualityRender` … `[bool]`
-//! - `setCompilerOptions` … `[{warpTimer: bool}]` / `[{enabled: bool}]`
-//! - `setRuntimeOptions` … `[{maxClones: null|300}]` / `[{fencing: bool}]` / `[{miscLimits: bool}]`
-//!   （`maxClones: null` は Infinity の意味。ホスト側で解釈する）
-//! - `setStageSize` … `[width, height]`
-//! - `storeProjectOptions` … `[]`
-//! - `setFramerate` … `[fps]`（30/60 以外のカスタム値）
-//!
-//! その他:
-//! - `openURL` … `[url]`（ホストが `window.open` する）
-//! - `setExtensionUnsandboxed` … `[urls]`（カスタム拡張機能モーダル）
-//! - `restorePoints.load` / `restorePoints.export` … `[label]`
-//!
-//! まだホスト側（`rw-bridge` / `web/`）が実装していないメソッドは、届かなければ無視される。
+//! Runtime commands are documented in docs/bridge.md.
 
 mod alerts;
 mod custom_extension;
@@ -56,6 +30,7 @@ mod library;
 mod loader;
 mod prompt;
 mod settings;
+mod sound_recorder;
 
 use rw_bridge::Runtime;
 use rw_core::{AppState, LibraryKind, ModalKind, PromptRequest};
@@ -98,6 +73,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     for kind in state.modals.stack() {
         match kind {
             ModalKind::Library(library_kind) => library::show(ctx, state, rt, theme, library_kind),
+            ModalKind::SoundRecorder => sound_recorder::show(ctx, state, rt, theme),
             ModalKind::Settings => settings::show(ctx, state, rt, theme),
             ModalKind::Prompt => prompt::show(ctx, state, rt, theme),
             ModalKind::CustomExtension => custom_extension::show(ctx, state, rt, theme),
@@ -155,10 +131,12 @@ fn open_debug_modal_if_requested(state: &mut AppState) {
             "restore" => {
                 state.modals.restore_points.points = vec![
                     rw_core::RestorePoint {
+                        id: 1,
                         label: "2026-11-27 18:24:03".into(),
                         size_bytes: 1_240_000,
                     },
                     rw_core::RestorePoint {
+                        id: 2,
                         label: "2026-11-27 18:19:03".into(),
                         size_bytes: 1_190_000,
                     },

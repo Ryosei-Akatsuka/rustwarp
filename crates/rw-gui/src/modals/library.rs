@@ -118,6 +118,9 @@ pub fn show(
     };
 
     if frame.close {
+        if state.modals.library.playing.is_some() {
+            rt.send(Command::Raw { method: "stopSoundPreview".into(), args_json: "[]".into() });
+        }
         state.modals.close();
         return;
     }
@@ -1092,6 +1095,9 @@ fn select(
             }
         }
         LibraryKind::Sound => {
+            if state.modals.library.playing.is_some() {
+                rt.send(Command::Raw { method: "stopSoundPreview".into(), args_json: "[]".into() });
+            }
             if let Some(sound) = &item.sound {
                 let vm_sound = serde_json::json!({
                     "format": sound.data_format,

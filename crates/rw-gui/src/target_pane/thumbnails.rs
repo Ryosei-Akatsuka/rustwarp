@@ -1,6 +1,6 @@
 //! コスチュームのサムネイル。
 //!
-//! ランタイム（scratch-vm）に `Command::Raw { method: "getCostumeThumbnail" }` を送り、
+//! ランタイム（scratch-vm）に `Command::GetCostumeThumbnail` を送り、
 //! `Event::CostumeThumbnail { target, index, png }` で PNG を受け取る。
 //! 受け取ったバイト列は `rw_core::AppState::costume_thumbnails` に入り、
 //! ここで egui のテクスチャにする。届くまでは呼び出し側がプレースホルダーを描く。
@@ -13,9 +13,8 @@ use std::hash::{Hash, Hasher};
 use egui::ImageSource;
 use egui::load::Bytes;
 use rw_bridge::Runtime;
-use rw_core::{AppState, Target};
+use rw_core::{AppState, Command, Target};
 
-use super::widgets::{json_string, raw};
 
 thread_local! {
     /// 送信済みのリクエスト。応答が来ないランタイムでも毎フレーム送らないようにする。
@@ -59,21 +58,17 @@ pub fn request(state: &AppState, rt: &mut dyn Runtime, target: &Target, index: u
     {
         return;
     }
-    let asset_id = target
-        .costumes
-        .get(index)
-        .map(|c| c.asset_id.clone())
-        .unwrap_or_default();
-    let is_new = REQUESTED.with(|r| r.borrow_mut().insert((target.id.clone(), index, asset_id)));
+    let asset_id = target.costumes[index].asset_id.clone();
+    let is_new = REQUESTED.with(|requests| {
+        let mut requests = requests.borrow_mut();
+        requests.retain(|(id, i, old)| id != &target.id || *i != index || old == &asset_id);
+        requests.insert((target.id.clone(), index, asset_id))
+    });
     if is_new {
-        rt.send(raw(
-            "getCostumeThumbnail",
-            format!(
-                "[{{\"target\":{},\"index\":{}}}]",
-                json_string(&target.id),
-                index
-            ),
-        ));
+        rt.send(Command::GetCostumeThumbnail {
+            target: target.id.clone(),
+            index,
+        });
     }
 }
 

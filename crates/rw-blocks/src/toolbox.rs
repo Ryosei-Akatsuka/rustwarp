@@ -65,6 +65,7 @@ pub(crate) struct Defaults {
     target: String,
     stage: bool,
     initial: bool,
+    procedure_returns: bool,
     costume: String,
     backdrop: String,
     sound: String,
@@ -83,6 +84,7 @@ impl Defaults {
             target: target.map(|t| t.id.clone()).unwrap_or_default(),
             stage: target.is_some_and(|t| t.is_stage),
             initial: target.is_none(),
+            procedure_returns: state.procedure_returns_enabled,
             costume: current_costume(target),
             backdrop: current_costume(state.targets.iter().find(|t| t.is_stage)),
             sound: target
@@ -158,21 +160,21 @@ impl Flyout {
                 .iter()
                 .find(|n| n.attribute("id") == Some(extension_id))
             {
-                result.add_category(*ext, palette, project, true);
+                result.add_category(*ext, palette, project, true, defaults.procedure_returns);
                 used.push(extension_id);
             } else {
-                result.add_category(node, palette, project, false);
+                result.add_category(node, palette, project, false, defaults.procedure_returns);
             }
         }
         if let Some(turbo) = extended.iter().find(|n| n.attribute("id") == Some("tw")) {
-            result.add_category(*turbo, palette, project, true);
+            result.add_category(*turbo, palette, project, true, defaults.procedure_returns);
             used.push("tw");
         }
         for ext in extended
             .iter()
             .filter(|node| !used.contains(&node.attribute("id").unwrap_or_default()))
         {
-            result.add_category(*ext, palette, project, true);
+            result.add_category(*ext, palette, project, true, defaults.procedure_returns);
         }
         initialize_fields(&mut result.workspace, project, definitions, state);
         for ((id, name), field) in field_overrides {
@@ -275,6 +277,7 @@ impl Flyout {
         palette: Palette,
         project: &Workspace,
         extension: bool,
+        procedure_returns: bool,
     ) {
         let id = node.attribute("id").unwrap_or_default().to_owned();
         let name = message(node.attribute("name").unwrap_or(&id));
@@ -297,7 +300,19 @@ impl Flyout {
         }
         match node.attribute("custom") {
             Some("VARIABLE") => add_variables(&mut self.workspace, &mut entries, project),
-            Some("PROCEDURE") => add_procedures(&mut self.workspace, &mut entries, project),
+            Some("PROCEDURE") => {
+                if procedure_returns || project.blocks.values().any(|block| block.opcode == "procedures_return") {
+                    add_block(
+                        &mut self.workspace,
+                        &mut entries,
+                        "procedures_return",
+                        "",
+                        Field::default(),
+                        &[("VALUE", "text", "")],
+                    );
+                }
+                add_procedures(&mut self.workspace, &mut entries, project);
+            }
             _ => {
                 for child in node.children().filter(Node::is_element) {
                     match child.tag_name().name() {

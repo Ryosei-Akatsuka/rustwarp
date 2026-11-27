@@ -249,6 +249,7 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
         .width(600.0)
         .top(50.0);
     let mut close = false;
+    let mut create = false;
     let mut delete_all = false;
     let mut load_index: Option<usize> = None;
     let mut delete_index: Option<usize> = None;
@@ -299,6 +300,16 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                             ),
                             &pal,
                         );
+
+                        let create_rect = Rect::from_min_size(
+                            pos2(content.left(), y),
+                            vec2(160.0, 32.0),
+                        );
+                        create = ui.put(
+                            create_rect,
+                            egui::Button::new(rw_i18n::t("tw.restorePoints.create", "Create Restore Point")),
+                        ).clicked();
+                        y += 44.0;
 
                         if points.points.is_empty() {
                             let _ = paragraph(
@@ -380,7 +391,7 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                 y += 91.0 + 8.0;
                             }
 
-                            let total: usize = points.points.iter().map(|p| p.size_bytes).sum();
+                            let total = points.total_size;
                             y += paragraph(
                                 ui,
                                 content,
@@ -424,28 +435,24 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
         }
     }
 
-    if let Some(index) = load_index {
-        if let Some(point) = state.modals.restore_points.points.get(index) {
-            send(rt, "restorePoints.load", serde_json::json!([point.label]));
-        }
+    if create {
+        send(rt, "restorePoints.create", serde_json::json!([]));
     }
-    if let Some(index) = export_index {
-        if let Some(point) = state.modals.restore_points.points.get(index) {
-            send(rt, "restorePoints.export", serde_json::json!([point.label]));
-        }
-    }
-    if let Some(index) = delete_index {
-        if index < state.modals.restore_points.points.len() {
-            state.modals.restore_points.points.remove(index);
-        }
+    let action = load_index.map(|index| ("restorePoints.load", index))
+        .or_else(|| export_index.map(|index| ("restorePoints.export", index)))
+        .or_else(|| delete_index.map(|index| ("restorePoints.delete", index)));
+    if let Some((method, index)) = action
+        && let Some(point) = state.modals.restore_points.points.get(index)
+    {
+        send(rt, method, serde_json::json!([point.id]));
+        close |= method == "restorePoints.load";
     }
     if delete_all {
-        state.modals.restore_points.points.clear();
+        send(rt, "restorePoints.deleteAll", serde_json::json!([]));
     }
     if close {
         state.modals.close();
     }
-    let _ = Command::StopAll;
 }
 
 fn send(rt: &mut dyn Runtime, method: &str, args: serde_json::Value) {

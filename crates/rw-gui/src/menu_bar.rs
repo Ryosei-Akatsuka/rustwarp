@@ -10,25 +10,7 @@
 //! - Edit > Turn on/off Turbo Mode → [`Command::SetTurboMode`]
 //! - Edit > Turn on/off 60 FPS Mode → [`Command::SetFramerate`]
 //!
-//! 専用 variant がないものは [`Command::Raw`] で送る。JS 側で実装するメソッド名:
-//!
-//! | method | args | 用途 |
-//! |---|---|---|
-//! | `tw.newProject` | `{}` | File > New |
-//! | `tw.openPackager` | `{}` | File > Package project |
-//! | `tw.openRestorePoints` | `{}` | File > Restore points |
-//! | `tw.restoreDeleted` | `{}` | Edit > Restore |
-//! | `tw.changeUsername` | `{}` | Edit > Change Username |
-//! | `tw.toggleCloudVariables` | `{}` | Edit > Cloud Variables |
-//! | `tw.openAdvancedSettings` | `{}` | Edit > Advanced Settings / Advanced ボタン |
-//! | `tw.openAddons` | `{}` | Addons ボタン |
-//! | `tw.openAddonSettings` | `{"addon": "editor-theme3"}` | Block Colors > Customize in Addon Settings |
-//! | `tw.openProjectPage` | `{}` | See Project Page |
-//! | `tw.setProjectTitle` | `{"title": "..."}` | プロジェクト名の確定 |
-//! | `tw.setLocale` | `{"locale": "en"}` | Settings > Language |
-//! | `tw.setGuiTheme` | `{"theme": "light" \| "dark"}` | Settings > Switch To Light/Dark Mode |
-//! | `tw.setBlocksTheme` | `{"theme": "original" \| "high-contrast" \| "dark"}` | Settings > Block Colors |
-//! | `tw.setAccent` | `{"accent": "red" \| "purple" \| "blue" \| "rainbow"}` | Settings > Accent |
+//! Runtime commands are documented in docs/bridge.md.
 
 mod assets;
 mod dropdown;
@@ -37,7 +19,7 @@ mod settings;
 
 use egui::{Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use rw_bridge::Runtime;
-use rw_core::{AppState, Command};
+use rw_core::{AddonSettingsRequest, AppState, Command, ModalKind, PromptRequest};
 use rw_theme::{Accent, REM, Theme, metrics};
 
 use assets::Icon;
@@ -154,6 +136,7 @@ struct MenuBarState {
     /// scratch-l10n のロケールコード。
     locale: &'static str,
     fps: u32,
+    username_prompt: Option<u64>,
 }
 
 impl Default for MenuBarState {
@@ -170,6 +153,7 @@ impl Default for MenuBarState {
             accent: Accent::Red,
             locale: rw_i18n::locale_code(),
             fps: 30,
+            username_prompt: None,
         }
     }
 }
@@ -207,6 +191,23 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme
     let mut ms = ctx
         .data(|data| data.get_temp::<MenuBarState>(state_id()))
         .unwrap_or_default();
+    ms.fps = state.modals.settings.framerate.round() as u32;
+    ms.gui_theme = if theme.mode == rw_theme::Mode::Dark { GuiTheme::Dark } else { GuiTheme::Light };
+    ms.blocks_theme = match theme.blocks {
+        rw_theme::blocks::BlockTheme::Dark => BlocksTheme::Dark,
+        rw_theme::blocks::BlockTheme::HighContrast => BlocksTheme::HighContrast,
+        _ => BlocksTheme::Original,
+    };
+    ms.accent = theme.accent;
+    if let Some(id) = ms.username_prompt {
+        if let Some(outcome) = state.modals.take_prompt_result_matching(id) {
+            raw(rt, "tw.changeUsername", &serde_json::json!([outcome.value]).to_string());
+            ms.username_prompt = None;
+        } else if !state.modals.is_open(ModalKind::Prompt) {
+            ms.username_prompt = None;
+        }
+    }
+
 
     // wasm のファイル選択は非同期なので、完了したものをここで拾う。
     for bytes in file_load::take_pending() {
@@ -383,8 +384,8 @@ pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme
                 None => {
                     ms.close();
                     match kind {
-                        BarKind::Addons => raw(rt, "tw.openAddons", "{}"),
-                        BarKind::Advanced => raw(rt, "tw.openAdvancedSettings", "{}"),
+                        BarKind::Addons => state.addon_settings = Some(AddonSettingsRequest::All),
+                        BarKind::Advanced => state.modals.open(ModalKind::Settings),
                         _ => {}
                     }
                 }
@@ -591,12 +592,13 @@ fn edit_entries(state: &AppState, menu: &MenuBarState) -> Vec<Entry> {
     } else {
         rw_i18n::t("tw.menuBar.60on", "Turn on 60 FPS Mode")
     };
+    let restore = Entry::action(
+        rw_i18n::t("gui.menuBar.restore", "Restore"),
+        Action::RestoreDeleted,
+    );
+    let restore = if state.deleted_asset_kind.is_none() { restore.disabled() } else { restore };
     vec![
-        Entry::action(
-            rw_i18n::t("gui.menuBar.restore", "Restore"),
-            Action::RestoreDeleted,
-        )
-        .disabled(),
+        restore,
         // TurboWarp では MenuSection の最初の子がコンポーネントなので、
         // ここには区切り線が入らない（上流の挙動をそのまま再現する）。
         Entry::action(turbo_label, Action::ToggleTurbo),
@@ -606,13 +608,13 @@ fn edit_entries(state: &AppState, menu: &MenuBarState) -> Vec<Entry> {
             Action::ChangeUsername,
         ),
         Entry::action(
-            rw_i18n::t(
-                "tw.menuBar.cloudUnavailable",
-                "Cloud Variables are not Available",
-            ),
+            if state.cloud_variables_enabled {
+                rw_i18n::t("tw.menuBar.cloudDisable", "Disable Cloud Variables")
+            } else {
+                rw_i18n::t("tw.menuBar.cloudEnable", "Enable Cloud Variables")
+            },
             Action::ToggleCloudVariables,
-        )
-        .disabled(),
+        ),
         Entry::action(
             rw_i18n::t("tw.menuBar.moreSettings", "Advanced Settings"),
             Action::OpenAdvancedSettings,
@@ -623,12 +625,15 @@ fn edit_entries(state: &AppState, menu: &MenuBarState) -> Vec<Entry> {
 
 fn run_action(action: Action, ms: &mut MenuBarState, state: &mut AppState, rt: &mut dyn Runtime) {
     match action {
-        Action::NewProject => raw(rt, "tw.newProject", "{}"),
+        Action::NewProject => raw(rt, "tw.newProject", "[]"),
         Action::LoadFromComputer => file_load::pick_and_load(rt),
         Action::SaveProject => rt.send(Command::SaveProject),
-        Action::PackageProject => raw(rt, "tw.openPackager", "{}"),
-        Action::RestorePoints => raw(rt, "tw.openRestorePoints", "{}"),
-        Action::RestoreDeleted => raw(rt, "tw.restoreDeleted", "{}"),
+        Action::PackageProject => raw(rt, "tw.openPackager", "[]"),
+        Action::RestorePoints => {
+            state.modals.open(ModalKind::RestorePoints);
+            raw(rt, "restorePoints.list", "[]");
+        }
+        Action::RestoreDeleted => raw(rt, "tw.restoreDeleted", "[]"),
         Action::ToggleTurbo => {
             let enabled = !state.turbo;
             rt.send(Command::SetTurboMode { enabled });
@@ -638,44 +643,33 @@ fn run_action(action: Action, ms: &mut MenuBarState, state: &mut AppState, rt: &
             ms.fps = fps;
             rt.send(Command::SetFramerate { fps });
         }
-        Action::ChangeUsername => raw(rt, "tw.changeUsername", "{}"),
-        Action::ToggleCloudVariables => raw(rt, "tw.toggleCloudVariables", "{}"),
-        Action::OpenAdvancedSettings => raw(rt, "tw.openAdvancedSettings", "{}"),
+        Action::ChangeUsername => {
+            let title = rw_i18n::t("tw.menuBar.changeUsername", "Change Username");
+            let label = rw_i18n::t("tw.usernameModal.new", "New username:");
+            ms.username_prompt = Some(state.modals.request_prompt(
+                PromptRequest::text(0, title, label, &state.username),
+            ));
+        }
+        Action::ToggleCloudVariables => raw(rt, "tw.toggleCloudVariables", "[]"),
+        Action::OpenAdvancedSettings => state.modals.open(ModalKind::Settings),
         Action::OpenAddonSettings(addon) => {
-            let args = serde_json::json!({ "addon": addon }).to_string();
-            raw(rt, "tw.openAddonSettings", &args);
+            state.addon_settings = Some(AddonSettingsRequest::Addon(addon.to_owned()));
         }
         Action::SetLanguage(code) => {
             ms.locale = code;
             rw_i18n::set_locale_code(code);
-            let args = serde_json::json!({ "locale": code }).to_string();
+            let args = serde_json::json!([code]).to_string();
             raw(rt, "tw.setLocale", &args);
         }
-        Action::SetGuiTheme(theme) => {
-            ms.gui_theme = theme;
-            let value = if theme == GuiTheme::Dark {
-                "dark"
-            } else {
-                "light"
-            };
-            let args = serde_json::json!({ "theme": value }).to_string();
-            raw(rt, "tw.setGuiTheme", &args);
-        }
-        Action::SetBlocksTheme(theme) => {
-            ms.blocks_theme = theme;
-            let args = serde_json::json!({ "theme": theme.id() }).to_string();
-            raw(rt, "tw.setBlocksTheme", &args);
-        }
+        Action::SetGuiTheme(theme) => state.gui_dark = Some(theme == GuiTheme::Dark),
+        Action::SetBlocksTheme(theme) => state.blocks_theme = Some(theme.id().into()),
         Action::SetAccent(accent) => {
-            ms.accent = accent;
-            let value = match accent {
+            state.accent = Some(match accent {
                 Accent::Red => "red",
                 Accent::Purple => "purple",
                 Accent::Blue => "blue",
                 Accent::Rainbow => "rainbow",
-            };
-            let args = serde_json::json!({ "accent": value }).to_string();
-            raw(rt, "tw.setAccent", &args);
+            }.into());
         }
     }
 }
@@ -767,7 +761,7 @@ fn draw_title(
     }
 
     if response.lost_focus() {
-        let args = serde_json::json!({ "title": state.project_title }).to_string();
+        let args = serde_json::json!([state.project_title]).to_string();
         raw(rt, "tw.setProjectTitle", &args);
     }
 }
@@ -808,7 +802,7 @@ fn draw_community(
     }
     if response.clicked() {
         ms.close();
-        raw(rt, "tw.openProjectPage", "{}");
+        raw(rt, "tw.openProjectPage", "[]");
     }
 }
 

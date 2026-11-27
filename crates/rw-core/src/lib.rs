@@ -126,6 +126,7 @@ pub enum Command {
     },
     /// scratch-blocks が VM に送るワークスペースイベントと同じ JSON を渡す
     BlockEvent { json: String },
+    OpenLibrary { kind: LibraryKind },
     /// 上に当てはまらない操作。JS 側でメソッド名と引数を解釈する
     Raw { method: String, args_json: String },
 }
@@ -136,6 +137,21 @@ pub enum Command {
 pub enum Event {
     ProjectLoaded,
     ProjectChanged,
+    ProjectMetadata { title: String, project_id: Option<String> },
+    UsernameChanged { username: String },
+    CloudVariablesChanged { enabled: bool },
+    DeletionChanged { kind: Option<String> },
+    RestorePointsUpdated { points: Vec<RestorePoint>, interval_minutes: u32, total_size: usize },
+    ProcedureReturnsEnabled,
+    StageColorSampled { x: f32, y: f32, width: usize, height: usize, rgba: [u8; 4], pixels: Vec<u8>, selected: bool },
+    StageEyedropperEnded,
+    SoundPreviewEnded,
+    SoundRecorderOpened,
+    SoundRecorderReady { sample_rate: u32 },
+    SoundRecorderError { message: String },
+    SoundRecorderLevel { level: f32 },
+    SoundRecorderStopped { samples: Vec<f32>, levels: Vec<f32>, sample_rate: u32, trim_start: f32, trim_end: f32 },
+    SoundRecorderEncoded { name: String, wav: Vec<u8> },
     TargetsUpdate { targets: Vec<Target>, editing_target: Option<TargetId> },
     WorkspaceUpdate { target: TargetId, xml: String },
     RunningChanged { running: bool },
@@ -231,6 +247,15 @@ pub struct AppState {
     pub custom_stage_size: StageSize,
     pub fullscreen: bool,
     pub project_title: String,
+    pub project_id: Option<String>,
+    pub username: String,
+    pub procedure_returns_enabled: bool,
+    pub deleted_asset_kind: Option<String>,
+    pub cloud_variables_enabled: bool,
+    pub gui_dark: Option<bool>,
+    pub blocks_theme: Option<String>,
+    pub accent: Option<String>,
+    pub addon_settings: Option<AddonSettingsRequest>,
     pub running: bool,
     pub turbo: bool,
     pub targets: Vec<Target>,
@@ -246,6 +271,12 @@ pub struct AppState {
     pub modals: Modals,
 }
 
+#[derive(Clone, Debug)]
+pub enum AddonSettingsRequest {
+    All,
+    Addon(String),
+}
+
 impl AppState {
     pub fn editing(&self) -> Option<&Target> {
         let id = self.editing_target.as_ref()?;
@@ -255,7 +286,57 @@ impl AppState {
     /// ランタイムからの通知を状態に反映する。UI 固有の処理は各モジュールで行う。
     pub fn apply(&mut self, ev: &Event) {
         match ev {
+            Event::ProjectLoaded => self.costume_thumbnails.clear(),
+            Event::ProjectMetadata { title, project_id } => {
+                self.project_title.clone_from(title);
+                self.project_id.clone_from(project_id);
+            }
+            Event::UsernameChanged { username } => self.username.clone_from(username),
+            Event::CloudVariablesChanged { enabled } => self.cloud_variables_enabled = *enabled,
+            Event::DeletionChanged { kind } => self.deleted_asset_kind.clone_from(kind),
+            Event::ProcedureReturnsEnabled => self.procedure_returns_enabled = true,
+            Event::SoundPreviewEnded => self.modals.library.playing = None,
+            Event::SoundRecorderOpened => {
+                self.modals.recorder = SoundRecorderState::default();
+                self.modals.open(ModalKind::SoundRecorder);
+            }
+            Event::SoundRecorderReady { .. } => self.modals.recorder.ready = true,
+            Event::SoundRecorderError { message } => {
+                self.modals.recorder.error = Some(message.clone());
+            }
+            Event::SoundRecorderLevel { level } => self.modals.recorder.level = *level,
+            Event::SoundRecorderStopped { samples, levels, trim_start, trim_end, .. } => {
+                let recorder = &mut self.modals.recorder;
+                recorder.recording = false;
+                recorder.has_samples = !samples.is_empty();
+                recorder.levels.clone_from(levels);
+                recorder.trim_start = *trim_start;
+                recorder.trim_end = *trim_end;
+            }
+            Event::SoundRecorderEncoded { .. } => {
+                if self.modals.top() == Some(ModalKind::SoundRecorder) {
+                    self.modals.close();
+                    self.tab = EditorTab::Sounds;
+                }
+            }
+            Event::RestorePointsUpdated { points, interval_minutes, total_size } => {
+                self.modals.restore_points.points.clone_from(points);
+                self.modals.restore_points.interval_minutes = *interval_minutes;
+                self.modals.restore_points.total_size = *total_size;
+            }
+            Event::FramerateChanged { fps } => self.modals.settings.framerate = *fps as f32,
+            Event::StageSizeChanged { width, height } => {
+                self.custom_stage_size = StageSize { width: *width as f32, height: *height as f32 };
+            }
             Event::TargetsUpdate { targets, editing_target } => {
+                self.costume_thumbnails.retain(|(id, index), _| {
+                    let costume = |list: &[Target]| {
+                        list.iter().find(|target| target.id == *id)
+                            .and_then(|target| target.costumes.get(*index))
+                            .map(|costume| costume.asset_id.clone())
+                    };
+                    costume(&self.targets) == costume(targets) && costume(targets).is_some()
+                });
                 self.targets = targets.clone();
                 self.editing_target = editing_target.clone();
             }
