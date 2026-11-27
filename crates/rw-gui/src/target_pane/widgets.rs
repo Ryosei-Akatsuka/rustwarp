@@ -427,12 +427,15 @@ pub fn open_context_menu(ui: &Ui, id: egui::Id, pos: Pos2, items: Vec<ContextMen
 }
 
 /// 開いていればメニューを描く。クリックされたコマンドはここで送る。
-pub fn show_context_menu(ui: &Ui, id: egui::Id, theme: &Theme, rt: &mut dyn Runtime) {
-    let Some(menu) = ui.data(|d| d.get_temp::<OpenContextMenu>(id)) else {
-        return;
-    };
+pub fn show_context_menu(
+    ui: &Ui,
+    id: egui::Id,
+    theme: &Theme,
+    rt: &mut dyn Runtime,
+) -> Option<Command> {
+    let menu = ui.data(|d| d.get_temp::<OpenContextMenu>(id))?;
     let ctx = ui.ctx().clone();
-    let mut close = false;
+    let mut selected = None;
     let area = egui::Area::new(id.with("area"))
         .order(egui::Order::Foreground)
         .fixed_pos(menu.pos)
@@ -497,17 +500,17 @@ pub fn show_context_menu(ui: &Ui, id: egui::Id, theme: &Theme, rt: &mut dyn Runt
                             false,
                         );
                         if response.clicked() {
-                            rt.send(item.command.clone());
-                            close = true;
+                            selected = Some(item.command.clone());
                         }
                     }
                 });
         });
     let menu_rect = area.response.rect;
     let pass = ctx.cumulative_pass_nr();
-    if close {
+    if let Some(command) = selected {
+        rt.send(command.clone());
         ui.data_mut(|d| d.remove::<OpenContextMenu>(id));
-        return;
+        return Some(command);
     }
     // 開いたフレームのクリックでは閉じない。
     if pass > menu.pass {
@@ -522,6 +525,7 @@ pub fn show_context_menu(ui: &Ui, id: egui::Id, theme: &Theme, rt: &mut dyn Runt
             ui.data_mut(|d| d.remove::<OpenContextMenu>(id));
         }
     }
+    None
 }
 
 // ---------------------------------------------------------------------------

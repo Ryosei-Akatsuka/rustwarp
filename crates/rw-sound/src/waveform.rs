@@ -4,7 +4,7 @@
 //! ここでは同じ点列・同じ制御点から折れ線にサンプリングして egui で塗りつぶす。
 //! 色は waveform.css の `hsl(300, 54%, 72%)`（塗り）と `$sound-tertiary`（線）。
 
-use egui::{Color32, Pos2, Rect, Shape, Stroke, Vec2};
+use egui::{Color32, Mesh, Pos2, Rect, Shape, Stroke, Vec2};
 
 /// waveform.css の塗り色 `hsl(300, 54%, 72%)`。
 pub const WAVEFORM_FILL: Color32 = Color32::from_rgb(0xDE, 0x91, 0xDE);
@@ -46,11 +46,25 @@ impl Waveform {
             .iter()
             .map(|p| Pos2::new(rect.left() + p.x * scale.x, rect.top() + p.y * scale.y))
             .collect();
+        // Each edge above or below the baseline bounds a strip. Using those
+        // strips also fills concave waveforms, which egui's polygon fill cannot.
+        let center_y = rect.center().y;
+        let mut fill = Mesh::default();
+        for &point in &points {
+            fill.colored_vertex(point, WAVEFORM_FILL);
+            fill.colored_vertex(Pos2::new(point.x, center_y), WAVEFORM_FILL);
+        }
+        for vertex in 0..points.len() as u32 - 1 {
+            let a = 2 * vertex;
+            fill.add_triangle(a, a + 1, a + 2);
+            fill.add_triangle(a + 1, a + 3, a + 2);
+        }
+        painter.add(Shape::mesh(fill));
         painter.add(Shape::Path(egui::epaint::PathShape {
             points,
             closed: true,
-            fill: WAVEFORM_FILL,
-            stroke: Stroke::new(1.0, WAVEFORM_STROKE).into(),
+            fill: Color32::TRANSPARENT,
+            stroke: Stroke::new(scale.x, WAVEFORM_STROKE).into(),
         }));
     }
 }

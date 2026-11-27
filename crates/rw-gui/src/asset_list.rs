@@ -63,18 +63,33 @@ pub enum AssetKind {
 /// `asset-panel` の外枠（1px の枠、右側 8px の角丸、白背景）を描く。
 /// `rect` はセレクタ列 + 詳細エリア全体。呼び出し側はこの中に
 /// [`show_kind`] と詳細エリア（左に 1px の境界線）を置く。
-pub fn draw_wrapper(painter: &egui::Painter, rect: egui::Rect, theme: &Theme) {
+pub fn draw_wrapper(painter: &egui::Painter, rect: Rect, theme: &Theme) {
+    draw_panel_wrapper(painter, rect, theme.ui_white, theme, false);
+}
+
+pub fn draw_sound_wrapper(painter: &egui::Painter, rect: Rect, theme: &Theme, rtl: bool) {
+    draw_panel_wrapper(painter, rect, theme.assets_background, theme, rtl);
+}
+
+fn draw_panel_wrapper(
+    painter: &egui::Painter,
+    rect: Rect,
+    fill: Color32,
+    theme: &Theme,
+    rtl: bool,
+) {
+    let (left, right) = if rtl { (8, 0) } else { (0, 8) };
     painter.rect(
         rect,
         egui::CornerRadius {
-            nw: 0,
-            ne: 8,
-            sw: 0,
-            se: 8,
+            nw: left,
+            ne: right,
+            sw: left,
+            se: right,
         },
-        theme.ui_white,
-        egui::Stroke::new(1.0, theme.ui_black_transparent),
-        egui::StrokeKind::Inside,
+        fill,
+        Stroke::new(1.0, theme.ui_black_transparent),
+        StrokeKind::Inside,
     );
 }
 
@@ -142,6 +157,20 @@ pub fn show_kind(
         }
     }
 
+    let selection_id = ui.make_persistent_id(("sound_selection", target.id.as_str()));
+    let selected = if kind == AssetKind::Sounds {
+        ui.data_mut(|data| {
+            if let Some((expected_count, index)) = data.get_temp::<(usize, usize)>(selection_id)
+                && count >= expected_count
+            {
+                data.remove::<(usize, usize)>(selection_id);
+                return Some(index);
+            }
+            selected
+        })
+    } else {
+        selected
+    };
     let selected = selected
         .filter(|&i| i < count)
         .unwrap_or(if kind == AssetKind::Costumes {
@@ -152,7 +181,10 @@ pub fn show_kind(
 
     let scroll_id = ui.make_persistent_id(("asset_list_scroll", kind == AssetKind::Sounds));
     let drag_id = ui.make_persistent_id(("asset_list_drag", kind == AssetKind::Sounds));
-    let menu_id = ui.make_persistent_id(("asset_list_menu", kind == AssetKind::Sounds));
+    let menu_id = ui.make_persistent_id((
+        "asset_list_menu",
+        (kind == AssetKind::Sounds).then_some(&target.id),
+    ));
 
     let content_h = ITEM_MARGIN + count as f32 * (ITEM_HEIGHT + ITEM_MARGIN * 2.0) + AFTER_SPACER;
     let mut scroll = ui
@@ -217,9 +249,11 @@ pub fn show_kind(
                     sound.name.as_str(),
                     Some(sound_details(sound)),
                     None,
-                    Some(rw_theme::gui_asset!(
-                        "components/asset-panel/icon--sound.svg"
-                    )),
+                    Some(if rw_i18n::is_rtl() {
+                        rw_theme::gui_asset!("components/asset-panel/icon--sound-rtl.svg")
+                    } else {
+                        rw_theme::gui_asset!("components/asset-panel/icon--sound.svg")
+                    }),
                 )
             }
         };
@@ -264,6 +298,7 @@ pub fn show_kind(
                 kind,
                 index,
                 kind == AssetKind::Sounds || count > 1,
+                (kind == AssetKind::Sounds).then_some(target.id.as_str()),
             );
         }
         if item.response.drag_started() {
@@ -352,16 +387,37 @@ pub fn show_kind(
             AssetKind::Costumes => "deleteCostume",
             AssetKind::Sounds => "deleteSound",
         };
+        if kind == AssetKind::Sounds {
+            rt.send(raw(
+                method,
+                serde_json::json!([index, target.id]).to_string(),
+            ));
+            return Some(index.max(selected).saturating_sub(1));
+        }
         rt.send(raw(method, format!("[{index}]")));
     }
     if let Some(index) = clicked_index {
+        if kind == AssetKind::Sounds {
+            ui.data_mut(|data| data.remove::<(usize, usize)>(selection_id));
+        }
         if kind == AssetKind::Costumes {
             rt.send(raw("setCostume", format!("[{index}]")));
         }
         return Some(index);
     }
 
-    widgets::show_context_menu(ui, menu_id, theme, rt);
+    if let Some(rw_core::Command::Raw { method, args_json }) =
+        widgets::show_context_menu(ui, menu_id, theme, rt)
+        && kind == AssetKind::Sounds
+        && let Ok((index, id)) = serde_json::from_str::<(usize, String)>(&args_json)
+        && id == target.id
+    {
+        if method == "duplicateSound" {
+            ui.data_mut(|data| data.insert_temp(selection_id, (count + 1, index + 1)));
+        } else if method == "deleteSound" {
+            return Some(index.max(selected).saturating_sub(1));
+        }
+    }
     Some(selected)
 }
 
@@ -394,7 +450,12 @@ fn open_item_menu(
     kind: AssetKind,
     index: usize,
     can_delete: bool,
+    sound_target: Option<&str>,
 ) {
+    let args = sound_target.map_or_else(
+        || format!("[{index}]"),
+        |target| serde_json::json!([index, target]).to_string(),
+    );
     let (duplicate, export) = match kind {
         AssetKind::Costumes => ("duplicateCostume", "exportCostume"),
         AssetKind::Sounds => ("duplicateSound", "exportSound"),
@@ -408,13 +469,13 @@ fn open_item_menu(
             label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDuplicate", "duplicate"),
             dangerous: false,
             bordered: false,
-            command: raw(duplicate, format!("[{index}]")),
+            command: raw(duplicate, args.clone()),
         },
         ContextMenuItem {
             label: rw_i18n::t("gui.spriteSelectorItem.contextMenuExport", "export"),
             dangerous: false,
             bordered: false,
-            command: raw(export, format!("[{index}]")),
+            command: raw(export, args.clone()),
         },
     ];
     if can_delete {
@@ -422,7 +483,7 @@ fn open_item_menu(
             label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDelete", "delete"),
             dangerous: true,
             bordered: true,
-            command: raw(delete, format!("[{index}]")),
+            command: raw(delete, args),
         });
     }
     widgets::open_context_menu(ui, id, pos, items);

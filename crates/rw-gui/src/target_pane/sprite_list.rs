@@ -222,7 +222,7 @@ pub fn show(
     }
     ui.data_mut(|d| d.insert_temp(drag_id, drag));
 
-    widgets::show_context_menu(ui, menu_id, theme, rt);
+    let _ = widgets::show_context_menu(ui, menu_id, theme, rt);
 }
 
 fn index_at(pos: Pos2, list_rect: Rect, scroll: f32, tile_w: f32, count: usize) -> usize {

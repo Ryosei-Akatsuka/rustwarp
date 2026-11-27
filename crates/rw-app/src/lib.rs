@@ -413,6 +413,9 @@ impl eframe::App for RustWarpApp {
         let mut changed_theme = None;
         let rt = self.rt.as_mut();
         let state = &mut self.state;
+        if state.tab != EditorTab::Sounds || state.fullscreen {
+            self.sound.hide();
+        }
 
         // `StageHeader.checkInvalidStageSizeMode`: large が選べない環境では full にする。
         if state.stage_size == StageSizeMode::Large
@@ -472,10 +475,25 @@ impl eframe::App for RustWarpApp {
                 }
                 EditorTab::Sounds => {
                     use rw_gui::asset_list::{self, AssetKind};
+                    let rtl = rw_i18n::is_rtl();
                     let outer = ui.max_rect();
-                    asset_list::draw_wrapper(ui.painter(), outer, &theme);
+                    asset_list::draw_sound_wrapper(ui.painter(), outer, &theme, rtl);
                     let inner = outer.shrink(1.0);
-                    let selected = component_ui(ui, inner, |ui| {
+                    let width = asset_list::selector_width(&ctx).min(inner.width());
+                    let (list, detail) = if rtl {
+                        let split = inner.right() - width;
+                        (
+                            Rect::from_min_max(pos2(split, inner.top()), inner.max),
+                            Rect::from_min_max(inner.min, pos2(split, inner.bottom())),
+                        )
+                    } else {
+                        let split = inner.left() + width;
+                        (
+                            Rect::from_min_max(inner.min, pos2(split, inner.bottom())),
+                            Rect::from_min_max(pos2(split, inner.top()), inner.max),
+                        )
+                    };
+                    let selected = component_ui(ui, list, |ui| {
                         asset_list::show_kind(
                             ui,
                             state,
@@ -488,15 +506,24 @@ impl eframe::App for RustWarpApp {
                     if let Some(index) = selected {
                         self.sound.set_selected_index(index);
                     }
-                    let detail = Rect::from_min_max(
-                        inner.min + vec2(asset_list::selector_width(&ctx).min(inner.width()), 0.0),
-                        inner.max,
+                    let border = if rtl {
+                        detail.right() - 0.5
+                    } else {
+                        detail.left() + 0.5
+                    };
+                    ui.painter().line_segment(
+                        [pos2(border, detail.top()), pos2(border, detail.bottom())],
+                        Stroke::new(1.0, theme.ui_black_transparent),
                     );
-                    asset_list::draw_detail_border(ui.painter(), detail, &theme);
-                    // 選択範囲のハンドルは詳細エリアの外にはみ出す（TurboWarp と同じ）ので切り抜かない。
+                    let editor = if rtl {
+                        Rect::from_min_max(detail.min, detail.max - vec2(1.0, 0.0))
+                    } else {
+                        Rect::from_min_max(detail.min + vec2(1.0, 0.0), detail.max)
+                    };
+                    // Trim handles can extend beyond the sound editor.
                     let mut child = ui.new_child(
                         UiBuilder::new()
-                            .max_rect(detail)
+                            .max_rect(editor)
                             .layout(egui::Layout::top_down(Align::Min)),
                     );
                     self.sound.show(&mut child, state, rt, &theme);
