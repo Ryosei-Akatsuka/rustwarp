@@ -3,8 +3,8 @@ use serde_json::Value;
 
 use crate::{
     definitions::{Definitions, Shape, definition},
-    geometry::{NOTCH, NOTCH_HEIGHT},
-    layout::{Layout, PlacedBlock, permits_boolean_only},
+    geometry::NOTCH,
+    layout::{Layout, permits_boolean_only},
     model::{Id, Socket, Workspace},
 };
 
@@ -168,28 +168,6 @@ pub(crate) fn drop(
                 .expect("dragged block exists")
                 .at = snap.at;
             workspace.connect(&block, &Socket::Next(tail), true, snap.at);
-        }
-    }
-}
-
-pub(crate) fn previous(block: &PlacedBlock) -> Pos2 {
-    block.at + vec2(NOTCH, 0.0)
-}
-
-pub(crate) fn marker(snap: &Snap, layout: &Layout) -> Option<(Pos2, Vec2)> {
-    match &snap.dock {
-        Dock::Before(id) => Some((previous(layout.block(id)?), vec2(NOTCH, NOTCH_HEIGHT))),
-        Dock::At(socket, statement) => {
-            let block = layout.block(socket.parent())?;
-            let port = block.measure.ports.iter().find(|p| &p.socket == socket)?;
-            Some((
-                block.at + port.at.to_vec2(),
-                if *statement {
-                    vec2(NOTCH, NOTCH_HEIGHT)
-                } else {
-                    vec2(48.0, 32.0)
-                },
-            ))
         }
     }
 }

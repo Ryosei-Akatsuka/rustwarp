@@ -98,6 +98,15 @@ pub(crate) fn draw(
                     Visual::Separator { rect, color } => {
                         painter.rect_filled(view.rect(*rect), 0.0, *color);
                     }
+                    Visual::DropdownBox { rect, fill, border } => {
+                        painter.rect(
+                            view.rect(*rect),
+                            4.0 * view.zoom,
+                            *fill,
+                            egui::Stroke::new(view.zoom, *border),
+                            egui::StrokeKind::Middle,
+                        );
+                    }
                 }
             }
         }
@@ -328,5 +337,17 @@ pub(crate) fn paint_media(painter: &Painter, source: &str, rect: Rect) {
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
             Color32::WHITE,
         );
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    #[test]
+    fn workspace_shader_parses_and_validates() {
+        use wgpu::naga::{front::wgsl, valid};
+        let module = wgsl::parse_str(include_str!("blocks.wgsl")).unwrap();
+        valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
+            .validate(&module)
+            .unwrap();
     }
 }

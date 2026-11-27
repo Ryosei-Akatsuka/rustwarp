@@ -45,6 +45,7 @@ pub(crate) struct Label {
 
 pub(crate) struct Checkbox {
     pub id: Id,
+    pub displayed_id: Id,
     pub source: Id,
     pub rect: Rect,
 }
@@ -213,6 +214,10 @@ impl Flyout {
                         if let Some(monitor) = &monitor {
                             result.checkboxes.push(Checkbox {
                                 id: monitor.clone(),
+                                displayed_id: monitored_value_id(
+                                    monitor,
+                                    &result.workspace.blocks[&id],
+                                ),
                                 source: id.clone(),
                                 rect: Rect::from_center_size(
                                     pos2(MARGIN + 12.5, y_pos + first.stack_height / 2.0),
@@ -743,6 +748,22 @@ fn monitor_id(
         _ if defaults.target.is_empty() => Some(block.opcode.clone()),
         _ => Some(format!("{}_{}", defaults.target, block.opcode)),
     }
+}
+
+fn monitored_value_id(base: &str, block: &crate::model::Block) -> String {
+    let mut id = base.to_owned();
+    if matches!(block.opcode.as_str(), "data_variable" | "data_listcontents") {
+        return id;
+    }
+    for (name, field) in &block.fields {
+        id.push('_');
+        if name == "CURRENTMENU" {
+            id.push_str(&field.text.to_lowercase());
+        } else {
+            id.push_str(&field.text);
+        }
+    }
+    id
 }
 
 fn first_height(script: &crate::layout::Script) -> f32 {

@@ -25,6 +25,11 @@ pub(crate) enum Visual {
         rect: Rect,
         color: Color32,
     },
+    DropdownBox {
+        rect: Rect,
+        fill: Color32,
+        border: Color32,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -598,15 +603,27 @@ impl Measure {
                         };
                         let text_width = text_width(ctx, &display, 16.0);
                         let arrow = menu.then_some(20.0).unwrap_or_default();
+                        let boxed = menu && !block.shadow;
+                        let box_padding = if boxed { 16.0 } else { 0.0 };
                         let field_width = if color {
                             24.0
                         } else if menu || input_text {
-                            (text_width + arrow).max(24.0)
+                            (text_width + arrow + box_padding).max(24.0)
                         } else {
                             text_width
                         };
                         if input_text && row.inline.len() == 1 {
                             x = x.max((SHADOW_WIDTH - field_width) / 2.0);
+                        }
+                        if boxed {
+                            decorations.push(Visual::DropdownBox {
+                                rect: Rect::from_min_size(
+                                    pos2(x, cy - 16.0),
+                                    vec2(field_width, 32.0),
+                                ),
+                                fill: colors[0],
+                                border: colors[2],
+                            });
                         }
                         decorations.push(Visual::Text {
                             text: display,
@@ -618,7 +635,7 @@ impl Measure {
                             decorations.push(Visual::Image {
                                 source: "dropdown-arrow.svg".into(),
                                 rect: Rect::from_min_size(
-                                    pos2(x + field_width - 16.0, cy - 6.0),
+                                    pos2(x + field_width - 16.0 - box_padding / 2.0, cy - 6.0),
                                     vec2(12.0, 12.0),
                                 ),
                             });

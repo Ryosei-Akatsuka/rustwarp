@@ -18,11 +18,11 @@ struct VertexOutput {
     return VertexOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), color);
 }
 
-@fragment fn fs_main(in: VertexOutput) -> @location(0) vec4<f32> {
+@fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     if view.srgb == 0u {
-        return in.color;
+        return input.color;
     }
-    let rgb = in.color.rgb;
+    let rgb = input.color.rgb;
     let linear = select(pow((rgb + 0.055) / 1.055, vec3<f32>(2.4)), rgb / 12.92, rgb <= vec3<f32>(0.04045));
-    return vec4<f32>(linear, in.color.a);
+    return vec4<f32>(linear, input.color.a);
 }

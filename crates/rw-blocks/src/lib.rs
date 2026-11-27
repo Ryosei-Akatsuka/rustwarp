@@ -141,6 +141,11 @@ enum Press {
         at: Pos2,
         original: Pos2,
     },
+    ResizeComment {
+        id: Id,
+        at: Pos2,
+        size: Vec2,
+    },
 }
 
 #[derive(Clone)]
@@ -153,6 +158,7 @@ struct FieldEdit {
     fresh: bool,
     touch: bool,
     keypad_started: bool,
+    hsv: Option<egui::ecolor::Hsva>,
 }
 
 #[derive(Default)]

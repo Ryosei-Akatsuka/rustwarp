@@ -276,7 +276,7 @@ impl Editor {
                 if !rect.intersects(flyout) {
                     continue;
                 }
-                let checked = self.monitors.contains(&checkbox.id);
+                let checked = self.monitors.contains(&checkbox.displayed_id);
                 let (fill, border) = if checked {
                     (
                         palette.get("checkboxActiveBackground"),
@@ -333,17 +333,42 @@ impl Editor {
             }
         }
         if let Some(drag) = &self.drag {
-            if let Some((at, size)) = drag
-                .snap
-                .as_ref()
-                .and_then(|snap| connect::marker(snap, &self.layout))
+            if let Some(snap) = &drag.snap
+                && let Some(root) = drag.layout.block(&drag.root)
             {
-                let rect = Rect::from_center_size(view.point(at), size * view.zoom);
-                wp.rect_filled(
-                    rect,
-                    4.0,
-                    palette.get("insertionMarker").gamma_multiply(0.2),
-                );
+                let occupied_reporter =
+                    if let connect::Dock::At(model::Socket::Input(id, name), false) = &snap.dock {
+                        self.workspace.blocks[id]
+                            .inputs
+                            .get(name)
+                            .and_then(Input::visible)
+                            .and_then(|id| self.layout.block(id))
+                    } else {
+                        None
+                    };
+                if let Some(reporter) = occupied_reporter {
+                    let path = reporter
+                        .measure
+                        .path
+                        .iter()
+                        .map(|p| view.point(reporter.at + p.to_vec2()))
+                        .collect();
+                    wp.add(egui::Shape::closed_line(
+                        path,
+                        Stroke::new(2.0 * view.zoom, palette.get("replacementGlow")),
+                    ));
+                } else {
+                    let color = palette.get("insertionMarker").gamma_multiply(0.2);
+                    let mut mesh = egui::Mesh::default();
+                    let path: Vec<_> = root
+                        .measure
+                        .path
+                        .iter()
+                        .map(|p| view.point(snap.at + p.to_vec2()))
+                        .collect();
+                    layout::tessellate(&mut mesh, &path, Vec2::ZERO, color, Stroke::NONE);
+                    wp.add(egui::Shape::mesh(mesh));
+                }
             }
             let editor_rect = category_rect.union(workspace);
             if editor_rect.is_positive() {
@@ -463,20 +488,32 @@ impl Editor {
 
     fn draw_comments(&self, painter: &Painter, view: View) {
         let paper = Color32::from_rgb(254, 244, 156);
-        let border = Color32::from_rgb(217, 207, 111);
-        let text = Color32::from_rgb(87, 94, 117);
+        let border = Color32::from_rgb(188, 169, 3);
         for (id, comment) in &self.workspace.comments {
-            let delta = match &self.press {
-                Some(Press::Comment {
-                    id: drag_id, at, ..
-                }) if drag_id == id => painter
-                    .ctx()
-                    .pointer_interact_pos()
-                    .map_or(Vec2::ZERO, |p| view.world(p) - *at),
-                _ => Vec2::ZERO,
+            let pointer = painter.ctx().pointer_interact_pos();
+            let mut temporary;
+            let comment = match (&self.press, pointer) {
+                (Some(Press::Comment { id: moving, at, .. }), Some(pointer)) if moving == id => {
+                    temporary = comment.clone();
+                    temporary.at += view.world(pointer) - *at;
+                    &temporary
+                }
+                (
+                    Some(Press::ResizeComment {
+                        id: resized,
+                        at,
+                        size,
+                    }),
+                    Some(pointer),
+                ) if resized == id => {
+                    temporary = comment.clone();
+                    temporary.size = (*size + (view.world(pointer) - *at)).max(vec2(64.0, 54.0));
+                    &temporary
+                }
+                _ => comment,
             };
-            let rect = view.rect(input::comment_rect(comment).translate(delta));
-            let header = view.rect(input::comment_header(comment).translate(delta));
+            let rect = view.rect(input::comment_rect(comment));
+            let header = view.rect(input::comment_header(comment));
             if !rect.intersects(painter.clip_rect()) {
                 continue;
             }
@@ -488,23 +525,32 @@ impl Editor {
             }
             painter.rect(
                 rect,
-                4.0,
+                4.0 * view.zoom,
                 paper,
                 Stroke::new(view.zoom, border),
                 StrokeKind::Inside,
             );
-            painter.rect_filled(header.shrink(view.zoom), 3.0, border);
-            painter.text(
-                header.left_center() + vec2(6.0 * view.zoom, 0.0),
-                Align2::LEFT_CENTER,
-                if comment.minimized {
-                    comment.text.lines().next().unwrap_or_default()
-                } else {
-                    "Comment"
-                },
-                FontId::proportional(12.0 * view.zoom),
-                text,
-            );
+            painter.rect_filled(header.shrink(view.zoom), 1.0, Color32::from_black_alpha(26));
+            if comment.minimized {
+                let label: String = comment
+                    .text
+                    .lines()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take(20)
+                    .collect();
+                painter
+                    .with_clip_rect(header.shrink2(vec2(32.0, 0.0) * view.zoom))
+                    .text(
+                        header.center(),
+                        Align2::CENTER_CENTER,
+                        label,
+                        FontId::proportional(16.0 * view.zoom),
+                        Color32::BLACK,
+                    );
+            }
+            let icon_size = Vec2::splat(32.0 * view.zoom);
             render::paint_media(
                 painter,
                 if comment.minimized {
@@ -512,22 +558,39 @@ impl Editor {
                 } else {
                     "comment-arrow-up.svg"
                 },
-                Rect::from_center_size(
-                    header.right_center() - vec2(10.0 * view.zoom, 0.0),
-                    Vec2::splat(12.0 * view.zoom),
-                ),
+                Rect::from_min_size(header.min, icon_size),
+            );
+            render::paint_media(
+                painter,
+                "delete-x.svg",
+                Rect::from_min_size(header.right_top() - vec2(icon_size.x, 0.0), icon_size),
             );
             if !comment.minimized {
                 let body = Rect::from_min_max(pos2(rect.left(), header.bottom()), rect.max)
-                    .shrink(5.0 * view.zoom);
+                    .shrink(12.0 * view.zoom);
                 let body_painter = painter.with_clip_rect(painter.clip_rect().intersect(body));
+                let (body_text, text_color) = if comment.text.is_empty() {
+                    ("Say something...", Color32::from_black_alpha(128))
+                } else {
+                    (comment.text.as_str(), Color32::BLACK)
+                };
                 let galley = painter.layout(
-                    comment.text.clone(),
-                    FontId::proportional(12.0 * view.zoom),
-                    text,
+                    body_text.to_owned(),
+                    FontId::proportional(16.0 * view.zoom),
+                    text_color,
                     body.width().max(1.0),
                 );
-                body_painter.galley(body.min, galley, text);
+                body_painter.galley(body.min, galley, text_color);
+                let corner = rect.right_bottom() - Vec2::splat(2.0 * view.zoom);
+                for offset in [5.0, 10.0] {
+                    painter.line_segment(
+                        [
+                            corner - vec2(offset * view.zoom, 0.0),
+                            corner - vec2(0.0, offset * view.zoom),
+                        ],
+                        Stroke::new(view.zoom, Color32::from_gray(136)),
+                    );
+                }
             }
         }
     }
@@ -750,7 +813,7 @@ impl Editor {
                 block,
                 text: String::new(),
                 at,
-                size: vec2(160.0, 80.0),
+                size: vec2(200.0, 200.0),
                 minimized: false,
             },
         );
@@ -856,21 +919,19 @@ impl Editor {
                             });
                     }
                     if color {
-                        let mut rgb = definitions::parse_color(&edit.value).unwrap_or(Color32::RED);
-                        if egui::color_picker::color_edit_button_srgba(
-                            ui,
-                            &mut rgb,
-                            egui::color_picker::Alpha::Opaque,
-                        )
-                        .changed()
-                        {
-                            edit.value = format!("#{:02x}{:02x}{:02x}", rgb.r(), rgb.g(), rgb.b());
+                        let rgb = definitions::parse_color(&edit.value).unwrap_or(Color32::RED);
+                        let mut hsv = edit.hsv.unwrap_or_else(|| {
+                            egui::ecolor::Hsva::from_rgb(
+                                [rgb.r(), rgb.g(), rgb.b()].map(|v| f32::from(v) / 255.0),
+                            )
+                        });
+                        if color_sliders(ui, &mut hsv, palette) {
+                            let [r, g, b, _] = hsv
+                                .to_rgba_unmultiplied()
+                                .map(|v| (v * 255.0).round() as u8);
+                            edit.value = format!("#{r:02x}{g:02x}{b:02x}");
+                            edit.hsv = Some(hsv);
                         }
-                        let response = ui.text_edit_singleline(&mut edit.value);
-                        if edit.fresh {
-                            response.request_focus();
-                        }
-                        commit = ui.button("OK").clicked();
                     } else if !menu || arg.kind == "field_numberdropdown" {
                         let response = ui.add(
                             egui::TextEdit::singleline(&mut edit.value)
@@ -928,11 +989,33 @@ impl Editor {
                             ] {
                                 ui.horizontal(|ui| {
                                     for key in keys {
+                                        let enabled = match key {
+                                            "." => arg
+                                                .precision
+                                                .is_none_or(|precision| precision < 1.0),
+                                            "-" => arg.min.is_none_or(|min| min < 0.0),
+                                            _ => true,
+                                        };
                                         if ui
-                                            .add_sized([30.0, 28.0], egui::Button::new(key))
+                                            .add_enabled(
+                                                enabled,
+                                                egui::Button::new(key).min_size(vec2(48.0, 40.0)),
+                                            )
                                             .clicked()
                                         {
-                                            edit.value.push_str(key);
+                                            if !edit.keypad_started {
+                                                edit.value.clear();
+                                                edit.keypad_started = true;
+                                            }
+                                            if key == "-" {
+                                                if edit.value.starts_with('-') {
+                                                    edit.value.remove(0);
+                                                } else {
+                                                    edit.value.insert(0, '-');
+                                                }
+                                            } else if key != "." || !edit.value.contains('.') {
+                                                edit.value.push_str(key);
+                                            }
                                         }
                                     }
                                 });
@@ -1598,6 +1681,67 @@ impl Editor {
                 .mutation = Some(next);
         }
     }
+}
+
+fn color_sliders(ui: &mut egui::Ui, hsv: &mut egui::ecolor::Hsva, palette: Palette) -> bool {
+    let original = *hsv;
+    for (index, label) in ["Color", "Saturation", "Brightness"]
+        .into_iter()
+        .enumerate()
+    {
+        let current = [hsv.h, hsv.s, hsv.v][index];
+        let text = palette.get("valueReportForeground");
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new(format!("{label}    {}", (current * 100.0).floor()))
+                .size(10.4)
+                .color(text),
+        );
+        let (rect, response) = ui.allocate_exact_size(vec2(166.0, 26.0), Sense::click_and_drag());
+        let track = Rect::from_center_size(rect.center(), vec2(150.0, 22.0));
+        let from_rect = ui.painter().with_clip_rect(ui.clip_rect().intersect(track));
+        let mut mesh = egui::Mesh::default();
+        let segments = 18;
+        for i in 0..=segments {
+            let fraction = i as f32 / segments as f32;
+            let mut sample = *hsv;
+            match index {
+                0 => sample.h = fraction,
+                1 => sample.s = fraction,
+                _ => sample.v = fraction,
+            }
+            let [r, g, b, _] = sample
+                .to_rgba_unmultiplied()
+                .map(|v| (v * 255.0).round() as u8);
+            let color = Color32::from_rgb(r, g, b);
+            let x = egui::lerp(track.x_range(), fraction);
+            mesh.colored_vertex(pos2(x, track.top()), color);
+            mesh.colored_vertex(pos2(x, track.bottom()), color);
+            if i > 0 {
+                let v = i * 2;
+                mesh.add_triangle(v - 2, v, v + 1);
+                mesh.add_triangle(v - 2, v + 1, v - 1);
+            }
+        }
+        from_rect.add(egui::Shape::mesh(mesh));
+        let thumb = pos2(egui::lerp(track.x_range(), current), track.center().y);
+        ui.painter()
+            .circle_filled(thumb, 17.0, Color32::from_black_alpha(38));
+        ui.painter().circle_filled(thumb, 13.0, Color32::WHITE);
+        if let Some(pointer) = response
+            .interact_pointer_pos()
+            .filter(|_| response.dragged() || response.clicked())
+        {
+            let value = ((pointer.x - track.left()) / track.width()).clamp(0.0, 1.0);
+            match index {
+                0 => hsv.h = value,
+                1 => hsv.s = value,
+                _ => hsv.v = value,
+            }
+        }
+        ui.add_space(12.0);
+    }
+    *hsv != original
 }
 
 fn normalize_number(value: &str, arg: &definitions::Arg) -> Option<String> {

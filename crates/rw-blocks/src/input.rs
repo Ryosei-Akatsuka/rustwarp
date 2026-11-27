@@ -142,6 +142,18 @@ impl Editor {
                             at,
                             original: comment.at,
                         }
+                    } else if let Some((id, comment)) = self
+                        .workspace
+                        .comments
+                        .iter()
+                        .rev()
+                        .find(|(_, c)| !c.minimized && comment_resize(c).contains(at))
+                    {
+                        Press::ResizeComment {
+                            id: id.clone(),
+                            at,
+                            size: comment.size,
+                        }
                     } else if let Some(block) = self.layout.hit(at) {
                         Press::Block {
                             id: block.id.clone(),
@@ -250,7 +262,9 @@ impl Editor {
                         grab,
                     });
                 }
-                press @ Press::Comment { .. } => self.press = Some(press),
+                press @ (Press::Comment { .. } | Press::ResizeComment { .. }) => {
+                    self.press = Some(press)
+                }
             }
         }
         let drag_at = self.view(workspace).world(pointer);
@@ -325,14 +339,19 @@ impl Editor {
                             let delta = click - at;
                             if delta.length() >= 3.0 {
                                 comment.at = original + delta;
-                            } else if click.x > comment_header(comment).right() - 20.0 {
+                            } else if click.x < comment.at.x + 32.0 {
                                 comment.minimized = !comment.minimized;
-                            } else {
-                                self.dialog = Some(widgets::Dialog::Comment {
-                                    id,
-                                    value: comment.text.clone(),
-                                });
+                            } else if click.x > comment_header(comment).right() - 32.0 {
+                                self.workspace.comments.remove(&id);
                             }
+                        }
+                        self.finish(before, rt);
+                    }
+                    Some(Press::ResizeComment { id, at, size }) => {
+                        let before = self.workspace.clone();
+                        let delta = self.view(workspace).world(pointer) - at;
+                        if let Some(comment) = self.workspace.comments.get_mut(&id) {
+                            comment.size = (size + delta).max(vec2(64.0, 54.0));
                         }
                         self.finish(before, rt);
                     }
@@ -404,6 +423,7 @@ impl Editor {
                 fresh: true,
                 touch,
                 keypad_started: false,
+                hsv: None,
             });
         } else if !from_flyout {
             self.selected_block = Some(block.id.clone());
@@ -448,9 +468,13 @@ impl Editor {
             .find(|c| c.rect.expand(3.0).contains(point))
         {
             let (id, source) = (checkbox.id.clone(), checkbox.source.clone());
-            let enabled = !self.monitors.contains(&id);
+            let displayed_id = checkbox.displayed_id.clone();
+            let enabled = !self.monitors.contains(&displayed_id);
             let flyout = &self.flyout.workspace;
-            let (xml, ids) = flyout.block_xml(&source, |_| true);
+            let (xml, mut ids) = flyout.block_xml(&source, |_| true);
+            if let Some(root) = ids.first_mut() {
+                root.clone_from(&id);
+            }
             let mut source_attr = String::new();
             model::escape(&mut source_attr, &source);
             let mut id_attr = String::new();
@@ -461,6 +485,13 @@ impl Editor {
                     rt,
                     json!({"type":"create","listener":"flyout","blockId":id,"ids":ids,"xml":xml.replacen(&search, &replace, 1)}),
                 );
+                for (name, field) in &flyout.blocks[&source].fields {
+                    let value = field.id.as_ref().unwrap_or(&field.text);
+                    send(
+                        rt,
+                        json!({"type":"change","listener":"flyout","blockId":id,"element":"field","name":name,"newValue":value}),
+                    );
+                }
                 self.monitor_specs.insert(id.clone(), xml);
             }
             send(
@@ -468,9 +499,9 @@ impl Editor {
                 json!({"type":"change","listener":"flyout","blockId":id,"element":"checkbox","newValue":enabled}),
             );
             if enabled {
-                self.monitors.insert(id);
+                self.monitors.insert(displayed_id);
             } else {
-                self.monitors.remove(&id);
+                self.monitors.remove(&displayed_id);
             }
         }
     }
@@ -650,19 +681,19 @@ pub(super) fn zoom_buttons(rect: Rect) -> [Rect; 3] {
 }
 
 pub(super) fn comment_rect(comment: &model::Comment) -> Rect {
-    Rect::from_min_size(
-        comment.at,
-        vec2(
-            comment.size.x.max(48.0),
-            if comment.minimized {
-                24.0
-            } else {
-                comment.size.y.max(48.0)
-            },
-        ),
-    )
+    let size = if comment.minimized {
+        vec2(200.0, 32.0)
+    } else {
+        comment.size.max(vec2(64.0, 54.0))
+    };
+    Rect::from_min_size(comment.at, size)
 }
 
 pub(super) fn comment_header(comment: &model::Comment) -> Rect {
-    Rect::from_min_size(comment.at, vec2(comment.size.x.max(48.0), 24.0))
+    Rect::from_min_size(comment.at, vec2(comment_rect(comment).width(), 32.0))
+}
+
+fn comment_resize(comment: &model::Comment) -> Rect {
+    let corner = comment_rect(comment).right_bottom();
+    Rect::from_min_max(corner - Vec2::splat(16.0), corner + Vec2::splat(4.0))
 }
