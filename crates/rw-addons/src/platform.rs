@@ -19,7 +19,12 @@ impl Platform {
     }
 
     pub fn load(&mut self) -> SettingsStore {
-        SettingsStore::default()
+        SettingsStore::new(crate::settings::Capabilities {
+            touch: false,
+            clipboard_write: false,
+            media_recorder: false,
+            scratch_desktop: false,
+        })
     }
 
     pub fn set_search(&mut self, search: String) {
@@ -90,6 +95,7 @@ mod web {
         context: Rc<RefCell<Option<egui::Context>>>,
         imported: Rc<RefCell<Option<Result<String, String>>>>,
         on_change: Option<Closure<dyn FnMut(MessageEvent)>>,
+        on_pagehide: Option<Closure<dyn FnMut(web_sys::Event)>>,
         cached_poll: RefCell<Option<(JsValue, Function)>>,
     }
 
@@ -149,6 +155,33 @@ mod web {
                     });
                 channel.set_onmessage(Some(handler.as_ref().unchecked_ref()));
                 self.on_change = Some(handler);
+            }
+            {
+                let change = self.change.clone();
+                let reload = self.reload.clone();
+                let context = self.context.clone();
+                let pagehide: Closure<dyn FnMut(web_sys::Event)> =
+                    Closure::new(move |event: web_sys::Event| {
+                        let persisted = Reflect::get(&event, &JsValue::from_str("persisted"))
+                            .ok()
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        if !persisted {
+                            if let Some(channel) = &change {
+                                channel.set_onmessage(None);
+                                channel.close();
+                            }
+                            if let Some(channel) = &reload {
+                                channel.close();
+                            }
+                            *context.borrow_mut() = None;
+                        }
+                    });
+                let _ = window.add_event_listener_with_callback(
+                    "pagehide",
+                    pagehide.as_ref().unchecked_ref(),
+                );
+                self.on_pagehide = Some(pagehide);
             }
             self.stored()
                 .unwrap_or_else(|| SettingsStore::new(capabilities))
@@ -256,24 +289,26 @@ mod web {
         }
 
         pub fn runtime_state(&self) -> Option<crate::runtime::RuntimeState> {
-            let mut cached = self.cached_poll.borrow_mut();
-            if cached.is_none()
-                && let Some(controller) = self.controller()
-            {
-                let func = Reflect::get(&controller, &JsValue::from_str("pollState"))
-                    .ok()
-                    .and_then(|v| v.dyn_into::<Function>().ok())
-                    .or_else(|| {
-                        Reflect::get(&controller, &JsValue::from_str("state"))
-                            .ok()
-                            .and_then(|v| v.dyn_into::<Function>().ok())
-                    });
-                if let Some(func) = func {
-                    *cached = Some((controller, func));
+            let (controller, func) = {
+                let mut cached = self.cached_poll.borrow_mut();
+                if cached.is_none()
+                    && let Some(controller) = self.controller()
+                {
+                    let func = Reflect::get(&controller, &JsValue::from_str("pollState"))
+                        .ok()
+                        .and_then(|v| v.dyn_into::<Function>().ok())
+                        .or_else(|| {
+                            Reflect::get(&controller, &JsValue::from_str("state"))
+                                .ok()
+                                .and_then(|v| v.dyn_into::<Function>().ok())
+                        });
+                    if let Some(func) = func {
+                        *cached = Some((controller, func));
+                    }
                 }
-            }
-            let (controller, func) = cached.as_ref()?;
-            let value = func.call0(controller).ok()?;
+                cached.as_ref()?.clone()
+            };
+            let value = func.call0(&controller).ok()?;
             let text = value.as_string()?;
             serde_json::from_str(&text).ok()
         }
@@ -410,13 +445,22 @@ mod web {
 
     impl Drop for Platform {
         fn drop(&mut self) {
-            if let Some(channel) = &self.change {
+            if let Some(channel) = self.change.take() {
                 channel.set_onmessage(None);
                 channel.close();
             }
-            if let Some(channel) = &self.reload {
+            if let Some(channel) = self.reload.take() {
                 channel.close();
             }
+            if let Some(handler) = self.on_pagehide.take()
+                && let Some(window) = web_sys::window()
+            {
+                let _ = window.remove_event_listener_with_callback(
+                    "pagehide",
+                    handler.as_ref().unchecked_ref(),
+                );
+            }
+            *self.context.borrow_mut() = None;
         }
     }
 }

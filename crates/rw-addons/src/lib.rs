@@ -111,10 +111,20 @@ impl Addons {
 
     pub fn open_settings(ctx: &egui::Context, addon: Option<&str>) {
         #[cfg(target_arch = "wasm32")]
-        ctx.open_url(egui::OpenUrl::new_tab(match addon {
-            Some(id) => format!("addons.html#{id}"),
-            None => "addons.html".into(),
-        }));
+        {
+            let url = match addon {
+                Some(id) => format!("addons.html#{id}"),
+                None => "addons.html".into(),
+            };
+            let opened = web_sys::window().is_some_and(|window| {
+                window
+                    .open_with_url_and_target_and_features(&url, "_blank", "noopener")
+                    .is_ok()
+            });
+            if !opened {
+                ctx.open_url(egui::OpenUrl::new_tab(url));
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         ctx.data_mut(|data| {
             data.insert_temp(settings_route(), addon.unwrap_or_default().to_owned())
@@ -147,28 +157,30 @@ impl Addons {
         self.platform.bind_context(ui.ctx());
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(query) = ui.data(|data| data.get_temp::<String>(settings_route())) {
-            if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-                ui.data_mut(|data| data.remove::<String>(settings_route()));
-                self.page = settings_ui::SettingsPage::default();
-                ui.ctx().request_repaint();
-                return;
-            }
             self.platform.set_search(query);
         }
-        let reload = self.page.show(
+        let closable = !self.is_settings_page();
+        let outcome = self.page.show(
             ui,
             settings_ui::PageState {
                 store: &mut self.desired,
                 dirty: &self.dirty,
                 reload_required: self.reload_required,
+                closable,
                 platform: &self.platform,
             },
             theme,
             locale,
         );
         self.commit_settings();
-        if reload {
+        if outcome.reload {
             self.reload();
+        }
+        if outcome.close {
+            #[cfg(not(target_arch = "wasm32"))]
+            ui.data_mut(|data| data.remove::<String>(settings_route()));
+            self.page = settings_ui::SettingsPage::default();
+            ui.ctx().request_repaint();
         }
     }
 
@@ -199,12 +211,8 @@ impl Addons {
             .publish(&self.desired, &self.active, broadcast);
     }
 
-    pub fn before_frame(
-        &mut self,
-        ctx: &egui::Context,
-        _state: &mut AppState,
-        _: &mut dyn Runtime,
-    ) {
+    /// Lightweight per-frame synchronization for standalone `addons.html` (no VM/runtime polling).
+    pub fn before_frame_settings(&mut self, ctx: &egui::Context) {
         self.platform.bind_context(ctx);
         self.commit_settings();
         for snapshot in self.platform.receive() {
@@ -216,12 +224,24 @@ impl Addons {
                 self.dirty.clear();
             }
         }
+    }
+
+    pub fn before_frame(
+        &mut self,
+        ctx: &egui::Context,
+        _state: &mut AppState,
+        _: &mut dyn Runtime,
+    ) {
+        self.before_frame_settings(ctx);
         ctx.data_mut(|data| {
             data.insert_temp(
                 egui::Id::unique("rw-active-addons"),
                 Arc::clone(&self.active),
             )
         });
+        if self.is_settings_page() {
+            return;
+        }
         if let Some(state) = self.platform.runtime_state() {
             self.blocks.reset_for_project(state.generation);
             self.runtime = state;

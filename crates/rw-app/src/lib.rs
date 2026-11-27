@@ -467,6 +467,10 @@ impl eframe::App for RustWarpApp {
         }
     }
 
+    fn persist_egui_memory(&self) -> bool {
+        !self.addons.is_settings_page()
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         if cfg!(target_arch = "wasm32") {
             [0.0; 4]
@@ -1607,6 +1611,64 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
                 app.canvas = Some(canvas);
                 Ok(Box::new(app))
             }),
+        )
+        .await
+}
+
+#[cfg(target_arch = "wasm32")]
+struct AddonsPageApp {
+    theme: Theme,
+    addons: rw_addons::Addons,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl AddonsPageApp {
+    fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        egui_extras::install_image_loaders(&cc.egui_ctx);
+        rw_i18n::set_locale(rw_i18n::detect_locale());
+        let theme = Theme::detect(&cc.egui_ctx);
+        theme.install(&cc.egui_ctx);
+        Self {
+            theme,
+            addons: rw_addons::Addons::default(),
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl eframe::App for AddonsPageApp {
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        self.theme.page_background.to_normalized_gamma_f32()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.addons.before_frame_settings(&ctx);
+        self.addons
+            .show_settings(ui, &self.theme, rw_i18n::locale_code());
+    }
+}
+
+/// アドオン設定ページ (`addons.html`) 向けの軽量エントリポイント。
+/// VM やステージレンダラーを起動せず、`egui_memory_ron` も永続化しない。
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub async fn start_addons(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
+    use wasm_bindgen::JsCast;
+    let canvas = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.get_element_by_id(&canvas_id))
+        .ok_or("canvas not found")?
+        .dyn_into::<web_sys::HtmlCanvasElement>()?;
+    eframe::WebRunner::new()
+        .start(
+            canvas,
+            eframe::WebOptions::default(),
+            Box::new(|cc| Ok(Box::new(AddonsPageApp::new(cc)))),
         )
         .await
 }

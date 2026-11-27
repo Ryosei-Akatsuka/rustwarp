@@ -197,8 +197,18 @@ export function installAddons(vm, host) {
             if (!event.repeat) runtime.invoke("togglePause", "{}");
         }
     }, { capture: true });
+    let projectChanged = false;
+    vm.runtime?.on("PROJECT_CHANGED", () => {
+        projectChanged = true;
+    });
+    vm.runtime?.on("PROJECT_LOADED", () => {
+        projectChanged = false;
+    });
     listen("addons-reload", () => {
-        if (!page.location.pathname.endsWith("/addons.html")) page.location.reload();
+        if (page.location.pathname.endsWith("/addons.html")) return;
+        if (!projectChanged || page.confirm("Reload page to apply addon changes? Unsaved project changes may be lost.")) {
+            page.location.reload();
+        }
     });
 
     const controller = {

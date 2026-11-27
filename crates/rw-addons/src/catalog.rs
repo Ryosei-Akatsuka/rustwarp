@@ -60,10 +60,20 @@ pub struct Credit {
     pub link: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum NoticeKind {
+    #[default]
+    Notice,
+    Warning,
+}
+
 #[derive(Deserialize)]
 pub struct Notice {
     pub id: String,
     pub text: String,
+    #[serde(rename = "type", default)]
+    pub kind: NoticeKind,
 }
 
 #[derive(Deserialize)]
