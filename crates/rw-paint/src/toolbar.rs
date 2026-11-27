@@ -1173,6 +1173,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) {
             }
             y += 43.0;
         }
+    }
     let two_dimensional = editor
         .addon_settings
         .as_deref()
