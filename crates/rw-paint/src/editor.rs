@@ -1467,9 +1467,10 @@ mod tests {
             )),
             ..Default::default()
         };
-        let output = ctx.run_ui(input, |ui| {
+        let mut output = ctx.run_ui(input, |ui| {
             editor.show(ui, &mut state, &mut runtime, &Theme::default());
         });
+        output.textures_delta.clear();
         assert!(!output.shapes.is_empty());
     }
 
