@@ -3,7 +3,7 @@ use rw_addons::paint::{OnionLayer, tint_onion_rgba};
 use rw_bridge::Runtime;
 use rw_core::{Command, Costume, Event, Target};
 
-use crate::{ARTBOARD, WORKSPACE, bitmap, vector};
+use crate::{bitmap, vector, workspace};
 
 #[derive(Default)]
 pub(crate) struct OnionSkins {
@@ -92,6 +92,7 @@ impl OnionSkins {
         ui: &Ui,
         painter: &Painter,
         behind: bool,
+        board: kurbo::Rect,
         to_screen: impl Fn(kurbo::Rect) -> egui::Rect,
     ) {
         for layer in self
@@ -100,7 +101,7 @@ impl OnionSkins {
             .filter(|layer| layer.options.behind == behind)
         {
             if layer.texture.is_none()
-                && let Some((image, bounds)) = layer.render()
+                && let Some((image, bounds)) = layer.render(board)
             {
                 let texture = ui
                     .ctx()
@@ -122,25 +123,27 @@ impl OnionSkins {
 }
 
 impl Layer {
-    fn render(&self) -> Option<(ColorImage, kurbo::Rect)> {
+    fn render(&self, board: kurbo::Rect) -> Option<(ColorImage, kurbo::Rect)> {
         let bytes = bitmap::decode_data_url(self.source.as_deref()?).ok()?;
         let center = kurbo::Point::new(self.asset.rotation_center_x, self.asset.rotation_center_y);
+        let ws = workspace(board);
         let (mut rgba, size, bounds) = if self.asset.data_format.eq_ignore_ascii_case("svg") {
-            let vector = vector::Vector::import(std::str::from_utf8(&bytes).ok()?, center).ok()?;
+            let vector =
+                vector::Vector::import(std::str::from_utf8(&bytes).ok()?, center, board).ok()?;
             let tree = vector.tree().ok()?;
             let raster = vector::render(
                 &tree,
-                WORKSPACE.width() as u32,
-                WORKSPACE.height() as u32,
+                ws.width() as u32,
+                ws.height() as u32,
                 1.0,
-                -WORKSPACE.x0 as f32,
-                -WORKSPACE.y0 as f32,
+                -ws.x0 as f32,
+                -ws.y0 as f32,
             )?;
             let size = [raster.width() as usize, raster.height() as usize];
             if self.options.tint.is_none() {
                 return Some((
                     ColorImage::from_rgba_premultiplied(size, raster.data()),
-                    WORKSPACE,
+                    ws,
                 ));
             }
             let rgba = raster
@@ -151,15 +154,16 @@ impl Layer {
                     [pixel.red(), pixel.green(), pixel.blue(), pixel.alpha()]
                 })
                 .collect();
-            (rgba, size, WORKSPACE)
+            (rgba, size, ws)
         } else {
             let bitmap =
-                bitmap::Bitmap::import(&bytes, center, self.asset.bitmap_resolution).ok()?;
+                bitmap::Bitmap::import(&bytes, center, self.asset.bitmap_resolution, board)
+                    .ok()?;
             let pixels = bitmap.pixels();
             (
                 pixels.as_raw().clone(),
                 [pixels.width() as usize, pixels.height() as usize],
-                ARTBOARD,
+                board,
             )
         };
         if let Some(tint) = self.options.tint {

@@ -239,9 +239,13 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
     let checker = Checkerboard::new(editor.board, editor.document.is_bitmap(), dark);
     checker.show(ui, &painter, mapping);
     crosshair(&painter, mapping.to_screen(editor.board.center()), 41);
-    editor.onions.paint(ui, &painter, true, |bounds| mapping.rect(bounds));
+    editor
+        .onions
+        .paint(ui, &painter, true, editor.board, |bounds| mapping.rect(bounds));
     image(editor, ui, &painter, mapping);
-    editor.onions.paint(ui, &painter, false, |bounds| mapping.rect(bounds));
+    editor
+        .onions
+        .paint(ui, &painter, false, editor.board, |bounds| mapping.rect(bounds));
     if let Some(alpha) = drag_crosshair_alpha(editor) {
         crosshair(&painter, mapping.to_screen(editor.board.center()), alpha);
     }
