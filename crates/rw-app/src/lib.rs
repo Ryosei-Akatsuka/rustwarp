@@ -18,10 +18,12 @@ pub struct RustWarpApp {
 impl RustWarpApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        let theme = Theme::detect(&cc.egui_ctx);
+        theme.install(&cc.egui_ctx);
         Self {
             state: AppState { project_title: "Project".into(), ..Default::default() },
             rt: rw_bridge::default_runtime(),
-            theme: Theme::default(),
+            theme,
             blocks: Default::default(),
             paint: Default::default(),
             sound: Default::default(),

@@ -1,0 +1,335 @@
+use std::{cell::RefCell, collections::HashMap};
+
+use egui::{
+    Color32, ColorImage, Painter, Pos2, Rect, TextureHandle, TextureOptions, cache::FramePublisher,
+    pos2, vec2,
+};
+use wasm_bindgen::JsCast as _;
+use web_sys::{
+    CanvasRenderingContext2d, ContextAttributes2d, FontFace, HtmlCanvasElement, TextMetrics,
+};
+
+use super::{CostumeFont, Font, RunMetrics, TextStyle, Weight};
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct RunKey {
+    text: String,
+    font: Font,
+    weight: Weight,
+    size: u32,
+}
+
+impl RunKey {
+    fn new(text: &str, style: TextStyle) -> Self {
+        Self {
+            text: text.to_owned(),
+            font: style.font,
+            weight: style.weight,
+            size: style.size.to_bits(),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct TextureKey {
+    run: RunKey,
+    color: Color32,
+    scale: u32,
+    phase: [u8; 2],
+}
+
+#[derive(Clone)]
+struct RunTexture {
+    handle: TextureHandle,
+    offset: [i32; 2],
+}
+
+type TextureCache = FramePublisher<TextureKey, RunTexture>;
+
+#[derive(Clone, Copy)]
+struct Measurements {
+    metrics: RunMetrics,
+    ink_left: f64,
+    ink_right: f64,
+    ink_ascent: f64,
+    ink_descent: f64,
+}
+
+type LineMetricsCache = HashMap<(RunKey, Option<u32>), (f32, f32)>;
+
+struct Canvas {
+    element: HtmlCanvasElement,
+    ctx: CanvasRenderingContext2d,
+}
+
+thread_local! {
+    static CANVAS: RefCell<Option<Canvas>> = const { RefCell::new(None) };
+    static MEASUREMENTS: RefCell<HashMap<RunKey, Measurements>> = RefCell::new(HashMap::new());
+    static LINE_METRICS: RefCell<LineMetricsCache> = RefCell::new(HashMap::new());
+    static FONTS_INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn register_fonts() {
+    FONTS_INSTALLED.with(|installed| {
+        if installed.get() {
+            return;
+        }
+        let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+            return;
+        };
+        for family in CostumeFont::ALL {
+            if let Ok(face) = FontFace::new_with_u8_array(family.name(), family.woff2()) {
+                let _ = document.fonts().add(&face);
+            }
+        }
+        MEASUREMENTS.with_borrow_mut(HashMap::clear);
+        LINE_METRICS.with_borrow_mut(HashMap::clear);
+        installed.set(true);
+    });
+}
+
+impl Canvas {
+    fn new() -> Option<Self> {
+        let document = web_sys::window()?.document()?;
+        let element = document
+            .create_element("canvas")
+            .ok()?
+            .dyn_into::<HtmlCanvasElement>()
+            .ok()?;
+        let attributes = ContextAttributes2d::new();
+        // Read each cached run once. An explicit false keeps Chromium from switching
+        // rasterizers mid-frame after repeated readbacks, which changes fringe colors.
+        attributes.set_will_read_frequently(false);
+        let ctx = element
+            .get_context_with_context_options("2d", &attributes)
+            .ok()??
+            .dyn_into()
+            .ok()?;
+        Some(Self { element, ctx })
+    }
+}
+
+fn with_canvas<R>(run: impl FnOnce(&mut Canvas) -> Option<R>) -> Option<R> {
+    CANVAS.with_borrow_mut(|state| {
+        if state.is_none() {
+            *state = Canvas::new();
+        }
+        run(state.as_mut()?)
+    })
+}
+
+fn measurements(key: RunKey, style: TextStyle) -> Option<Measurements> {
+    // One cache per browser thread. Layout can ask for many prefixes of a single large run.
+    let cacheable = key.text.len() <= 256;
+    if cacheable && let Some(cached) = MEASUREMENTS.with_borrow(|cache| cache.get(&key).copied()) {
+        return Some(cached);
+    }
+
+    let result = with_canvas(|canvas| {
+        canvas.ctx.set_font(&style.canvas_font());
+        let metrics = canvas.ctx.measure_text(&key.text).ok()?;
+        Some(read_metrics(metrics, style.size))
+    })?;
+    if cacheable {
+        MEASUREMENTS.with_borrow_mut(|cache| {
+            if cache.len() >= 2048 {
+                cache.clear();
+            }
+            cache.insert(key, result);
+        });
+    }
+    Some(result)
+}
+
+fn read_metrics(metrics: TextMetrics, size: f32) -> Measurements {
+    let ascent = metrics.font_bounding_box_ascent() as f32;
+    let descent = metrics.font_bounding_box_descent() as f32;
+    let (ascent, descent) = if (ascent + descent).is_finite() && ascent + descent > 0.0 {
+        (ascent, descent)
+    } else {
+        (size * 0.8, size * 0.2)
+    };
+    Measurements {
+        metrics: RunMetrics {
+            width: metrics.width() as f32,
+            ascent,
+            descent,
+        },
+        ink_left: metrics.actual_bounding_box_left(),
+        ink_right: metrics.actual_bounding_box_right(),
+        ink_ascent: metrics.actual_bounding_box_ascent(),
+        ink_descent: metrics.actual_bounding_box_descent(),
+    }
+}
+
+/// Chromium rounds Canvas font bounds independently of the HTML line box.
+pub(super) fn line_metrics(
+    value: &str,
+    style: TextStyle,
+    line_height: Option<f32>,
+) -> Option<(f32, f32)> {
+    // An ASCII run uses the primary font. Fallbacks such as Japanese and emoji can make the
+    // normal line box taller, so the probe uses the actual text for those runs.
+    let sample = if value.is_ascii() { "Mg" } else { value };
+    let key = (RunKey::new(sample, style), line_height.map(f32::to_bits));
+    if let Some(metrics) = LINE_METRICS.with_borrow(|cache| cache.get(&key).copied()) {
+        return Some(metrics);
+    }
+
+    let document = web_sys::window()?.document()?;
+    let row = document
+        .create_element("div")
+        .ok()?
+        .dyn_into::<web_sys::HtmlElement>()
+        .ok()?;
+    let marker = document
+        .create_element("span")
+        .ok()?
+        .dyn_into::<web_sys::HtmlElement>()
+        .ok()?;
+    let line_height = line_height.map_or_else(|| "normal".into(), |px| format!("{px}px"));
+    row.style().set_css_text(&format!(
+        "all:initial;position:absolute;left:-10000px;visibility:hidden;white-space:pre;display:block;font:{};line-height:{line_height}",
+        style.canvas_font(),
+    ));
+    marker
+        .style()
+        .set_css_text("all:initial;display:inline-block;width:0;height:0;");
+    row.set_text_content(Some(sample));
+    row.append_child(&marker).ok()?;
+    document.body()?.append_child(&row).ok()?;
+    let rect = row.get_bounding_client_rect();
+    let baseline = marker.get_bounding_client_rect().top() - rect.top();
+    row.remove();
+
+    let result = (rect.height() as f32, baseline as f32);
+    if sample.len() <= 256 {
+        LINE_METRICS.with_borrow_mut(|cache| {
+            if cache.len() >= 1024 {
+                cache.clear();
+            }
+            cache.insert(key, result);
+        });
+    }
+    Some(result)
+}
+
+pub(super) fn measure(value: &str, style: TextStyle) -> Option<RunMetrics> {
+    measurements(RunKey::new(value, style), style).map(|result| result.metrics)
+}
+
+pub(super) fn paint(
+    painter: &Painter,
+    baseline: Pos2,
+    value: &str,
+    style: TextStyle,
+    color: Color32,
+) -> bool {
+    let scale = painter.pixels_per_point();
+    let (x, phase_x) = pixel_phase(baseline.x * scale);
+    let (y, phase_y) = pixel_phase(baseline.y * scale);
+    let key = TextureKey {
+        run: RunKey::new(value, style),
+        color,
+        scale: scale.to_bits(),
+        phase: [phase_x, phase_y],
+    };
+    let ctx = painter.ctx();
+
+    let cached = ctx.memory_mut(|memory| memory.caches.cache::<TextureCache>().get(&key).cloned());
+    let texture = match cached {
+        Some(cached) => cached,
+        None => {
+            let Some(ink) = measurements(key.run.clone(), style) else {
+                return false;
+            };
+            if ink.ink_left + ink.ink_right <= 0.0 || ink.ink_ascent + ink.ink_descent <= 0.0 {
+                return true;
+            }
+            let max_side = ctx.input(|input| input.max_texture_side.min(8192));
+            let Some((image, offset)) = rasterize(ink, &key, style, max_side) else {
+                return false;
+            };
+            let handle = ctx.load_texture("Scratch GUI text", image, TextureOptions::NEAREST);
+            RunTexture { handle, offset }
+        }
+    };
+
+    let [left, top] = texture.offset;
+    let [w, h] = texture.handle.size();
+    let rect = Rect::from_min_size(
+        pos2((x + left) as f32 / scale, (y + top) as f32 / scale),
+        vec2(w as f32 / scale, h as f32 / scale),
+    );
+    painter.image(
+        texture.handle.id(),
+        rect,
+        Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    ctx.memory_mut(|memory| memory.caches.cache::<TextureCache>().set(key, texture));
+    true
+}
+
+const PHASES: f32 = 64.0;
+
+fn pixel_phase(coordinate: f32) -> (i32, u8) {
+    let pixel = (coordinate * PHASES).round() / PHASES;
+    (
+        pixel.floor() as i32,
+        (pixel.fract().rem_euclid(1.0) * PHASES) as u8,
+    )
+}
+
+fn rasterize(
+    ink: Measurements,
+    key: &TextureKey,
+    style: TextStyle,
+    max_side: usize,
+) -> Option<(ColorImage, [i32; 2])> {
+    let scale = f64::from(f32::from_bits(key.scale));
+    let [x, y] = key.phase.map(|phase| f64::from(phase) / f64::from(PHASES));
+    // Include the ink overhang and a transparent pixel around the antialiasing fringe.
+    let left = (x - ink.ink_left * scale).floor() as i32 - 1;
+    let right = (x + ink.ink_right * scale).ceil() as i32 + 1;
+    let top = (y - ink.ink_ascent * scale).floor() as i32 - 1;
+    let bottom = (y + ink.ink_descent * scale).ceil() as i32 + 1;
+    let width = usize::try_from(right - left).ok()?;
+    let height = usize::try_from(bottom - top).ok()?;
+    if width == 0 || height == 0 || width > max_side || height > max_side {
+        return None;
+    }
+
+    with_canvas(|canvas| {
+        if canvas.element.width() < width as u32 {
+            canvas.element.set_width(width.next_power_of_two() as u32);
+        }
+        if canvas.element.height() < height as u32 {
+            canvas.element.set_height(height.next_power_of_two() as u32);
+        }
+        let ctx = &canvas.ctx;
+        ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0).ok()?;
+        ctx.clear_rect(0.0, 0.0, width as f64, height as f64);
+        ctx.set_transform(
+            scale,
+            0.0,
+            0.0,
+            scale,
+            x - f64::from(left),
+            y - f64::from(top),
+        )
+        .ok()?;
+        ctx.set_font(&style.canvas_font());
+        ctx.set_text_align("left");
+        ctx.set_text_baseline("alphabetic");
+        let [r, g, b, a] = key.color.to_srgba_unmultiplied();
+        ctx.set_fill_style_str(&format!("#{r:02x}{g:02x}{b:02x}{a:02x}"));
+        ctx.fill_text(&key.run.text, 0.0, 0.0).ok()?;
+        let pixels = ctx
+            .get_image_data(0.0, 0.0, width as f64, height as f64)
+            .ok()?
+            .data();
+        let image = ColorImage::from_rgba_unmultiplied([width, height], &pixels.0);
+        Some((image, [left, top]))
+    })
+}

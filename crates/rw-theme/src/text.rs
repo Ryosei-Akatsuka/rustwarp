@@ -1,0 +1,415 @@
+//! Measure and paint shaped text in logical pixels.
+//!
+//! # Examples
+//!
+//! ```
+//! use rw_theme::text::{self, Label, Overflow, TextStyle};
+//!
+//! # let ctx = egui::Context::default();
+//! # rw_theme::Theme::default().install(&ctx);
+//! # ctx.run_ui(Default::default(), |ui| {
+//! let style = TextStyle::gui(12.0).bold();
+//! let width = text::measure(ui.ctx(), "My Blocks", style).x;
+//! let layout = text::layout(ui.ctx(), "A long sprite name", style, Overflow::Ellipsis(120.0));
+//! layout.paint(ui.painter(), ui.cursor().min, egui::Color32::BLACK);
+//!
+//! let response = ui.add(Label::new("Costumes").style(style).ellipsis());
+//! # }).drop_without_applying_deltas();
+//! ```
+
+use egui::{Color32, Context, Painter, Pos2, Response, Sense, Ui, Vec2, Widget, pos2, vec2};
+use unicode_linebreak::{BreakOpportunity, linebreaks};
+use unicode_segmentation::UnicodeSegmentation as _;
+
+pub use crate::fonts::{CostumeFont, Font, Weight};
+
+#[cfg(target_arch = "wasm32")]
+mod web;
+#[cfg(target_arch = "wasm32")]
+pub(crate) use web::register_fonts as register_web_fonts;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextStyle {
+    pub font: Font,
+    pub size: f32,
+    pub weight: Weight,
+    /// Explicit CSS line-height in logical pixels. The default uses the font's metrics.
+    pub line_height: Option<f32>,
+}
+
+impl TextStyle {
+    pub const fn new(font: Font, size: f32) -> Self {
+        Self {
+            font,
+            size,
+            weight: Weight::Regular,
+            line_height: None,
+        }
+    }
+
+    pub const fn gui(size: f32) -> Self {
+        Self::new(Font::Gui, size)
+    }
+
+    pub const fn weight(mut self, weight: Weight) -> Self {
+        self.weight = weight;
+        self
+    }
+
+    pub const fn bold(self) -> Self {
+        self.weight(Weight::Bold)
+    }
+
+    pub const fn line_height(mut self, height: f32) -> Self {
+        self.line_height = Some(height);
+        self
+    }
+
+    pub fn egui_id(self) -> egui::FontId {
+        self.font.egui_id(self.size, self.weight)
+    }
+
+    fn normalized(self) -> Self {
+        Self {
+            size: valid_length(self.size).unwrap_or(12.0),
+            ..self
+        }
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn canvas_font(self) -> String {
+        let family = self.font.css_family();
+        let weight = self.weight.css();
+        let size = self.size;
+        if matches!(self.font, Font::Costume(_)) {
+            format!("{weight} {size}px \"{family}\", sans-serif")
+        } else {
+            format!("{weight} {size}px {family}")
+        }
+    }
+}
+
+fn valid_length(value: f32) -> Option<f32> {
+    (value.is_finite() && value > 0.0).then_some(value)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Overflow {
+    #[default]
+    Visible,
+    /// Break on Unicode line boundaries. A word wider than the row breaks at grapheme boundaries.
+    Wrap(f32),
+    /// A single line with a trailing U+2026 when needed.
+    Ellipsis(f32),
+}
+
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub text: String,
+    pub width: f32,
+    pub height: f32,
+    /// Distance from this line's top to its alphabetic baseline.
+    pub baseline: f32,
+}
+
+impl Line {
+    fn new(text: String, width: f32) -> Self {
+        Self {
+            text,
+            width,
+            height: 0.0,
+            baseline: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TextLayout {
+    pub lines: Vec<Line>,
+    pub size: Vec2,
+    /// The first line's height. Later lines can differ when fallback fonts are used.
+    pub line_height: f32,
+    /// Distance from the top of the first line box to its alphabetic baseline.
+    pub baseline: f32,
+    pub elided: bool,
+    style: TextStyle,
+}
+
+impl TextLayout {
+    /// Paint with `position` at the top left of the layout's line box.
+    pub fn paint(&self, painter: &Painter, position: Pos2, color: Color32) {
+        let mut top = position.y;
+        for line in &self.lines {
+            let baseline = pos2(position.x, top + line.baseline);
+            paint_baseline(painter, baseline, &line.text, self.style, color);
+            top += line.height;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct RunMetrics {
+    pub width: f32,
+    pub ascent: f32,
+    pub descent: f32,
+}
+
+pub(crate) fn run_metrics(ctx: &Context, text: &str, style: TextStyle) -> RunMetrics {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(metrics) = web::measure(text, style) {
+        return metrics;
+    }
+
+    let galley = egui_run(ctx, text, style, Color32::PLACEHOLDER);
+    let height = galley.size().y;
+    let ascent = galley
+        .rows
+        .first()
+        .and_then(|row| row.glyphs.first())
+        .map_or(height * 0.8, |glyph| glyph.pos.y);
+    RunMetrics {
+        width: galley.size().x,
+        ascent,
+        descent: height - ascent,
+    }
+}
+
+fn egui_run(
+    ctx: &Context,
+    text: &str,
+    style: TextStyle,
+    color: Color32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), style.egui_id(), color);
+    job.keep_trailing_whitespace = true;
+    job.round_output_to_gui = false;
+    ctx.fonts_mut(|fonts| fonts.layout_job(job))
+}
+
+fn width(ctx: &Context, text: &str, style: TextStyle) -> f32 {
+    if text.is_empty() {
+        0.0
+    } else {
+        run_metrics(ctx, text, style).width
+    }
+}
+
+pub(crate) fn line_metrics(ctx: &Context, value: &str, style: TextStyle) -> (f32, f32) {
+    let requested_height = style.line_height.and_then(valid_length);
+    #[cfg(target_arch = "wasm32")]
+    if let Some(metrics) = web::line_metrics(value, style, requested_height) {
+        return metrics;
+    }
+    let metrics = run_metrics(ctx, if value.is_empty() { "Mg" } else { value }, style);
+    let natural_height = metrics.ascent + metrics.descent;
+    let line_height = requested_height.unwrap_or(natural_height);
+    let baseline = metrics.ascent + (line_height - natural_height) / 2.0;
+    (line_height, baseline)
+}
+
+pub fn measure(ctx: &Context, value: &str, style: TextStyle) -> Vec2 {
+    layout(ctx, value, style, Overflow::Visible).size
+}
+
+pub fn layout(ctx: &Context, value: &str, style: TextStyle, overflow: Overflow) -> TextLayout {
+    let style = style.normalized();
+    let mut lines = Vec::new();
+    let mut elided = false;
+
+    match overflow {
+        Overflow::Visible => {
+            for paragraph in value.split('\n') {
+                let paragraph = paragraph.strip_suffix('\r').unwrap_or(paragraph);
+                lines.push(Line::new(
+                    paragraph.to_owned(),
+                    width(ctx, paragraph, style),
+                ));
+            }
+        }
+        Overflow::Wrap(limit) => {
+            for paragraph in value.split('\n') {
+                let paragraph = paragraph.strip_suffix('\r').unwrap_or(paragraph);
+                wrap_lines(ctx, style, paragraph, limit.max(0.0), &mut lines);
+            }
+        }
+        Overflow::Ellipsis(limit) => {
+            let first = value.split('\n').next().unwrap_or_default();
+            let first = first.strip_suffix('\r').unwrap_or(first);
+            let natural_width = width(ctx, first, style);
+            let limit = limit.max(0.0);
+            elided = natural_width > limit || value.contains('\n');
+            let line = if elided {
+                let ellipsis = "…";
+                if width(ctx, ellipsis, style) > limit {
+                    Line::new(String::new(), 0.0)
+                } else {
+                    let count = prefix_that_fits(first, |prefix| {
+                        width(ctx, &format!("{}{ellipsis}", prefix.trim_end()), style) <= limit
+                    });
+                    let text = format!("{}{ellipsis}", first[..count].trim_end());
+                    let advance = width(ctx, &text, style);
+                    Line::new(text, advance)
+                }
+            } else {
+                Line::new(first.to_owned(), natural_width)
+            };
+            lines.push(line);
+        }
+    }
+
+    let mut size = Vec2::ZERO;
+    for line in &mut lines {
+        (line.height, line.baseline) = line_metrics(ctx, &line.text, style);
+        size.x = size.x.max(line.width);
+        size.y += line.height;
+    }
+    let line_height = lines[0].height;
+    let baseline = lines[0].baseline;
+    TextLayout {
+        lines,
+        size,
+        line_height,
+        baseline,
+        elided,
+        style,
+    }
+}
+
+fn wrap_lines(ctx: &Context, style: TextStyle, mut text: &str, limit: f32, lines: &mut Vec<Line>) {
+    let width_of = |text: &str| width(ctx, text, style);
+    // Only measure the full string once, before falling back to incremental breaks.
+    let full_width = width_of(text);
+    if full_width <= limit || text.is_empty() {
+        lines.push(Line::new(text.to_owned(), full_width));
+        return;
+    }
+
+    while !text.is_empty() {
+        let end = wrapped_prefix(text, limit, width_of);
+        let line = text[..end].trim_end_matches([' ', '\t']);
+        lines.push(Line::new(line.to_owned(), width_of(line)));
+        text = text[end..].trim_start_matches([' ', '\t']);
+    }
+}
+
+pub(crate) fn wrapped_prefix(text: &str, limit: f32, width_of: impl Fn(&str) -> f32) -> usize {
+    let mut end = 0;
+    for (offset, opportunity) in linebreaks(text) {
+        let candidate = text[..offset].trim_end_matches([' ', '\t']);
+        if width_of(candidate) > limit {
+            if end == 0 {
+                // An overlong word still advances by one complete grapheme.
+                let fitting = prefix_that_fits(candidate, |prefix| width_of(prefix) <= limit);
+                return fitting.max(candidate.graphemes(true).next().map_or(offset, str::len));
+            }
+            break;
+        }
+        end = offset;
+        if opportunity == BreakOpportunity::Mandatory {
+            break;
+        }
+    }
+    end
+}
+
+/// The longest fitting grapheme prefix. Font advances are generally monotonic.
+fn prefix_that_fits(value: &str, fits: impl Fn(&str) -> bool) -> usize {
+    let mut ends: Vec<_> = value
+        .grapheme_indices(true)
+        .map(|(offset, _)| offset)
+        .collect();
+    ends.push(value.len());
+    let count = ends.partition_point(|&end| fits(&value[..end]));
+    ends[count.saturating_sub(1)]
+}
+
+/// Paint a single shaped run with an explicit alphabetic baseline.
+pub fn paint_baseline(
+    painter: &Painter,
+    baseline: Pos2,
+    value: &str,
+    style: TextStyle,
+    color: Color32,
+) {
+    if value.is_empty() || color == Color32::TRANSPARENT {
+        return;
+    }
+    let style = style.normalized();
+    #[cfg(target_arch = "wasm32")]
+    if web::paint(painter, baseline, value, style, color) {
+        return;
+    }
+
+    let galley = egui_run(painter.ctx(), value, style, color);
+    if let Some(first) = galley.rows.first().and_then(|row| row.glyphs.first()) {
+        painter.galley(baseline - vec2(0.0, first.pos.y), galley, color);
+    }
+}
+
+/// Lay out and paint text with the position at the top left of the first line box.
+pub fn paint(painter: &Painter, position: Pos2, value: &str, style: TextStyle, color: Color32) {
+    layout(painter.ctx(), value, style, Overflow::Visible).paint(painter, position, color);
+}
+
+/// An egui label with the same measurement and rasterization as [`paint`].
+pub struct Label<'a> {
+    value: &'a str,
+    style: TextStyle,
+    color: Option<Color32>,
+    overflow: Overflow,
+}
+
+impl<'a> Label<'a> {
+    pub fn new(value: &'a str) -> Self {
+        Self {
+            value,
+            style: TextStyle::gui(crate::metrics::MENU_BAR_STANDARD_FONT_SIZE),
+            color: None,
+            overflow: Overflow::Visible,
+        }
+    }
+
+    pub fn style(mut self, style: TextStyle) -> Self {
+        self.style = style;
+        self
+    }
+
+    pub fn color(mut self, color: Color32) -> Self {
+        self.color = Some(color);
+        self
+    }
+
+    pub fn wrap(mut self) -> Self {
+        self.overflow = Overflow::Wrap(0.0);
+        self
+    }
+
+    pub fn ellipsis(mut self) -> Self {
+        self.overflow = Overflow::Ellipsis(0.0);
+        self
+    }
+}
+
+impl Widget for Label<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        let limit = ui.available_width();
+        let overflow = match self.overflow {
+            Overflow::Wrap(_) => Overflow::Wrap(limit),
+            Overflow::Ellipsis(_) => Overflow::Ellipsis(limit),
+            other => other,
+        };
+        let layout = layout(ui.ctx(), self.value, self.style, overflow);
+        let (rect, response) = ui.allocate_exact_size(layout.size, Sense::hover());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), self.value)
+        });
+        if ui.is_rect_visible(rect) {
+            layout.paint(
+                ui.painter(),
+                rect.min,
+                self.color.unwrap_or_else(|| ui.visuals().text_color()),
+            );
+        }
+        response
+    }
+}
