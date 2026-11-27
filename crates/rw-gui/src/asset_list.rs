@@ -545,3 +545,46 @@ struct DragState {
     active: bool,
     pos: Pos2,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn costume_details_use_ceil_and_resolution() {
+        let mut costume = Costume {
+            bitmap_resolution: 2.0,
+            size: Some([101.0, 64.0]),
+            ..Costume::default()
+        };
+        assert_eq!(costume_details(&costume).as_deref(), Some("51 x 32"));
+        costume.bitmap_resolution = 1.0;
+        assert_eq!(costume_details(&costume).as_deref(), Some("101 x 64"));
+        costume.size = None;
+        assert_eq!(costume_details(&costume), None);
+    }
+
+    #[test]
+    fn sound_details_are_seconds_two_decimals() {
+        let mut sound = Sound {
+            rate: 48000,
+            sample_count: 24000,
+            ..Sound::default()
+        };
+        assert_eq!(sound_details(&sound), "0.50");
+        sound.rate = 44100;
+        sound.sample_count = 66150;
+        assert_eq!(sound_details(&sound), "1.50");
+        sound.rate = 0;
+        assert_eq!(sound_details(&sound), "0.00");
+    }
+
+    #[test]
+    fn index_at_uses_96px_steps() {
+        let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(150.0, 400.0));
+        assert_eq!(index_at(Pos2::new(75.0, 8.0), rect, 0.0, 5), 0);
+        assert_eq!(index_at(Pos2::new(75.0, 104.0), rect, 0.0, 5), 1);
+        assert_eq!(index_at(Pos2::new(75.0, 1000.0), rect, 0.0, 5), 4);
+        assert_eq!(index_at(Pos2::new(75.0, 104.0), rect, 96.0, 5), 2);
+    }
+}

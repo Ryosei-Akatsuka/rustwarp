@@ -725,3 +725,28 @@ pub fn raw(method: &str, args_json: String) -> Command {
         args_json,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_string_escapes() {
+        assert_eq!(json_string("a\"b"), "\"a\\\"b\"");
+        assert_eq!(json_string("a\\b"), "\"a\\\\b\"");
+        assert_eq!(json_string("a\nb"), "\"a\\nb\"");
+    }
+
+    #[test]
+    fn grayscale_uses_rec601_weights() {
+        assert_eq!(grayscale(Color32::WHITE), Color32::from_rgb(255, 255, 255));
+        assert_eq!(grayscale(Color32::BLACK), Color32::from_rgb(0, 0, 0));
+    }
+
+    #[test]
+    fn rounded_matches_javascript() {
+        assert_eq!(rounded(89.5), "90");
+        assert_eq!(rounded(-89.5), "-90");
+        assert_eq!(rounded(90.4), "90");
+    }
+}
