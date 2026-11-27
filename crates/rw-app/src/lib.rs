@@ -76,7 +76,7 @@ pub struct RustWarpApp {
     sound: rw_sound::Editor,
     addons: rw_addons::Addons,
     backpack: Backpack,
-    asset_selection: Option<(EditorTab, String, usize)>,
+    asset_selection: [Option<(String, usize)>; 2],
     pending_block: Option<(String, String)>,
     fullscreen_exit: u32,
     browser_fullscreen: bool,
@@ -100,7 +100,7 @@ impl RustWarpApp {
             sound: Default::default(),
             addons: Default::default(),
             backpack: Backpack::default(),
-            asset_selection: None,
+            asset_selection: [None, None],
             pending_block: None,
             fullscreen_exit: 0,
             browser_fullscreen: false,
@@ -111,7 +111,7 @@ impl RustWarpApp {
         for ev in self.rt.poll() {
             if matches!(ev, rw_core::Event::ProjectLoaded) {
                 self.pending_block = None;
-                self.asset_selection = None;
+                self.asset_selection = [None, None];
             }
             self.state.apply(&ev);
             self.blocks.on_event(&ev);
@@ -418,13 +418,14 @@ impl eframe::App for RustWarpApp {
                     let outer = ui.max_rect();
                     asset_list::draw_wrapper(ui.painter(), outer, &theme);
                     let inner = outer.shrink(1.0);
-                    let selected = self.asset_selection.as_ref().and_then(|(tab, id, index)| {
-                        (*tab == state.tab && Some(id) == state.editing_target.as_ref()).then_some(*index)
+                    let selection = &mut self.asset_selection[kind as usize];
+                    let selected = selection.as_ref().and_then(|(id, index)| {
+                        (Some(id) == state.editing_target.as_ref()).then_some(*index)
                     });
                     let selected = component_ui(ui, inner, |ui| {
                         asset_list::show_kind(ui, state, rt, &theme, kind, selected)
                     });
-                    self.asset_selection = state.editing_target.clone().zip(selected).map(|(id, index)| (state.tab, id, index));
+                    *selection = state.editing_target.clone().zip(selected);
                     let split = (inner.left() + asset_list::selector_width(&ctx)).min(inner.right());
                     let detail = Rect::from_min_max(pos2(split, inner.top()), inner.max);
                     if let Some(restored) = backpack::accept(
@@ -434,10 +435,18 @@ impl eframe::App for RustWarpApp {
                         state.tab = if restored == BackpackKind::Sound { EditorTab::Sounds } else { EditorTab::Costumes };
                     }
                     asset_list::draw_detail_border(ui.painter(), detail, &theme);
-                    component_ui(ui, detail, |ui| match kind {
-                        AssetKind::Costumes => self.paint.show_for_costume(ui, state, rt, &theme, selected),
-                        AssetKind::Sounds => self.sound.show(ui, state, rt, &theme),
-                    });
+                    match kind {
+                        AssetKind::Costumes => component_ui(ui, detail, |ui| {
+                            self.paint.show_for_costume(ui, state, rt, &theme, selected);
+                        }),
+                        AssetKind::Sounds => {
+                            if let Some(index) = selected {
+                                self.sound.set_selected_index(index);
+                            }
+                            let mut child = ui.new_child(UiBuilder::new().max_rect(detail).layout(egui::Layout::top_down(Align::Min)));
+                            self.sound.show(&mut child, state, rt, &theme);
+                        }
+                    }
                 }
             });
 
@@ -491,11 +500,11 @@ impl eframe::App for RustWarpApp {
                     (EditorTab::Code, target)
                 }
                 Location::Costume { target, index } => {
-                    self.asset_selection = Some((EditorTab::Costumes, target.clone(), index));
+                    self.asset_selection[AssetKind::Costumes as usize] = Some((target.clone(), index));
                     (EditorTab::Costumes, target)
                 }
                 Location::Sound { target, index } => {
-                    self.asset_selection = Some((EditorTab::Sounds, target.clone(), index));
+                    self.asset_selection[AssetKind::Sounds as usize] = Some((target.clone(), index));
                     (EditorTab::Sounds, target)
                 }
             };

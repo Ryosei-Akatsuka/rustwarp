@@ -2486,11 +2486,17 @@ dependencies = [
 name = "rw-sound"
 version = "0.1.0"
 dependencies = [
+ "eframe",
  "egui",
+ "egui_extras",
+ "js-sys",
  "rw-bridge",
  "rw-core",
  "rw-i18n",
  "rw-theme",
+ "serde",
+ "serde_json",
+ "web-sys",
 ]
 
 [[package]]
