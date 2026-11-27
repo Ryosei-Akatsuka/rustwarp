@@ -1,0 +1,191 @@
+//! `components/stage-selector/stage-selector.jsx`。
+//!
+//! ステージ（背景）のタイル。背景サムネイル、背景数、「背景を選ぶ」ボタン。
+
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use rw_bridge::Runtime;
+use rw_core::{AppState, Command, Target};
+use rw_theme::Theme;
+
+use super::action_menu::{self, ActionMenuSpec, MoreButton};
+use super::thumbnails;
+use super::widgets::{self, MAIN_BUTTON, TooltipPlace, draw_text, raw};
+
+pub fn show(
+    ui: &mut Ui,
+    rect: Rect,
+    stage: Option<&Target>,
+    selected: bool,
+    state: &AppState,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+) {
+    let id = ui.make_persistent_id("stage_selector");
+    let response = ui.interact(rect, id, Sense::click());
+    let hovered = response.hovered();
+    if hovered {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    // 選択リング（box-shadow 0 0 0 4px）
+    if selected {
+        ui.painter().rect_filled(
+            rect.expand(4.0),
+            CornerRadius {
+                nw: 14,
+                ne: 14,
+                sw: 0,
+                se: 0,
+            },
+            theme.looks_transparent,
+        );
+    }
+
+    let border = if selected || hovered {
+        theme.looks_secondary
+    } else {
+        theme.ui_black_transparent
+    };
+    let radius = if selected { 10.0 } else { 8.0 };
+    let painter = ui.painter().with_clip_rect(rect);
+    painter.rect(
+        rect,
+        CornerRadius {
+            nw: radius as u8,
+            ne: radius as u8,
+            sw: 0,
+            se: 0,
+        },
+        theme.ui_white,
+        Stroke::new(1.0, border),
+        StrokeKind::Inside,
+    );
+
+    // ヘッダー（$stage-menu-height - 2px）
+    let header_h = 42.0;
+    let header = Rect::from_min_size(rect.min, Vec2::new(rect.width(), header_h));
+    let header_bg = if selected {
+        theme.looks_secondary
+    } else {
+        theme.ui_white
+    };
+    painter.rect_filled(
+        header,
+        CornerRadius {
+            nw: radius as u8,
+            ne: radius as u8,
+            sw: 0,
+            se: 0,
+        },
+        header_bg,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(header.left(), header.bottom() - 0.5),
+            Pos2::new(header.right(), header.bottom() - 0.5),
+        ],
+        Stroke::new(1.0, theme.ui_black_transparent),
+    );
+    draw_text(
+        &painter,
+        header.center(),
+        Align2::CENTER_CENTER,
+        &rw_i18n::t("gui.stageSelector.stage", "Stage"),
+        10.0,
+        if selected {
+            theme.ui_white
+        } else {
+            theme.text_primary
+        },
+        true,
+    );
+
+    // 背景サムネイル（最大 64x48、上に 4px のマージン）
+    let mut y = header.bottom() + 4.0;
+    let thumb_box =
+        Rect::from_min_size(Pos2::new(rect.center().x - 32.0, y), Vec2::new(64.0, 48.0));
+    let source = stage.and_then(|s| thumbnails::source(state, &s.id, s.current_costume));
+    if let Some(source) = source {
+        widgets::paint_image_contained(ui, thumb_box, source);
+    } else {
+        painter.rect_filled(thumb_box, 4.0, theme.ui_tertiary);
+    }
+    painter.rect(
+        thumb_box,
+        4.0,
+        Color32::TRANSPARENT,
+        Stroke::new(1.0, theme.ui_black_transparent),
+        StrokeKind::Inside,
+    );
+    y = thumb_box.bottom() + 12.0;
+
+    draw_text(
+        &painter,
+        Pos2::new(rect.center().x, y),
+        Align2::CENTER_TOP,
+        &rw_i18n::t("gui.stageSelector.backdrops", "Backdrops"),
+        9.6,
+        theme.text_primary,
+        false,
+    );
+    y += 12.0 + 4.0;
+    let count = stage.map(|s| s.costumes.len()).unwrap_or(0);
+    draw_text(
+        &painter,
+        Pos2::new(rect.center().x, y + 4.8),
+        Align2::CENTER_TOP,
+        &count.to_string(),
+        10.0,
+        theme.text_primary,
+        false,
+    );
+
+    // 右下の「背景を選ぶ」ボタン（stage selector は align-items:center なので中央）
+    let main_rect = Rect::from_center_size(
+        Pos2::new(rect.center().x, rect.bottom() - 12.0 - MAIN_BUTTON / 2.0),
+        Vec2::splat(MAIN_BUTTON),
+    );
+    let spec = ActionMenuSpec {
+        title: rw_i18n::t(
+            "gui.spriteSelector.addBackdropFromLibrary",
+            "Choose a Backdrop",
+        ),
+        main_icon: rw_theme::gui_asset!("components/action-menu/icon--backdrop.svg"),
+        main_action: raw("openBackdropLibrary", "{}".to_string()),
+        more: vec![
+            MoreButton {
+                title: rw_i18n::t("gui.stageSelector.addBackdropFromFile", "Upload Backdrop"),
+                icon: rw_theme::gui_asset!("components/action-menu/icon--file-upload.svg"),
+                action: raw("uploadBackdrop", "{}".to_string()),
+            },
+            MoreButton {
+                title: rw_i18n::t("gui.stageSelector.addBackdropFromSurprise", "Surprise"),
+                icon: rw_theme::gui_asset!("components/action-menu/icon--surprise.svg"),
+                action: raw("surpriseBackdrop", "{}".to_string()),
+            },
+            MoreButton {
+                title: rw_i18n::t("gui.stageSelector.addBackdropFromPaint", "Paint"),
+                icon: rw_theme::gui_asset!("components/action-menu/icon--paint.svg"),
+                action: raw("paintNewBackdrop", "{}".to_string()),
+            },
+            MoreButton {
+                title: rw_i18n::t(
+                    "gui.spriteSelector.addBackdropFromLibrary",
+                    "Choose a Backdrop",
+                ),
+                icon: rw_theme::gui_asset!("components/action-menu/icon--search.svg"),
+                action: raw("openBackdropLibrary", "{}".to_string()),
+            },
+        ],
+        tooltip_place: TooltipPlace::Left,
+    };
+    action_menu::show(ui, id.with("add"), main_rect, &spec, rt, theme);
+
+    if response.clicked()
+        && let Some(stage) = stage
+    {
+        rt.send(Command::SetEditingTarget {
+            id: stage.id.clone(),
+        });
+    }
+}

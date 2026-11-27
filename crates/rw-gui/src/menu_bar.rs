@@ -168,10 +168,7 @@ impl Default for MenuBarState {
             gui_theme: GuiTheme::Light,
             blocks_theme: BlocksTheme::Original,
             accent: Accent::Red,
-            locale: match rw_i18n::locale() {
-                rw_i18n::Locale::Ja => "ja",
-                rw_i18n::Locale::En => "en",
-            },
+            locale: rw_i18n::locale_code(),
             fps: 30,
         }
     }
@@ -650,11 +647,7 @@ fn run_action(action: Action, ms: &mut MenuBarState, state: &mut AppState, rt: &
         }
         Action::SetLanguage(code) => {
             ms.locale = code;
-            rw_i18n::set_locale(if code == "ja" {
-                rw_i18n::Locale::Ja
-            } else {
-                rw_i18n::Locale::En
-            });
+            rw_i18n::set_locale_code(code);
             let args = serde_json::json!({ "locale": code }).to_string();
             raw(rt, "tw.setLocale", &args);
         }

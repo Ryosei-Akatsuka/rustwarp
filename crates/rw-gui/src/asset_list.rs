@@ -1,11 +1,590 @@
-//! TODO: scratch-gui の対応コンポーネントを 1:1 で再現する（docs/ownership.md 参照）。
+//! コスチューム / サウンドタブの左側、アセット一覧。
+//!
+//! 再現元: `reference/scratch-gui/src/components/asset-panel/`
+//! （`asset-panel.jsx`, `selector.jsx`, `sortable-asset.jsx`, `selector.css`）と
+//! `sprite-selector-item/`。
+//!
+//! # 埋め込み API
+//!
+//! ```ignore
+//! // 既定の選択位置（コスチュームなら editing target の currentCostume）
+//! let selected = rw_gui::asset_list::show_kind(ui, state, rt, &theme, AssetKind::Costumes, None);
+//! // 次フレーム以降は返り値をそのまま渡す
+//! let selected = rw_gui::asset_list::show_kind(ui, state, rt, &theme, AssetKind::Costumes, selected);
+//! ```
+//!
+//! `show_kind` は**セレクタ列だけ**を描く（幅 [`SELECTOR_WIDTH`] / [`NARROW_WIDTH`]）。
+//! `asset-panel` の外枠（1px の枠、右側 8px の角丸、詳細エリアとの境界線）は
+//! 呼び出し側のエディタが描く。列の幅は [`selector_width`] で取得できる。
+//! 既存の `show` は互換のために残してある（コスチューム、選択位置は state から）。
+//!
+//! # ランタイムに送るコマンド
+//!
+//! | method | args | 元の呼び出し |
+//! |---|---|---|
+//! | `setCostume` | `{"index":n}` | `vm.editingTarget.setCostume(n)` |
+//! | `deleteCostume` / `duplicateCostume` / `exportCostume` | `{"index":n}` | `vm.deleteCostume` など |
+//! | `reorderCostume` | `{"target":id,"old_index":a,"new_index":b}` | `vm.reorderCostume(target, a, b)` |
+//! | `deleteSound` / `duplicateSound` / `exportSound` | `{"index":n}` | `vm.deleteSound` など |
+//! | `reorderSound` | `{"target":id,"old_index":a,"new_index":b}` | `vm.reorderSound(target, a, b)` |
+//! | `openCostumeLibrary` / `openBackdropLibrary` / `openSoundLibrary` | `{}` | ライブラリを開く（ホスト側） |
+//! | `uploadCostume` / `uploadBackdrop` / `uploadSound` | `{}` | ファイル選択（ホスト側） |
+//! | `surpriseCostume` / `surpriseBackdrop` / `surpriseSound` | `{}` | ランダム追加（ホスト側） |
+//! | `paintNewCostume` | `{}` | 空のコスチューム（ホスト側） |
+//! | `recordSound` | `{}` | 録音モーダル（ホスト側） |
+//!
+//! サムネイルは [`crate::target_pane`] と同じ `getCostumeThumbnail` /
+//! `Event::CostumeThumbnail` を使う。サウンドは固定アイコン。
 
+use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
 use rw_bridge::Runtime;
-use rw_core::AppState;
-use rw_theme::Theme;
+use rw_core::{AppState, Costume, Sound};
+use rw_theme::{Theme, metrics};
 
-pub fn show(ui: &mut egui::Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
-    let _ = (state, rt);
-    ui.painter().rect_filled(ui.max_rect(), 0.0, theme.ui_white);
-    ui.label("asset_list");
+use crate::target_pane::action_menu::{self, ActionMenuSpec, MoreButton};
+use crate::target_pane::selector_item::{self, ItemOptions};
+use crate::target_pane::widgets::{self, MAIN_BUTTON, TooltipPlace, raw};
+use crate::target_pane::{ContextMenuItem, thumbnails};
+
+/// `selector.css` の `.wrapper { width: 150px; }`。
+pub const SELECTOR_WIDTH: f32 = 150.0;
+/// `@media only screen and (max-width: $full-size-paint) { width: 80px; }`
+pub const NARROW_WIDTH: f32 = 80.0;
+const ITEM_MARGIN: f32 = 8.0;
+const ITEM_HEIGHT: f32 = 80.0;
+const AFTER_SPACER: f32 = 70.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum AssetKind {
+    Costumes,
+    Sounds,
+}
+
+/// `asset-panel` の外枠（1px の枠、右側 8px の角丸、白背景）を描く。
+/// `rect` はセレクタ列 + 詳細エリア全体。呼び出し側はこの中に
+/// [`show_kind`] と詳細エリア（左に 1px の境界線）を置く。
+pub fn draw_wrapper(painter: &egui::Painter, rect: egui::Rect, theme: &Theme) {
+    painter.rect(
+        rect,
+        egui::CornerRadius {
+            nw: 0,
+            ne: 8,
+            sw: 0,
+            se: 8,
+        },
+        theme.ui_white,
+        egui::Stroke::new(1.0, theme.ui_black_transparent),
+        egui::StrokeKind::Inside,
+    );
+}
+
+/// セレクタ列と詳細エリアのあいだの 1px の境界線（`detail-area { border-left }`）。
+pub fn draw_detail_border(painter: &egui::Painter, detail_rect: egui::Rect, theme: &Theme) {
+    let x = detail_rect.left() + 0.5;
+    painter.line_segment(
+        [
+            egui::Pos2::new(x, detail_rect.top()),
+            egui::Pos2::new(x, detail_rect.bottom()),
+        ],
+        egui::Stroke::new(1.0, theme.ui_black_transparent),
+    );
+}
+
+/// 画面幅による列幅（150px / 80px）。
+pub fn selector_width(ctx: &egui::Context) -> f32 {
+    if ctx.content_rect().width() <= metrics::FULL_SIZE_PAINT {
+        NARROW_WIDTH
+    } else {
+        SELECTOR_WIDTH
+    }
+}
+
+/// 互換用。コスチュームの一覧を state の選択位置で描く。
+pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
+    let _ = show_kind(ui, state, rt, theme, AssetKind::Costumes, None);
+}
+
+/// 一覧を描き、選択中のインデックスを返す。
+pub fn show_kind(
+    ui: &mut Ui,
+    state: &mut AppState,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+    kind: AssetKind,
+    selected: Option<usize>,
+) -> Option<usize> {
+    let rect = ui.available_rect_before_wrap();
+    let width = selector_width(ui.ctx()).min(rect.width());
+    let rect = Rect::from_min_size(rect.min, Vec2::new(width, rect.height()));
+    if rect.width() < 20.0 || rect.height() < 20.0 {
+        return selected;
+    }
+    ui.painter().rect_filled(rect, 0.0, theme.ui_tertiary);
+
+    // 編集対象（ステージなら背景）と、そのアセット。
+    let target = state
+        .editing()
+        .or_else(|| state.targets.iter().find(|t| t.is_stage))
+        .cloned();
+    let Some(target) = target else {
+        return selected;
+    };
+    let is_stage = target.is_stage;
+    let count = match kind {
+        AssetKind::Costumes => target.costumes.len(),
+        AssetKind::Sounds => target.sounds.len(),
+    };
+
+    // サムネイルを要求（コスチュームのみ）。
+    if kind == AssetKind::Costumes {
+        for index in 0..target.costumes.len() {
+            thumbnails::request(state, rt, &target, index);
+        }
+    }
+
+    let selected = selected
+        .filter(|&i| i < count)
+        .unwrap_or(if kind == AssetKind::Costumes {
+            target.current_costume.min(count.saturating_sub(1))
+        } else {
+            0
+        });
+
+    let scroll_id = ui.make_persistent_id(("asset_list_scroll", kind == AssetKind::Sounds));
+    let drag_id = ui.make_persistent_id(("asset_list_drag", kind == AssetKind::Sounds));
+    let menu_id = ui.make_persistent_id(("asset_list_menu", kind == AssetKind::Sounds));
+
+    let content_h = ITEM_MARGIN + count as f32 * (ITEM_HEIGHT + ITEM_MARGIN * 2.0) + AFTER_SPACER;
+    let mut scroll = ui
+        .data(|d| d.get_temp::<ScrollState>(scroll_id))
+        .unwrap_or_default();
+    if ui
+        .ctx()
+        .input(|i| i.pointer.hover_pos())
+        .map(|p| rect.contains(p))
+        .unwrap_or(false)
+    {
+        let delta = ui.input(|i| i.smooth_scroll_delta.y);
+        if delta != 0.0 {
+            scroll.offset -= delta;
+        }
+    }
+    scroll.offset = scroll
+        .offset
+        .clamp(0.0, (content_h - rect.height()).max(0.0));
+    ui.data_mut(|d| d.insert_temp(scroll_id, scroll.clone()));
+
+    let item_w = if rect.width() <= NARROW_WIDTH {
+        64.0
+    } else {
+        80.0
+    };
+    let painter = ui.painter().with_clip_rect(rect);
+    let mut drag = ui
+        .data(|d| d.get_temp::<DragState>(drag_id))
+        .unwrap_or_default();
+    let mut clicked_index = None;
+    let mut delete_index = None;
+
+    for index in 0..count {
+        let top = rect.top() + ITEM_MARGIN + index as f32 * (ITEM_HEIGHT + ITEM_MARGIN * 2.0)
+            - scroll.offset;
+        let item_rect = Rect::from_min_size(
+            Pos2::new(rect.center().x - item_w / 2.0, top),
+            Vec2::new(item_w, ITEM_HEIGHT),
+        );
+        if item_rect.bottom() < rect.top() || item_rect.top() > rect.bottom() {
+            continue;
+        }
+        let item_id = ui.make_persistent_id(("asset_item", kind == AssetKind::Sounds, index));
+        let (name, details, thumbnail, placeholder) = match kind {
+            AssetKind::Costumes => {
+                let Some(costume) = target.costumes.get(index) else {
+                    continue;
+                };
+                (
+                    costume.name.as_str(),
+                    costume_details(costume),
+                    thumbnails::source(state, &target.id, index),
+                    None,
+                )
+            }
+            AssetKind::Sounds => {
+                let Some(sound) = target.sounds.get(index) else {
+                    continue;
+                };
+                (
+                    sound.name.as_str(),
+                    Some(sound_details(sound)),
+                    None,
+                    Some(rw_theme::gui_asset!(
+                        "components/asset-panel/icon--sound.svg"
+                    )),
+                )
+            }
+        };
+        let show_delete = match kind {
+            AssetKind::Costumes => count > 1,
+            AssetKind::Sounds => true,
+        };
+        let options = ItemOptions {
+            name,
+            details: details.as_deref(),
+            number: Some(index + 1),
+            selected: index == selected,
+            show_delete,
+            thumbnail,
+            placeholder,
+        };
+        let item = selector_item::draw(ui, &painter, item_rect, item_id, &options, theme);
+        let delete_this = item.delete_clicked;
+
+        if delete_this {
+            delete_index = Some(index);
+        } else if item.response.secondary_clicked()
+            && let Some(pos) = ui.ctx().input(|i| i.pointer.interact_pos())
+        {
+            open_item_menu(ui, menu_id, pos, kind, index, count > 1);
+        }
+        if item.response.drag_started() {
+            drag = DragState {
+                from: index,
+                active: true,
+                pos: item_rect.center(),
+            };
+        }
+        if item.response.dragged() {
+            if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                drag.pos = p;
+                drag.active = true;
+            }
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        if item.response.drag_stopped()
+            && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+        {
+            let new_index = index_at(p, rect, scroll.offset, count);
+            if new_index != drag.from {
+                let method = match kind {
+                    AssetKind::Costumes => "reorderCostume",
+                    AssetKind::Sounds => "reorderSound",
+                };
+                rt.send(raw(
+                    method,
+                    format!(
+                        "{{\"target\":{},\"old_index\":{},\"new_index\":{}}}",
+                        widgets::json_string(&target.id),
+                        drag.from,
+                        new_index
+                    ),
+                ));
+            }
+            drag.active = false;
+        }
+        if item.response.clicked() && !item.response.dragged() {
+            clicked_index = Some(index);
+        }
+
+        if drag.active {
+            if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+                && index_at(p, rect, scroll.offset, count) == index
+            {
+                painter.rect_stroke(
+                    item_rect.expand(2.0),
+                    10.0,
+                    Stroke::new(2.0, theme.looks_secondary),
+                    StrokeKind::Outside,
+                );
+            }
+            if drag.from == index {
+                painter.rect_filled(item_rect, 8.0, Color32::from_rgba_unmultiplied(0, 0, 0, 38));
+            }
+        }
+    }
+
+    // ドラッグ中のフローティングタイル
+    if drag.active {
+        let item_rect = Rect::from_center_size(drag.pos, Vec2::new(item_w, ITEM_HEIGHT));
+        painter.rect_filled(item_rect, 8.0, Color32::from_white_alpha(230));
+        painter.rect_stroke(
+            item_rect,
+            8.0,
+            Stroke::new(2.0, theme.looks_secondary),
+            StrokeKind::Inside,
+        );
+    }
+    if !drag.active {
+        drag.from = 0;
+    }
+    ui.data_mut(|d| d.insert_temp(drag_id, drag));
+
+    // 追加ボタン（`.new-buttons { bottom: 0; padding: 0.75rem 0; }`）
+    let main_rect = Rect::from_center_size(
+        Pos2::new(rect.center().x, rect.bottom() - 12.0 - MAIN_BUTTON / 2.0),
+        Vec2::splat(MAIN_BUTTON),
+    );
+    let spec = action_spec(kind, is_stage);
+    action_menu::show(ui, menu_id.with("add"), main_rect, &spec, rt, theme);
+
+    // 削除・選択の反映
+    if let Some(index) = delete_index {
+        let method = match kind {
+            AssetKind::Costumes => "deleteCostume",
+            AssetKind::Sounds => "deleteSound",
+        };
+        rt.send(raw(method, format!("{{\"index\":{index}}}")));
+    }
+    if let Some(index) = clicked_index {
+        if kind == AssetKind::Costumes {
+            rt.send(raw("setCostume", format!("{{\"index\":{index}}}")));
+        }
+        return Some(index);
+    }
+
+    widgets::show_context_menu(ui, menu_id, theme, rt);
+    Some(selected)
+}
+
+fn costume_details(costume: &Costume) -> Option<String> {
+    let [w, h] = costume.size?;
+    let resolution = if costume.bitmap_resolution > 0.0 {
+        costume.bitmap_resolution
+    } else {
+        1.0
+    };
+    Some(format!(
+        "{} x {}",
+        (w / resolution).ceil() as i64,
+        (h / resolution).ceil() as i64
+    ))
+}
+
+fn sound_details(sound: &Sound) -> String {
+    if sound.rate == 0 {
+        "0.00".to_string()
+    } else {
+        format!("{:.2}", sound.sample_count as f64 / sound.rate as f64)
+    }
+}
+
+fn open_item_menu(
+    ui: &Ui,
+    id: egui::Id,
+    pos: Pos2,
+    kind: AssetKind,
+    index: usize,
+    can_delete: bool,
+) {
+    let (duplicate, export) = match kind {
+        AssetKind::Costumes => ("duplicateCostume", "exportCostume"),
+        AssetKind::Sounds => ("duplicateSound", "exportSound"),
+    };
+    let delete = match kind {
+        AssetKind::Costumes => "deleteCostume",
+        AssetKind::Sounds => "deleteSound",
+    };
+    let mut items = vec![
+        ContextMenuItem {
+            label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDuplicate", "duplicate"),
+            dangerous: false,
+            bordered: false,
+            command: raw(duplicate, format!("{{\"index\":{index}}}")),
+        },
+        ContextMenuItem {
+            label: rw_i18n::t("gui.spriteSelectorItem.contextMenuExport", "export"),
+            dangerous: false,
+            bordered: false,
+            command: raw(export, format!("{{\"index\":{index}}}")),
+        },
+    ];
+    if can_delete {
+        items.push(ContextMenuItem {
+            label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDelete", "delete"),
+            dangerous: true,
+            bordered: true,
+            command: raw(delete, format!("{{\"index\":{index}}}")),
+        });
+    }
+    widgets::open_context_menu(ui, id, pos, items);
+}
+
+fn action_spec(kind: AssetKind, is_stage: bool) -> ActionMenuSpec {
+    let (title, main_icon, more) = match kind {
+        AssetKind::Costumes if is_stage => (
+            rw_i18n::t("gui.costumeTab.addBackdropFromLibrary", "Choose a Backdrop"),
+            rw_theme::gui_asset!("components/asset-panel/icon--add-backdrop-lib.svg"),
+            vec![
+                (
+                    "gui.costumeTab.addFileBackdrop",
+                    "Upload Backdrop",
+                    "uploadBackdrop",
+                    rw_theme::gui_asset!("components/action-menu/icon--file-upload.svg"),
+                ),
+                (
+                    "gui.costumeTab.addSurpriseCostume",
+                    "Surprise",
+                    "surpriseBackdrop",
+                    rw_theme::gui_asset!("components/action-menu/icon--surprise.svg"),
+                ),
+                (
+                    "gui.costumeTab.addBlankCostume",
+                    "Paint",
+                    "paintNewBackdrop",
+                    rw_theme::gui_asset!("components/action-menu/icon--paint.svg"),
+                ),
+                (
+                    "gui.costumeTab.addBackdropFromLibrary",
+                    "Choose a Backdrop",
+                    "openBackdropLibrary",
+                    rw_theme::gui_asset!("components/action-menu/icon--search.svg"),
+                ),
+            ],
+        ),
+        AssetKind::Costumes => (
+            rw_i18n::t("gui.costumeTab.addCostumeFromLibrary", "Choose a Costume"),
+            rw_theme::gui_asset!("components/asset-panel/icon--add-costume-lib.svg"),
+            vec![
+                (
+                    "gui.costumeTab.addFileCostume",
+                    "Upload Costume",
+                    "uploadCostume",
+                    rw_theme::gui_asset!("components/action-menu/icon--file-upload.svg"),
+                ),
+                (
+                    "gui.costumeTab.addSurpriseCostume",
+                    "Surprise",
+                    "surpriseCostume",
+                    rw_theme::gui_asset!("components/action-menu/icon--surprise.svg"),
+                ),
+                (
+                    "gui.costumeTab.addBlankCostume",
+                    "Paint",
+                    "paintNewCostume",
+                    rw_theme::gui_asset!("components/action-menu/icon--paint.svg"),
+                ),
+                (
+                    "gui.costumeTab.addCostumeFromLibrary",
+                    "Choose a Costume",
+                    "openCostumeLibrary",
+                    rw_theme::gui_asset!("components/action-menu/icon--search.svg"),
+                ),
+            ],
+        ),
+        AssetKind::Sounds => (
+            rw_i18n::t("gui.soundTab.addSoundFromLibrary", "Choose a Sound"),
+            rw_theme::gui_asset!("components/asset-panel/icon--add-sound-lib.svg"),
+            vec![
+                (
+                    "gui.soundTab.fileUploadSound",
+                    "Upload Sound",
+                    "uploadSound",
+                    rw_theme::gui_asset!("components/action-menu/icon--file-upload.svg"),
+                ),
+                (
+                    "gui.soundTab.surpriseSound",
+                    "Surprise",
+                    "surpriseSound",
+                    rw_theme::gui_asset!("components/action-menu/icon--surprise.svg"),
+                ),
+                (
+                    "gui.soundTab.recordSound",
+                    "Record",
+                    "recordSound",
+                    rw_theme::gui_asset!("components/asset-panel/icon--add-sound-record.svg"),
+                ),
+                (
+                    "gui.soundTab.addSoundFromLibrary",
+                    "Choose a Sound",
+                    "openSoundLibrary",
+                    rw_theme::gui_asset!("components/action-menu/icon--search.svg"),
+                ),
+            ],
+        ),
+    };
+    ActionMenuSpec {
+        title,
+        main_icon,
+        main_action: raw(main_method(kind, is_stage), "{}".to_string()),
+        more: more
+            .into_iter()
+            .map(|(id, default, method, icon)| MoreButton {
+                title: rw_i18n::t(id, default),
+                icon,
+                action: raw(method, "{}".to_string()),
+            })
+            .collect(),
+        tooltip_place: TooltipPlace::Right,
+    }
+}
+
+fn main_method(kind: AssetKind, is_stage: bool) -> &'static str {
+    match kind {
+        AssetKind::Costumes if is_stage => "openBackdropLibrary",
+        AssetKind::Costumes => "openCostumeLibrary",
+        AssetKind::Sounds => "openSoundLibrary",
+    }
+}
+
+fn index_at(pos: Pos2, rect: Rect, scroll: f32, count: usize) -> usize {
+    if count == 0 {
+        return 0;
+    }
+    let local = (pos.y - rect.top() - ITEM_MARGIN + scroll).max(0.0);
+    let index = (local / (ITEM_HEIGHT + ITEM_MARGIN * 2.0)) as usize;
+    index.min(count - 1)
+}
+
+#[derive(Clone, Default)]
+struct ScrollState {
+    offset: f32,
+}
+
+#[derive(Clone, Default)]
+struct DragState {
+    from: usize,
+    active: bool,
+    pos: Pos2,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn costume_details_use_ceil_and_resolution() {
+        let mut costume = Costume {
+            bitmap_resolution: 2.0,
+            size: Some([101.0, 64.0]),
+            ..Costume::default()
+        };
+        assert_eq!(costume_details(&costume).as_deref(), Some("51 x 32"));
+        costume.bitmap_resolution = 1.0;
+        assert_eq!(costume_details(&costume).as_deref(), Some("101 x 64"));
+        costume.size = None;
+        assert_eq!(costume_details(&costume), None);
+    }
+
+    #[test]
+    fn sound_details_are_seconds_two_decimals() {
+        let mut sound = Sound {
+            rate: 48000,
+            sample_count: 24000,
+            ..Sound::default()
+        };
+        assert_eq!(sound_details(&sound), "0.50");
+        sound.rate = 44100;
+        sound.sample_count = 66150;
+        assert_eq!(sound_details(&sound), "1.50");
+        sound.rate = 0;
+        assert_eq!(sound_details(&sound), "0.00");
+    }
+
+    #[test]
+    fn index_at_uses_96px_steps() {
+        let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(150.0, 400.0));
+        assert_eq!(index_at(Pos2::new(75.0, 8.0), rect, 0.0, 5), 0);
+        assert_eq!(index_at(Pos2::new(75.0, 104.0), rect, 0.0, 5), 1);
+        assert_eq!(index_at(Pos2::new(75.0, 1000.0), rect, 0.0, 5), 4);
+        assert_eq!(index_at(Pos2::new(75.0, 104.0), rect, 96.0, 5), 2);
+    }
 }
