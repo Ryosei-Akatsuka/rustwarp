@@ -72,6 +72,8 @@ pub struct RustWarpApp {
     paint: rw_paint::Editor,
     sound: rw_sound::Editor,
     addons: rw_addons::Addons,
+    /// コスチュームタブで選んでいるコスチューム（None なら editing target の現在のコスチューム）
+    costume_selection: Option<usize>,
 }
 
 impl RustWarpApp {
@@ -91,6 +93,7 @@ impl RustWarpApp {
             paint: Default::default(),
             sound: Default::default(),
             addons: Default::default(),
+            costume_selection: None,
         }
     }
 
@@ -332,8 +335,46 @@ impl eframe::App for RustWarpApp {
             let tab_panel = layout.tab_panel;
             component_ui(ui, tab_panel, |ui| match state.tab {
                 EditorTab::Code => self.blocks.show(ui, state, rt, &theme),
-                EditorTab::Costumes => self.paint.show(ui, state, rt, &theme),
-                EditorTab::Sounds => self.sound.show(ui, state, rt, &theme),
+                EditorTab::Costumes => {
+                    let (list, detail) = asset_panel_split(ui, &theme);
+                    self.costume_selection = component_ui(ui, list, |ui| {
+                        rw_gui::asset_list::show_kind(
+                            ui,
+                            state,
+                            rt,
+                            &theme,
+                            rw_gui::asset_list::AssetKind::Costumes,
+                            self.costume_selection,
+                        )
+                    });
+                    let selected = self.costume_selection;
+                    component_ui(ui, detail, |ui| {
+                        self.paint.show_for_costume(ui, state, rt, &theme, selected)
+                    });
+                }
+                EditorTab::Sounds => {
+                    let (list, detail) = asset_panel_split(ui, &theme);
+                    let selected = component_ui(ui, list, |ui| {
+                        rw_gui::asset_list::show_kind(
+                            ui,
+                            state,
+                            rt,
+                            &theme,
+                            rw_gui::asset_list::AssetKind::Sounds,
+                            Some(self.sound.selected_index()),
+                        )
+                    });
+                    if let Some(index) = selected {
+                        self.sound.set_selected_index(index);
+                    }
+                    // 選択範囲のハンドルは詳細エリアの外にはみ出す（TurboWarp と同じ）ので切り抜かない。
+                    let mut child = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(detail)
+                            .layout(egui::Layout::top_down(Align::Min)),
+                    );
+                    self.sound.show(&mut child, state, rt, &theme);
+                }
             });
 
             // `.extension-button-container`（コードタブの左下）
@@ -430,6 +471,17 @@ fn rect_to_array(rect: Rect) -> [f32; 4] {
 }
 
 /// 子 UI を `rect` に固定して描く。クリップも `rect` に合わせる。
+/// コスチューム / 音タブの `asset-panel`。外枠を描き、(一覧の列, 詳細エリア) を返す。
+fn asset_panel_split(ui: &egui::Ui, theme: &Theme) -> (Rect, Rect) {
+    let rect = ui.max_rect();
+    let width = rw_gui::asset_list::selector_width(ui.ctx());
+    let list = Rect::from_min_max(rect.min, pos2(rect.min.x + width, rect.max.y));
+    let detail = Rect::from_min_max(pos2(list.max.x, rect.min.y), rect.max);
+    rw_gui::asset_list::draw_wrapper(ui.painter(), rect, theme);
+    rw_gui::asset_list::draw_detail_border(ui.painter(), detail, theme);
+    (list, detail)
+}
+
 fn component_ui<R>(ui: &mut egui::Ui, rect: Rect, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
     let mut child = ui.new_child(
         UiBuilder::new()

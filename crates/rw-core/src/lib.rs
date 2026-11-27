@@ -208,17 +208,7 @@ pub enum Event {
         sample_rate: u32,
         channels: Vec<Vec<f32>>,
     },
-    SoundData {
-        target: TargetId,
-        index: usize,
-        name: String,
-        samples: Vec<f32>,
-        rate: u32,
-        channels: u32,
-        size: usize,
-    },
     ProjectSaved { bytes: Vec<u8> },
-    /// コスチューム（または背景）のサムネイル。PNG のバイト列。
     Error { message: String },
     /// サウンド編集用の PCM データ。`getSoundBuffer` 要求への応答。
     /// samples はモノラル（scratch-vm の AudioBuffer の 0 チャンネル）。
