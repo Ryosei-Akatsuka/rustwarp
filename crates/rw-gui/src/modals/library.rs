@@ -324,12 +324,13 @@ fn cells(items: &[Item], lib: &LibraryUiState) -> Vec<Option<(usize, bool)>> {
             result.extend(favorites.into_iter().map(Some));
             result.push(None);
         }
-        result.extend(
-            items
-                .iter()
-                .enumerate()
-                .map(|(index, _)| Some((index, false))),
-        );
+        result.extend(items.iter().enumerate().map(|(index, item)| {
+            if item.separator {
+                None
+            } else {
+                Some((index, false))
+            }
+        }));
         return result;
     }
 

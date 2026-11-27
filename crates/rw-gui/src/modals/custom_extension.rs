@@ -3,6 +3,8 @@
 //! URL / ファイル / テキストからカスタム拡張機能を読み込む。実際の読み込みは
 //! `extensionManager.loadExtensionURL` を `Command::Raw` で送る（ホスト側の責務）。
 
+use std::cell::RefCell;
+
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, CustomExtensionTab};
@@ -17,6 +19,10 @@ pub const WIDTH: f32 = 550.0;
 const PADDING_X: f32 = 36.0;
 const PADDING_Y: f32 = 24.0;
 
+thread_local! {
+    static PENDING_FILES: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
+}
+
 /// カスタム拡張機能モーダルを 1 フレーム描く。
 pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
     let pal = frame::palette(theme);
@@ -27,18 +33,26 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     .width(WIDTH)
     .top(50.0);
 
+    // 非同期で読み込み終えたファイル（WASM のドロップ / ファイルピッカー）を反映する。
+    if let Some(files) = PENDING_FILES.with(|slot| slot.borrow_mut().take()) {
+        state.modals.custom_extension.tab = CustomExtensionTab::File;
+        state.modals.custom_extension.file_names.clear();
+        state.modals.custom_extension.file_data_urls.clear();
+        for (name, data_url) in files {
+            state.modals.custom_extension.file_names.push(name);
+            state.modals.custom_extension.file_data_urls.push(data_url);
+        }
+    }
+
     // ドロップされたファイルを読む。
     let dropped = ctx.input(|i| i.raw.dropped_files.clone());
     if !dropped.is_empty() {
         state.modals.custom_extension.tab = CustomExtensionTab::File;
         state.modals.custom_extension.file_names.clear();
         state.modals.custom_extension.file_data_urls.clear();
+        #[cfg(not(target_arch = "wasm32"))]
         for file in dropped {
-            #[cfg(not(target_arch = "wasm32"))]
             let bytes = file.bytes().unwrap_or_default();
-            // ブラウザでは `bytes_async` が必要なため、ここでは名前だけ記録する。
-            #[cfg(target_arch = "wasm32")]
-            let bytes: Vec<u8> = Vec::new();
             if bytes.is_empty() {
                 continue;
             }
@@ -52,6 +66,34 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 "data:application/javascript;base64,{}",
                 base64(&bytes)
             ));
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let repaint_ctx = ctx.clone();
+            wasm_bindgen_futures::spawn_local(async move {
+                let mut loaded = Vec::new();
+                for file in dropped {
+                    let Ok(bytes) = file.bytes_async().await else {
+                        continue;
+                    };
+                    if bytes.is_empty() {
+                        continue;
+                    }
+                    let name = file
+                        .path()
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_default();
+                    loaded.push((
+                        name,
+                        format!("data:application/javascript;base64,{}", base64(&bytes)),
+                    ));
+                }
+                if !loaded.is_empty() {
+                    PENDING_FILES.with(|slot| *slot.borrow_mut() = Some(loaded));
+                    repaint_ctx.request_repaint();
+                }
+            });
         }
     }
 
@@ -142,19 +184,33 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             &pal,
                         );
                         let drop = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), 90.0));
+                        let drop_resp = ui
+                            .interact(drop, ui.scope_id().with("ext-file-drop"), Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let drop_border = if drop_resp.hovered() {
+                            pal.looks_secondary
+                        } else {
+                            pal.ui_tertiary
+                        };
                         ui.painter().rect(
                             drop,
                             CornerRadius::same(4),
                             pal.ui_white,
-                            Stroke::new(2.0, pal.ui_tertiary),
+                            Stroke::new(2.0, drop_border),
                             StrokeKind::Inside,
                         );
                         let label = if ext.file_names.is_empty() {
-                            "Drop .js files here".to_string()
+                            rw_i18n::t(
+                                "tw.customExtensionModal.drop",
+                                "Click to select or drop .js files here",
+                            )
                         } else {
                             ext.file_names.join(", ")
                         };
                         frame::text_center(ui, drop.shrink(16.0), &label, 16.0, pal.text_primary);
+                        if drop_resp.clicked() {
+                            pick_extension_files(ui.ctx());
+                        }
                         y += 90.0 + 16.0;
                         unsandboxed(ui, content, y, ext, &pal);
                         y += 46.0;
@@ -408,4 +464,95 @@ fn base64(bytes: &[u8]) -> String {
         });
     }
     out
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn pick_extension_files(ctx: &egui::Context) {
+    let Some(paths) = rfd::FileDialog::new()
+        .add_filter("JavaScript", &["js"])
+        .pick_files()
+    else {
+        return;
+    };
+    let mut loaded = Vec::new();
+    for path in paths {
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
+        loaded.push((
+            name,
+            format!("data:application/javascript;base64,{}", base64(&bytes)),
+        ));
+    }
+    if !loaded.is_empty() {
+        PENDING_FILES.with(|slot| *slot.borrow_mut() = Some(loaded));
+        ctx.request_repaint();
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn pick_extension_files(ctx: &egui::Context) {
+    use wasm_bindgen::{JsCast, closure::Closure};
+    use wasm_bindgen_futures::{JsFuture, spawn_local};
+
+    let Some(input) = web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.create_element("input").ok())
+        .and_then(|el| el.dyn_into::<web_sys::HtmlInputElement>().ok())
+    else {
+        return;
+    };
+    input.set_type("file");
+    input.set_accept(".js,text/javascript,application/javascript");
+    input.set_multiple(true);
+    let repaint_ctx = ctx.clone();
+    let handler = Closure::once_into_js(move |event: web_sys::Event| {
+        let Some(input) = event
+            .target()
+            .and_then(|t| t.dyn_into::<web_sys::HtmlInputElement>().ok())
+        else {
+            return;
+        };
+        let Some(files) = input.files() else {
+            return;
+        };
+        let mut items = Vec::new();
+        for i in 0..files.length() {
+            if let Some(file) = files.get(i) {
+                items.push(file);
+            }
+        }
+        if items.is_empty() {
+            return;
+        }
+        spawn_local(async move {
+            let mut loaded = Vec::new();
+            for file in items {
+                let Ok(buf) = JsFuture::from(file.array_buffer()).await else {
+                    continue;
+                };
+                let bytes = js_sys::Uint8Array::new(&buf).to_vec();
+                if bytes.is_empty() {
+                    continue;
+                }
+                loaded.push((
+                    file.name(),
+                    format!("data:application/javascript;base64,{}", base64(&bytes)),
+                ));
+            }
+            if !loaded.is_empty() {
+                PENDING_FILES.with(|slot| *slot.borrow_mut() = Some(loaded));
+                repaint_ctx.request_repaint();
+            }
+        });
+    });
+    input.set_onchange(Some(handler.unchecked_ref()));
+    input.click();
 }

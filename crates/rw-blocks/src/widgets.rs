@@ -22,7 +22,6 @@ pub(super) enum Dialog {
         value: String,
     },
     DeleteAll,
-    Extensions,
 }
 
 #[derive(Clone)]
@@ -38,7 +37,7 @@ enum Part {
 pub(super) struct Procedure {
     parts: Vec<Part>,
     warp: bool,
-    editing: Option<String>,
+    pub(super) editing: Option<String>,
     return_kind: Option<String>,
     focus_part: Option<usize>,
     pan: Vec2,
@@ -158,7 +157,7 @@ impl Editor {
         workspace: Rect,
         flyout: Rect,
         category_rect: Rect,
-        _state: &AppState,
+        state: &mut AppState,
         _rt: &mut dyn Runtime,
         theme: &Theme,
         palette: Palette,
@@ -378,7 +377,7 @@ impl Editor {
                 }
             }
         }
-        self.draw_categories(ui, category_rect, palette, theme);
+        self.draw_categories(ui, category_rect, state, palette, theme);
         if self.options.show_flyout {
             let stroke = Stroke::new(1.0, theme.ui_black_transparent);
             painter.rect_filled(
@@ -487,7 +486,14 @@ impl Editor {
         }
     }
 
-    fn draw_categories(&mut self, ui: &egui::Ui, rect: Rect, palette: Palette, theme: &Theme) {
+    fn draw_categories(
+        &mut self,
+        ui: &egui::Ui,
+        rect: Rect,
+        state: &mut AppState,
+        palette: Palette,
+        theme: &Theme,
+    ) {
         if !rect.is_positive() {
             return;
         }
@@ -576,7 +582,7 @@ impl Editor {
                 && self.field.is_none()
                 && self.drag.is_none()
             {
-                self.dialog = Some(Dialog::Extensions);
+                state.modals.open_library(rw_core::LibraryKind::Extension);
             }
         }
     }
@@ -1765,13 +1771,11 @@ impl Editor {
         }
         let mut accepted = false;
         let mut cancel = false;
-        let mut extension_id = None;
         let title = match &dialog {
             Dialog::Variable { .. } | Dialog::Procedure(_) => return,
             Dialog::DeleteVariable(_) => "Delete Variable",
             Dialog::Comment { .. } => "Edit Comment",
             Dialog::DeleteAll => "Delete Blocks",
-            Dialog::Extensions => "Choose an Extension",
         };
         let popup_id = WidgetId::unique((&self.instance_key, "dialog"));
         let result = egui::Modal::new(popup_id)
@@ -1796,39 +1800,13 @@ impl Editor {
                     Dialog::DeleteAll => {
                         ui.label(format!("Delete all {} blocks?", self.block_count()));
                     }
-                    Dialog::Extensions => {
-                        for (label, id) in [
-                            ("Music", "music"),
-                            ("Pen", "pen"),
-                            ("Video Sensing", "videoSensing"),
-                            ("Text to Speech", "text2speech"),
-                            ("Translate", "translate"),
-                            ("Makey Makey", "makeymakey"),
-                            ("micro:bit", "microbit"),
-                            ("LEGO MINDSTORMS EV3", "ev3"),
-                            ("BOOST", "boost"),
-                            ("WeDo 2.0", "wedo2"),
-                            ("Go Direct Force & Acceleration", "gdxfor"),
-                            ("TurboWarp", "tw"),
-                        ] {
-                            if ui.button(label).clicked() {
-                                extension_id = Some(id);
-                            }
-                        }
-                    }
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     cancel = ui.button("Cancel").clicked();
-                    if !matches!(dialog, Dialog::Extensions) {
-                        accepted |= ui.button("OK").clicked();
-                    }
+                    accepted |= ui.button("OK").clicked();
                 });
             });
-        if let Some(id) = extension_id {
-            raw(rt, "loadExtensionURL", json!([id]));
-            return;
-        }
         if result.should_close() || cancel {
             return;
         }
@@ -2011,7 +1989,12 @@ impl Editor {
                     if self.workspace.blocks.get(&block).is_some_and(|b| !b.shadow) {
                         let at = self.layout.block(&block).map_or(Pos2::ZERO, |b| b.at);
                         let parent = self.workspace.parents().get(block.as_str()).cloned();
-                        if let Some(next) = self.workspace.blocks[&block].next.clone() {
+                        if let Some(next) = self
+                            .workspace
+                            .blocks
+                            .get(&block)
+                            .and_then(|b| b.next.clone())
+                        {
                             self.workspace.detach(&next, at);
                             if let Some(parent) = parent {
                                 self.workspace.connect(&next, &parent, true, at);
@@ -2055,7 +2038,6 @@ impl Editor {
                     .comments
                     .retain(|_, comment| comment.block.is_none());
             }
-            Dialog::Extensions => {}
         }
         self.finish(before, rt);
         true
@@ -2118,18 +2100,23 @@ impl Editor {
             prototypes.push(proto_id);
         }
         for id in prototypes {
+            let Some((prototype, old_inputs)) = self.workspace.blocks.get(&id).map(|block| {
+                let prototype = block.opcode == "procedures_prototype";
+                let old_inputs: Vec<_> = block
+                    .inputs
+                    .iter()
+                    .filter(|(name, _)| !inputs.iter().any(|(_, _, arg_id)| arg_id == *name))
+                    .map(|(name, input)| (name.clone(), input.clone()))
+                    .collect();
+                (prototype, old_inputs)
+            }) else {
+                continue;
+            };
             let mut next = mutation.clone();
-            let prototype = self.workspace.blocks[&id].opcode == "procedures_prototype";
             if !prototype {
                 next.attrs.remove("argumentnames");
                 next.attrs.remove("argumentdefaults");
             }
-            let old_inputs: Vec<_> = self.workspace.blocks[&id]
-                .inputs
-                .iter()
-                .filter(|(name, _)| !inputs.iter().any(|(_, _, arg_id)| arg_id == *name))
-                .map(|(name, input)| (name.clone(), input.clone()))
-                .collect();
             for (name, input) in old_inputs {
                 if let Some(active) = input.active {
                     let at = self.layout.block(&id).map_or(Pos2::ZERO, |b| b.at) + vec2(48.0, 48.0);
@@ -2138,17 +2125,16 @@ impl Editor {
                 if let Some(shadow) = input.shadow {
                     self.workspace.blocks.remove(&shadow);
                 }
-                self.workspace
-                    .blocks
-                    .get_mut(&id)
-                    .expect("procedure exists")
-                    .inputs
-                    .remove(&name);
+                if let Some(block) = self.workspace.blocks.get_mut(&id) {
+                    block.inputs.remove(&name);
+                }
             }
             for (kind, name, arg) in &inputs {
-                let existing = self.workspace.blocks[&id]
-                    .inputs
-                    .get(arg)
+                let existing = self
+                    .workspace
+                    .blocks
+                    .get(&id)
+                    .and_then(|block| block.inputs.get(arg))
                     .and_then(|i| i.shadow.clone());
                 if let Some(existing) = existing {
                     if prototype
@@ -2192,21 +2178,14 @@ impl Editor {
                             ..Block::default()
                         },
                     );
-                    self.workspace
-                        .blocks
-                        .get_mut(&id)
-                        .expect("procedure exists")
-                        .inputs
-                        .entry(arg.clone())
-                        .or_default()
-                        .shadow = Some(sid);
+                    if let Some(block) = self.workspace.blocks.get_mut(&id) {
+                        block.inputs.entry(arg.clone()).or_default().shadow = Some(sid);
+                    }
                 }
             }
-            self.workspace
-                .blocks
-                .get_mut(&id)
-                .expect("procedure exists")
-                .mutation = Some(next);
+            if let Some(block) = self.workspace.blocks.get_mut(&id) {
+                block.mutation = Some(next);
+            }
         }
     }
 }
