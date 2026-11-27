@@ -409,13 +409,13 @@ fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &
     for (kind, label, field_name, reporter) in [
         (
             "",
-            rw_i18n::t("gui.blocks.makeVariable", "Make a Variable"),
+            message("%{BKY_NEW_VARIABLE}"),
             "VARIABLE",
             "data_variable",
         ),
         (
             "list",
-            rw_i18n::t("gui.blocks.makeList", "Make a List"),
+            message("%{BKY_NEW_LIST}"),
             "LIST",
             "data_listcontents",
         ),
@@ -488,7 +488,7 @@ fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &
 fn add_procedures(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &Workspace) {
     use crate::model::{Block, Input};
     entries.push(Entry::Button(
-        "Make a Block".into(),
+        message("%{BKY_NEW_PROCEDURE}"),
         FlyoutAction::Procedure,
     ));
     let mut prototypes: Vec<_> = project

@@ -596,11 +596,7 @@ impl Measure {
                             .or_else(|| options.first().map(|(s, _)| s.to_owned()))
                             .unwrap_or(value);
                         let color = arg.kind == "field_colour_slider";
-                        let display = if color {
-                            String::new()
-                        } else {
-                            truncate(&text)
-                        };
+                        let display = if color { String::new() } else { text };
                         let text_width = text_width(ctx, &display, 16.0);
                         let arrow = menu.then_some(20.0).unwrap_or_default();
                         let boxed = menu && !block.shadow;
@@ -723,13 +719,6 @@ pub(crate) fn is_menu(arg: &Arg) -> bool {
         arg.kind.as_str(),
         "field_dropdown" | "field_numberdropdown" | "field_variable"
     )
-}
-
-fn truncate(text: &str) -> String {
-    if text.chars().count() <= 20 {
-        return text.to_owned();
-    }
-    text.chars().take(20).chain(['…']).collect()
 }
 
 fn add_label(

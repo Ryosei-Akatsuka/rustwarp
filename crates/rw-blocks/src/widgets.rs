@@ -1130,6 +1130,7 @@ impl Editor {
         let mut accepted = false;
         let mut cancel = false;
         let mut extension_id = None;
+        let procedure_title = rw_i18n::t("gui.customProcedures.myblockModalTitle", "Make a Block");
         let title = match &dialog {
             Dialog::Variable { kind, id, .. } => match (kind.as_str(), id.is_some()) {
                 ("broadcast_msg", _) => "New Message",
@@ -1139,7 +1140,7 @@ impl Editor {
                 (_, true) => "Rename Variable",
             },
             Dialog::DeleteVariable(_) => "Delete Variable",
-            Dialog::Procedure(_) => "Make a Block",
+            Dialog::Procedure(_) => procedure_title.as_str(),
             Dialog::Comment { .. } => "Edit Comment",
             Dialog::DeleteAll => "Delete Blocks",
             Dialog::Extensions => "Choose an Extension",

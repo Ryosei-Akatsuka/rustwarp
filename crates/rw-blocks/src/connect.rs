@@ -17,6 +17,7 @@ const CONNECTION_PREFERENCE: f32 = 20.0;
 pub(crate) enum Dock {
     At(Socket, bool),
     Before(Id),
+    Surround { target: Id, input: String },
 }
 
 #[derive(Clone)]
@@ -63,6 +64,26 @@ pub(crate) fn find(
     } else {
         vec2(NOTCH, 0.0)
     };
+    let first_mouth = root
+        .measure
+        .ports
+        .iter()
+        .find_map(|port| {
+            if let Socket::Input(_, name) = &port.socket
+                && port.statement
+                && shape.previous()
+            {
+                return Some((name, port.at));
+            }
+            None
+        })
+        .filter(|(name, _)| {
+            floating.blocks[source]
+                .inputs
+                .get(*name)
+                .and_then(crate::model::Input::visible)
+                .is_none()
+        });
     let output = definition(definitions, &floating.blocks[source].opcode)
         .map_or(&Value::Null, |def| &def.output);
     let mut best = None;
@@ -84,7 +105,11 @@ pub(crate) fn find(
             });
         }
     };
-    let bounds = Rect::from_two_pos(at + leading, at + tail_offset).expand(CONNECTING_RADIUS);
+    let mut bounds = Rect::from_two_pos(at + leading, at + tail_offset);
+    if let Some((_, mouth)) = first_mouth {
+        bounds = bounds.union(Rect::from_pos(at + mouth.to_vec2()));
+    }
+    let bounds = bounds.expand(CONNECTING_RADIUS);
     let nearby = layout
         .scripts
         .iter()
@@ -121,6 +146,18 @@ pub(crate) fn find(
                 Dock::Before(target.id.clone()),
                 target.at + vec2(NOTCH, 0.0),
                 tail_offset,
+            );
+        }
+        if target.measure.outline.shape.previous()
+            && let Some((input, mouth)) = first_mouth
+        {
+            consider(
+                Dock::Surround {
+                    target: target.id.clone(),
+                    input: input.clone(),
+                },
+                target.at + vec2(NOTCH, 0.0),
+                mouth.to_vec2(),
             );
         }
     }
@@ -168,6 +205,24 @@ pub(crate) fn drop(
                 .expect("dragged block exists")
                 .at = snap.at;
             workspace.connect(&block, &Socket::Next(tail), true, snap.at);
+        }
+        Dock::Surround { target, input } => {
+            let parent = workspace.parents().get(target.as_str()).cloned();
+            workspace.connect(
+                &target,
+                &Socket::Input(root.to_owned(), input),
+                true,
+                snap.at,
+            );
+            if let Some(parent) = parent {
+                workspace.connect(root, &parent, true, snap.at);
+            } else {
+                workspace
+                    .blocks
+                    .get_mut(root)
+                    .expect("dragged block exists")
+                    .at = snap.at;
+            }
         }
     }
 }
@@ -234,6 +289,40 @@ mod tests {
             events
                 .iter()
                 .any(|ev| ev["blockId"] == "after" && ev["newParentId"] == "insert")
+        );
+    }
+
+    #[test]
+    fn surrounds_existing_statement_stack_and_keeps_its_previous_link() {
+        let mut workspace = Workspace::parse(
+            r#"<xml><block id="hat" type="event_whenflagclicked"><next>
+            <block id="stack" type="motion_movesteps"/></next></block></xml>"#,
+        )
+        .unwrap();
+        let floating =
+            Workspace::parse(r#"<xml><block id="wrapper" type="control_repeat"/></xml>"#).unwrap();
+        drop(
+            &mut workspace,
+            floating,
+            "wrapper",
+            Pos2::ZERO,
+            Some(Snap {
+                dock: Dock::Surround {
+                    target: "stack".into(),
+                    input: "SUBSTACK".into(),
+                },
+                at: Pos2::ZERO,
+            }),
+            &Layout::default(),
+            &Definitions::default(),
+        );
+        assert_eq!(workspace.roots, ["hat"]);
+        assert_eq!(workspace.blocks["hat"].next.as_deref(), Some("wrapper"));
+        assert_eq!(
+            workspace.blocks["wrapper"].inputs["SUBSTACK"]
+                .active
+                .as_deref(),
+            Some("stack")
         );
     }
 

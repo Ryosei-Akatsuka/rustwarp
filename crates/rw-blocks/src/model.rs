@@ -401,6 +401,7 @@ impl Workspace {
             }
         };
         self.roots.retain(|root| root != id);
+        self.blocks.get_mut(id).expect("connected block exists").at = Pos2::ZERO;
         if let Some(replaced) = &replaced {
             self.roots.push(replaced.clone());
             if let Some(block) = self.blocks.get_mut(replaced) {
