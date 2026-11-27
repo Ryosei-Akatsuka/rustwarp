@@ -16,7 +16,7 @@ pub fn show(
     rect: Rect,
     stage: Option<&Target>,
     selected: bool,
-    state: &AppState,
+    state: &mut AppState,
     rt: &mut dyn Runtime,
     theme: &Theme,
 ) {
@@ -151,7 +151,7 @@ pub fn show(
             "Choose a Backdrop",
         ),
         main_icon: rw_theme::gui_asset!("components/action-menu/icon--backdrop.svg"),
-        main_action: raw("openBackdropLibrary", "{}".to_string()),
+        main_action: rw_core::Command::OpenLibrary { kind: rw_core::LibraryKind::Backdrop },
         more: vec![
             MoreButton {
                 title: rw_i18n::t("gui.stageSelector.addBackdropFromFile", "Upload Backdrop"),
@@ -174,12 +174,12 @@ pub fn show(
                     "Choose a Backdrop",
                 ),
                 icon: rw_theme::gui_asset!("components/action-menu/icon--search.svg"),
-                action: raw("openBackdropLibrary", "{}".to_string()),
+                action: rw_core::Command::OpenLibrary { kind: rw_core::LibraryKind::Backdrop },
             },
         ],
         tooltip_place: TooltipPlace::Left,
     };
-    action_menu::show(ui, id.with("add"), main_rect, &spec, rt, theme);
+    action_menu::show(ui, id.with("add"), main_rect, &spec, state, rt, theme);
 
     if response.clicked()
         && let Some(stage) = stage

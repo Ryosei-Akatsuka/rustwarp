@@ -53,53 +53,171 @@ html, body {
     position: absolute;
     inset: 0;
     transform-origin: top left;
+    width: var(--monitor-width);
+    height: var(--monitor-height);
 }
+
+.stage-eyedropper { cursor: crosshair !important; }
 
 .monitor {
     position: absolute;
     box-sizing: border-box;
-    min-width: max-content;
-    padding: 2px;
     border: 1px solid rgb(0 0 0 / 15%);
-    border-radius: calc(0.5rem / 2);
+    border-radius: 0.25rem;
     background: #e5f0ff;
     color: #575e75;
     font-size: 0.75rem;
-    font-weight: bold;
-    white-space: nowrap;
+    font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+    pointer-events: auto;
+    overflow: hidden;
+    touch-action: none;
+    user-select: none;
+    transition: box-shadow 0.2s;
 }
 
+.monitor:hover { cursor: pointer; }
+.monitor.dragging { z-index: 1; box-shadow: 3px 3px 5px #888; }
+.monitor[data-mode="default"], .monitor[data-mode="slider"] { padding: 3px; }
+
+.monitor-row { display: flex; }
+.monitor-label { font-weight: bold; text-align: center; margin: 0 5px; }
 .monitor-value {
-    display: inline-block;
-    box-sizing: border-box;
+    display: flex;
+    justify-content: center;
+    align-items: center;
     min-width: 40px;
-    margin: 0 3px;
+    text-align: center;
+    margin: 0 5px;
     padding: 0 2px;
-    border: 1px solid rgb(0 0 0 / 15%);
-    border-radius: 0.5rem;
+    border-radius: 0.25rem;
     background: var(--monitor-color, #ff8c1a);
     color: white;
-    text-align: center;
-    font-weight: normal;
+    white-space: pre-wrap;
+    transform: translateZ(0);
 }
 
 .monitor[data-mode="large"] .monitor-value {
+    display: block;
+    min-height: 1.4rem;
+    min-width: 3rem;
     margin: 0;
-    padding: 0 0.375rem;
+    padding: 0.1rem 0.25rem;
     font-size: 1rem;
+}
+
+.monitor[data-mode="list"], .monitor[data-mode="list"] .monitor-row {
+    display: flex;
+    flex-direction: column;
+}
+
+.monitor[data-mode="list"] .monitor-row { flex: 1; min-height: 0; }
+.monitor[data-mode="list"] :is(.monitor-label, .monitor-footer) {
+    background: white;
+    text-align: center;
+    margin: 0;
+    padding: 3px;
     font-weight: bold;
 }
-
+.monitor[data-mode="list"] .monitor-label { border-bottom: 1px solid rgb(0 0 0 / 15%); }
+.monitor-footer { border-top: 1px solid rgb(0 0 0 / 15%); }
 .monitor[data-mode="list"] ol {
     overflow: auto;
+    flex: 1;
+    margin: 0;
+    padding: 0 0 0 2em;
+}
+.monitor[data-mode="list"] li {
+    min-height: 22px;
+    margin: 2px 3px;
+    padding: 3px 5px;
     box-sizing: border-box;
-    pointer-events: auto;
-    margin: 2px 0 0;
-    padding: 2px 2px 2px 2em;
-    background: white;
+    border-radius: 0.25rem;
+    border: 1px solid rgb(0 0 0 / 15%);
+    background: rgb(0 0 0 / 10%);
+    white-space: pre;
+    overflow-wrap: normal;
+    list-style-position: outside;
 }
 
-.monitor input { display: block; width: calc(100% - 8px); pointer-events: auto; }
+.monitor input { display: block; width: 100%; transform: translateZ(0); }
+
+.monitor-menu {
+    position: fixed;
+    z-index: 10000;
+    min-width: 130px;
+    padding: 5px 0;
+    margin: 2px 0 0;
+    border: 1px solid rgb(0 0 0 / 15%);
+    border-radius: 0.25rem;
+    box-shadow: 0 0 5px 1px rgb(0 0 0 / 15%);
+    box-sizing: border-box;
+    background: white;
+    color: #575e75;
+}
+
+.monitor-menu button {
+    display: block;
+    width: 100%;
+    padding: 8px 12px;
+    border: 0;
+    background: none;
+    color: inherit;
+    font: inherit;
+    font-size: 0.85rem;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+}
+.monitor-menu button:hover { background: #ff4c4c; color: white; }
+.monitor-menu button.bordered { border-top: 1px solid rgb(0 0 0 / 15%); }
+
+.monitor-range {
+    box-sizing: border-box;
+    inset-block-start: 100px;
+    margin: 0 auto;
+    padding: 0;
+    width: 360px;
+    max-width: calc(100% - 1rem);
+    border: 4px solid rgb(255 255 255 / 25%);
+    border-radius: 0.5rem;
+    background: white;
+    background-clip: padding-box;
+    color: #575e75;
+}
+.monitor-range::backdrop { background: rgb(255 76 76 / 90%); }
+.monitor-range header {
+    display: grid;
+    place-content: center;
+    height: 3rem;
+    background: #ff4c4c;
+    color: white;
+}
+.monitor-range-body { padding: 1.5rem 2.25rem; }
+.monitor-range label { display: block; font-weight: 500; }
+.monitor-range input {
+    display: block;
+    box-sizing: border-box;
+    margin: 0.75rem 0 1.5rem;
+    width: 100%;
+    height: 3rem;
+    border: 1px solid rgb(0 0 0 / 15%);
+    border-radius: 5px;
+    padding: 0 1rem;
+    color: rgb(87 94 117 / 75%);
+    font: inherit;
+    font-size: 0.875rem;
+}
+.monitor-range footer { display: flex; justify-content: end; gap: 0.5rem; }
+.monitor-range button {
+    padding: 0.75rem 1rem;
+    border: 1px solid rgb(0 0 0 / 15%);
+    border-radius: 0.25rem;
+    background: white;
+    color: black;
+    font-weight: 600;
+    font-size: 0.85rem;
+}
+.monitor-range button[value=ok] { background: #ff4c4c; border-color: #ff4c4c; color: white; }
 
 #question {
     position: absolute;

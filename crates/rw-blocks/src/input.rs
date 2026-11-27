@@ -494,6 +494,7 @@ impl Editor {
                 touch,
                 keypad_started: false,
                 hsv: None,
+                eyedropper: false,
                 matrix_painting: None,
             });
         } else if !from_flyout {

@@ -160,7 +160,15 @@ struct FieldEdit {
     touch: bool,
     keypad_started: bool,
     hsv: Option<egui::ecolor::Hsva>,
+    eyedropper: bool,
     matrix_painting: Option<bool>,
+}
+
+struct StageColor {
+    point: Pos2,
+    rgba: [u8; 4],
+    image: egui::ColorImage,
+    selected: bool,
 }
 
 #[derive(Default)]
@@ -217,6 +225,7 @@ pub struct Editor {
     drag: Option<Drag>,
     press: Option<Press>,
     field: Option<FieldEdit>,
+    stage_color: Option<StageColor>,
     dialog: Option<widgets::Dialog>,
     sequence: u64,
     instance_key: String,
@@ -280,6 +289,7 @@ impl Editor {
             drag: None,
             press: None,
             field: None,
+            stage_color: None,
             dialog: None,
             sequence: 0,
             instance_key: format!("rw-{time:x}-{instance:x}"),
@@ -328,6 +338,26 @@ impl Editor {
 
     pub fn on_event(&mut self, event: &Event) {
         match event {
+            Event::StageColorSampled { x, y, width, height, rgba, pixels, selected } => {
+                if self.field.as_ref().is_some_and(|field| field.eyedropper)
+                    && width.checked_mul(*height).and_then(|area| area.checked_mul(4)) == Some(pixels.len())
+                {
+                    self.stage_color = Some(StageColor {
+                        point: pos2(*x, *y),
+                        rgba: *rgba,
+                        image: egui::ColorImage::from_rgba_unmultiplied([*width, *height], pixels),
+                        selected: *selected,
+                    });
+                }
+            }
+            Event::StageEyedropperEnded => {
+                if !self.stage_color.as_ref().is_some_and(|sample| sample.selected) {
+                    self.stage_color = None;
+                    if let Some(field) = &mut self.field {
+                        field.eyedropper = false;
+                    }
+                }
+            }
             Event::ProjectLoaded => {
                 self.cancel_drag();
                 self.history = History::default();
@@ -343,6 +373,7 @@ impl Editor {
                 self.flyout_scroll = 0.0;
                 self.flyout_scroll_target = None;
                 self.field = None;
+                self.stage_color = None;
                 self.dialog = None;
                 self.highlights.clear();
                 self.report = None;

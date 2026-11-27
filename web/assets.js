@@ -32,21 +32,18 @@ function canvasFor(width, height) {
     return canvas;
 }
 
-function thumbnail(renderer, costume) {
-    const [width, height] = renderer.getSkinSize(costume.skinId);
-    if (width <= 0 || height <= 0) return canvasFor(1, 1).toDataURL('image/png');
-    const drawable = renderer.createDrawable('sprite');
-    try {
-        renderer.updateDrawableSkinId(drawable, costume.skinId);
-        const size = Math.min(100, 96 / Math.max(width, height) * 100);
-        renderer.updateDrawableDirectionScale(drawable, 90, [size, size]);
-        const {imageData} = renderer.extractDrawableScreenSpace(drawable);
-        const canvas = canvasFor(imageData.width, imageData.height);
-        canvas.getContext('2d').putImageData(imageData, 0, 0);
-        return canvas.toDataURL('image/png');
-    } finally {
-        renderer.destroyDrawable(drawable, 'sprite');
-    }
+async function thumbnail(costume) {
+    const source = costume.asset?.encodeDataURI();
+    if (!source) throw new Error('Missing costume thumbnail asset');
+    const image = new Image();
+    image.src = source;
+    await image.decode();
+    const [width, height] = costume.size?.every(value => value > 0) ?
+        costume.size : [image.naturalWidth, image.naturalHeight];
+    const scale = 96 / Math.max(width, height, 1);
+    const canvas = canvasFor(Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale)));
+    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+    return canvas.toDataURL('image/png');
 }
 
 export function emitCostumeAsset(vm, emit, {target, index}) {
@@ -56,11 +53,15 @@ export function emitCostumeAsset(vm, emit, {target, index}) {
     emit('costumeAsset', {target, index, asset_id: costume.assetId, data_url: dataUrl});
 }
 
-export function emitCostumeThumbnail(vm, emit, {target, index}) {
-    const costume = getAsset(getTarget(vm, target), 'costume', index);
-    const dataUrl = thumbnail(vm.renderer, costume);
+export async function emitCostumeThumbnail(vm, emit, {target, index}) {
+    const owner = getTarget(vm, target);
+    const costume = getAsset(owner, 'costume', index);
+    const asset = costume.asset;
+    const dataUrl = await thumbnail(costume);
+    if (vm.runtime.getTargetById(owner.id) !== owner ||
+        owner.getCostumes()[index] !== costume || costume.asset !== asset) return;
     const png = Array.from(atob(dataUrl.split(',')[1]), char => char.charCodeAt(0));
-    emit('costumeThumbnail', {target, index, png});
+    emit('costumeThumbnail', {target: owner.id, index, png});
 }
 
 function soundBuffer(sprite, index) {
@@ -183,7 +184,9 @@ export function assetMethods(vm) {
             const {name, sampleRate} = descriptor;
             descriptor = {name, dataFormat: 'wav', bytes: await wavBytes(sampleRate, soundChannels(descriptor))};
         }
-        const asset = localAsset(storage, storage.AssetType.Sound, descriptor, descriptor.dataFormat);
+        const md5ext = descriptor.md5 ?? descriptor.md5ext;
+        const dataFormat = descriptor.dataFormat || md5ext?.split('.').pop() || 'wav';
+        const asset = localAsset(storage, storage.AssetType.Sound, {...descriptor, dataFormat}, dataFormat);
         asset.md5 = asset.asset ? `${asset.assetId}.${asset.dataFormat}` : asset.md5 ?? asset.md5ext;
         return vm.addSound(asset, target.id);
     }
@@ -241,7 +244,7 @@ export function assetMethods(vm) {
     return {
         addCostume: (...args) => addCostume('addCostume', ...args),
         addBackdrop: (...args) => addCostume('addBackdrop', ...args),
-        addCostumeFromLibrary: (...args) => addCostume('addCostumeFromLibrary', ...args),
+        addCostumeFromLibrary: (md5ext, descriptor) => addCostume('addCostumeFromLibrary', md5ext, descriptor),
         addSound,
         renameCostume: (index, name, id) => editAsset('renameCostume', id, index, name),
         deleteCostume: (index, id) => editAsset('deleteCostume', id, index),

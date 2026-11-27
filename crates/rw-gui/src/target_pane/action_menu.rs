@@ -8,7 +8,7 @@
 
 use egui::{CornerRadius, ImageSource, Pos2, Rect, Sense, Ui, Vec2};
 use rw_bridge::Runtime;
-use rw_core::Command;
+use rw_core::{AppState, Command};
 use rw_theme::Theme;
 
 use super::widgets::{
@@ -47,6 +47,7 @@ pub fn show(
     id: egui::Id,
     main_rect: Rect,
     spec: &ActionMenuSpec,
+    app: &mut AppState,
     rt: &mut dyn Runtime,
     theme: &Theme,
 ) {
@@ -155,7 +156,7 @@ pub fn show(
                 widgets::draw_tooltip(ui, rect, &button.title, spec.tooltip_place, theme);
             }
             if response.clicked() && !state.force_hidden {
-                rt.send(button.action.clone());
+                dispatch(app, rt, &button.action);
                 state.open = false;
                 state.close_at = None;
                 state.force_hidden = true;
@@ -186,7 +187,7 @@ pub fn show(
         widgets::draw_tooltip(ui, main_rect, &spec.title, spec.tooltip_place, theme);
     }
     if main_response.clicked() {
-        rt.send(spec.main_action.clone());
+        dispatch(app, rt, &spec.main_action);
         state.open = false;
         state.close_at = None;
         state.force_hidden = true;
@@ -194,4 +195,12 @@ pub fn show(
     }
 
     ui.data_mut(|d| d.insert_temp(id, state));
+}
+
+fn dispatch(app: &mut AppState, rt: &mut dyn Runtime, action: &Command) {
+    if let Command::OpenLibrary { kind } = action {
+        app.modals.open_library(*kind);
+    } else {
+        rt.send(action.clone());
+    }
 }
