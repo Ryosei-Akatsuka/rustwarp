@@ -3,7 +3,7 @@ import Renderer from 'scratch-render';
 import AudioEngine from 'scratch-audio';
 import {BitmapAdapter} from '@turbowarp/scratch-svg-renderer';
 
-import {assetMethods, emitCostume, emitSound, getTarget} from './assets.js';
+import {assetMethods, emitCostumeAsset, emitCostumeThumbnail, emitSoundData, emitSoundSamples, getTarget} from './assets.js';
 import {connectEvents} from './events.js';
 import {createStorage, defaultProject, initialProject, loadProjectId, loadProjectUrl} from './projects.js';
 import {connectStage} from './stage.js';
@@ -164,6 +164,8 @@ export function createHost(editorCanvas) {
         },
         getBlocksXML: id => updateToolbox(id == null ? vm.editingTarget : getTarget(vm, id)),
         getBlocksJSON: id => updateToolbox(id == null ? vm.editingTarget : getTarget(vm, id)),
+        getCostumeThumbnail: request => emitCostumeThumbnail(vm, emit, request),
+        getSoundBuffer: (index, id) => emitSoundData(vm, emit, index, id),
         blockListener: event => dispatchBlock(event, 'workspace'),
         flyoutBlockListener: event => dispatchBlock(event, 'flyout'),
         variableListener: event => dispatchBlock(event, 'variable'),
@@ -213,12 +215,16 @@ export function createHost(editorCanvas) {
         setStageSize: ({width, height}) => vm.setStageSize(width, height),
         blockEvent: ({json}) => dispatchBlock(JSON.parse(json)),
         getToolbox: ({target}) => raw.getBlocksXML(target),
-        getCostumeAsset: command => emitCostume(vm, emit, 'costumeAsset', command),
-        getCostumeThumbnail: command => emitCostume(vm, emit, 'costumeThumbnail', command),
-        getSoundSamples: command => emitSound(vm, emit, command),
+        getCostumeAsset: command => emitCostumeAsset(vm, emit, command),
+        getCostumeThumbnail: command => emitCostumeThumbnail(vm, emit, command),
+        getSoundSamples: command => emitSoundSamples(vm, emit, command),
         raw: ({method, args_json}) => {
             if (!Object.hasOwn(raw, method)) throw new Error(`Unknown runtime method: ${method}`);
             const args = JSON.parse(args_json);
+            if (args && typeof args === 'object' && !Array.isArray(args) &&
+                (method === 'addSound' || method === 'updateSoundBuffer')) {
+                return raw[method](args);
+            }
             if (!Array.isArray(args)) throw new Error('Raw command arguments must be an array');
             return raw[method](...args);
         },

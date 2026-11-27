@@ -49,22 +49,46 @@ function thumbnail(renderer, costume) {
     }
 }
 
-export function emitCostume(vm, emit, type, {target, index}) {
+export function emitCostumeAsset(vm, emit, {target, index}) {
     const costume = getAsset(getTarget(vm, target), 'costume', index);
-    const dataUrl = type === 'costumeAsset' ?
-        costume.asset?.encodeDataURI() : thumbnail(vm.renderer, costume);
+    const dataUrl = costume.asset?.encodeDataURI();
     if (!dataUrl) throw new Error(`Missing costume asset for index ${index}`);
-    emit(type, {target, index, asset_id: costume.assetId, data_url: dataUrl});
+    emit('costumeAsset', {target, index, asset_id: costume.assetId, data_url: dataUrl});
 }
 
-export function emitSound(vm, emit, {target, index}) {
-    const sprite = getTarget(vm, target);
+export function emitCostumeThumbnail(vm, emit, {target, index}) {
+    const costume = getAsset(getTarget(vm, target), 'costume', index);
+    const dataUrl = thumbnail(vm.renderer, costume);
+    const png = Array.from(atob(dataUrl.split(',')[1]), char => char.charCodeAt(0));
+    emit('costumeThumbnail', {target, index, png});
+}
+
+function soundBuffer(sprite, index) {
     const sound = getAsset(sprite, 'sound', index);
     const buffer = sprite.sprite.soundBank?.getSoundPlayer(sound.soundId)?.buffer;
     if (!buffer) throw new Error(`Missing audio buffer for index ${index}`);
+    return {sound, buffer};
+}
+
+export function emitSoundSamples(vm, emit, {target, index}) {
+    const {sound, buffer} = soundBuffer(getTarget(vm, target), index);
     const channels = Array.from({length: buffer.numberOfChannels}, (_, channel) =>
         Array.from(buffer.getChannelData(channel)));
     emit('soundSamples', {target, index, asset_id: sound.assetId, sample_rate: buffer.sampleRate, channels});
+}
+
+export function emitSoundData(vm, emit, index, id) {
+    const target = getTarget(vm, id);
+    const {sound, buffer} = soundBuffer(target, index);
+    emit('soundData', {
+        target: target.id,
+        index,
+        name: sound.name,
+        samples: Array.from(buffer.getChannelData(0)),
+        rate: buffer.sampleRate,
+        channels: buffer.numberOfChannels,
+        size: sound.asset?.data.byteLength ?? 0,
+    });
 }
 
 async function imageData(bitmap) {
@@ -129,6 +153,19 @@ function localAsset(storage, type, descriptor, format) {
     return asset;
 }
 
+function soundChannels({channels, samples}) {
+    const channelData = (channels ?? [samples]).map(channel => Float32Array.from(channel));
+    if (!channelData.length || !channelData[0].length ||
+        channelData.some(channel => channel.length !== channelData[0].length)) {
+        throw new Error('All sound channels must have the same positive length');
+    }
+    return channelData;
+}
+
+async function wavBytes(sampleRate, channelData) {
+    return new Uint8Array(await WavEncoder.encode({sampleRate, channelData}));
+}
+
 export function assetMethods(vm) {
     const storage = vm.runtime.storage;
 
@@ -140,10 +177,15 @@ export function assetMethods(vm) {
         return vm[method](name, asset, ...args);
     }
 
-    function addSound(descriptor, id) {
+    async function addSound(descriptor, id) {
+        const target = getTarget(vm, id);
+        if (Array.isArray(descriptor.samples) || Array.isArray(descriptor.channels)) {
+            const {name, sampleRate} = descriptor;
+            descriptor = {name, dataFormat: 'wav', bytes: await wavBytes(sampleRate, soundChannels(descriptor))};
+        }
         const asset = localAsset(storage, storage.AssetType.Sound, descriptor, descriptor.dataFormat);
         asset.md5 = asset.asset ? `${asset.assetId}.${asset.dataFormat}` : asset.md5 ?? asset.md5ext;
-        return vm.addSound(asset, id);
+        return vm.addSound(asset, target.id);
     }
 
     function editAsset(method, id, ...args) {
@@ -176,20 +218,20 @@ export function assetMethods(vm) {
     }
 
     async function updateSoundBuffer(index, pcm, id) {
+        if (typeof index === 'object') {
+            pcm = index;
+            index = pcm.index;
+        }
         const target = getTarget(vm, id);
         const sound = getAsset(target, 'sound', index);
-        const channelData = pcm.channels.map(channel => Float32Array.from(channel));
-        if (!channelData.length || !channelData[0].length ||
-            channelData.some(channel => channel.length !== channelData[0].length)) {
-            throw new Error('All sound channels must have the same positive length');
-        }
+        const channelData = soundChannels(pcm);
         const newBuffer = new AudioBuffer({
             length: channelData[0].length,
             numberOfChannels: channelData.length,
             sampleRate: pcm.sampleRate,
         });
         channelData.forEach((channel, index) => newBuffer.copyToChannel(channel, index));
-        const encoding = new Uint8Array(await WavEncoder.encode({sampleRate: pcm.sampleRate, channelData}));
+        const encoding = await wavBytes(pcm.sampleRate, channelData);
         if (target.getSounds()[index] !== sound || vm.runtime.getTargetById(target.id) !== target) {
             throw new Error('The sound was removed before it could be updated');
         }

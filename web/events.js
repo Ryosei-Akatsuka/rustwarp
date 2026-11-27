@@ -8,6 +8,7 @@ function costumeInfo(costume) {
         bitmap_resolution: finite(costume.bitmapResolution, 1),
         rotation_center_x: finite(costume.rotationCenterX, 0),
         rotation_center_y: finite(costume.rotationCenterY, 0),
+        size: costume.size?.length === 2 && costume.size.every(Number.isFinite) ? Array.from(costume.size) : null,
     };
 }
 

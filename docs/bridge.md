@@ -38,13 +38,13 @@ The stage is a WebGL canvas below egui's transparent canvas. Monitor and questio
 | `getCostumeAsset` | `target`, `index` |
 | `getCostumeThumbnail` | `target`, `index` |
 | `getSoundSamples` | `target`, `index` |
-| `raw` | `method`, `args_json` containing a serialized argument array |
+| `raw` | `method`, `args_json` containing serialized arguments |
 
 A Blockly event uses the normal `toJson()` fields. Include the serialized block XML as `xml` for a create event. The host parses it as XML and passes the DOM element to the VM. The optional `listener` field accepts `workspace` (default), `flyout` (also updates monitor blocks), `variable` (the stage variable map), or `monitor`. A move needs `blockId`, `newParentId` and `newInputName` when attaching to an input. For a top-level position, `newCoordinate` accepts either the Blockly `"x, y"` string or an object with numeric `x` and `y`.
 
 ### Raw methods
 
-The method is one of the following. Arguments are in VM order unless specified here.
+The method is one of the following. Pass arguments as a JSON array in VM order unless the entry specifies another shape.
 
 | Method | Positional arguments |
 | --- | --- |
@@ -58,6 +58,8 @@ The method is one of the following. Arguments are in VM order unless specified h
 | `renderer.setUseHighQualityRender` | Boolean |
 | `setEditorDragStyle` | Boolean. The default editor drag style allows any visible sprite to be dragged. Disable it in the player to honor each sprite's draggable flag. |
 | `getBlocksXML`, `getBlocksJSON` | Optional target ID. Either emits `toolboxUpdate`. |
+| `getCostumeThumbnail` | `[{target, index}]`. Emits the same PNG bytes as the typed command. |
+| `getSoundBuffer` | Index, optional target ID. Emits `soundData` for the sound editor. |
 | `blockListener`, `flyoutBlockListener`, `variableListener`, `monitorBlockListener` | Blockly event object, including string `xml` when required |
 | `clearFlyoutBlocks`, `refreshWorkspace`, `storeProjectOptions` | None |
 | `loadExtensionURL`, `extensionManager.loadExtensionURL` | Built-in extension ID or extension URL |
@@ -75,8 +77,8 @@ The method is one of the following. Arguments are in VM order unless specified h
 | `reorderCostume`, `reorderSound` | Target ID, source index, destination index |
 | `updateSvg` | Index, SVG source, rotation center X, rotation center Y, optional target ID |
 | `updateBitmap` | Index, PNG data URL or `{width, height, data}` with flat RGBA bytes, rotation center X, rotation center Y, bitmap resolution, optional target ID. A save issued after this command uses the encoded PNG. |
-| `addSound` | Sound descriptor, optional target ID. Include `md5` or `md5ext` for a stored asset, or include `bytes` and `dataFormat` for local audio. |
-| `updateSoundBuffer` | Index, `{sampleRate, channels}` with one float PCM array per channel, optional target ID. The host encodes a WAV for project saves. |
+| `addSound` | Sound descriptor, optional target ID. Include `md5` or `md5ext` for a stored asset, or include `bytes` and `dataFormat` for local audio. The sound editor can also pass a standalone `{name, samples, sampleRate}` object with mono PCM. |
+| `updateSoundBuffer` | Index, `{sampleRate, channels}` with one float PCM array per channel, optional target ID. The sound editor can also pass a standalone `{index, samples, sampleRate}` object with mono PCM. The host encodes a WAV for project saves. |
 | `setVariableValue` | Target ID, variable ID, value |
 
 Costume descriptors use VM field names such as `name`, `dataFormat`, `bitmapResolution`, `rotationCenterX`, and `rotationCenterY`. Sound descriptors use `name`, `dataFormat`, and optionally `rate` and `sampleCount`.
@@ -101,8 +103,9 @@ Costume descriptors use VM field names such as `name`, `dataFormat`, `bitmapReso
 | `scriptGlow`, `blockGlow` | `id`, `active` |
 | `visualReport` | `id`, `value` (formatted string) |
 | `costumeAsset` | `target`, `index`, `asset_id`, `data_url` (base64-encoded source SVG or bitmap) |
-| `costumeThumbnail` | `target`, `index`, `asset_id`, `data_url` (PNG rendered from the skin) |
+| `costumeThumbnail` | `target`, `index`, `png` (bytes rendered from the skin) |
 | `soundSamples` | `target`, `index`, `asset_id`, `sample_rate`, `channels` (deinterleaved float PCM) |
+| `soundData` | `target`, `index`, `name`, `samples` (channel 0 PCM), `rate` (sample rate), `channels` (original channel count), `size` (source asset bytes) |
 | `error` | `message` |
 
-Each target contains `id`, `name`, `is_stage`, `x`, `y`, `size`, `direction`, `visible`, `draggable`, `rotation_style`, `current_costume`, `costumes`, and `sounds`. Targets exclude clones. Costumes contain `name`, `asset_id`, `data_format`, `bitmap_resolution`, `rotation_center_x`, and `rotation_center_y`. Sounds contain `name`, `asset_id`, `data_format`, `rate`, and `sample_count`. Use the returned asset ID to check whether the asset at an index changed while a request was in flight.
+Each target contains `id`, `name`, `is_stage`, `x`, `y`, `size`, `direction`, `visible`, `draggable`, `rotation_style`, `current_costume`, `costumes`, and `sounds`. Targets exclude clones. Costumes contain `name`, `asset_id`, `data_format`, `bitmap_resolution`, `rotation_center_x`, `rotation_center_y`, and `size` (`[width, height]` or null). Sounds contain `name`, `asset_id`, `data_format`, `rate`, and `sample_count`. Asset and multichannel sound responses include the asset ID so callers can check whether it changed while a request was in flight.

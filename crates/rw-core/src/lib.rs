@@ -32,6 +32,8 @@ pub struct Costume {
     pub bitmap_resolution: f64,
     pub rotation_center_x: f64,
     pub rotation_center_y: f64,
+    #[serde(default)]
+    pub size: Option<[f64; 2]>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -176,8 +178,7 @@ pub enum Event {
     CostumeThumbnail {
         target: TargetId,
         index: usize,
-        asset_id: String,
-        data_url: String,
+        png: Vec<u8>,
     },
     SoundSamples {
         target: TargetId,
@@ -185,6 +186,15 @@ pub enum Event {
         asset_id: String,
         sample_rate: u32,
         channels: Vec<Vec<f32>>,
+    },
+    SoundData {
+        target: TargetId,
+        index: usize,
+        name: String,
+        samples: Vec<f32>,
+        rate: u32,
+        channels: u32,
+        size: usize,
     },
     ProjectSaved { bytes: Vec<u8> },
     Error { message: String },
