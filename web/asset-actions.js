@@ -84,7 +84,7 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
     }
 
     return {
-        exportSprite: async id => download(await vm.exportSprite(id), withExtension(getTarget(vm, id).name, '.sprite3')),
+        exportSprite: async id => download(await vm.exportSprite(id), withExtension(getTarget(vm, id).getName(), '.sprite3')),
         exportCostume: (index, id) => exportAsset('costume', index, id),
         exportSound: (index, id) => exportAsset('sound', index, id),
         deleteSprite: id => rememberDeletion(vm.deleteSprite(id), 'sprite'),

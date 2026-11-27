@@ -53,9 +53,6 @@ html, body {
     position: absolute;
     inset: 0;
     transform-origin: top left;
-}
-
-#monitors {
     width: var(--monitor-width);
     height: var(--monitor-height);
 }
@@ -146,13 +143,14 @@ html, body {
 
 .monitor-menu {
     position: fixed;
-    z-index: 5;
+    z-index: 10000;
     min-width: 130px;
     padding: 5px 0;
     margin: 2px 0 0;
     border: 1px solid rgb(0 0 0 / 15%);
     border-radius: 0.25rem;
     box-shadow: 0 0 5px 1px rgb(0 0 0 / 15%);
+    box-sizing: border-box;
     background: white;
     color: #575e75;
 }
@@ -170,21 +168,56 @@ html, body {
     white-space: nowrap;
     cursor: pointer;
 }
-.monitor-menu button:hover { background: #855cd6; color: white; }
-.monitor-menu button.selected { font-weight: bold; }
+.monitor-menu button:hover { background: #ff4c4c; color: white; }
 .monitor-menu button.bordered { border-top: 1px solid rgb(0 0 0 / 15%); }
 
 .monitor-range {
+    box-sizing: border-box;
+    inset-block-start: 100px;
+    margin: 0 auto;
     padding: 0;
     width: 360px;
-    border: 1px solid rgb(0 0 0 / 15%);
+    max-width: calc(100% - 1rem);
+    border: 4px solid rgb(255 255 255 / 25%);
     border-radius: 0.5rem;
+    background: white;
+    background-clip: padding-box;
     color: #575e75;
 }
 .monitor-range::backdrop { background: rgb(255 76 76 / 90%); }
-.monitor-range header { padding: 0.75rem; background: #ff4c4c; color: white; text-align: center; font-weight: bold; }
-.monitor-range label { display: block; margin: 1rem 1.5rem; }
-.monitor-range footer { display: flex; justify-content: end; gap: 0.5rem; padding: 1rem; }
+.monitor-range header {
+    display: grid;
+    place-content: center;
+    height: 3rem;
+    background: #ff4c4c;
+    color: white;
+}
+.monitor-range-body { padding: 1.5rem 2.25rem; }
+.monitor-range label { display: block; font-weight: 500; }
+.monitor-range input {
+    display: block;
+    box-sizing: border-box;
+    margin: 0.75rem 0 1.5rem;
+    width: 100%;
+    height: 3rem;
+    border: 1px solid rgb(0 0 0 / 15%);
+    border-radius: 5px;
+    padding: 0 1rem;
+    color: rgb(87 94 117 / 75%);
+    font: inherit;
+    font-size: 0.875rem;
+}
+.monitor-range footer { display: flex; justify-content: end; gap: 0.5rem; }
+.monitor-range button {
+    padding: 0.75rem 1rem;
+    border: 1px solid rgb(0 0 0 / 15%);
+    border-radius: 0.25rem;
+    background: white;
+    color: black;
+    font-weight: 600;
+    font-size: 0.85rem;
+}
+.monitor-range button[value=ok] { background: #ff4c4c; border-color: #ff4c4c; color: white; }
 
 #question {
     position: absolute;

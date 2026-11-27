@@ -56,21 +56,23 @@ export function connectMonitors(vm, container, reportError) {
         dialog.className = 'monitor-range';
         dialog.innerHTML = `<form method="dialog">
             <header>Change slider range</header>
-            <label>Minimum <input name="min" type="number" step="any" required></label>
-            <label>Maximum <input name="max" type="number" step="any" required></label>
-            <label><input name="discrete" type="checkbox"> Only integers</label>
-            <footer><button value="cancel" formnovalidate>Cancel</button><button value="ok">OK</button></footer>
+            <div class="monitor-range-body">
+                <label>Minimum value <input name="min" inputmode="decimal" required></label>
+                <label>Maximum value <input name="max" inputmode="decimal" required></label>
+                <footer><button value="cancel" formnovalidate>Cancel</button><button value="ok">OK</button></footer>
+            </div>
         </form>`;
-        const {min, max, discrete} = dialog.querySelector('form').elements;
-        min.value = monitor.sliderMin;
-        max.value = monitor.sliderMax;
-        discrete.checked = monitor.isDiscrete;
+        const {min, max} = dialog.querySelector('form').elements;
+        const digits = monitor.isDiscrete ? 0 : 2;
+        min.value = monitor.sliderMin.toFixed(digits);
+        max.value = monitor.sliderMax.toFixed(digits);
         dialog.addEventListener('close', () => {
-            if (dialog.returnValue === 'ok') {
+            const limits = [parseFloat(min.value), parseFloat(max.value)];
+            if (dialog.returnValue === 'ok' && limits.every(Number.isFinite)) {
                 change(monitor, {
-                    sliderMin: Math.min(min.valueAsNumber, max.valueAsNumber),
-                    sliderMax: Math.max(min.valueAsNumber, max.valueAsNumber),
-                    isDiscrete: discrete.checked,
+                    sliderMin: Math.min(...limits),
+                    sliderMax: Math.max(...limits),
+                    isDiscrete: !min.value.includes('.') && !max.value.includes('.'),
                 });
             }
             dialog.remove();
@@ -83,12 +85,11 @@ export function connectMonitors(vm, container, reportError) {
         if (!draggable && monitor.mode !== 'list') return;
         event.preventDefault();
         menu.replaceChildren();
-        const add = (label, action, selected = false, bordered = false) => {
+        const add = (label, action, bordered = false) => {
             const button = document.createElement('button');
             button.type = 'button';
             button.textContent = label;
             button.setAttribute('role', 'menuitem');
-            if (selected) button.classList.add('selected');
             if (bordered) button.classList.add('bordered');
             button.onclick = () => {
                 closeMenu();
@@ -97,22 +98,20 @@ export function connectMonitors(vm, container, reportError) {
             menu.append(button);
         };
         if (monitor.mode === 'list') {
-            if (draggable) {
-                add('import', () => importList(values => {
-                    const owner = target(monitor);
-                    if (owner && vm.setVariableValue(owner.id, monitor.id, values)) vm.runtime.emitProjectChanged();
-                }, reportError));
-            }
+            add('import', () => importList(values => {
+                const owner = target(monitor);
+                if (owner && vm.setVariableValue(owner.id, monitor.id, values)) vm.runtime.emitProjectChanged();
+            }, reportError));
             add('export', () => {
                 const variable = target(monitor)?.lookupVariableById(monitor.id);
                 if (variable) exportList(variable);
             });
         } else {
             const labels = {default: 'normal readout', large: 'large readout', slider: 'slider'};
-            for (const mode of modes(monitor)) add(labels[mode], () => change(monitor, {mode}), mode === monitor.mode);
-            if (monitor.mode === 'slider') add('change slider range', () => sliderRange(monitor), false, true);
+            for (const mode of modes(monitor)) add(labels[mode], () => change(monitor, {mode}));
+            if (monitor.mode === 'slider') add('change slider range', () => sliderRange(monitor), true);
         }
-        if (draggable) add('hide', () => change(monitor, {visible: false}), false, true);
+        if (draggable) add('hide', () => change(monitor, {visible: false}), true);
         menu.hidden = false;
         menu.style.left = `${Math.max(0, Math.min(event.clientX, innerWidth - menu.offsetWidth))}px`;
         menu.style.top = `${Math.max(0, Math.min(event.clientY, innerHeight - menu.offsetHeight - 2))}px`;
@@ -163,6 +162,8 @@ export function connectMonitors(vm, container, reportError) {
         const value = document.createElement(monitor.mode === 'list' ? 'ol' : 'span');
         element.className = 'monitor';
         element.dataset.mode = monitor.mode;
+        element.dataset.id = monitor.id;
+        element.dataset.opcode = monitor.opcode;
         const color = COLORS[monitor.opcode?.split('_')[0]];
         if (color) element.style.setProperty('--monitor-color', color);
         label.className = 'monitor-label';
@@ -233,11 +234,13 @@ export function connectMonitors(vm, container, reportError) {
                 if (monitor.mode === 'list') {
                     const values = Array.isArray(monitor.value) ? monitor.value : [];
                     if (values !== view.previousValue) {
-                        view.value.replaceChildren(...values.map(text => {
+                        const rows = document.createDocumentFragment();
+                        for (const text of values) {
                             const row = document.createElement('li');
                             row.textContent = String(text);
-                            return row;
-                        }));
+                            rows.append(row);
+                        }
+                        view.value.replaceChildren(rows);
                         view.previousValue = values;
                     }
                     view.element.style.width = `${monitor.width || 100}px`;
