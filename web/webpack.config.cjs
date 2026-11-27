@@ -31,6 +31,7 @@ module.exports = {
         new ProvidePlugin({Buffer: ['buffer', 'Buffer']}),
         new HtmlWebpackPlugin({template: 'index.html'}),
         new HtmlWebpackPlugin({template: 'index.html', filename: 'addons.html'}),
+        new HtmlWebpackPlugin({template: 'index.html', filename: 'embed.html'}),
     ],
     devServer: {
         host: '127.0.0.1',
