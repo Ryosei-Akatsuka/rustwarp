@@ -436,9 +436,17 @@ mod web {
                 return false;
             };
             anchor.set_href(&url);
-            anchor.set_download("turbowarp-addons-settings.json");
+            anchor.set_download("turbowarp-addon-settings.json");
             anchor.click();
-            let _ = web_sys::Url::revoke_object_url(&url);
+            let revoke = Closure::once_into_js(move || {
+                let _ = web_sys::Url::revoke_object_url(&url);
+            });
+            if let Some(window) = web_sys::window() {
+                let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+                    revoke.unchecked_ref(),
+                    1000,
+                );
+            }
             true
         }
     }

@@ -30,6 +30,36 @@ macro_rules! icon {
     };
 }
 
+/// Convert a monochrome black SVG into white so `Image::tint(color)` renders accurately in both
+/// light and dark themes (multiplying black pixels by light text color would otherwise stay black).
+fn themed_icon(name: &'static str, raw: &'static [u8], tint: Color32) -> egui::Image<'static> {
+    let svg = std::str::from_utf8(raw).unwrap_or_default();
+    let white = svg
+        .replace("fill=\"black\"", "fill=\"#ffffff\"")
+        .replace("fill=\"#000\"", "fill=\"#ffffff\"")
+        .replace("fill=\"#000000\"", "fill=\"#ffffff\"");
+    let white = if !white.contains("fill=\"#ffffff\"") {
+        white.replacen("<svg ", "<svg fill=\"#ffffff\" ", 1)
+    } else {
+        white
+    };
+    egui::Image::from_bytes(
+        format!("bytes://addon-settings/{name}-themed.svg"),
+        white.into_bytes(),
+    )
+    .tint(tint)
+}
+
+macro_rules! icon_tinted {
+    ($name:literal, $color:expr) => {
+        themed_icon(
+            $name,
+            include_bytes!(concat!("../assets/icons/", $name, ".svg")).as_slice(),
+            $color,
+        )
+    };
+}
+
 #[derive(Default)]
 pub struct SettingsPage {
     locale: Locale,
@@ -113,7 +143,10 @@ impl SettingsPage {
         let had_focus_before = ui.ctx().egui_wants_keyboard_input();
         if let Some(result) = state.platform.receive_import() {
             match result.and_then(|text| self.import(state.store, &text)) {
-                Ok(()) => self.search.clear(),
+                Ok(()) => {
+                    self.search.clear();
+                    self.drafts.clear();
+                }
                 Err(error) => self.error = Some(error),
             }
         }
@@ -239,16 +272,44 @@ impl SettingsPage {
         {
             response.request_focus();
         }
+        // Typing any printable non-space character while nothing is focused jumps to the search bar
+        // (matching upstream settings.jsx handleKeyDown).
+        if !response.has_focus()
+            && self.dialog.is_none()
+            && self.error.is_none()
+            && !ui.ctx().egui_wants_keyboard_input()
+        {
+            let typed: String = ui.input(|input| {
+                if input.modifiers.ctrl || input.modifiers.command || input.modifiers.alt {
+                    return String::new();
+                }
+                input
+                    .events
+                    .iter()
+                    .filter_map(|ev| match ev {
+                        egui::Event::Text(text) if text != " " && !text.is_empty() => {
+                            Some(text.as_str())
+                        }
+                        _ => None,
+                    })
+                    .collect()
+            });
+            if !typed.is_empty() {
+                self.search.push_str(&typed);
+                platform.clear_search();
+                response.request_focus();
+            }
+        }
         let button = Rect::from_min_size(search.right_top() - vec2(37.0, -1.0), vec2(36.0, 36.0));
         let clear = ui
             .interact(button, holder.id.with("clear"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
         let mark = if self.search.is_empty() {
-            icon!("search")
+            icon_tinted!("search", colors.text)
         } else {
-            icon!("clear")
+            icon_tinted!("clear", colors.text)
         };
-        mark.tint(colors.text).paint_at(
+        mark.paint_at(
             ui,
             Rect::from_center_size(button.center(), vec2(16.0, 16.0)),
         );
@@ -258,15 +319,20 @@ impl SettingsPage {
             response.request_focus();
         }
         let title = self.locale.label("addonFeedback");
-        let text_width = width_of(ui, title, 12.0);
+        let feedback_style = TextStyle::gui(12.0).bold();
+        let text_width = text::measure_width(ui.ctx(), title, feedback_style);
         let feedback = Rect::from_min_size(
             search.right_top() + vec2(10.0, 1.0),
-            vec2(text_width + 26.0, 36.0),
+            vec2(text_width + 32.0, 36.0),
         );
         if ui
             .put(
                 feedback,
-                button_text(title, colors).min_size(feedback.size()),
+                Button::new(RichText::new(title).size(12.0).strong().color(colors.text))
+                    .fill(colors.theme.ui_secondary)
+                    .stroke(colors.border())
+                    .corner_radius(4)
+                    .min_size(feedback.size()),
             )
             .clicked()
         {
@@ -417,15 +483,15 @@ impl SettingsPage {
                         Rect::from_center_size(pos2(x + 20.0, header.center().y), vec2(40.0, 22.0));
                     paint_switch(ui, switch, enabled, colors);
                     let glyph = if addon.tags.iter().any(|tag| tag == "theme") {
-                        icon!("brush")
+                        icon_tinted!("brush", colors.text)
                     } else {
-                        icon!("extension")
+                        icon_tinted!("extension", colors.text)
                     };
                     let glyph_rect = Rect::from_center_size(
                         pos2(switch.right() + 16.0, header.center().y),
                         vec2(16.0, 16.0),
                     );
-                    glyph.tint(colors.text).paint_at(ui, glyph_rect);
+                    glyph.paint_at(ui, glyph_rect);
                     let name = self.locale.addon(&addon.id, "name", &addon.name);
                     let title_text = if self.debug {
                         format!("{name}  ({})", addon.id)
@@ -469,8 +535,7 @@ impl SettingsPage {
                             ui.painter()
                                 .rect_filled(reset, 4, colors.theme.ui_black_transparent);
                         }
-                        icon!("undo")
-                            .tint(colors.text)
+                        icon_tinted!("undo", colors.text)
                             .paint_at(ui, Rect::from_center_size(reset.center(), vec2(16.0, 16.0)));
                         if reset_button.clicked() {
                             let _ = store.reset_addon(&addon.id, false);
@@ -609,16 +674,38 @@ impl SettingsPage {
                 }
                 if !addon.settings.is_empty() {
                     ui.add_space(10.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(20.0, 0.0);
-                        for setting in &addon.settings {
-                            if store.condition(&addon.id, setting.condition.as_ref()) {
+                    let visible: Vec<&Setting> = addon
+                        .settings
+                        .iter()
+                        .filter(|setting| store.condition(&addon.id, setting.condition.as_ref()))
+                        .collect();
+                    let avail = ui.available_width().max(180.0);
+                    let gap = 20.0;
+                    let mut rows: Vec<Vec<&Setting>> = Vec::new();
+                    let mut row_w = 0.0;
+                    for setting in visible {
+                        let w = self.estimate_setting_width(ui, addon, setting);
+                        if !rows.is_empty() && row_w + gap + w > avail {
+                            rows.push(vec![setting]);
+                            row_w = w;
+                        } else if let Some(last) = rows.last_mut() {
+                            last.push(setting);
+                            row_w += gap + w;
+                        } else {
+                            rows.push(vec![setting]);
+                            row_w = w;
+                        }
+                    }
+                    for row in rows {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(gap, 0.0);
+                            for setting in row {
                                 ui.push_id(&setting.id, |ui| {
                                     self.setting(ui, addon, setting, store, colors)
                                 });
                             }
-                        }
-                    });
+                        });
+                    }
                 }
                 if !addon.presets.is_empty() {
                     ui.add_space(10.0);
@@ -652,6 +739,40 @@ impl SettingsPage {
                     });
                 }
             });
+    }
+
+    fn estimate_setting_width(&self, ui: &Ui, addon: &Manifest, setting: &Setting) -> f32 {
+        let name = self.locale.addon(
+            &addon.id,
+            &format!("settings-name-{}", setting.id),
+            &setting.name,
+        );
+        let label_w =
+            text::measure_width(ui.ctx(), &name.to_uppercase(), TextStyle::gui(12.0).bold());
+        let control_w = match setting.kind {
+            SettingKind::Boolean => 22.0,
+            SettingKind::Color => 100.0 + 44.0,
+            SettingKind::Integer
+            | SettingKind::PositiveInteger
+            | SettingKind::Untranslated
+            | SettingKind::String
+            | SettingKind::Key => 75.0 + 44.0,
+            SettingKind::Select => setting
+                .potential_values
+                .iter()
+                .map(|choice| {
+                    let key = format!(
+                        "settings-select-{}-{}",
+                        setting.id,
+                        display_value(&choice.id)
+                    );
+                    let label = self.locale.addon(&addon.id, &key, &choice.name);
+                    width_of(ui, label, 14.0) + 24.0
+                })
+                .sum(),
+        };
+        // 10px left + 10px right margin + 10px label-to-control gap + safety padding
+        label_w + control_w + 36.0
     }
 
     fn setting(
@@ -688,7 +809,7 @@ impl SettingsPage {
                     match setting.kind {
                         SettingKind::Boolean => {
                             let mut checked = value.as_bool().unwrap_or(false);
-                            if ui.checkbox(&mut checked, "").changed() {
+                            if fancy_checkbox(ui, &mut checked, colors) {
                                 update = Some(json!(checked));
                             }
                         }
@@ -1019,23 +1140,57 @@ fn button_text<'a>(label: &str, colors: &Colors<'_>) -> Button<'a> {
         .min_size(vec2(0.0, 32.0))
 }
 
+fn fancy_checkbox(ui: &mut Ui, checked: &mut bool, colors: &Colors<'_>) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        *checked = !*checked;
+    }
+    let dark = colors.theme.mode == Mode::Dark;
+    if *checked {
+        ui.painter()
+            .rect_filled(rect, 4, colors.theme.looks_secondary);
+        let pts = [
+            pos2(rect.left() + 4.5, rect.center().y + 0.5),
+            pos2(rect.left() + 8.5, rect.bottom() - 5.0),
+            pos2(rect.right() - 4.0, rect.top() + 5.0),
+        ];
+        ui.painter().add(egui::Shape::line(
+            pts.to_vec(),
+            Stroke::new(2.2, Color32::WHITE),
+        ));
+    } else {
+        let border_color = if response.hovered() {
+            colors.theme.looks_secondary
+        } else if dark {
+            rgb(0x888888)
+        } else {
+            rgb(0x999999)
+        };
+        ui.painter().rect(
+            rect,
+            4,
+            colors.input,
+            Stroke::new(1.5, border_color),
+            StrokeKind::Inside,
+        );
+    }
+    response.clicked()
+}
+
 fn reset_button(ui: &mut Ui, colors: &Colors<'_>, label: &str, text_field: bool) -> bool {
     let height = if text_field { 35.0 } else { 30.0 };
     let radius = if text_field { 20 } else { 4 };
     let response: Response = ui.add_sized(
         vec2(44.0, height),
-        Button::image(
-            icon!("undo")
-                .tint(colors.text)
-                .fit_to_exact_size(vec2(20.0, 20.0)),
-        )
-        .fill(colors.input)
-        .stroke(colors.border())
-        .corner_radius(CornerRadius {
-            ne: radius,
-            se: radius,
-            ..CornerRadius::ZERO
-        }),
+        Button::image(icon_tinted!("undo", colors.text).fit_to_exact_size(vec2(20.0, 20.0)))
+            .fill(colors.input)
+            .stroke(colors.border())
+            .corner_radius(CornerRadius {
+                ne: radius,
+                se: radius,
+                ..CornerRadius::ZERO
+            }),
     );
     response.on_hover_text(label).clicked()
 }
@@ -1058,7 +1213,7 @@ fn paint_switch(ui: &Ui, rect: Rect, enabled: bool, colors: &Colors<'_>) {
 }
 
 fn paint_expand(ui: &Ui, rect: Rect, color: Color32, expanded: bool, size: f32) {
-    let icon = icon!("expand").tint(color);
+    let icon = icon_tinted!("expand", color);
     let icon = if expanded {
         icon.uv(Rect::from_min_max(pos2(0.0, 1.0), pos2(1.0, 0.0)))
     } else {

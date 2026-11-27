@@ -487,13 +487,6 @@ impl eframe::App for RustWarpApp {
         #[cfg(not(target_arch = "wasm32"))]
         let capture: Option<String> = None;
         self.apply_appearance(&ctx);
-        if let Some(request) = self.state.addon_settings.take() {
-            let addon = match &request {
-                rw_core::AddonSettingsRequest::All => None,
-                rw_core::AddonSettingsRequest::Addon(id) => Some(id.as_str()),
-            };
-            rw_addons::Addons::open_settings(&ctx, addon);
-        }
         self.addons
             .before_frame(&ctx, &mut self.state, self.rt.as_mut());
         if capture.as_deref() == Some("stage-running") {
@@ -749,6 +742,13 @@ impl eframe::App for RustWarpApp {
         }
 
         rw_gui::modals::show(&ctx, state, rt, &theme);
+        if let Some(request) = state.addon_settings.take() {
+            let addon = match &request {
+                rw_core::AddonSettingsRequest::All => None,
+                rw_core::AddonSettingsRequest::Addon(id) => Some(id.as_str()),
+            };
+            rw_addons::Addons::open_settings(&ctx, addon);
+        }
         rt.set_stage_rect(state.stage_rect);
         let browser_fullscreen = !state.embedded
             && state.fullscreen
@@ -1590,6 +1590,28 @@ mod tests {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn register_pagehide_destroy(runner: eframe::WebRunner) {
+    use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let on_pagehide = Closure::wrap(Box::new(move |event: web_sys::Event| {
+        let persisted = js_sys::Reflect::get(&event, &JsValue::from_str("persisted"))
+            .ok()
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if !persisted {
+            runner.destroy();
+        }
+    }) as Box<dyn FnMut(web_sys::Event)>);
+    let _ = window.add_event_listener_with_callback(
+        "pagehide",
+        on_pagehide.as_ref().unchecked_ref(),
+    );
+    on_pagehide.forget();
+}
+
 /// ブラウザ向けの入口。web/ のホストから `start("rustwarp-canvas")` で呼ぶ。
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
@@ -1600,7 +1622,9 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
         .and_then(|d| d.get_element_by_id(&canvas_id))
         .ok_or("canvas not found")?
         .dyn_into::<web_sys::HtmlCanvasElement>()?;
-    eframe::WebRunner::new()
+    let runner = eframe::WebRunner::new();
+    register_pagehide_destroy(runner.clone());
+    runner
         .start(
             canvas.clone(),
             eframe::WebOptions::default(),
@@ -1655,6 +1679,7 @@ impl eframe::App for AddonsPageApp {
 
 /// アドオン設定ページ (`addons.html`) 向けの軽量エントリポイント。
 /// VM やステージレンダラーを起動せず、`egui_memory_ron` も永続化しない。
+/// タブ終了時は `pagehide` で即座に `WebRunner::destroy()` を呼び WebGL/WebGPU コンテキストを解放する。
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub async fn start_addons(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
@@ -1664,7 +1689,9 @@ pub async fn start_addons(canvas_id: String) -> Result<(), wasm_bindgen::JsValue
         .and_then(|d| d.get_element_by_id(&canvas_id))
         .ok_or("canvas not found")?
         .dyn_into::<web_sys::HtmlCanvasElement>()?;
-    eframe::WebRunner::new()
+    let runner = eframe::WebRunner::new();
+    register_pagehide_destroy(runner.clone());
+    runner
         .start(
             canvas,
             eframe::WebOptions::default(),
