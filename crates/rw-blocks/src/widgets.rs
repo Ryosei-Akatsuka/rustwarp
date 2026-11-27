@@ -1167,13 +1167,12 @@ impl Editor {
         );
         let settings = self.addon_settings.clone();
         let touch = numeric && (edit.touch || settings.as_deref().is_some_and(|settings| settings.enabled("number-pad")));
-        let mut options = if menu {
-            toolbox::menu_options(&self.workspace, state, block, arg)
-        } else {
-            Vec::new()
-        };
-        if let Some(settings) = settings.as_deref() {
-            settings.add_extra_keys(&block.opcode, &mut options);
+        if menu && edit.cached_options.is_none() {
+            let mut opts = toolbox::menu_options(&self.workspace, state, block, arg);
+            if let Some(settings) = settings.as_deref() {
+                settings.add_extra_keys(&block.opcode, &mut opts);
+            }
+            edit.cached_options = Some(opts);
         }
         let dropdown = menu || color || matrix || note || touch;
         let bounds = ui.max_rect().intersect(ui.ctx().content_rect());
@@ -1291,69 +1290,107 @@ impl Editor {
                 }
                 style.show(ui, |ui| {
                     if menu {
-                        let options = if let Some(settings) = settings.as_deref().filter(|settings| settings.enabled("editor-searchable-dropdowns"))
-                            && options.len() > 1
+                        let all_options = edit.cached_options.as_deref().unwrap_or(&[]);
+                        let filtered: Option<Vec<(String, String)>> = if let Some(settings) = settings
+                            .as_deref()
+                            .filter(|settings| settings.enabled("editor-searchable-dropdowns"))
+                            && all_options.len() > 1
                         {
                             let search = ui.add(egui::TextEdit::singleline(&mut edit.search).hint_text("Search"));
                             if edit.fresh && arg.kind != "field_numberdropdown" { search.request_focus(); }
-                            settings.filter_dropdown(&edit.search, options.into_iter().map(|(label, value)| (value, label)))
-                                .into_iter().map(|(value, label)| (label, value)).collect()
-                        } else { options };
-                        egui::ScrollArea::vertical()
-                            .max_height(240.0)
-                            .show(ui, |ui| {
-                                for (label, value) in options {
-                                    let record = sound_menu
-                                        && value == definitions::CALLBACK_OPTION_VALUE
-                                        && label == "record...";
-                                    if ui
-                                        .selectable_label(!record && edit.value == value, &label)
-                                        .clicked()
+                            if edit.search.is_empty() {
+                                None
+                            } else {
+                                Some(
+                                    settings
+                                        .filter_dropdown(
+                                            &edit.search,
+                                            all_options.iter().map(|(label, value)| (value.clone(), label.clone())),
+                                        )
+                                        .into_iter()
+                                        .map(|(value, label)| (label, value))
+                                        .collect(),
+                                )
+                            }
+                        } else {
+                            None
+                        };
+                        let visible_options = filtered.as_deref().unwrap_or(all_options);
+                        let mut render_option =
+                            |ui: &mut egui::Ui, label: &str, value: &str, close: &mut bool| {
+                                let record = sound_menu
+                                    && value == definitions::CALLBACK_OPTION_VALUE
+                                    && label == "record...";
+                                if ui
+                                    .selectable_label(!record && edit.value == value, label)
+                                    .clicked()
+                                {
+                                    if record {
+                                        raw(rt, "recordSound", json!([]));
+                                        *close = true;
+                                    } else {
+                                        selected = Some((label.to_owned(), value.to_owned()));
+                                    }
+                                }
+                            };
+                        let mut render_var_actions = |ui: &mut egui::Ui, close: &mut bool| {
+                            if arg.kind == "field_variable" {
+                                let kind = toolbox::variable_kind(arg);
+                                let item = if kind == "list" { "list" } else { "variable" };
+                                if kind == "broadcast_msg" {
+                                    if ui.button("New message").clicked() {
+                                        action = Some(Dialog::Variable {
+                                            request: None,
+                                            kind: kind.into(),
+                                            id: None,
+                                            value: String::new(),
+                                            cloud: false,
+                                            local: false,
+                                            target_block: (!edit.from_flyout).then(|| {
+                                                (edit.block.clone(), arg.name.clone())
+                                            }),
+                                        });
+                                    }
+                                    if self.workspace.variables.contains_key(&edit.value)
+                                        && settings.as_deref().is_some_and(|settings| settings.enabled("rename-broadcasts"))
+                                        && ui.button("Rename message").clicked()
                                     {
-                                        if record {
-                                            raw(rt, "recordSound", json!([]));
-                                            close = true;
-                                        } else {
-                                            selected = Some((label, value));
-                                        }
+                                        self.rename_dialog(edit.value.clone());
+                                        *close = true;
+                                    }
+                                } else if self.workspace.variables.contains_key(&edit.value) {
+                                    if ui.button(format!("Rename {item}")).clicked() {
+                                        self.rename_dialog(edit.value.clone());
+                                        *close = true;
+                                    }
+                                    if ui.button(format!("Delete {item}")).clicked() {
+                                        action =
+                                            Some(Dialog::DeleteVariable(edit.value.clone()));
                                     }
                                 }
-                                if arg.kind == "field_variable" {
-                                    let kind = toolbox::variable_kind(arg);
-                                    let item = if kind == "list" { "list" } else { "variable" };
-                                    if kind == "broadcast_msg" {
-                                        if ui.button("New message").clicked() {
-                                            action = Some(Dialog::Variable {
-                                                request: None,
-                                                kind: kind.into(),
-                                                id: None,
-                                                value: String::new(),
-                                                cloud: false,
-                                                local: false,
-                                                target_block: (!edit.from_flyout).then(|| {
-                                                    (edit.block.clone(), arg.name.clone())
-                                                }),
-                                            });
-                                        }
-                                        if self.workspace.variables.contains_key(&edit.value)
-                                            && settings.as_deref().is_some_and(|settings| settings.enabled("rename-broadcasts"))
-                                            && ui.button("Rename message").clicked()
-                                        {
-                                            self.rename_dialog(edit.value.clone());
-                                            close = true;
-                                        }
-                                    } else if self.workspace.variables.contains_key(&edit.value) {
-                                        if ui.button(format!("Rename {item}")).clicked() {
-                                            self.rename_dialog(edit.value.clone());
-                                            close = true;
-                                        }
-                                        if ui.button(format!("Delete {item}")).clicked() {
-                                            action =
-                                                Some(Dialog::DeleteVariable(edit.value.clone()));
-                                        }
+                            }
+                        };
+                        if visible_options.len() > 24 {
+                            let row_height = ui.text_style_height(&egui::TextStyle::Button)
+                                + ui.spacing().button_padding.y * 2.0;
+                            egui::ScrollArea::vertical()
+                                .max_height(240.0)
+                                .show_rows(ui, row_height, visible_options.len(), |ui, range| {
+                                    for (label, value) in &visible_options[range] {
+                                        render_option(ui, label, value, &mut close);
                                     }
-                                }
-                            });
+                                });
+                            render_var_actions(ui, &mut close);
+                        } else {
+                            egui::ScrollArea::vertical()
+                                .max_height(240.0)
+                                .show(ui, |ui| {
+                                    for (label, value) in visible_options {
+                                        render_option(ui, label, value, &mut close);
+                                    }
+                                    render_var_actions(ui, &mut close);
+                                });
+                        }
                     }
                     if matrix {
                         crate::special_fields::edit_matrix(
@@ -1630,6 +1667,7 @@ impl Editor {
             hsv: None,
             eyedropper: false,
             matrix_painting: None,
+            cached_options: None,
         });
     }
 

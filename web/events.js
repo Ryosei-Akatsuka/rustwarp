@@ -44,10 +44,18 @@ function targetInfo(target) {
 
 export function connectEvents(vm, stage, emit, reportError, emitBinary) {
     const runtime = vm.runtime;
+    let cachedBlocksJson = null;
+    const encodedWorkspaceCache = new Map();
+    const getBlocksJson = () => {
+        if (cachedBlocksJson === null) {
+            cachedBlocksJson = JSON.stringify(runtime.getBlocksJSON());
+        }
+        return cachedBlocksJson;
+    };
     const updateToolbox = (target = vm.editingTarget) => emit('toolboxUpdate', {
         target: target?.id ?? null,
         xml: runtime.getBlocksXML(target).map(category => category.xml).join(''),
-        blocks_json: JSON.stringify(runtime.getBlocksJSON()),
+        blocks_json: getBlocksJson(),
     });
 
     vm.on('targetsUpdate', ({targetList, editingTarget}) => emit('targetsUpdate', {
@@ -79,16 +87,27 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
                         }
                     }
                 }
-                for (const id of unused) {
-                    delete stageTarget.variables[id];
+                if (unused.size > 0) {
+                    encodedWorkspaceCache.clear();
+                    for (const id of unused) {
+                        delete stageTarget.variables[id];
+                    }
                 }
             }
         }
         if (vm.editingTarget) {
             if (emitBinary) {
-                const blob = encodeWorkspaceBinary(vm);
-                if (blob) {
-                    emitBinary(frameWorkspaceBinary(vm.editingTarget.id, blob));
+                const targetId = vm.editingTarget.id;
+                let frame = encodedWorkspaceCache.get(targetId);
+                if (!frame) {
+                    const blob = encodeWorkspaceBinary(vm);
+                    if (blob) {
+                        frame = frameWorkspaceBinary(targetId, blob);
+                        encodedWorkspaceCache.set(targetId, frame);
+                    }
+                }
+                if (frame) {
+                    emitBinary(frame);
                 }
             }
             updateToolbox();
@@ -98,7 +117,10 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
         }
     };
 
-    vm.on('PROJECT_CHANGED', () => emit('projectChanged'));
+    vm.on('PROJECT_CHANGED', () => {
+        encodedWorkspaceCache.clear();
+        emit('projectChanged');
+    });
     vm.on('PROJECT_RUN_START', () => emit('runningChanged', {running: true}));
     vm.on('PROJECT_RUN_STOP', () => emit('runningChanged', {running: false}));
     vm.on('TURBO_MODE_ON', () => emit('turboModeChanged', {enabled: true}));
@@ -121,12 +143,22 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
     vm.renderer.on('UseHighQualityRenderChanged', enabled => emit('highQualityPenChanged', {enabled}));
 
     const updateExtension = type => category => {
+        cachedBlocksJson = null;
+        encodedWorkspaceCache.clear();
         emit(type, {id: category.id, category_json: JSON.stringify(category)});
         updateToolbox();
     };
     vm.on('EXTENSION_ADDED', updateExtension('extensionAdded'));
     vm.on('BLOCKSINFO_UPDATE', updateExtension('blocksInfoUpdate'));
-    runtime.on('TOOLBOX_EXTENSIONS_NEED_UPDATE', () => updateToolbox());
+    runtime.on('TOOLBOX_EXTENSIONS_NEED_UPDATE', () => {
+        cachedBlocksJson = null;
+        encodedWorkspaceCache.clear();
+        updateToolbox();
+    });
+    runtime.on('PROJECT_LOADED', () => {
+        cachedBlocksJson = null;
+        encodedWorkspaceCache.clear();
+    });
     vm.on('MONITORS_UPDATE', monitorMap => {
         const monitors = monitorMap.values().map(monitor => ({...monitor}));
         stage.updateMonitors(monitors);

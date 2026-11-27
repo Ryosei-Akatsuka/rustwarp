@@ -2349,7 +2349,6 @@ dependencies = [
  "rw-theme",
  "serde",
  "serde_json",
- "web-sys",
  "wgpu",
 ]
 

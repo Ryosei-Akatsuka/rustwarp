@@ -134,8 +134,16 @@ type PaletteSignature = (rw_theme::Mode, rw_theme::Accent, bool, bool);
 struct CachedTarget {
     target: Id,
     palette: PaletteSignature,
+    binary_hash: Option<u64>,
     workspace: Workspace,
     layout: Layout,
+}
+
+fn hash_bytes(data: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = rustc_hash::FxHasher::default();
+    data.hash(&mut hasher);
+    hasher.finish()
 }
 
 enum Press {
@@ -185,6 +193,7 @@ struct FieldEdit {
     hsv: Option<egui::ecolor::Hsva>,
     eyedropper: bool,
     matrix_painting: Option<bool>,
+    cached_options: Option<Vec<(String, String)>>,
 }
 
 struct StageColor {
@@ -234,10 +243,13 @@ pub struct Editor {
     addon_actions: Vec<AddonAction>,
     target: Option<String>,
     pending: BTreeMap<Id, Workspace>,
+    pending_binary: BTreeMap<Id, (u64, Vec<u8>)>,
+    binary_hash: Option<u64>,
     workspace: Workspace,
     history: History,
     definitions: Definitions,
     extension_definitions: BTreeMap<Id, Definitions>,
+    last_blocks_json: String,
     extension_xml: String,
     toolbox_target: Option<Id>,
     flyout: Flyout,
@@ -309,10 +321,13 @@ impl Editor {
             addon_actions: Vec::new(),
             target: None,
             pending: BTreeMap::new(),
+            pending_binary: BTreeMap::new(),
+            binary_hash: None,
             workspace: Workspace::default(),
             history: History::default(),
             definitions: Definitions::default(),
             extension_definitions: BTreeMap::new(),
+            last_blocks_json: String::new(),
             extension_xml: String::new(),
             toolbox_target: None,
             flyout: Flyout::default(),
@@ -458,6 +473,9 @@ impl Editor {
                 self.history = History::default();
                 self.positions.clear();
                 self.target_cache.clear();
+                self.pending.clear();
+                self.pending_binary.clear();
+                self.binary_hash = None;
                 self.workspace = Workspace::default();
                 self.layout_dirty = true;
                 self.flyout_dirty = true;
@@ -478,36 +496,43 @@ impl Editor {
             }
             Event::WorkspaceUpdate { target, xml } => {
                 if let Ok(workspace) = Workspace::parse(xml) {
+                    self.pending_binary.remove(target);
                     self.pending.insert(target.clone(), workspace);
                 }
             }
             Event::WorkspaceBinary { target, data } => {
-                if let Some(workspace) = Workspace::from_binary(data) {
-                    self.pending.insert(target.clone(), workspace);
-                }
+                self.pending.remove(target);
+                self.pending_binary
+                    .insert(target.clone(), (hash_bytes(data), data.clone()));
             }
             Event::ToolboxUpdate {
                 target,
                 xml,
                 blocks_json,
             } => {
-                if let Some(definitions) = load_extensions(blocks_json) {
-                    self.definitions = definitions;
-                    for extension in self.extension_definitions.values() {
-                        for (opcode, definition) in extension {
-                            self.definitions
-                                .entry(opcode.clone())
-                                .or_insert_with(|| definition.clone());
+                if *blocks_json != self.last_blocks_json {
+                    self.last_blocks_json.clone_from(blocks_json);
+                    if let Some(definitions) = load_extensions(blocks_json) {
+                        self.definitions = definitions;
+                        for extension in self.extension_definitions.values() {
+                            for (opcode, definition) in extension {
+                                self.definitions
+                                    .entry(opcode.clone())
+                                    .or_insert_with(|| definition.clone());
+                            }
                         }
+                        self.target_cache.clear();
+                        self.layout_dirty = true;
                     }
-                    self.target_cache.clear();
-                    self.layout_dirty = true;
                 }
-                self.extension_xml.clone_from(xml);
-                self.toolbox_target.clone_from(target);
-                self.flyout_dirty = true;
-                self.flyout_fields.clear();
-                self.monitor_specs.clear();
+                let xml_changed = self.extension_xml != *xml || self.toolbox_target != *target;
+                if xml_changed {
+                    self.extension_xml.clone_from(xml);
+                    self.toolbox_target.clone_from(target);
+                    self.flyout_dirty = true;
+                    self.flyout_fields.clear();
+                    self.monitor_specs.clear();
+                }
             }
             Event::ExtensionAdded { id, category_json }
             | Event::BlocksInfoUpdate { id, category_json } => {
@@ -548,10 +573,12 @@ impl Editor {
                 {
                     let workspace = std::mem::take(&mut self.workspace);
                     let layout = std::mem::take(&mut self.layout);
+                    let binary_hash = self.binary_hash.take();
                     self.target_cache.retain(|entry| entry.target != old);
                     self.target_cache.push(CachedTarget {
                         target: old,
                         palette,
+                        binary_hash,
                         workspace,
                         layout,
                     });
@@ -563,6 +590,8 @@ impl Editor {
             self.target.clone_from(&state.editing_target);
             self.history = History::default();
             self.pending
+                .retain(|id, _| self.target.as_ref() == Some(id));
+            self.pending_binary
                 .retain(|id, _| self.target.as_ref() == Some(id));
             (self.pan, self.zoom) = state
                 .editing_target
@@ -590,10 +619,12 @@ impl Editor {
             if let Some(cached) = restored {
                 self.workspace = cached.workspace;
                 self.layout = cached.layout;
+                self.binary_hash = cached.binary_hash;
                 self.layout_dirty = false;
             } else {
                 self.workspace = Workspace::default();
                 self.layout = Layout::default();
+                self.binary_hash = None;
                 self.layout_dirty = true;
             }
             self.flyout_dirty = true;
@@ -603,12 +634,29 @@ impl Editor {
                 });
             }
         }
+        if let Some((hash, data)) = self
+            .target
+            .as_ref()
+            .and_then(|target| self.pending_binary.remove(target))
+            && self.binary_hash != Some(hash)
+            && let Some(next) = Workspace::from_binary(&data)
+        {
+            self.binary_hash = Some(hash);
+            if self.workspace != next {
+                self.cancel_drag();
+                self.workspace = next;
+                self.layout_dirty = true;
+                self.flyout_dirty = true;
+                self.cancel_field(rt);
+            }
+        }
         if let Some(next) = self
             .target
             .as_ref()
             .and_then(|target| self.pending.remove(target))
             && self.workspace != next
         {
+            self.binary_hash = None;
             self.cancel_drag();
             self.workspace = next;
             self.layout_dirty = true;
@@ -874,6 +922,7 @@ impl Editor {
             self.flyout_dirty = true;
         }
         self.history.record(before);
+        self.binary_hash = None;
         self.layout_dirty = true;
     }
 

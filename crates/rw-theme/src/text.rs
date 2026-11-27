@@ -250,14 +250,15 @@ pub struct AtlasDraw<'a> {
     pub scale: f64,
 }
 
-/// Rasterize a batch of white text runs onto a shared offscreen 2D canvas for direct GPU upload
-/// via `wgpu::Queue::copy_external_image_to_texture` (zero `getImageData` readbacks).
+/// Rasterize a batch of white text runs onto a shared offscreen 2D canvas and return
+/// premultiplied RGBA8 pixels for universal `wgpu::Queue::write_texture` upload
+/// (works on both WebGPU and WebGL2 without downlevel external-copy flags).
 #[cfg(target_arch = "wasm32")]
 pub fn rasterize_atlas_batch(
     width: u32,
     height: u32,
     draws: &[AtlasDraw<'_>],
-) -> Option<web_sys::HtmlCanvasElement> {
+) -> Option<Vec<u8>> {
     web::rasterize_atlas_batch(width, height, draws)
 }
 

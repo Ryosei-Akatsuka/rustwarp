@@ -60,6 +60,7 @@ type LineMetricsCache = HashMap<(RunKey, Option<u32>), (f32, f32)>;
 struct Canvas {
     element: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
+    last_font: Option<(Font, Weight, u32)>,
 }
 
 thread_local! {
@@ -106,7 +107,19 @@ impl Canvas {
             .ok()??
             .dyn_into()
             .ok()?;
-        Some(Self { element, ctx })
+        Some(Self {
+            element,
+            ctx,
+            last_font: None,
+        })
+    }
+
+    fn set_font(&mut self, style: TextStyle) {
+        let key = (style.font, style.weight, style.size.to_bits());
+        if self.last_font != Some(key) {
+            self.ctx.set_font(&style.canvas_font());
+            self.last_font = Some(key);
+        }
     }
 }
 
@@ -127,7 +140,7 @@ fn measurements(key: RunKey, style: TextStyle) -> Option<Measurements> {
     }
 
     let result = with_canvas(|canvas| {
-        canvas.ctx.set_font(&style.canvas_font());
+        canvas.set_font(style);
         let metrics = canvas.ctx.measure_text(&key.text).ok()?;
         Some(read_metrics(metrics, style.size))
     })?;
@@ -169,9 +182,22 @@ pub(super) fn line_metrics(
     style: TextStyle,
     line_height: Option<f32>,
 ) -> Option<(f32, f32)> {
-    // An ASCII run uses the primary font. Fallbacks such as Japanese and emoji can make the
-    // normal line box taller, so the probe uses the actual text for those runs.
-    let sample = if value.is_ascii() { "Mg" } else { value };
+    // An ASCII run uses the primary font. Fallbacks such as Japanese/CJK and emoji can make the
+    // normal line box taller; bucket pure ASCII+CJK/Japanese strings to a single representative
+    // probe so non-English locales trigger 1 DOM reflow instead of hundreds.
+    let sample = if value.is_ascii() {
+        "Mg"
+    } else if value.chars().all(|c| {
+        c.is_ascii()
+            || matches!(
+                c as u32,
+                0x3000..=0x30FF | 0x4E00..=0x9FFF | 0xFF00..=0xFFEF
+            )
+    }) {
+        "Mgあ"
+    } else {
+        value
+    };
     let key = (RunKey::new(sample, style), line_height.map(f32::to_bits));
     if let Some(metrics) = LINE_METRICS.with_borrow(|cache| cache.get(&key).copied()) {
         return Some(metrics);
@@ -241,7 +267,7 @@ pub(super) fn rasterize_atlas_batch(
     width: u32,
     height: u32,
     draws: &[super::AtlasDraw<'_>],
-) -> Option<HtmlCanvasElement> {
+) -> Option<Vec<u8>> {
     if width == 0 || height == 0 || draws.is_empty() {
         return None;
     }
@@ -252,9 +278,11 @@ pub(super) fn rasterize_atlas_batch(
         let canvas = state.as_mut()?;
         if canvas.element.width() != width {
             canvas.element.set_width(width);
+            canvas.last_font = None;
         }
         if canvas.element.height() != height {
             canvas.element.set_height(height);
+            canvas.last_font = None;
         }
         let ctx = &canvas.ctx;
         ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0).ok()?;
@@ -262,24 +290,36 @@ pub(super) fn rasterize_atlas_batch(
         ctx.set_text_align("left");
         ctx.set_text_baseline("alphabetic");
         ctx.set_fill_style_str("#ffffff");
-        let mut last_style: Option<TextStyle> = None;
         for draw in draws {
-            if last_style != Some(draw.style) {
-                ctx.set_font(&draw.style.canvas_font());
-                last_style = Some(draw.style);
-            }
-            ctx.set_transform(
-                draw.scale,
-                0.0,
-                0.0,
-                draw.scale,
-                draw.origin_x,
-                draw.origin_y,
-            )
-            .ok()?;
-            let _ = ctx.fill_text(draw.text, 0.0, 0.0);
+            canvas.set_font(draw.style);
+            canvas
+                .ctx
+                .set_transform(
+                    draw.scale,
+                    0.0,
+                    0.0,
+                    draw.scale,
+                    draw.origin_x,
+                    draw.origin_y,
+                )
+                .ok()?;
+            let _ = canvas.ctx.fill_text(draw.text, 0.0, 0.0);
         }
-        Some(canvas.element.clone())
+        // Single readback for the entire batch (universal across WebGPU & WebGL2).
+        let mut pixels = canvas
+            .ctx
+            .get_image_data(0.0, 0.0, f64::from(width), f64::from(height))
+            .ok()?
+            .data()
+            .0;
+        // Premultiply pure-white glyphs: (255, 255, 255, a) -> (a, a, a, a).
+        for px in pixels.chunks_exact_mut(4) {
+            let a = px[3];
+            px[0] = a;
+            px[1] = a;
+            px[2] = a;
+        }
+        Some(pixels)
     })
 }
 

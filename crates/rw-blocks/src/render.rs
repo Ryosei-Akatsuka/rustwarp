@@ -308,7 +308,11 @@ struct GpuSolidBatch {
 }
 
 #[cfg(target_arch = "wasm32")]
-const ATLAS_SIZE: u32 = 2048;
+const MAX_ATLAS_WIDTH: u32 = 2048;
+#[cfg(target_arch = "wasm32")]
+const MAX_ATLAS_HEIGHT: u32 = 4096;
+#[cfg(target_arch = "wasm32")]
+const STRIP_MAX_HEIGHT: u32 = 2048;
 #[cfg(target_arch = "wasm32")]
 const ATLAS_MIPS: u32 = 5;
 
@@ -335,6 +339,8 @@ struct AtlasKey {
 
 #[cfg(target_arch = "wasm32")]
 struct GpuTextAtlas {
+    width: u32,
+    height: u32,
     texture: wgpu::Texture,
     mip_views: Vec<wgpu::TextureView>,
     bind_group: wgpu::BindGroup,
@@ -643,11 +649,14 @@ impl CallbackTrait for PaintWorkspace {
 #[cfg(target_arch = "wasm32")]
 impl GpuTextAtlas {
     fn new(device: &wgpu::Device, atlas_bgl: &wgpu::BindGroupLayout) -> Self {
+        let max_dim = device.limits().max_texture_dimension_2d;
+        let width = max_dim.min(MAX_ATLAS_WIDTH);
+        let height = max_dim.min(MAX_ATLAS_HEIGHT);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("RustWarp block text atlas"),
             size: wgpu::Extent3d {
-                width: ATLAS_SIZE,
-                height: ATLAS_SIZE,
+                width,
+                height,
                 depth_or_array_layers: 1,
             },
             mip_level_count: ATLAS_MIPS,
@@ -699,6 +708,8 @@ impl GpuTextAtlas {
             ],
         });
         Self {
+            width,
+            height,
             texture,
             mip_views,
             bind_group,
@@ -721,15 +732,15 @@ impl GpuTextAtlas {
 
     fn alloc(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
         let pad = 2u32;
-        if w + pad * 2 > ATLAS_SIZE || h + pad * 2 > ATLAS_SIZE {
+        if w + pad * 2 > self.width || h + pad * 2 > self.height {
             return None;
         }
-        if self.cursor_x + w + pad > ATLAS_SIZE {
+        if self.cursor_x + w + pad > self.width {
             self.cursor_x = 1;
             self.cursor_y += self.shelf_h + pad;
             self.shelf_h = 0;
         }
-        if self.cursor_y + h + pad > ATLAS_SIZE {
+        if self.cursor_y + h + pad > self.height {
             return None;
         }
         let x = self.cursor_x;
@@ -809,27 +820,160 @@ fn build_text_batch(
         }
     }
 
-    // 2. Identify missing entries and pack them into a single batched scratch strip upload!
+    // 2. Identify missing entries and pack directly into horizontal atlas bands so each flush
+    // uploads in 1–2 `queue.write_texture` calls instead of one call per glyph.
     struct PendingUpload {
         key: AtlasKey,
         style: TextStyle,
-        strip_x: u32,
-        strip_y: u32,
         atlas_x: u32,
         atlas_y: u32,
         w: u32,
         h: u32,
-        origin_x: f64,
-        origin_y: f64,
+        ink_left: i32,
+        ink_top: i32,
         glyph: AtlasGlyph,
     }
 
     let mut pending: Vec<PendingUpload> = Vec::new();
-    let mut strip_x = 0u32;
-    let mut strip_y = 0u32;
-    let mut strip_row_h = 0u32;
-    let mut strip_max_w = 0u32;
-    let inv_atlas = 1.0 / ATLAS_SIZE as f32;
+    let mut band_y0 = 0u32;
+    let mut band_first_x0 = 0u32;
+    let mut band_max_x = 0u32;
+    let mut band_max_y = 0u32;
+    let mut uploaded_any = false;
+    let atlas_w = atlas.width;
+    let atlas_h = atlas.height;
+    let inv_w = 1.0 / atlas_w as f32;
+    let inv_h = 1.0 / atlas_h as f32;
+
+    let flush_band = |pending: &mut Vec<PendingUpload>,
+                      band_y0: &mut u32,
+                      band_first_x0: &mut u32,
+                      band_max_x: &mut u32,
+                      band_max_y: &mut u32,
+                      atlas: &mut GpuTextAtlas,
+                      uploaded_any: &mut bool| {
+        if pending.is_empty() {
+            return;
+        }
+        let y0 = *band_y0;
+        let first_x0 = *band_first_x0;
+        let bw = (*band_max_x).clamp(1, atlas_w);
+        let bh = band_max_y.saturating_sub(y0).clamp(1, STRIP_MAX_HEIGHT);
+        let draws: Vec<text::AtlasDraw<'_>> = pending
+            .iter()
+            .map(|p| text::AtlasDraw {
+                text: &p.key.text,
+                style: p.style,
+                origin_x: f64::from(p.atlas_x) - f64::from(p.ink_left),
+                origin_y: f64::from(p.atlas_y - y0) - f64::from(p.ink_top),
+                scale: 1.0,
+            })
+            .collect();
+        if let Some(rgba) = text::rasterize_atlas_batch(bw, bh, &draws) {
+            let row_bytes = bw * 4;
+            if first_x0 == 0 {
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &atlas.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &rgba,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row_bytes),
+                        rows_per_image: None,
+                    },
+                    wgpu::Extent3d {
+                        width: bw,
+                        height: bh,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            } else {
+                let mut first_max_x = first_x0;
+                let mut first_h = 0u32;
+                let mut rest_y0 = u32::MAX;
+                let mut rest_max_x = 0u32;
+                for p in pending.iter() {
+                    if p.atlas_y == y0 {
+                        first_max_x = first_max_x.max(p.atlas_x + p.w);
+                        first_h = first_h.max(p.h);
+                    } else {
+                        rest_y0 = rest_y0.min(p.atlas_y);
+                        rest_max_x = rest_max_x.max(p.atlas_x + p.w);
+                    }
+                }
+                let first_w = first_max_x.saturating_sub(first_x0);
+                if first_w > 0 && first_h > 0 {
+                    queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &atlas.texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d {
+                                x: first_x0,
+                                y: y0,
+                                z: 0,
+                            },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &rgba[(first_x0 as usize * 4)..],
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(row_bytes),
+                            rows_per_image: None,
+                        },
+                        wgpu::Extent3d {
+                            width: first_w,
+                            height: first_h,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+                if rest_y0 < u32::MAX && rest_max_x > 0 {
+                    let rel_y = rest_y0 - y0;
+                    let rest_h = (*band_max_y).saturating_sub(rest_y0);
+                    if rest_h > 0 {
+                        let start = (rel_y * bw) as usize * 4;
+                        queue.write_texture(
+                            wgpu::TexelCopyTextureInfo {
+                                texture: &atlas.texture,
+                                mip_level: 0,
+                                origin: wgpu::Origin3d {
+                                    x: 0,
+                                    y: rest_y0,
+                                    z: 0,
+                                },
+                                aspect: wgpu::TextureAspect::All,
+                            },
+                            &rgba[start..],
+                            wgpu::TexelCopyBufferLayout {
+                                offset: 0,
+                                bytes_per_row: Some(row_bytes),
+                                rows_per_image: None,
+                            },
+                            wgpu::Extent3d {
+                                width: rest_max_x,
+                                height: rest_h,
+                                depth_or_array_layers: 1,
+                            },
+                        );
+                    }
+                }
+            }
+            for p in pending.drain(..) {
+                atlas.entries.insert(p.key, p.glyph);
+            }
+            *uploaded_any = true;
+        } else {
+            pending.clear();
+        }
+        *band_y0 = 0;
+        *band_first_x0 = 0;
+        *band_max_x = 0;
+        *band_max_y = 0;
+    };
 
     for &(sid, size_bits) in &needed {
         let text = &scene.unique_strings[sid as usize];
@@ -861,34 +1005,55 @@ fn build_text_batch(
         let bottom = ink.ink_descent.ceil() as i32 + 1;
         let w = u32::try_from(right - left).ok().filter(|&v| v > 0)?;
         let h = u32::try_from(bottom - top).ok().filter(|&v| v > 0)?;
-        if w > ATLAS_SIZE - 4 || h > ATLAS_SIZE - 4 {
+        if w > atlas_w - 4 || h > STRIP_MAX_HEIGHT - 4 || h > atlas_h - 4 {
             continue;
         }
+
+        // Flush before allocating if the next glyph would push the current band past STRIP_MAX_HEIGHT.
+        if !pending.is_empty() {
+            let next_y = if atlas.cursor_x + w + 2 > atlas_w {
+                atlas.cursor_y + atlas.shelf_h + 2
+            } else {
+                atlas.cursor_y
+            };
+            if next_y + h > band_y0 + STRIP_MAX_HEIGHT {
+                flush_band(
+                    &mut pending,
+                    &mut band_y0,
+                    &mut band_first_x0,
+                    &mut band_max_x,
+                    &mut band_max_y,
+                    atlas,
+                    &mut uploaded_any,
+                );
+            }
+        }
+
+        let prev_x = atlas.cursor_x;
+        let prev_y = atlas.cursor_y;
         let (ax, ay) = match atlas.alloc(w, h) {
             Some(pos) => pos,
             None => {
-                // Atlas full: reset and re-allocate cleanly.
+                // Atlas full: reset and re-allocate cleanly from top.
                 atlas.reset();
                 pending.clear();
-                strip_x = 0;
-                strip_y = 0;
-                strip_row_h = 0;
-                strip_max_w = 0;
+                band_y0 = 0;
+                band_first_x0 = 0;
+                band_max_x = 0;
+                band_max_y = 0;
                 atlas.alloc(w, h)?
             }
         };
 
-        // Pack into the temporary strip canvas (max width 2048).
-        if strip_x + w > ATLAS_SIZE {
-            strip_x = 0;
-            strip_y += strip_row_h + 1;
-            strip_row_h = 0;
+        if pending.is_empty() {
+            band_y0 = ay;
+            band_first_x0 = if ay == prev_y && prev_x > 1 { ax } else { 0 };
+            band_max_x = ax + w;
+            band_max_y = ay + h;
+        } else {
+            band_max_x = band_max_x.max(ax + w);
+            band_max_y = band_max_y.max(ay + h);
         }
-        let sx = strip_x;
-        let sy = strip_y;
-        strip_x += w + 1;
-        strip_row_h = strip_row_h.max(h);
-        strip_max_w = strip_max_w.max(strip_x);
 
         // Baseline vertical offset from Align2::LEFT_CENTER:
         // box_top = center_y - line_height / 2, baseline_y = box_top + baseline
@@ -897,8 +1062,8 @@ fn build_text_batch(
         let baseline_from_center = ink.baseline - ink.line_height * 0.5;
         let inv_scale = 1.0 / build_scale;
         let glyph = AtlasGlyph {
-            uv_min: [ax as f32 * inv_atlas, ay as f32 * inv_atlas],
-            uv_max: [(ax + w) as f32 * inv_atlas, (ay + h) as f32 * inv_atlas],
+            uv_min: [ax as f32 * inv_w, ay as f32 * inv_h],
+            uv_max: [(ax + w) as f32 * inv_w, (ay + h) as f32 * inv_h],
             offset_min: [
                 left as f32 * inv_scale,
                 (baseline_from_center + top as f32) * inv_scale,
@@ -908,65 +1073,28 @@ fn build_text_batch(
         pending.push(PendingUpload {
             key,
             style,
-            strip_x: sx,
-            strip_y: sy,
             atlas_x: ax,
             atlas_y: ay,
             w,
             h,
-            origin_x: f64::from(sx) - f64::from(left),
-            origin_y: f64::from(sy) - f64::from(top),
+            ink_left: left,
+            ink_top: top,
             glyph,
         });
     }
 
-    if !pending.is_empty() {
-        let strip_w = strip_max_w.clamp(1, ATLAS_SIZE);
-        let strip_h = (strip_y + strip_row_h).clamp(1, ATLAS_SIZE);
-        let draws: Vec<text::AtlasDraw<'_>> = pending
-            .iter()
-            .map(|p| text::AtlasDraw {
-                text: &p.key.text,
-                style: p.style,
-                origin_x: p.origin_x,
-                origin_y: p.origin_y,
-                scale: 1.0,
-            })
-            .collect();
-        if let Some(canvas) = text::rasterize_atlas_batch(strip_w, strip_h, &draws) {
-            for p in &pending {
-                queue.copy_external_image_to_texture(
-                    &wgpu::CopyExternalImageSourceInfo {
-                        source: wgpu::ExternalImageSource::HTMLCanvasElement(canvas.clone()),
-                        origin: wgpu::Origin2d {
-                            x: p.strip_x,
-                            y: p.strip_y,
-                        },
-                        flip_y: false,
-                    },
-                    wgpu::CopyExternalImageDestInfo {
-                        texture: &atlas.texture,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: p.atlas_x,
-                            y: p.atlas_y,
-                            z: 0,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                        color_space: wgpu::PredefinedColorSpace::Srgb,
-                        premultiplied_alpha: true,
-                    },
-                    wgpu::Extent3d {
-                        width: p.w,
-                        height: p.h,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                atlas.entries.insert(p.key.clone(), p.glyph);
-            }
-            // Generate smooth GPU mipmaps right after uploading new atlas regions!
-            atlas.generate_mipmaps(device, encoder, mip_pipeline, mip_bgl);
-        }
+    flush_band(
+        &mut pending,
+        &mut band_y0,
+        &mut band_first_x0,
+        &mut band_max_x,
+        &mut band_max_y,
+        atlas,
+        &mut uploaded_any,
+    );
+    if uploaded_any {
+        // Generate smooth GPU mipmaps right after uploading new atlas regions!
+        atlas.generate_mipmaps(device, encoder, mip_pipeline, mip_bgl);
     }
     let _ = scale_f64;
 

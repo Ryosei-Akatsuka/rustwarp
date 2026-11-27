@@ -611,21 +611,21 @@ pub(crate) fn initialize_fields(
             {
                 continue;
             }
-            let choices = if is_menu(arg) {
-                menu_options(project, state, block, arg)
+            let first_choice = if is_menu(arg) {
+                first_menu_option(project, state, block, arg)
             } else {
-                Vec::new()
+                None
             };
-            let field = if let Some((label, value)) = choices.first() {
+            let field = if let Some((label, value)) = first_choice {
                 if arg.kind == "field_variable" {
                     Field {
-                        text: label.clone(),
-                        id: Some(value.clone()),
+                        text: label,
+                        id: Some(value),
                         variable_type: Some(variable_kind(arg).into()),
                     }
                 } else {
                     Field {
-                        text: value.clone(),
+                        text: value,
                         ..Field::default()
                     }
                 }
@@ -651,6 +651,47 @@ pub(crate) fn variable_kind(arg: &Arg) -> &str {
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
     }
+}
+
+pub(crate) fn first_menu_option(
+    project: &Workspace,
+    state: &AppState,
+    block: &crate::model::Block,
+    arg: &Arg,
+) -> Option<(String, String)> {
+    if arg.kind != "field_variable" {
+        if let Some(first) = arg.choices().into_iter().next()
+            && arg.dynamic_menu != "soundsMenu"
+            && arg.dynamic_menu != "cloneMenu"
+            && arg.dynamic_menu != "properties"
+        {
+            return Some(first);
+        }
+        match arg.dynamic_menu.as_str() {
+            "costumesMenu" => {
+                if let Some(c) = state.editing().and_then(|t| t.costumes.first()) {
+                    return Some((c.name.clone(), c.name.clone()));
+                }
+            }
+            "soundsMenu" => {
+                if let Some(s) = state.editing().and_then(|t| t.sounds.first()) {
+                    return Some((s.name.clone(), s.name.clone()));
+                }
+            }
+            "backdropNamesMenu" | "backdropsMenu" => {
+                if let Some(c) = state
+                    .targets
+                    .iter()
+                    .find(|t| t.is_stage)
+                    .and_then(|t| t.costumes.first())
+                {
+                    return Some((c.name.clone(), c.name.clone()));
+                }
+            }
+            _ => {}
+        }
+    }
+    menu_options(project, state, block, arg).into_iter().next()
 }
 
 pub(crate) fn menu_options(

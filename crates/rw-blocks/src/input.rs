@@ -613,6 +613,7 @@ impl Editor {
                 hsv: None,
                 eyedropper: false,
                 matrix_painting: None,
+                cached_options: None,
             });
         } else if !from_flyout {
             self.selected_block = Some(block.id.clone());

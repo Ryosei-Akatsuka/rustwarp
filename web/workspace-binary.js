@@ -69,8 +69,33 @@ class BinWriter {
     }
 
     str(s) {
-        const utf8 = encoder.encode(s == null ? '' : String(s));
-        this.bytes(utf8);
+        const text = s == null ? '' : String(s);
+        const len = text.length;
+        if (len === 0) {
+            this.u32(0);
+            return;
+        }
+        // Fast path for ASCII strings (block IDs, opcodes, numbers, field names):
+        // avoids allocating a temporary Uint8Array via TextEncoder per string.
+        let ascii = true;
+        for (let i = 0; i < len; i++) {
+            if (text.charCodeAt(i) > 0x7f) {
+                ascii = false;
+                break;
+            }
+        }
+        if (ascii) {
+            this.u32(len);
+            this.ensure(len);
+            const buf = this.buf;
+            let pos = this.pos;
+            for (let i = 0; i < len; i++) {
+                buf[pos++] = text.charCodeAt(i);
+            }
+            this.pos = pos;
+            return;
+        }
+        this.bytes(encoder.encode(text));
     }
 
     f32Array(arr) {
