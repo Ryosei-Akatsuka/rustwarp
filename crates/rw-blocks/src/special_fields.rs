@@ -17,22 +17,6 @@ pub(crate) fn matrix(value: &str) -> [bool; CELL_COUNT] {
     cells
 }
 
-pub(crate) fn matrix_thumbnail(
-    painter: &Painter,
-    origin: Pos2,
-    zoom: f32,
-    cells: &[bool; CELL_COUNT],
-    off: Color32,
-) {
-    for (index, lit) in cells.iter().enumerate() {
-        let rect = Rect::from_min_size(
-            origin + cell_origin(index, 4.0, 1.0) * zoom,
-            Vec2::splat(4.0 * zoom),
-        );
-        painter.rect_filled(rect, zoom, if *lit { Color32::WHITE } else { off });
-    }
-}
-
 fn cell_origin(index: usize, size: f32, gap: f32) -> Vec2 {
     Vec2::splat(gap) + vec2((index % GRID_X) as f32, (index / GRID_X) as f32) * (size + gap)
 }

@@ -213,6 +213,54 @@ pub fn measure(ctx: &Context, value: &str, style: TextStyle) -> Vec2 {
     layout(ctx, value, style, Overflow::Visible).size
 }
 
+/// Measure only the single-line horizontal advance width without triggering DOM line-box reflow.
+pub fn measure_width(ctx: &Context, value: &str, style: TextStyle) -> f32 {
+    if value.is_empty() {
+        return 0.0;
+    }
+    width(ctx, value, style.normalized())
+}
+
+/// Ink bounding box and vertical metrics for GPU text atlas packing on web.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy, Debug)]
+pub struct TextInk {
+    pub width: f32,
+    pub line_height: f32,
+    pub baseline: f32,
+    pub ink_left: f64,
+    pub ink_right: f64,
+    pub ink_ascent: f64,
+    pub ink_descent: f64,
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn measure_ink(value: &str, style: TextStyle) -> Option<TextInk> {
+    web::measure_ink(value, style.normalized())
+}
+
+/// Specification for one entry to draw into a batched white-on-transparent atlas strip canvas.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy)]
+pub struct AtlasDraw<'a> {
+    pub text: &'a str,
+    pub style: TextStyle,
+    pub origin_x: f64,
+    pub origin_y: f64,
+    pub scale: f64,
+}
+
+/// Rasterize a batch of white text runs onto a shared offscreen 2D canvas for direct GPU upload
+/// via `wgpu::Queue::copy_external_image_to_texture` (zero `getImageData` readbacks).
+#[cfg(target_arch = "wasm32")]
+pub fn rasterize_atlas_batch(
+    width: u32,
+    height: u32,
+    draws: &[AtlasDraw<'_>],
+) -> Option<web_sys::HtmlCanvasElement> {
+    web::rasterize_atlas_batch(width, height, draws)
+}
+
 pub fn layout(ctx: &Context, value: &str, style: TextStyle, overflow: Overflow) -> TextLayout {
     let style = style.normalized();
     let mut lines = Vec::new();

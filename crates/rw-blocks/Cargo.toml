@@ -17,8 +17,9 @@ serde.workspace = true
 serde_json.workspace = true
 roxmltree = "0.20"
 data-url = "0.3"
-lyon_tessellation = "1"
 bytemuck = { version = "1", features = ["derive"] }
+rustc-hash = "2"
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys.workspace = true
+web-sys = { workspace = true, features = ["HtmlCanvasElement"] }

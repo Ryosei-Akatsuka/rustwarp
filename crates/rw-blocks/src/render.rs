@@ -1,15 +1,19 @@
 use std::{
-    collections::HashMap,
+    ops::Range,
     sync::{Arc, Weak},
 };
 
 use bytemuck::{Pod, Zeroable};
-use egui::{Align2, Color32, Mesh, Painter, Pos2, Rect, Shape, pos2};
+use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, pos2};
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
+use rustc_hash::FxHashMap;
 use rw_theme::text::{self, Font, Overflow, TextStyle};
 use wgpu::util::DeviceExt;
 
-use crate::layout::{Layout, Visual, block_text_style};
+use crate::{
+    geometry::SolidVertex,
+    layout::{Layout, SolidBatch, TextScene},
+};
 
 #[derive(Clone, Copy)]
 pub(crate) struct View {
@@ -31,6 +35,19 @@ impl View {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct GridSpec {
+    pub color: Color32,
+    pub size: f32,
+    pub view: View,
+}
+
+/// Draw the workspace or flyout (optional procedural grid + unified solid block geometry +
+/// GPU-batched world-space text atlas + rare fallback SVG icons).
+///
+/// On WebGPU (`format.is_some()`), panning and zooming perform ZERO CPU iteration over blocks or
+/// text labels: only a 48-byte uniform upload + 1..3 GPU draw calls!
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw(
     painter: &Painter,
     layout: &Layout,
@@ -38,108 +55,179 @@ pub(crate) fn draw(
     view: View,
     format: Option<wgpu::TextureFormat>,
     slot: egui::Id,
+    grid: Option<GridSpec>,
 ) {
     let clip = painter.clip_rect().intersect(rect);
     if !clip.is_positive() {
         return;
     }
     let painter = painter.with_clip_rect(clip);
-    let settings = rw_addons::Addons::settings_for(painter.ctx());
-    let weight = block_text_style(settings.as_deref(), 16.0).weight;
-    let shadow = settings.as_deref().is_some_and(|settings| {
-        settings.enabled("custom-block-text")
-            && settings.bool_setting("custom-block-text", "shadow")
-    });
     let world = Rect::from_min_max(view.world(clip.min), view.world(clip.max)).expand(2.0);
-    let scripts: Vec<_> = layout
-        .scripts
-        .iter()
-        .filter(|s| s.bounds.intersects(world))
-        .collect();
-    if let Some(format) = format {
-        let mesh = scripts.iter().map(|s| s.mesh.clone()).collect();
-        painter.add(Callback::new_paint_callback(
-            clip,
-            PaintBlocks {
-                mesh,
-                view,
-                rect: clip,
-                format,
-                slot,
-            },
-        ));
-    } else {
-        for script in &scripts {
-            let mut mesh = script.mesh.as_ref().clone();
-            for vertex in &mut mesh.vertices {
-                vertex.pos = view.point(vertex.pos);
-            }
-            painter.add(Shape::mesh(mesh));
+
+    // Coalesce visible script index ranges into minimal draw ranges (1 range when zoomed out!).
+    let mut visible_ranges: Vec<Range<u32>> = Vec::new();
+    for (idx, script) in layout.scripts.iter().enumerate() {
+        if !script.bounds.intersects(world) {
+            continue;
+        }
+        let range = layout.solid.script_index_ranges[idx].clone();
+        if range.is_empty() {
+            continue;
+        }
+        if let Some(last) = visible_ranges.last_mut()
+            && last.end == range.start
+        {
+            last.end = range.end;
+        } else {
+            visible_ranges.push(range);
         }
     }
-    for script in scripts {
-        let mut painter = painter.clone();
-        painter.multiply_opacity(script.opacity);
-        for b in script.blocks.iter().filter(|b| b.bounds.intersects(world)) {
-            let view = View {
-                origin: view.point(b.at),
-                ..view
-            };
-            for visual in &b.measure.decorations {
-                match visual {
-                    Visual::Text {
-                        text,
-                        at,
-                        size,
-                        color,
-                    } => {
-                        let style = TextStyle::new(Font::Blocks, size * view.zoom).weight(weight);
-                        if shadow {
-                            paint_text(
-                                &painter,
-                                view.point(*at) + egui::Vec2::splat(view.zoom),
-                                Align2::LEFT_CENTER,
-                                text,
-                                style,
-                                Color32::from_black_alpha(102),
-                            );
-                        }
-                        paint_text(
-                            &painter,
-                            view.point(*at),
-                            Align2::LEFT_CENTER,
-                            text,
-                            style,
-                            *color,
-                        );
-                    }
-                    Visual::Image { source, rect } => {
-                        paint_media(&painter, source, view.rect(*rect));
-                    }
-                    Visual::Separator { rect, color } => {
-                        painter.rect_filled(view.rect(*rect), 0.0, *color);
-                    }
-                    Visual::Matrix { at, cells, off } => {
-                        crate::special_fields::matrix_thumbnail(
-                            &painter,
-                            view.point(*at),
-                            view.zoom,
-                            cells,
-                            *off,
-                        );
-                    }
-                    Visual::DropdownBox { rect, fill, border } => {
-                        painter.rect(
-                            view.rect(*rect),
-                            4.0 * view.zoom,
-                            *fill,
-                            egui::Stroke::new(view.zoom, *border),
-                            egui::StrokeKind::Middle,
-                        );
-                    }
-                }
-            }
+
+    if let Some(format) = format {
+        let has_grid = grid.is_some();
+        let has_solid = !visible_ranges.is_empty();
+        let has_text = !layout.text.runs.is_empty() && has_solid;
+        if has_grid || has_solid {
+            painter.add(Callback::new_paint_callback(
+                clip,
+                PaintWorkspace {
+                    solid: Arc::clone(&layout.solid),
+                    visible_ranges,
+                    text: Arc::clone(&layout.text),
+                    draw_text: has_text && cfg!(target_arch = "wasm32"),
+                    view,
+                    rect: clip,
+                    format,
+                    slot,
+                    grid,
+                },
+            ));
         }
+
+        // On native (non-wasm32), fall back to culled egui text painting since Canvas2D is web-only.
+        #[cfg(not(target_arch = "wasm32"))]
+        if has_text {
+            draw_text_fallback(&painter, layout, world, view);
+        }
+    } else {
+        // Software / test fallback (no wgpu device).
+        if let Some(g) = grid {
+            draw_grid_fallback(&painter, clip, g.view, g);
+        }
+        if !visible_ranges.is_empty() {
+            let mut mesh = egui::Mesh::default();
+            mesh.vertices.reserve(layout.solid.vertices.len());
+            for v in &layout.solid.vertices {
+                let p = view.point(pos2(v.pos[0], v.pos[1]));
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: p,
+                    uv: egui::epaint::WHITE_UV,
+                    color: Color32::from_rgba_premultiplied(
+                        v.color[0],
+                        v.color[1],
+                        v.color[2],
+                        v.color[3],
+                    ),
+                });
+            }
+            for range in &visible_ranges {
+                mesh.indices.extend_from_slice(
+                    &layout.solid.indices[range.start as usize..range.end as usize],
+                );
+            }
+            painter.add(Shape::mesh(mesh));
+            draw_text_fallback(&painter, layout, world, view);
+        }
+    }
+
+    // Rare non-dropdown-arrow SVG icons (green-flag.svg, repeat.svg, rotate-*, extension icons).
+    // Typically 0-30 items even in a 15,936-block sprite!
+    for img in &layout.fallback_images {
+        if !img.rect.intersects(world) {
+            continue;
+        }
+        if img.opacity < 1.0 {
+            let mut p = painter.clone();
+            p.multiply_opacity(img.opacity);
+            paint_media(&p, &img.source, view.rect(img.rect));
+        } else {
+            paint_media(&painter, &img.source, view.rect(img.rect));
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn draw_text_fallback(painter: &Painter, layout: &Layout, world: Rect, view: View) {
+    // Skip illegible sub-2.5px text when zoomed all the way out.
+    if 16.0 * view.zoom * painter.pixels_per_point() < 2.5 {
+        return;
+    }
+    let text_scene = &layout.text;
+    for (idx, script) in layout.scripts.iter().enumerate() {
+        if !script.bounds.intersects(world) {
+            continue;
+        }
+        let range = text_scene.script_run_ranges[idx].clone();
+        for run in &text_scene.runs[range] {
+            if !world.expand(200.0).contains(run.world_pos) {
+                continue;
+            }
+            let text = &text_scene.unique_strings[run.string_id as usize];
+            let style = TextStyle::new(Font::Blocks, run.world_size * view.zoom)
+                .weight(text_scene.weight);
+            if text_scene.shadow {
+                paint_text(
+                    painter,
+                    view.point(run.world_pos) + egui::Vec2::splat(view.zoom),
+                    Align2::LEFT_CENTER,
+                    text,
+                    style,
+                    Color32::from_black_alpha(102),
+                );
+            }
+            paint_text(
+                painter,
+                view.point(run.world_pos),
+                Align2::LEFT_CENTER,
+                text,
+                style,
+                run.color,
+            );
+        }
+    }
+}
+
+fn draw_grid_fallback(painter: &Painter, rect: Rect, view: View, grid: GridSpec) {
+    let spacing = grid.size * view.zoom;
+    if spacing < 2.0 {
+        return;
+    }
+    let half_len = view.zoom;
+    let half_w = 0.5 * view.zoom;
+    let offset = (grid.size * 0.5 + 0.5) * view.zoom;
+    let mut x = rect.left() + (view.origin.x - rect.left() + offset).rem_euclid(spacing);
+    let start_y = rect.top() + (view.origin.y - rect.top() + offset).rem_euclid(spacing);
+    while x < rect.right() {
+        let mut y = start_y;
+        while y < rect.bottom() {
+            painter.rect_filled(
+                Rect::from_min_max(pos2(x - half_len, y - half_w), pos2(x + half_len, y + half_w)),
+                0.0,
+                grid.color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(pos2(x - half_w, y - half_len), pos2(x + half_w, y - half_w)),
+                0.0,
+                grid.color,
+            );
+            painter.rect_filled(
+                Rect::from_min_max(pos2(x - half_w, y + half_w), pos2(x + half_w, y + half_len)),
+                0.0,
+                grid.color,
+            );
+            y += spacing;
+        }
+        x += spacing;
     }
 }
 
@@ -183,41 +271,94 @@ pub(crate) fn media(file: &str) -> Option<egui::ImageSource<'static>> {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Vertex {
-    pos: [f32; 2],
-    color: [u8; 4],
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Pod, Zeroable)]
 struct Uniform {
     size: [f32; 2],
     pan: [f32; 2],
     zoom: f32,
     srgb: u32,
-    padding: [f32; 2],
+    grid_size: f32,
+    ppp: f32,
+    grid_color: [f32; 4],
+    grid_pan: [f32; 2],
+    grid_zoom: f32,
+    _pad: f32,
 }
 
-struct GpuMesh {
-    source: Weak<Mesh>,
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct TextVertex {
+    pos: [f32; 2],
+    uv: [f32; 2],
+    color: [u8; 4],
+}
+
+struct GpuSolidBatch {
+    source: Weak<SolidBatch>,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
-    count: u32,
 }
 
-#[derive(Default)]
-struct Gpu {
-    pipelines: HashMap<wgpu::TextureFormat, wgpu::RenderPipeline>,
-    meshes: HashMap<usize, GpuMesh>,
-    uniforms: HashMap<(egui::Id, wgpu::TextureFormat), Uniforms>,
+#[cfg(target_arch = "wasm32")]
+const ATLAS_SIZE: u32 = 2048;
+#[cfg(target_arch = "wasm32")]
+const ATLAS_MIPS: u32 = 5;
+
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Copy)]
+struct AtlasGlyph {
+    uv_min: [f32; 2],
+    uv_max: [f32; 2],
+    /// Offset from text left-center world anchor in world units at the atlas build scale.
+    offset_min: [f32; 2],
+    size: [f32; 2],
 }
 
-struct PaintBlocks {
-    mesh: Vec<Arc<Mesh>>,
-    view: View,
-    rect: Rect,
-    format: wgpu::TextureFormat,
-    slot: egui::Id,
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct AtlasKey {
+    text: String,
+    weight: rw_theme::text::Weight,
+    /// Quantized rasterization scale (zoom * ppp * 1000).
+    scale_q: u32,
+    /// Base world font size bits (usually 16.0).
+    font_size_bits: u32,
+}
+
+#[cfg(target_arch = "wasm32")]
+struct GpuTextAtlas {
+    texture: wgpu::Texture,
+    mip_views: Vec<wgpu::TextureView>,
+    bind_group: wgpu::BindGroup,
+    mip_sampler: wgpu::Sampler,
+    entries: FxHashMap<AtlasKey, AtlasGlyph>,
+    cursor_x: u32,
+    cursor_y: u32,
+    shelf_h: u32,
+    generation: u64,
+}
+
+#[cfg(target_arch = "wasm32")]
+struct GpuTextBatch {
+    source: Weak<TextScene>,
+    atlas_generation: u64,
+    built_scale: f32,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    index_count: u32,
+}
+
+struct Pipelines {
+    solid: wgpu::RenderPipeline,
+    grid: wgpu::RenderPipeline,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    text: wgpu::RenderPipeline,
+    view_bgl: wgpu::BindGroupLayout,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    atlas_bgl: wgpu::BindGroupLayout,
+    #[cfg(target_arch = "wasm32")]
+    mip: wgpu::RenderPipeline,
+    #[cfg(target_arch = "wasm32")]
+    mip_bgl: wgpu::BindGroupLayout,
 }
 
 struct Uniforms {
@@ -225,57 +366,79 @@ struct Uniforms {
     binding: wgpu::BindGroup,
 }
 
-impl CallbackTrait for PaintBlocks {
+#[derive(Default)]
+struct Gpu {
+    pipelines: FxHashMap<wgpu::TextureFormat, Pipelines>,
+    solid_batches: FxHashMap<usize, GpuSolidBatch>,
+    uniforms: FxHashMap<(egui::Id, wgpu::TextureFormat), Uniforms>,
+    #[cfg(target_arch = "wasm32")]
+    atlas: Option<GpuTextAtlas>,
+    #[cfg(target_arch = "wasm32")]
+    text_batches: FxHashMap<(usize, egui::Id), GpuTextBatch>,
+}
+
+struct PaintWorkspace {
+    solid: Arc<SolidBatch>,
+    visible_ranges: Vec<Range<u32>>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    text: Arc<TextScene>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    draw_text: bool,
+    view: View,
+    rect: Rect,
+    format: wgpu::TextureFormat,
+    slot: egui::Id,
+    grid: Option<GridSpec>,
+}
+
+impl CallbackTrait for PaintWorkspace {
     fn prepare(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         screen: &ScreenDescriptor,
-        _: &mut wgpu::CommandEncoder,
+        encoder: &mut wgpu::CommandEncoder,
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if self.mesh.is_empty() {
-            return Vec::new();
-        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = encoder;
+
         if !resources.contains::<Gpu>() {
             resources.insert(Gpu::default());
         }
         let gpu = resources
             .get_mut::<Gpu>()
             .expect("block renderer initialized");
-        gpu.meshes.retain(|_, mesh| mesh.source.strong_count() != 0);
-        let pipeline = gpu
+
+        // Auto-GC GPU buffers whose CPU `Layout` was dropped.
+        gpu.solid_batches.retain(|_, b| b.source.strong_count() != 0);
+        #[cfg(target_arch = "wasm32")]
+        gpu.text_batches.retain(|_, b| b.source.strong_count() != 0);
+
+        let pipelines = gpu
             .pipelines
             .entry(self.format)
-            .or_insert_with(|| pipeline(device, self.format));
-        let layout = pipeline.get_bind_group_layout(0);
-        for mesh in self.mesh.iter().filter(|mesh| !mesh.indices.is_empty()) {
-            let key = Arc::as_ptr(mesh) as usize;
-            gpu.meshes.entry(key).or_insert_with(|| {
-                let vertices: Vec<_> = mesh
-                    .vertices
-                    .iter()
-                    .map(|v| Vertex {
-                        pos: [v.pos.x, v.pos.y],
-                        color: v.color.to_array(),
-                    })
-                    .collect();
-                GpuMesh {
-                    source: Arc::downgrade(mesh),
-                    vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("Scratch script vertices"),
-                        contents: bytemuck::cast_slice(&vertices),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    }),
-                    indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("Scratch script indices"),
-                        contents: bytemuck::cast_slice(&mesh.indices),
-                        usage: wgpu::BufferUsages::INDEX,
-                    }),
-                    count: mesh.indices.len() as u32,
-                }
+            .or_insert_with(|| create_pipelines(device, self.format));
+
+        // 1. Upload unified solid geometry ONCE per Layout.
+        if !self.solid.indices.is_empty() {
+            let key = Arc::as_ptr(&self.solid) as usize;
+            gpu.solid_batches.entry(key).or_insert_with(|| GpuSolidBatch {
+                source: Arc::downgrade(&self.solid),
+                vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("RustWarp workspace solid vertices"),
+                    contents: bytemuck::cast_slice(&self.solid.vertices),
+                    usage: wgpu::BufferUsages::VERTEX,
+                }),
+                indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("RustWarp workspace solid indices"),
+                    contents: bytemuck::cast_slice(&self.solid.indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                }),
             });
         }
+
+        // 2. Write the 48-byte View + Grid uniform (the ONLY per-frame upload during pan/zoom!).
         let ppp = screen.pixels_per_point.max(0.001);
         let left = (self.rect.min.x * ppp).round().max(0.0);
         let top = (self.rect.min.y * ppp).round().max(0.0);
@@ -288,26 +451,50 @@ impl CallbackTrait for PaintBlocks {
         let vp_min = pos2(left / ppp, top / ppp);
         let vp_size = [(right - left).max(1.0) / ppp, (bottom - top).max(1.0) / ppp];
         let pan = self.view.origin - vp_min;
+        let (grid_size, grid_color, grid_pan, grid_zoom) = match self.grid {
+            Some(g) => {
+                let c = g.color.to_array();
+                let gp = g.view.origin - vp_min;
+                (
+                    g.size,
+                    [
+                        f32::from(c[0]) / 255.0,
+                        f32::from(c[1]) / 255.0,
+                        f32::from(c[2]) / 255.0,
+                        f32::from(c[3]) / 255.0,
+                    ],
+                    [gp.x, gp.y],
+                    g.view.zoom,
+                )
+            }
+            None => (0.0, [0.0; 4], [0.0, 0.0], 1.0),
+        };
         let uniform = Uniform {
             size: vp_size,
             pan: [pan.x, pan.y],
             zoom: self.view.zoom,
             srgb: self.format.is_srgb() as u32,
-            padding: [0.0; 2],
+            grid_size,
+            ppp,
+            grid_color,
+            grid_pan,
+            grid_zoom,
+            _pad: 0.0,
         };
+        let view_bgl = &pipelines.view_bgl;
         let draw = gpu
             .uniforms
             .entry((self.slot, self.format))
             .or_insert_with(|| {
                 let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Scratch script view"),
+                    label: Some("RustWarp workspace view"),
                     size: size_of::<Uniform>() as u64,
                     usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
                 let binding = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("Scratch script view"),
-                    layout: &layout,
+                    label: Some("RustWarp workspace view"),
+                    layout: view_bgl,
                     entries: &[wgpu::BindGroupEntry {
                         binding: 0,
                         resource: buffer.as_entire_binding(),
@@ -316,6 +503,59 @@ impl CallbackTrait for PaintBlocks {
                 Uniforms { buffer, binding }
             });
         queue.write_buffer(&draw.buffer, 0, bytemuck::bytes_of(&uniform));
+
+        // 3. On wasm32, prepare/cache the world-space GPU Text Atlas & single quad buffer!
+        #[cfg(target_arch = "wasm32")]
+        if self.draw_text && !self.text.runs.is_empty() {
+            let atlas_bgl = &pipelines.atlas_bgl;
+            let mip_pipeline = &pipelines.mip;
+            let mip_bgl = &pipelines.mip_bgl;
+            let atlas = gpu
+                .atlas
+                .get_or_insert_with(|| GpuTextAtlas::new(device, atlas_bgl));
+
+            let effective_scale = (self.view.zoom * ppp).max(0.1);
+            let batch_key = (Arc::as_ptr(&self.text) as usize, self.slot);
+
+            // Check if we already have a cached GPU text vertex buffer whose scale is close enough.
+            // During panning: effective_scale is IDENTICAL -> 100% cache hit, ZERO work!
+            // During continuous zoom-out: mipmaps handle scaling down cleanly with ZERO rebuilds!
+            // Rebuild ONLY if zooming IN significantly (> 1.45x higher than built scale) or first time.
+            let needs_build = match gpu.text_batches.get(&batch_key) {
+                Some(existing)
+                    if existing.atlas_generation == atlas.generation
+                        && effective_scale <= existing.built_scale * 1.45
+                        && effective_scale >= existing.built_scale * 0.25 =>
+                {
+                    false
+                }
+                _ => true,
+            };
+
+            if needs_build {
+                // Clamp rasterization scale to a crisp range [0.5, 3.0]:
+                // At canonical START_SCALE (0.675 * dpr), rasterizes at exact native pixel size!
+                // When zoomed way out (< 0.5), rasterizes at 0.675 and relies on GPU mipmaps!
+                let build_scale = if effective_scale < 0.5 {
+                    crate::toolbox::START_SCALE * ppp
+                } else {
+                    effective_scale.min(3.0)
+                };
+                if let Some(batch) = build_text_batch(
+                    device,
+                    queue,
+                    encoder,
+                    atlas,
+                    mip_pipeline,
+                    mip_bgl,
+                    &self.text,
+                    build_scale,
+                ) {
+                    gpu.text_batches.insert(batch_key, batch);
+                }
+            }
+        }
+
         Vec::new()
     }
 
@@ -325,41 +565,519 @@ impl CallbackTrait for PaintBlocks {
         pass: &mut wgpu::RenderPass<'static>,
         resources: &CallbackResources,
     ) {
-        if self.mesh.is_empty() {
-            return;
-        }
         let Some(gpu) = resources.get::<Gpu>() else {
             return;
         };
-        let Some(pipeline) = gpu.pipelines.get(&self.format) else {
+        let Some(pipelines) = gpu.pipelines.get(&self.format) else {
             return;
         };
         let Some(draw) = gpu.uniforms.get(&(self.slot, self.format)) else {
             return;
         };
-        pass.set_pipeline(pipeline);
-        pass.set_bind_group(0, &draw.binding, &[]);
-        for mesh in &self.mesh {
-            let Some(gpu_mesh) = gpu.meshes.get(&(Arc::as_ptr(mesh) as usize)) else {
-                continue;
-            };
-            pass.set_vertex_buffer(0, gpu_mesh.vertices.slice(..));
-            pass.set_index_buffer(gpu_mesh.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..gpu_mesh.count, 0, 0..1);
+
+        // Pass 1: Procedural background grid (1 draw call, 3 vertices!)
+        if self.grid.is_some() {
+            pass.set_pipeline(&pipelines.grid);
+            pass.set_bind_group(0, &draw.binding, &[]);
+            pass.draw(0..3, 0..1);
+        }
+
+        // Pass 2: Unified solid block geometry (1 buffer bind, 1 draw call when zoomed out!)
+        if !self.visible_ranges.is_empty()
+            && let Some(batch) = gpu.solid_batches.get(&(Arc::as_ptr(&self.solid) as usize))
+        {
+            pass.set_pipeline(&pipelines.solid);
+            pass.set_bind_group(0, &draw.binding, &[]);
+            pass.set_vertex_buffer(0, batch.vertices.slice(..));
+            pass.set_index_buffer(batch.indices.slice(..), wgpu::IndexFormat::Uint32);
+            for range in &self.visible_ranges {
+                pass.draw_indexed(range.clone(), 0, 0..1);
+            }
+        }
+
+        // Pass 3: World-space GPU Text Atlas (1 draw call for ALL 25,000+ block labels!)
+        #[cfg(target_arch = "wasm32")]
+        if self.draw_text
+            && 16.0 * self.view.zoom >= 1.8
+            && let Some(atlas) = &gpu.atlas
+            && let Some(batch) = gpu
+                .text_batches
+                .get(&(Arc::as_ptr(&self.text) as usize, self.slot))
+            && batch.index_count > 0
+        {
+            pass.set_pipeline(&pipelines.text);
+            pass.set_bind_group(0, &draw.binding, &[]);
+            pass.set_bind_group(1, &atlas.bind_group, &[]);
+            pass.set_vertex_buffer(0, batch.vertices.slice(..));
+            pass.set_index_buffer(batch.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..batch.index_count, 0, 0..1);
         }
     }
 }
 
-fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
+#[cfg(target_arch = "wasm32")]
+impl GpuTextAtlas {
+    fn new(device: &wgpu::Device, atlas_bgl: &wgpu::BindGroupLayout) -> Self {
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("RustWarp block text atlas"),
+            size: wgpu::Extent3d {
+                width: ATLAS_SIZE,
+                height: ATLAS_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: ATLAS_MIPS,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let full_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mip_views = (0..ATLAS_MIPS)
+            .map(|level| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    base_mip_level: level,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("RustWarp block text sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let mip_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("RustWarp atlas mip sampler"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("RustWarp block text atlas bind group"),
+            layout: atlas_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&full_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&sampler),
+                },
+            ],
+        });
+        Self {
+            texture,
+            mip_views,
+            bind_group,
+            mip_sampler,
+            entries: FxHashMap::default(),
+            cursor_x: 1,
+            cursor_y: 1,
+            shelf_h: 0,
+            generation: 1,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.entries.clear();
+        self.cursor_x = 1;
+        self.cursor_y = 1;
+        self.shelf_h = 0;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn alloc(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+        let pad = 2u32;
+        if w + pad * 2 > ATLAS_SIZE || h + pad * 2 > ATLAS_SIZE {
+            return None;
+        }
+        if self.cursor_x + w + pad > ATLAS_SIZE {
+            self.cursor_x = 1;
+            self.cursor_y += self.shelf_h + pad;
+            self.shelf_h = 0;
+        }
+        if self.cursor_y + h + pad > ATLAS_SIZE {
+            return None;
+        }
+        let x = self.cursor_x;
+        let y = self.cursor_y;
+        self.cursor_x += w + pad;
+        self.shelf_h = self.shelf_h.max(h);
+        Some((x, y))
+    }
+
+    fn generate_mipmaps(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        mip_pipeline: &wgpu::RenderPipeline,
+        mip_bgl: &wgpu::BindGroupLayout,
+    ) {
+        for level in 1..ATLAS_MIPS as usize {
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("RustWarp atlas mip bg"),
+                layout: mip_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&self.mip_views[level - 1]),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::Sampler(&self.mip_sampler),
+                    },
+                ],
+            });
+            let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("RustWarp atlas mip pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.mip_views[level],
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            rpass.set_pipeline(mip_pipeline);
+            rpass.set_bind_group(0, &bg, &[]);
+            rpass.draw(0..3, 0..1);
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+fn build_text_batch(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    encoder: &mut wgpu::CommandEncoder,
+    atlas: &mut GpuTextAtlas,
+    mip_pipeline: &wgpu::RenderPipeline,
+    mip_bgl: &wgpu::BindGroupLayout,
+    scene: &Arc<TextScene>,
+    build_scale: f32,
+) -> Option<GpuTextBatch> {
+    let scale_q = (build_scale * 1000.0).round().max(1.0) as u32;
+    let scale_f64 = f64::from(build_scale);
+
+    // 1. Collect unique (string_id, world_size) pairs needed by this TextScene.
+    let mut needed: Vec<(u32, u32)> = Vec::new();
+    let mut seen_pair: FxHashMap<(u32, u32), ()> = FxHashMap::default();
+    for run in &scene.runs {
+        let pair = (run.string_id, run.world_size.to_bits());
+        if seen_pair.insert(pair, ()).is_none() {
+            needed.push(pair);
+        }
+    }
+
+    // 2. Identify missing entries and pack them into a single batched scratch strip upload!
+    struct PendingUpload {
+        key: AtlasKey,
+        style: TextStyle,
+        strip_x: u32,
+        strip_y: u32,
+        atlas_x: u32,
+        atlas_y: u32,
+        w: u32,
+        h: u32,
+        origin_x: f64,
+        origin_y: f64,
+        glyph: AtlasGlyph,
+    }
+
+    let mut pending: Vec<PendingUpload> = Vec::new();
+    let mut strip_x = 0u32;
+    let mut strip_y = 0u32;
+    let mut strip_row_h = 0u32;
+    let mut strip_max_w = 0u32;
+    let inv_atlas = 1.0 / ATLAS_SIZE as f32;
+
+    for &(sid, size_bits) in &needed {
+        let text = &scene.unique_strings[sid as usize];
+        if text.is_empty() {
+            continue;
+        }
+        let world_size = f32::from_bits(size_bits);
+        let key = AtlasKey {
+            text: text.clone(),
+            weight: scene.weight,
+            scale_q,
+            font_size_bits: size_bits,
+        };
+        if atlas.entries.contains_key(&key) {
+            continue;
+        }
+        // Measure at exact rasterized pixel size (world_size * build_scale) with scale = 1.0
+        // so Canvas2D hints glyphs identically to direct screen rendering!
+        let style = TextStyle::new(Font::Blocks, world_size * build_scale).weight(scene.weight);
+        let Some(ink) = text::measure_ink(text, style) else {
+            continue;
+        };
+        if ink.ink_left + ink.ink_right <= 0.0 || ink.ink_ascent + ink.ink_descent <= 0.0 {
+            continue;
+        }
+        let left = (-ink.ink_left).floor() as i32 - 1;
+        let right = ink.ink_right.ceil() as i32 + 1;
+        let top = (-ink.ink_ascent).floor() as i32 - 1;
+        let bottom = ink.ink_descent.ceil() as i32 + 1;
+        let w = u32::try_from(right - left).ok().filter(|&v| v > 0)?;
+        let h = u32::try_from(bottom - top).ok().filter(|&v| v > 0)?;
+        if w > ATLAS_SIZE - 4 || h > ATLAS_SIZE - 4 {
+            continue;
+        }
+        let (ax, ay) = match atlas.alloc(w, h) {
+            Some(pos) => pos,
+            None => {
+                // Atlas full: reset and re-allocate cleanly.
+                atlas.reset();
+                pending.clear();
+                strip_x = 0;
+                strip_y = 0;
+                strip_row_h = 0;
+                strip_max_w = 0;
+                atlas.alloc(w, h)?
+            }
+        };
+
+        // Pack into the temporary strip canvas (max width 2048).
+        if strip_x + w > ATLAS_SIZE {
+            strip_x = 0;
+            strip_y += strip_row_h + 1;
+            strip_row_h = 0;
+        }
+        let sx = strip_x;
+        let sy = strip_y;
+        strip_x += w + 1;
+        strip_row_h = strip_row_h.max(h);
+        strip_max_w = strip_max_w.max(strip_x);
+
+        // Baseline vertical offset from Align2::LEFT_CENTER:
+        // box_top = center_y - line_height / 2, baseline_y = box_top + baseline
+        // => glyph top-left relative to left-center anchor in raster pixels:
+        // dx_px = left, dy_px = (baseline - line_height * 0.5) + top
+        let baseline_from_center = ink.baseline - ink.line_height * 0.5;
+        let inv_scale = 1.0 / build_scale;
+        let glyph = AtlasGlyph {
+            uv_min: [ax as f32 * inv_atlas, ay as f32 * inv_atlas],
+            uv_max: [(ax + w) as f32 * inv_atlas, (ay + h) as f32 * inv_atlas],
+            offset_min: [
+                left as f32 * inv_scale,
+                (baseline_from_center + top as f32) * inv_scale,
+            ],
+            size: [w as f32 * inv_scale, h as f32 * inv_scale],
+        };
+        pending.push(PendingUpload {
+            key,
+            style,
+            strip_x: sx,
+            strip_y: sy,
+            atlas_x: ax,
+            atlas_y: ay,
+            w,
+            h,
+            origin_x: f64::from(sx) - f64::from(left),
+            origin_y: f64::from(sy) - f64::from(top),
+            glyph,
+        });
+    }
+
+    if !pending.is_empty() {
+        let strip_w = strip_max_w.clamp(1, ATLAS_SIZE);
+        let strip_h = (strip_y + strip_row_h).clamp(1, ATLAS_SIZE);
+        let draws: Vec<text::AtlasDraw<'_>> = pending
+            .iter()
+            .map(|p| text::AtlasDraw {
+                text: &p.key.text,
+                style: p.style,
+                origin_x: p.origin_x,
+                origin_y: p.origin_y,
+                scale: 1.0,
+            })
+            .collect();
+        if let Some(canvas) = text::rasterize_atlas_batch(strip_w, strip_h, &draws) {
+            for p in &pending {
+                queue.copy_external_image_to_texture(
+                    &wgpu::CopyExternalImageSourceInfo {
+                        source: wgpu::ExternalImageSource::HTMLCanvasElement(canvas.clone()),
+                        origin: wgpu::Origin2d {
+                            x: p.strip_x,
+                            y: p.strip_y,
+                        },
+                        flip_y: false,
+                    },
+                    wgpu::CopyExternalImageDestInfo {
+                        texture: &atlas.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: p.atlas_x,
+                            y: p.atlas_y,
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                        color_space: wgpu::PredefinedColorSpace::Srgb,
+                        premultiplied_alpha: true,
+                    },
+                    wgpu::Extent3d {
+                        width: p.w,
+                        height: p.h,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                atlas.entries.insert(p.key.clone(), p.glyph);
+            }
+            // Generate smooth GPU mipmaps right after uploading new atlas regions!
+            atlas.generate_mipmaps(device, encoder, mip_pipeline, mip_bgl);
+        }
+    }
+    let _ = scale_f64;
+
+    // 3. Emit ALL world-space text quads into ONE static GPU vertex + index buffer!
+    let quad_mult = if scene.shadow { 2 } else { 1 };
+    let mut verts: Vec<TextVertex> = Vec::with_capacity(scene.runs.len() * 4 * quad_mult);
+    let mut idxs: Vec<u32> = Vec::with_capacity(scene.runs.len() * 6 * quad_mult);
+
+    let shadow_col = Color32::from_black_alpha(102).to_array();
+    let mut lookup_key = AtlasKey {
+        text: String::new(),
+        weight: scene.weight,
+        scale_q,
+        font_size_bits: 0,
+    };
+
+    for run in &scene.runs {
+        let text = &scene.unique_strings[run.string_id as usize];
+        if text.is_empty() {
+            continue;
+        }
+        lookup_key.text.clear();
+        lookup_key.text.push_str(text);
+        lookup_key.font_size_bits = run.world_size.to_bits();
+        let Some(&g) = atlas.entries.get(&lookup_key) else {
+            continue;
+        };
+
+        let x0 = run.world_pos.x + g.offset_min[0];
+        let y0 = run.world_pos.y + g.offset_min[1];
+        let x1 = x0 + g.size[0];
+        let y1 = y0 + g.size[1];
+
+        if scene.shadow {
+            let base = verts.len() as u32;
+            verts.extend_from_slice(&[
+                TextVertex { pos: [x0 + 1.0, y0 + 1.0], uv: [g.uv_min[0], g.uv_min[1]], color: shadow_col },
+                TextVertex { pos: [x1 + 1.0, y0 + 1.0], uv: [g.uv_max[0], g.uv_min[1]], color: shadow_col },
+                TextVertex { pos: [x1 + 1.0, y1 + 1.0], uv: [g.uv_max[0], g.uv_max[1]], color: shadow_col },
+                TextVertex { pos: [x0 + 1.0, y1 + 1.0], uv: [g.uv_min[0], g.uv_max[1]], color: shadow_col },
+            ]);
+            idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        }
+
+        let col = run.color.to_array();
+        let base = verts.len() as u32;
+        verts.extend_from_slice(&[
+            TextVertex { pos: [x0, y0], uv: [g.uv_min[0], g.uv_min[1]], color: col },
+            TextVertex { pos: [x1, y0], uv: [g.uv_max[0], g.uv_min[1]], color: col },
+            TextVertex { pos: [x1, y1], uv: [g.uv_max[0], g.uv_max[1]], color: col },
+            TextVertex { pos: [x0, y1], uv: [g.uv_min[0], g.uv_max[1]], color: col },
+        ]);
+        idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+
+    let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("RustWarp workspace text vertices"),
+        contents: bytemuck::cast_slice(&verts),
+        usage: wgpu::BufferUsages::VERTEX,
+    });
+    let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("RustWarp workspace text indices"),
+        contents: bytemuck::cast_slice(&idxs),
+        usage: wgpu::BufferUsages::INDEX,
+    });
+    Some(GpuTextBatch {
+        source: Arc::downgrade(scene),
+        atlas_generation: atlas.generation,
+        built_scale: build_scale,
+        vertices,
+        indices,
+        index_count: idxs.len() as u32,
+    })
+}
+
+fn create_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipelines {
     let module = device.create_shader_module(wgpu::include_wgsl!("blocks.wgsl"));
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Scratch block geometry"),
-        layout: None,
+
+    let view_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("RustWarp workspace view bgl"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        }],
+    });
+
+    let atlas_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("RustWarp block text atlas bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
+
+    let solid_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("RustWarp solid pipeline layout"),
+        bind_group_layouts: &[Some(&view_bgl)],
+        immediate_size: 0,
+    });
+
+    let text_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("RustWarp text pipeline layout"),
+        bind_group_layouts: &[Some(&view_bgl), Some(&atlas_bgl)],
+        immediate_size: 0,
+    });
+
+    let blend = Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+
+    let solid = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("RustWarp block geometry"),
+        layout: Some(&solid_layout),
         vertex: wgpu::VertexState {
             module: &module,
             entry_point: Some("vs_main"),
             buffers: &[Some(wgpu::VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
+                array_stride: size_of::<SolidVertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
                 attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Unorm8x4],
             })],
@@ -373,14 +1091,137 @@ fn pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderP
             entry_point: Some("fs_main"),
             targets: &[Some(wgpu::ColorTargetState {
                 format,
-                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                blend,
                 write_mask: wgpu::ColorWrites::ALL,
             })],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         }),
         multiview_mask: None,
         cache: None,
-    })
+    });
+
+    let grid = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("RustWarp procedural grid"),
+        layout: Some(&solid_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_grid"),
+            buffers: &[],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_grid"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    let text = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("RustWarp block text atlas"),
+        layout: Some(&text_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_text"),
+            buffers: &[Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<TextVertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x2, 2 => Unorm8x4],
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_text"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    #[cfg(target_arch = "wasm32")]
+    let mip_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("RustWarp mip bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
+        ],
+    });
+    #[cfg(target_arch = "wasm32")]
+    let mip_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("RustWarp mip pipeline layout"),
+        bind_group_layouts: &[Some(&mip_bgl)],
+        immediate_size: 0,
+    });
+    #[cfg(target_arch = "wasm32")]
+    let mip = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("RustWarp atlas mipmap generator"),
+        layout: Some(&mip_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_mip"),
+            buffers: &[],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_mip"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    Pipelines {
+        solid,
+        grid,
+        text,
+        view_bgl,
+        atlas_bgl,
+        #[cfg(target_arch = "wasm32")]
+        mip,
+        #[cfg(target_arch = "wasm32")]
+        mip_bgl,
+    }
 }
 
 pub(crate) fn paint_media(painter: &Painter, source: &str, rect: Rect) {

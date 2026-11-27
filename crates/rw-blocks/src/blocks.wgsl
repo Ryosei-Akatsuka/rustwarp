@@ -3,10 +3,32 @@ struct View {
     pan: vec2<f32>,
     zoom: f32,
     srgb: u32,
-    padding: vec2<f32>,
+    grid_size: f32,
+    ppp: f32,
+    grid_color: vec4<f32>,
+    grid_pan: vec2<f32>,
+    grid_zoom: f32,
+    _pad: f32,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
+
+fn to_target_color(c: vec4<f32>) -> vec4<f32> {
+    if view.srgb == 0u {
+        return c;
+    }
+    let rgb = c.rgb / max(c.a, 0.0001);
+    let linear = select(
+        pow((rgb + 0.055) / 1.055, vec3<f32>(2.4)),
+        rgb / 12.92,
+        rgb <= vec3<f32>(0.04045)
+    );
+    return vec4<f32>(linear * c.a, c.a);
+}
+
+// ---------------------------------------------------------------------------
+// 1. Solid block geometry (world coordinates -> viewport clip space)
+// ---------------------------------------------------------------------------
 
 struct VertexOutput {
     @builtin(position) clip: vec4<f32>,
@@ -19,10 +41,114 @@ struct VertexOutput {
 }
 
 @fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
-    if view.srgb == 0u {
-        return input.color;
+    return to_target_color(input.color);
+}
+
+// ---------------------------------------------------------------------------
+// 2. Procedural workspace / flyout grid (1 fullscreen triangle, 0 CPU loops)
+// ---------------------------------------------------------------------------
+
+struct GridOutput {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) local: vec2<f32>,
+}
+
+@vertex fn vs_grid(@builtin(vertex_index) idx: u32) -> GridOutput {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    let p = pos[idx];
+    let uv = vec2<f32>(0.5 * (p.x + 1.0), 0.5 * (1.0 - p.y));
+    return GridOutput(vec4<f32>(p, 0.0, 1.0), uv * view.size);
+}
+
+@fragment fn fs_grid(input: GridOutput) -> @location(0) vec4<f32> {
+    if view.grid_size <= 0.0 || view.grid_color.a <= 0.0 {
+        discard;
     }
-    let rgb = input.color.rgb / max(input.color.a, 0.0001);
-    let linear = select(pow((rgb + 0.055) / 1.055, vec3<f32>(2.4)), rgb / 12.92, rgb <= vec3<f32>(0.04045));
-    return vec4<f32>(linear * input.color.a, input.color.a);
+    let spacing = view.grid_size * view.grid_zoom;
+    if spacing < 2.0 {
+        discard;
+    }
+    let offset = (view.grid_size * 0.5 + 0.5) * view.grid_zoom;
+    let rel = input.local - view.grid_pan - vec2<f32>(offset, offset);
+    let wrapped = rel - floor(rel / spacing + 0.5) * spacing;
+    let d = abs(wrapped);
+
+    let half_len = view.grid_zoom;
+    let half_w = 0.5 * view.grid_zoom;
+    let inv_px = 0.5 / max(view.ppp, 1.0);
+
+    // Analytic coverage of horizontal arm + vertical arm (union, zero center double-blend)
+    let hx = clamp((half_len + inv_px - d.x) * view.ppp, 0.0, 1.0);
+    let hy = clamp((half_w + inv_px - d.y) * view.ppp, 0.0, 1.0);
+    let vx = clamp((half_w + inv_px - d.x) * view.ppp, 0.0, 1.0);
+    let vy = clamp((half_len + inv_px - d.y) * view.ppp, 0.0, 1.0);
+    let cov = max(hx * hy, vx * vy);
+    if cov <= 0.001 {
+        discard;
+    }
+    let fade = clamp((spacing - 2.0) / 4.0, 0.0, 1.0);
+    let c = view.grid_color * (cov * fade);
+    return to_target_color(c);
+}
+
+// ---------------------------------------------------------------------------
+// 3. World-space GPU Text Atlas quads (1 draw call for all 25,000+ labels)
+// ---------------------------------------------------------------------------
+
+@group(1) @binding(0) var atlas_tex: texture_2d<f32>;
+@group(1) @binding(1) var atlas_sampler: sampler;
+
+struct TextOutput {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+}
+
+@vertex fn vs_text(
+    @location(0) position: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: vec4<f32>,
+) -> TextOutput {
+    let xy = (position * view.zoom + view.pan) / view.size;
+    return TextOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), uv, color);
+}
+
+@fragment fn fs_text(input: TextOutput) -> @location(0) vec4<f32> {
+    let sample_a = textureSample(atlas_tex, atlas_sampler, input.uv).a;
+    if sample_a <= 0.002 {
+        discard;
+    }
+    let base = to_target_color(input.color);
+    return base * sample_a;
+}
+
+// ---------------------------------------------------------------------------
+// 4. GPU Mipmap downsample pass (2x2 box filter for crisp zoomed-out text)
+// ---------------------------------------------------------------------------
+
+@group(0) @binding(0) var mip_src: texture_2d<f32>;
+@group(0) @binding(1) var mip_sampler: sampler;
+
+struct MipOutput {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+}
+
+@vertex fn vs_mip(@builtin(vertex_index) idx: u32) -> MipOutput {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    let p = pos[idx];
+    let uv = vec2<f32>(0.5 * (p.x + 1.0), 0.5 * (1.0 - p.y));
+    return MipOutput(vec4<f32>(p, 0.0, 1.0), uv);
+}
+
+@fragment fn fs_mip(input: MipOutput) -> @location(0) vec4<f32> {
+    return textureSample(mip_src, mip_sampler, input.uv);
 }

@@ -167,14 +167,18 @@ impl Editor {
         painter.rect_filled(workspace, 0.0, palette.get("workspace"));
         let view = self.view(workspace);
         let wp = painter.with_clip_rect(painter.clip_rect().intersect(workspace));
-        if self.options.show_grid && workspace.is_positive() {
-            let grid_size = self
-                .addon_settings
-                .as_deref()
-                .and_then(rw_addons::SettingsStore::script_grid)
-                .unwrap_or(40.0);
-            grid(&wp, workspace, view, palette.get("gridColor"), grid_size);
-        }
+        let grid_size = self
+            .addon_settings
+            .as_deref()
+            .and_then(rw_addons::SettingsStore::script_grid)
+            .unwrap_or(40.0);
+        let workspace_grid = (self.options.show_grid && workspace.is_positive()).then_some(
+            render::GridSpec {
+                color: palette.get("gridColor"),
+                size: grid_size,
+                view,
+            },
+        );
         let layout = self
             .drag
             .as_ref()
@@ -187,13 +191,15 @@ impl Editor {
             view,
             self.format,
             WidgetId::unique((&self.instance_key, "workspace")),
+            workspace_grid,
         );
         for id in &self.highlights {
             if let Some(b) = layout.block(id) {
                 let outline = b
                     .measure
-                    .path
-                    .iter()
+                    .outline
+                    .points()
+                    .into_iter()
                     .map(|p| view.point(b.at + p.to_vec2()))
                     .collect();
                 wp.add(egui::Shape::closed_line(
@@ -209,7 +215,13 @@ impl Editor {
             for id in &self.executing_blocks {
                 if let Some(block) = self.layout.block(id) {
                     wp.add(egui::Shape::closed_line(
-                        block.measure.path.iter().map(|point| view.point(block.at + point.to_vec2())).collect(),
+                        block
+                            .measure
+                            .outline
+                            .points()
+                            .into_iter()
+                            .map(|point| view.point(block.at + point.to_vec2()))
+                            .collect(),
                         Stroke::new(4.0 * view.zoom, color),
                     ));
                 }
@@ -260,15 +272,11 @@ impl Editor {
             let fp = painter.with_clip_rect(painter.clip_rect().intersect(flyout));
             let flyout_bg = blend_srgb(palette.get("flyout"), 0.8, palette.get("workspace"));
             fp.rect_filled(flyout, 0.0, flyout_bg);
-            if self.options.show_grid {
-                let flyout_grid = blend_srgb(palette.get("flyout"), 0.8, palette.get("gridColor"));
-                let grid_size = self
-                    .addon_settings
-                    .as_deref()
-                    .and_then(rw_addons::SettingsStore::script_grid)
-                    .unwrap_or(40.0);
-                grid(&fp, flyout, view, flyout_grid, grid_size);
-            }
+            let flyout_grid = self.options.show_grid.then(|| render::GridSpec {
+                color: blend_srgb(palette.get("flyout"), 0.8, palette.get("gridColor")),
+                size: grid_size,
+                view,
+            });
             let view = self.flyout_view(flyout);
             render::draw(
                 painter,
@@ -277,6 +285,7 @@ impl Editor {
                 view,
                 self.format,
                 WidgetId::unique((&self.instance_key, "flyout")),
+                flyout_grid,
             );
             let pointer = ui.ctx().pointer_hover_pos();
             for label in &self.flyout.labels {
@@ -400,7 +409,7 @@ impl Editor {
                 let outline = if let Some(block) =
                     connect::occupant(&self.workspace, socket).and_then(|id| self.layout.block(id))
                 {
-                    Some((block.measure.path.clone(), block.at))
+                    Some((block.measure.outline.points(), block.at))
                 } else {
                     self.layout.block(socket.parent()).and_then(|block| {
                         let port = block
@@ -435,8 +444,9 @@ impl Editor {
                 for block in drag.layout.scripts.iter().flat_map(|s| &s.blocks) {
                     let path = block
                         .measure
-                        .path
-                        .iter()
+                        .outline
+                        .points()
+                        .into_iter()
                         .map(|p| {
                             origin + (p.to_vec2() + block.at.to_vec2()) * self.zoom + vec2(2.0, 4.0)
                         })
@@ -456,6 +466,7 @@ impl Editor {
                     },
                     self.format,
                     WidgetId::unique((&self.instance_key, "drag")),
+                    None,
                 );
             }
         }
@@ -2350,36 +2361,4 @@ fn blend_srgb(fg: Color32, alpha: f32, bg: Color32) -> Color32 {
             .clamp(0.0, 255.0) as u8
     };
     Color32::from_rgb(mix(fg.r(), bg.r()), mix(fg.g(), bg.g()), mix(fg.b(), bg.b()))
-}
-
-fn grid(painter: &Painter, rect: Rect, view: View, color: Color32, grid_size: f32) {
-    let spacing = grid_size * view.zoom;
-    let half_len = view.zoom;
-    let half_w = 0.5 * view.zoom;
-    let offset = (grid_size * 0.5 + 0.5) * view.zoom;
-    let mut x = rect.left() + (view.origin.x - rect.left() + offset).rem_euclid(spacing);
-    let start_y = rect.top() + (view.origin.y - rect.top() + offset).rem_euclid(spacing);
-    while x < rect.right() {
-        let mut y = start_y;
-        while y < rect.bottom() {
-            // Draw the grid cross as three disjoint rects so the center isn't double-blended.
-            painter.rect_filled(
-                Rect::from_min_max(pos2(x - half_len, y - half_w), pos2(x + half_len, y + half_w)),
-                0.0,
-                color,
-            );
-            painter.rect_filled(
-                Rect::from_min_max(pos2(x - half_w, y - half_len), pos2(x + half_w, y - half_w)),
-                0.0,
-                color,
-            );
-            painter.rect_filled(
-                Rect::from_min_max(pos2(x - half_w, y + half_w), pos2(x + half_w, y + half_len)),
-                0.0,
-                color,
-            );
-            y += spacing;
-        }
-        x += spacing;
-    }
 }

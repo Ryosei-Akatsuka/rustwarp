@@ -1,6 +1,7 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{ops::Range, sync::Arc};
 
 use egui::{Color32, Context, Pos2, Rect, Stroke, Vec2, pos2, vec2};
+use rustc_hash::{FxHashMap, FxHashSet};
 use rw_addons::theme::StackAppearance;
 use rw_theme::text::{self, Font, TextStyle, Weight};
 use serde_json::Value;
@@ -8,7 +9,7 @@ use serde_json::Value;
 use crate::{
     definitions::{
         Arg, CALLBACK_OPTION_VALUE, Definition, Definitions, Palette, RowAlign, Shape, definition,
-        parse_color,
+        parse_color, value_text,
     },
     geometry::{self, *},
     model::{Block, Id, Socket, Workspace},
@@ -66,7 +67,6 @@ pub(crate) struct PlacedBlock {
 #[derive(Clone)]
 pub(crate) struct Measure {
     pub outline: Outline,
-    pub path: Vec<Pos2>,
     pub colors: [Color32; 3],
     pub decorations: Vec<Visual>,
     pub fields: Vec<FieldHit>,
@@ -78,19 +78,122 @@ pub(crate) struct Measure {
     pub tail_has_next: bool,
 }
 
+/// Unified world-space solid geometry for the entire workspace (blocks, borders, sockets,
+/// separators, dropdown boxes, matrices, and dropdown arrows) uploaded once per layout.
+#[derive(Clone, Default)]
+pub(crate) struct SolidBatch {
+    pub vertices: Vec<SolidVertex>,
+    pub indices: Vec<u32>,
+    /// Vertex slice per script (used when translating flyout scripts).
+    pub script_vertex_ranges: Vec<Range<usize>>,
+    /// Index slice per script (used for per-script frustum culling & draw-call coalescing).
+    pub script_index_ranges: Vec<Range<u32>>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TextRun {
+    pub string_id: u32,
+    pub world_pos: Pos2,
+    pub world_size: f32,
+    pub color: Color32,
+}
+
+/// Unified world-space text scene with deduplicated unique strings for GPU atlas rendering.
+#[derive(Clone, Default)]
+pub(crate) struct TextScene {
+    pub unique_strings: Vec<String>,
+    pub runs: Vec<TextRun>,
+    pub script_run_ranges: Vec<Range<usize>>,
+    pub weight: Weight,
+    pub shadow: bool,
+}
+
+#[derive(Clone)]
+pub(crate) struct ImageInstance {
+    pub source: String,
+    pub rect: Rect,
+    pub opacity: f32,
+}
+
 pub(crate) struct Script {
     pub root: Id,
     pub blocks: Vec<PlacedBlock>,
     pub bounds: Rect,
-    pub mesh: Arc<egui::Mesh>,
-    pub opacity: f32,
+    pub image_range: Range<usize>,
+}
+
+const SPATIAL_CELL_SIZE: f32 = 256.0;
+
+#[derive(Default)]
+pub(crate) struct SpatialGrid {
+    cells: FxHashMap<(i32, i32), Vec<(u32, u32)>>,
+}
+
+impl SpatialGrid {
+    fn cell_range(bounds: Rect) -> (i32, i32, i32, i32) {
+        let min_x = (bounds.min.x / SPATIAL_CELL_SIZE).floor() as i32;
+        let max_x = (bounds.max.x / SPATIAL_CELL_SIZE).floor() as i32;
+        let min_y = (bounds.min.y / SPATIAL_CELL_SIZE).floor() as i32;
+        let max_y = (bounds.max.y / SPATIAL_CELL_SIZE).floor() as i32;
+        (min_x, max_x, min_y, max_y)
+    }
+
+    fn build(scripts: &[Script]) -> Self {
+        let total_blocks: usize = scripts.iter().map(|s| s.blocks.len()).sum();
+        let mut cells: FxHashMap<(i32, i32), Vec<(u32, u32)>> =
+            FxHashMap::with_capacity_and_hasher((total_blocks / 4).max(16), Default::default());
+        for (si, script) in scripts.iter().enumerate() {
+            let si = si as u32;
+            for (bi, block) in script.blocks.iter().enumerate() {
+                let bi = bi as u32;
+                let (x0, x1, y0, y1) = Self::cell_range(block.bounds);
+                // Clamp pathological huge blocks so they don't blow up grid insertion
+                let span_x = (x1 - x0).min(64);
+                let span_y = (y1 - y0).min(64);
+                for cy in y0..=(y0 + span_y) {
+                    for cx in x0..=(x0 + span_x) {
+                        cells.entry((cx, cy)).or_default().push((si, bi));
+                    }
+                }
+            }
+        }
+        Self { cells }
+    }
+
+    fn query_point(&self, at: Pos2) -> Option<&[(u32, u32)]> {
+        let cx = (at.x / SPATIAL_CELL_SIZE).floor() as i32;
+        let cy = (at.y / SPATIAL_CELL_SIZE).floor() as i32;
+        self.cells.get(&(cx, cy)).map(Vec::as_slice)
+    }
+
+    fn query_rect(&self, bounds: Rect) -> Vec<(usize, usize)> {
+        let (x0, x1, y0, y1) = Self::cell_range(bounds);
+        let mut out = Vec::new();
+        let mut seen = FxHashSet::default();
+        for cy in y0..=y1 {
+            for cx in x0..=x1 {
+                if let Some(entries) = self.cells.get(&(cx, cy)) {
+                    for &(si, bi) in entries {
+                        if seen.insert((si, bi)) {
+                            out.push((si as usize, bi as usize));
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct Layout {
     pub scripts: Vec<Script>,
     pub bounds: Option<Rect>,
-    pub(crate) block_index: BTreeMap<Id, (usize, usize)>,
+    pub(crate) block_index: FxHashMap<Id, (usize, usize)>,
+    pub(crate) solid: Arc<SolidBatch>,
+    pub(crate) text: Arc<TextScene>,
+    pub(crate) fallback_images: Vec<ImageInstance>,
+    spatial: SpatialGrid,
 }
 
 impl Layout {
@@ -114,11 +217,46 @@ impl Layout {
         choices: impl Fn(&Block, &Arg) -> Vec<(String, String)>,
         marker: Option<(&str, f32)>,
     ) -> Self {
-        let mut result = Self::default();
-        let mut measures = BTreeMap::new();
+        let block_count = workspace.blocks.len();
         let settings = rw_addons::Addons::settings_for(ctx);
+        let text_style = block_text_style(settings.as_deref(), 16.0);
+        let shadow_text = settings.as_deref().is_some_and(|settings| {
+            settings.enabled("custom-block-text")
+                && settings.bool_setting("custom-block-text", "shadow")
+        });
+
+        let mut result = Self {
+            scripts: Vec::with_capacity(workspace.roots.len()),
+            bounds: None,
+            block_index: FxHashMap::with_capacity_and_hasher(block_count, Default::default()),
+            solid: Arc::new(SolidBatch::default()),
+            text: Arc::new(TextScene::default()),
+            fallback_images: Vec::new(),
+            spatial: SpatialGrid::default(),
+        };
+
+        let mut solid = SolidBatch {
+            vertices: Vec::with_capacity(block_count * 48),
+            indices: Vec::with_capacity(block_count * 120),
+            script_vertex_ranges: Vec::with_capacity(workspace.roots.len()),
+            script_index_ranges: Vec::with_capacity(workspace.roots.len()),
+        };
+        let mut text_scene = TextScene {
+            unique_strings: Vec::with_capacity(256),
+            runs: Vec::with_capacity(block_count * 2),
+            script_run_ranges: Vec::with_capacity(workspace.roots.len()),
+            weight: text_style.weight,
+            shadow: shadow_text,
+        };
+        let mut string_ids: FxHashMap<String, u32> = FxHashMap::default();
+        let mut width_cache: FxHashMap<String, f32> = FxHashMap::default();
+        let mut measures: FxHashMap<&str, Arc<Measure>> =
+            FxHashMap::with_capacity_and_hasher(block_count, Default::default());
+        let mut scratch = TriangulateScratch::default();
+        let default_def = Definition::default();
+
         for root in &workspace.roots {
-            let mut pending = vec![(root, false)];
+            let mut pending: Vec<(&str, bool)> = vec![(root.as_str(), false)];
             while let Some((id, ready)) = pending.pop() {
                 if measures.contains_key(id) {
                     continue;
@@ -127,18 +265,19 @@ impl Layout {
                     continue;
                 };
                 if ready {
-                    let home = definition(definitions, &block.opcode)
-                        .cloned()
-                        .unwrap_or_default();
+                    let home = definition(definitions, &block.opcode).unwrap_or(&default_def);
                     let mut measure = Measure::new(
                         ctx,
                         id,
                         block,
                         home,
+                        workspace,
                         definitions,
                         palette,
                         settings.as_deref(),
+                        text_style,
                         &measures,
+                        &mut width_cache,
                         &choices,
                     );
                     if let Some((marker_id, width)) = marker
@@ -146,11 +285,10 @@ impl Layout {
                     {
                         measure.outline.size.x = measure.outline.size.x.max(width);
                         measure.stack_width = measure.stack_width.max(width);
-                        measure.path = measure.outline.points();
                         measure.decorations.clear();
                         measure.empty.clear();
                     }
-                    measures.insert(id.clone(), Arc::new(measure));
+                    measures.insert(id, Arc::new(measure));
                     continue;
                 }
                 pending.push((id, true));
@@ -160,14 +298,15 @@ impl Layout {
                         .values()
                         .filter_map(|i| i.visible())
                         .chain(block.next.iter())
-                        .map(|id| (id, false)),
+                        .map(|id| (id.as_str(), false)),
                 );
             }
             let Some(block) = workspace.blocks.get(root) else {
                 continue;
             };
             let appearance = appearance.unwrap_or_else(|| {
-                if block.shape(definitions) == Shape::Hat || block.opcode == "procedures_definition"
+                if block.shape(definitions) == Shape::Hat
+                    || block.opcode == "procedures_definition"
                 {
                     StackAppearance::Script
                 } else {
@@ -180,16 +319,22 @@ impl Layout {
             let zebra = settings.as_deref().filter(|settings| {
                 settings.enabled("zebra-striping") && appearance != StackAppearance::Flyout
             });
+
+            let v_start = solid.vertices.len();
+            let i_start = solid.indices.len() as u32;
+            let t_start = text_scene.runs.len();
+            let img_start = result.fallback_images.len();
+
             let mut script = Script {
                 root: root.clone(),
                 blocks: Vec::new(),
                 bounds: Rect::NOTHING,
-                mesh: Arc::new(egui::Mesh::default()),
-                opacity,
+                image_range: img_start..img_start,
             };
-            let mut mesh = egui::Mesh::default();
-            let mut pending = vec![(root, block.at, None, None)];
-            while let Some((id, at, parent_stroke, surround)) = pending.pop() {
+
+            let mut place_stack: Vec<(&str, Pos2, Option<Color32>, Option<(Color32, usize)>)> =
+                vec![(root.as_str(), block.at, None, None)];
+            while let Some((id, at, parent_stroke, surround)) = place_stack.pop() {
                 let Some(measure) = measures.get(id) else {
                     continue;
                 };
@@ -224,7 +369,7 @@ impl Layout {
                     }
                 }
                 let item = PlacedBlock {
-                    id: id.clone(),
+                    id: id.to_owned(),
                     at,
                     bounds: measure.outline.bounds().translate(at.to_vec2()),
                     measure: visual,
@@ -239,9 +384,8 @@ impl Layout {
                     visual.colors[2]
                 };
                 let is_marker = marker.is_some_and(|(marker_id, _)| id == marker_id);
-                tessellate(
-                    &mut mesh,
-                    &measure.path,
+                triangulate_outline(
+                    &visual.outline,
                     at.to_vec2(),
                     if is_marker {
                         palette.get("insertionMarker").gamma_multiply(0.2)
@@ -253,23 +397,113 @@ impl Layout {
                     } else {
                         Stroke::new(1.0, stroke)
                     },
+                    &mut solid.vertices,
+                    &mut solid.indices,
+                    &mut scratch,
                 );
-                for (empty, offset) in &measure.empty {
-                    tessellate(
-                        &mut mesh,
-                        &empty.points(),
+                for (empty, offset) in &visual.empty {
+                    triangulate_outline(
+                        empty,
                         at.to_vec2() + *offset,
                         visual.colors[2],
                         Stroke::NONE,
+                        &mut solid.vertices,
+                        &mut solid.indices,
+                        &mut scratch,
                     );
                 }
-                pending.extend(measure.children.iter().rev().map(|(child, offset)| {
+                // Bake all solid decorations (separators, dropdown boxes, matrices, dropdown arrows)
+                // and collect deduplicated world-space text runs directly into the GPU batches.
+                for decoration in &visual.decorations {
+                    match decoration {
+                        Visual::Text {
+                            text,
+                            at: local_at,
+                            size,
+                            color,
+                        } => {
+                            if !text.is_empty() {
+                                let string_id = if let Some(&sid) = string_ids.get(text.as_str()) {
+                                    sid
+                                } else {
+                                    let sid = text_scene.unique_strings.len() as u32;
+                                    text_scene.unique_strings.push(text.clone());
+                                    string_ids.insert(text.clone(), sid);
+                                    sid
+                                };
+                                let c = if opacity < 1.0 {
+                                    color.gamma_multiply(opacity)
+                                } else {
+                                    *color
+                                };
+                                text_scene.runs.push(TextRun {
+                                    string_id,
+                                    world_pos: *local_at + at.to_vec2(),
+                                    world_size: *size,
+                                    color: c,
+                                });
+                            }
+                        }
+                        Visual::Separator { rect, color } => {
+                            push_rect(
+                                &mut solid.vertices,
+                                &mut solid.indices,
+                                rect.translate(at.to_vec2()),
+                                *color,
+                            );
+                        }
+                        Visual::DropdownBox { rect, fill, border } => {
+                            push_rounded_rect(
+                                &mut solid.vertices,
+                                &mut solid.indices,
+                                rect.translate(at.to_vec2()),
+                                4.0,
+                                *fill,
+                                Stroke::new(1.0, *border),
+                                &mut scratch,
+                            );
+                        }
+                        Visual::Matrix {
+                            at: local_at,
+                            cells,
+                            off,
+                        } => {
+                            push_matrix(
+                                &mut solid.vertices,
+                                &mut solid.indices,
+                                *local_at + at.to_vec2(),
+                                cells,
+                                *off,
+                                1.0,
+                            );
+                        }
+                        Visual::Image { source, rect } => {
+                            let world_rect = rect.translate(at.to_vec2());
+                            if source == "dropdown-arrow.svg" {
+                                push_dropdown_arrow(
+                                    &mut solid.vertices,
+                                    &mut solid.indices,
+                                    world_rect,
+                                    1.0,
+                                );
+                            } else {
+                                result.fallback_images.push(ImageInstance {
+                                    source: source.clone(),
+                                    rect: world_rect,
+                                    opacity,
+                                });
+                            }
+                        }
+                    }
+                }
+
+                place_stack.extend(measure.children.iter().rev().map(|(child, offset)| {
                     let surround = if block.next.as_ref() == Some(child) {
                         surround
                     } else {
                         Some((original, depth))
                     };
-                    (child, at + *offset, Some(stroke), surround)
+                    (child.as_str(), at + *offset, Some(stroke), surround)
                 }));
                 result
                     .block_index
@@ -277,11 +511,26 @@ impl Layout {
                 script.blocks.push(item);
             }
             if opacity < 1.0 {
-                for vertex in &mut mesh.vertices {
-                    vertex.color = vertex.color.gamma_multiply(opacity);
+                for vertex in &mut solid.vertices[v_start..] {
+                    let c = Color32::from_rgba_premultiplied(
+                        vertex.color[0],
+                        vertex.color[1],
+                        vertex.color[2],
+                        vertex.color[3],
+                    )
+                    .gamma_multiply(opacity);
+                    vertex.color = c.to_array();
                 }
             }
-            script.mesh = Arc::new(mesh);
+            let v_end = solid.vertices.len();
+            let i_end = solid.indices.len() as u32;
+            let t_end = text_scene.runs.len();
+            script.image_range = img_start..result.fallback_images.len();
+
+            solid.script_vertex_ranges.push(v_start..v_end);
+            solid.script_index_ranges.push(i_start..i_end);
+            text_scene.script_run_ranges.push(t_start..t_end);
+
             result.bounds = Some(
                 result
                     .bounds
@@ -289,7 +538,49 @@ impl Layout {
             );
             result.scripts.push(script);
         }
+
+        result.solid = Arc::new(solid);
+        result.text = Arc::new(text_scene);
+        result.spatial = SpatialGrid::build(&result.scripts);
         result
+    }
+
+    /// Translate one script's bounds, blocks, solid vertices, text runs, and images by `delta`
+    /// (used by `Flyout::build` when positioning stacked toolbox templates).
+    pub(crate) fn translate_script(&mut self, script_idx: usize, delta: Vec2) {
+        if delta == Vec2::ZERO {
+            return;
+        }
+        let script = &mut self.scripts[script_idx];
+        script.bounds = script.bounds.translate(delta);
+        for block in &mut script.blocks {
+            block.at += delta;
+            block.bounds = block.bounds.translate(delta);
+        }
+        let img_range = script.image_range.clone();
+        for img in &mut self.fallback_images[img_range] {
+            img.rect = img.rect.translate(delta);
+        }
+        let solid = Arc::make_mut(&mut self.solid);
+        let v_range = solid.script_vertex_ranges[script_idx].clone();
+        for v in &mut solid.vertices[v_range] {
+            v.pos[0] += delta.x;
+            v.pos[1] += delta.y;
+        }
+        let text = Arc::make_mut(&mut self.text);
+        let t_range = text.script_run_ranges[script_idx].clone();
+        for run in &mut text.runs[t_range] {
+            run.world_pos += delta;
+        }
+    }
+
+    /// Recompute global bounds and spatial hash grid after batch script translations.
+    pub(crate) fn rebuild_spatial_index(&mut self) {
+        self.bounds = self
+            .scripts
+            .iter()
+            .fold(None, |acc, s| Some(acc.map_or(s.bounds, |b| b.union(s.bounds))));
+        self.spatial = SpatialGrid::build(&self.scripts);
     }
 
     pub fn block(&self, id: &str) -> Option<&PlacedBlock> {
@@ -298,12 +589,27 @@ impl Layout {
     }
 
     pub fn hit(&self, at: Pos2) -> Option<&PlacedBlock> {
-        self.scripts
-            .iter()
-            .rev()
-            .filter(|script| script.bounds.contains(at))
-            .flat_map(|script| script.blocks.iter().rev())
-            .find(|b| b.bounds.contains(at) && geometry::hit(&b.measure.path, at - b.at.to_vec2()))
+        let candidates = self.spatial.query_point(at)?;
+        for &(si, bi) in candidates.iter().rev() {
+            let block = &self.scripts[si as usize].blocks[bi as usize];
+            if block.bounds.contains(at) && block.measure.outline.hit(at - block.at.to_vec2()) {
+                return Some(block);
+            }
+        }
+        None
+    }
+
+    /// O(1) spatial query returning `(root_id, &PlacedBlock)` for all blocks intersecting `bounds`.
+    pub fn query_rect(&self, bounds: Rect) -> Vec<(&Id, &PlacedBlock)> {
+        let mut out = Vec::new();
+        for (si, bi) in self.spatial.query_rect(bounds) {
+            let script = &self.scripts[si];
+            let block = &script.blocks[bi];
+            if block.bounds.intersects(bounds) {
+                out.push((&script.root, block));
+            }
+        }
+        out
     }
 }
 
@@ -357,41 +663,11 @@ fn interpolate(message: &str, args: &[Arg]) -> Vec<Token> {
 fn rows(block: &Block, def: &Definition) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut inline = Vec::new();
-    let mut inline_align = RowAlign::Left;
-    let mut push_tokens = |tokens: Vec<Token>, align: RowAlign, rows: &mut Vec<Row>| {
-        for token in tokens {
-            match token {
-                Token::Arg(arg) if arg.kind == "input_statement" => {
-                    // "else %1" is the separator between the two statement inputs.
-                    if !inline.is_empty() {
-                        rows.push(Row {
-                            inline: std::mem::take(&mut inline),
-                            statement: None,
-                            align: std::mem::take(&mut inline_align),
-                        });
-                    }
-                    rows.push(Row {
-                        inline: Vec::new(),
-                        statement: Some(arg.name),
-                        align: RowAlign::Left,
-                    });
-                }
-                Token::Arg(ref arg) if arg.kind == "input_dummy" => {}
-                other => {
-                    if align != RowAlign::Left {
-                        inline_align = align;
-                    }
-                    inline.push(other);
-                }
-            }
-        }
-    };
-    let mut seen_args = Vec::new();
+    let mut tokens: Vec<(Token, RowAlign)> = Vec::new();
     if matches!(
         block.opcode.as_str(),
         "procedures_call" | "procedures_prototype" | "procedures_declaration"
     ) {
-        let mut tokens = Vec::new();
         let code = block
             .mutation
             .as_ref()
@@ -402,75 +678,104 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
         let mut rest = code;
         while let Some((label, tail)) = rest.split_once('%') {
             if !label.trim().is_empty() {
-                tokens.push(Token::Label(label.trim().to_owned()));
+                tokens.push((Token::Label(label.trim().to_owned()), RowAlign::Left));
             }
             if let Some(kind) = tail.chars().next().filter(|c| matches!(c, 'n' | 's' | 'b')) {
                 if let Some(id) = args.next() {
-                    seen_args.push(id.clone());
-                    tokens.push(Token::Arg(Box::new(Arg {
-                        kind: "input_value".to_owned(),
-                        name: id.clone(),
-                        check: if kind == 'b' {
-                            Value::from("Boolean")
-                        } else {
-                            Value::Null
-                        },
-                        ..Arg::default()
-                    })));
+                    tokens.push((
+                        Token::Arg(Box::new(Arg {
+                            kind: "input_value".to_owned(),
+                            name: id.clone(),
+                            check: if kind == 'b' {
+                                Value::from("Boolean")
+                            } else {
+                                Value::Null
+                            },
+                            ..Arg::default()
+                        })),
+                        RowAlign::Left,
+                    ));
                 }
                 rest = &tail[1..];
             } else {
-                tokens.push(Token::Label("%".into()));
+                tokens.push((Token::Label("%".into()), RowAlign::Left));
                 rest = tail;
             }
         }
         if !rest.trim().is_empty() {
-            tokens.push(Token::Label(rest.trim().to_owned()));
+            tokens.push((Token::Label(rest.trim().to_owned()), RowAlign::Left));
         }
-        push_tokens(tokens, RowAlign::Left, &mut rows);
     } else if def.rows.is_empty() {
-        let mut tokens = vec![Token::Label(block.opcode.replace('_', " "))];
+        tokens.push((Token::Label(block.opcode.replace('_', " ")), RowAlign::Left));
         for name in block.fields.keys() {
-            seen_args.push(name.clone());
-            tokens.push(Token::Arg(Box::new(Arg {
-                kind: "field_input".into(),
-                name: name.clone(),
-                ..Arg::default()
-            })));
+            tokens.push((
+                Token::Arg(Box::new(Arg {
+                    kind: "field_input".into(),
+                    name: name.clone(),
+                    ..Arg::default()
+                })),
+                RowAlign::Left,
+            ));
         }
-        push_tokens(tokens, RowAlign::Left, &mut rows);
     } else {
         for (message, args, align) in &def.rows {
-            let tokens = interpolate(message, args);
-            for token in &tokens {
-                if let Token::Arg(arg) = token {
-                    seen_args.push(arg.name.clone());
-                }
+            for token in interpolate(message, args) {
+                tokens.push((token, *align));
             }
-            push_tokens(tokens, *align, &mut rows);
         }
     }
-    let mut extra = Vec::new();
     for name in block.inputs.keys() {
-        if !seen_args.iter().any(|seen| seen == name) {
-            extra.push(Token::Arg(Box::new(Arg {
-                name: name.clone(),
-                kind: if block.inputs[name].statement {
-                    "input_statement"
-                } else {
-                    "input_value"
-                }
-                .into(),
-                ..Arg::default()
-            })));
+        if !tokens
+            .iter()
+            .any(|(token, _)| matches!(token, Token::Arg(arg) if arg.name == *name))
+        {
+            tokens.push((
+                Token::Arg(Box::new(Arg {
+                    name: name.clone(),
+                    kind: if block.inputs[name].statement {
+                        "input_statement"
+                    } else {
+                        "input_value"
+                    }
+                    .into(),
+                    ..Arg::default()
+                })),
+                RowAlign::Left,
+            ));
         }
     }
-    push_tokens(extra, RowAlign::Left, &mut rows);
+    let mut row_align = RowAlign::Left;
+    for (token, align) in tokens {
+        match token {
+            Token::Arg(arg) if arg.kind == "input_statement" => {
+                if !inline.is_empty() {
+                    rows.push(Row {
+                        inline: std::mem::take(&mut inline),
+                        statement: None,
+                        align: row_align,
+                    });
+                    row_align = RowAlign::Left;
+                }
+                rows.push(Row {
+                    inline: Vec::new(),
+                    statement: Some(arg.name),
+                    align: RowAlign::Left,
+                });
+            }
+            Token::Arg(ref arg) if arg.kind == "input_dummy" => {}
+            other => {
+                if align != RowAlign::Left {
+                    row_align = align;
+                }
+                inline.push(other);
+            }
+        }
+    }
     if !inline.is_empty() || rows.is_empty() {
         rows.push(Row {
             inline,
             statement: None,
-            align: inline_align,
+            align: row_align,
         });
     }
     rows
@@ -489,17 +794,108 @@ fn output_padding(outer: Shape, inner: Option<Shape>, height: f32) -> f32 {
     }
 }
 
+/// Fast O(1) display label resolution for dropdown/variable fields without allocating and sorting
+/// hundreds of costumes/variables per block.
+fn resolve_menu_label(
+    workspace: &Workspace,
+    block: &Block,
+    arg: &Arg,
+    field: Option<&crate::model::Field>,
+    value: &str,
+    choices: &impl Fn(&Block, &Arg) -> Vec<(String, String)>,
+) -> String {
+    if arg.kind == "field_variable" {
+        if let Some(var) = workspace.variables.get(value) {
+            return var.name.clone();
+        }
+        if let Some(f) = field {
+            return f.text.clone();
+        }
+    }
+    // Check static options directly from arg.options JSON without allocating a Vec.
+    if let Some(arr) = arg.options.as_array() {
+        let mut first_valid: Option<&str> = None;
+        for opt in arr {
+            if let Some(pair) = opt.as_array()
+                && let Some(label) = pair.first().and_then(Value::as_str)
+            {
+                let is_callback = matches!(pair.get(1), Some(Value::Null));
+                if is_callback {
+                    continue;
+                }
+                if first_valid.is_none() {
+                    first_valid = Some(label);
+                }
+                match pair.get(1) {
+                    Some(Value::String(v)) if v == value => return label.to_owned(),
+                    Some(other) if value_text(other) == value => return label.to_owned(),
+                    None if value.is_empty() => return label.to_owned(),
+                    _ => {}
+                }
+            }
+        }
+        if arg.dynamic_menu.is_empty() {
+            if let Some(f) = field {
+                return f.text.clone();
+            }
+            if let Some(first) = first_valid {
+                return first.to_owned();
+            }
+            return value.to_owned();
+        }
+    }
+    // Dynamic menu: all dynamic entries have label == value, so an explicit field.text is exact.
+    if let Some(f) = field {
+        return f.text.clone();
+    }
+    // Fallback (rare: flyout or block missing field)
+    let options = choices(block, arg);
+    options
+        .iter()
+        .find(|(_, v)| v != CALLBACK_OPTION_VALUE && v == value)
+        .map(|(s, _)| s.to_owned())
+        .or_else(|| {
+            options
+                .iter()
+                .find(|(_, v)| v != CALLBACK_OPTION_VALUE)
+                .map(|(s, _)| s.to_owned())
+        })
+        .unwrap_or_else(|| value.to_owned())
+}
+
+fn cached_width(
+    ctx: &Context,
+    text: &str,
+    style: TextStyle,
+    cache: &mut FxHashMap<String, f32>,
+) -> f32 {
+    if text.is_empty() {
+        return 0.0;
+    }
+    if let Some(&w) = cache.get(text) {
+        return w;
+    }
+    let w = text::measure_width(ctx, text, style);
+    if text.len() <= 256 {
+        cache.insert(text.to_owned(), w);
+    }
+    w
+}
+
 impl Measure {
     #[allow(clippy::too_many_arguments)]
     fn new(
         ctx: &Context,
         id: &str,
         block: &Block,
-        def: Definition,
+        def: &Definition,
+        workspace: &Workspace,
         definitions: &Definitions,
         palette: Palette,
         settings: Option<&rw_addons::SettingsStore>,
-        measured: &BTreeMap<Id, Arc<Measure>>,
+        text_style: TextStyle,
+        measured: &FxHashMap<&str, Arc<Measure>>,
+        width_cache: &mut FxHashMap<String, f32>,
         choices: &impl Fn(&Block, &Arg) -> Vec<(String, String)>,
     ) -> Self {
         let square_setting = match block.opcode.as_str() {
@@ -526,7 +922,7 @@ impl Measure {
         let shadow_field = block.shadow && !block.opcode.starts_with("argument_reporter_");
         let input_text = block.opcode == "text" || block.opcode.starts_with("math_");
         let define_hat = block.opcode == "procedures_definition";
-        let mut colors = palette.block(&def);
+        let mut colors = palette.block(def);
         let block_colors = settings.and_then(|settings| {
             settings.block_colors(&def.category, def.extension.then_some(colors[0]))
         });
@@ -551,8 +947,7 @@ impl Measure {
         } else {
             block_colors.map_or_else(|| palette.get("text"), |custom| custom.text)
         };
-        let text_style = block_text_style(settings, 16.0);
-        let rows = rows(block, &def);
+        let rows = rows(block, def);
         let has_mouth = rows.iter().any(|row| row.statement.is_some());
         let mut width = if has_mouth {
             MOUTH_WIDTH
@@ -577,9 +972,9 @@ impl Measure {
         struct AlignedRow {
             align: RowAlign,
             row_end: f32,
-            decorations: std::ops::Range<usize>,
-            fields: std::ops::Range<usize>,
-            children: std::ops::Range<usize>,
+            decorations: Range<usize>,
+            fields: Range<usize>,
+            children: Range<usize>,
         }
         let mut inherited_width: f32 = 0.0;
         let mut aligned_rows: Vec<AlignedRow> = Vec::new();
@@ -590,7 +985,7 @@ impl Measure {
                     .inputs
                     .get(name)
                     .and_then(|i| i.visible())
-                    .and_then(|id| measured.get(id).map(|m| (id, m)));
+                    .and_then(|id| measured.get(id.as_str()).map(|m| (id, m)));
                 let has_bottom_notch = child.is_none_or(|(_, m)| m.tail_has_next);
                 let height = child.map_or(MOUTH_HEIGHT, |(_, m)| {
                     (m.stack_height - if has_bottom_notch { NOTCH_HEIGHT } else { 0.0 })
@@ -651,7 +1046,7 @@ impl Measure {
                     .inputs
                     .get(&arg.name)
                     .and_then(|i| i.visible())
-                    .and_then(|child| measured.get(child).map(|m| (child, m)));
+                    .and_then(|child| measured.get(child.as_str()).map(|m| (child, m)));
                 let shape = child.map_or_else(
                     || {
                         if permits_boolean_only(&arg.check) {
@@ -692,22 +1087,18 @@ impl Measure {
             let dec_start = decorations.len();
             let field_start = fields.len();
             let child_start = children.len();
-            let port_start = ports.len();
-            let empty_start = empty.len();
             let mut x = padding(row.inline.first());
             let cy = y + height / 2.0;
             for (i, token) in row.inline.iter().enumerate() {
                 match token {
                     Token::Label(text) => {
-                        add_label(
-                            ctx,
-                            &mut decorations,
-                            &mut x,
-                            cy,
-                            text,
-                            text_color,
-                            text_style,
-                        );
+                        decorations.push(Visual::Text {
+                            text: text.clone(),
+                            at: pos2(x, cy),
+                            size: text_style.size,
+                            color: text_color,
+                        });
+                        x += cached_width(ctx, text, text_style, width_cache);
                     }
                     Token::Arg(arg) if arg.kind == "input_value" => {
                         if shape.previous() {
@@ -766,23 +1157,11 @@ impl Measure {
                             .map(|f| f.id.as_ref().unwrap_or(&f.text).clone())
                             .unwrap_or_else(|| arg.default_value());
                         let menu = is_menu(arg);
-                        let options = if menu {
-                            choices(block, arg)
+                        let text = if menu {
+                            resolve_menu_label(workspace, block, arg, field, &value, choices)
                         } else {
-                            Vec::new()
+                            field.map(|f| f.text.clone()).unwrap_or(value)
                         };
-                        let text = options
-                            .iter()
-                            .find(|(_, v)| v != CALLBACK_OPTION_VALUE && v == &value)
-                            .map(|(s, _)| s.to_owned())
-                            .or_else(|| field.map(|f| f.text.clone()))
-                            .or_else(|| {
-                                options
-                                    .iter()
-                                    .find(|(_, v)| v != CALLBACK_OPTION_VALUE)
-                                    .map(|(s, _)| s.to_owned())
-                            })
-                            .unwrap_or(value);
                         if arg.kind == "field_matrix" {
                             let width = crate::special_fields::MATRIX_WIDTH;
                             decorations.push(Visual::Matrix {
@@ -825,7 +1204,7 @@ impl Measure {
                         } else {
                             display.as_str()
                         };
-                        let text_width = text::measure(ctx, measured_text, text_style).x;
+                        let text_width = cached_width(ctx, measured_text, text_style, width_cache);
                         let base = text_width + if editable { 6.0 } else { 0.0 };
                         let arrow = if menu { 20.0 } else { 0.0 };
                         let boxed = menu && !block.shadow;
@@ -894,7 +1273,6 @@ impl Measure {
                     fields: field_start..fields.len(),
                     children: child_start..children.len(),
                 });
-                let _ = (port_start, empty_start);
             }
             width = width.max(row_end);
             y += height;
@@ -944,7 +1322,7 @@ impl Measure {
         if let Some((next, m)) = block
             .next
             .as_ref()
-            .and_then(|id| measured.get(id).map(|m| (id, m)))
+            .and_then(|id| measured.get(id.as_str()).map(|m| (id, m)))
         {
             children.push((next.clone(), vec2(0.0, y)));
             stack_height = y + m.stack_height;
@@ -957,10 +1335,8 @@ impl Measure {
             mouths,
             define_hat,
         };
-        let path = outline.points();
         Self {
             outline,
-            path,
             colors,
             decorations,
             fields,
@@ -988,24 +1364,6 @@ pub(crate) fn is_menu(arg: &Arg) -> bool {
     )
 }
 
-fn add_label(
-    ctx: &Context,
-    visuals: &mut Vec<Visual>,
-    x: &mut f32,
-    cy: f32,
-    text: &str,
-    color: Color32,
-    style: TextStyle,
-) {
-    visuals.push(Visual::Text {
-        text: text.to_owned(),
-        at: pos2(*x, cy),
-        size: style.size,
-        color,
-    });
-    *x += text::measure(ctx, text, style).x;
-}
-
 pub(crate) fn block_text_style(
     settings: Option<&rw_addons::SettingsStore>,
     size: f32,
@@ -1023,12 +1381,11 @@ pub(crate) fn block_text_style(
 }
 
 pub(crate) fn text_width(ctx: &Context, value: &str, size: f32) -> f32 {
-    text::measure(
+    text::measure_width(
         ctx,
         value,
         TextStyle::new(Font::Blocks, size).weight(Weight::Medium),
     )
-    .x
 }
 
 pub(crate) fn tessellate(
@@ -1038,42 +1395,5 @@ pub(crate) fn tessellate(
     fill: Color32,
     stroke: Stroke,
 ) {
-    use lyon_tessellation::{
-        BuffersBuilder, FillOptions, FillTessellator, FillVertex, VertexBuffers, math::point,
-        path::Path,
-    };
-    let Some(first) = path.first() else { return };
-    let mut builder = Path::builder();
-    builder.begin(point(first.x, first.y));
-    for p in &path[1..] {
-        builder.line_to(point(p.x, p.y));
-    }
-    builder.close();
-    let fill_path = builder.build();
-    let vertex = |x, y, color| egui::epaint::Vertex {
-        pos: pos2(x, y) + offset,
-        uv: egui::epaint::WHITE_UV,
-        color,
-    };
-    let mut geometry: VertexBuffers<_, u32> = VertexBuffers::new();
-    if fill != Color32::TRANSPARENT {
-        let mut buffers = BuffersBuilder::new(&mut geometry, |v: FillVertex<'_>| {
-            vertex(v.position().x, v.position().y, fill)
-        });
-        let _ = FillTessellator::new().tessellate_path(
-            &fill_path,
-            &FillOptions::default(),
-            &mut buffers,
-        );
-    }
-    let base = mesh.vertices.len() as u32;
-    mesh.vertices.extend(geometry.vertices);
-    mesh.indices
-        .extend(geometry.indices.into_iter().map(|index| base + index));
-    if !stroke.is_empty() && path.len() >= 3 {
-        let points: Vec<_> = path.iter().map(|point| *point + offset).collect();
-        let mut outline = egui::epaint::tessellator::Path::default();
-        outline.add_line_loop(&points);
-        outline.stroke_closed(1.0, &stroke.into(), mesh);
-    }
+    geometry::triangulate_polygon_to_egui(mesh, path, offset, fill, stroke);
 }

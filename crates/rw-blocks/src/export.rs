@@ -24,8 +24,8 @@ pub(crate) fn script_svg(script: &Script) -> String {
             color(fill),
             color(stroke)
         );
-        for point in &block.measure.path {
-            let Pos2 { x, y } = *point + block.at.to_vec2();
+        for point in block.measure.outline.points() {
+            let Pos2 { x, y } = point + block.at.to_vec2();
             let _ = write!(svg, "{x},{y} ");
         }
         svg.push_str("\"/>");

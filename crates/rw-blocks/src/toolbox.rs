@@ -204,47 +204,46 @@ impl Flyout {
             for entry in std::mem::take(&mut cat.entries) {
                 match entry {
                     Entry::Block(id, gap) => {
-                        let Some(script) = sizes.remove(&id).map(|i| &mut layout.scripts[i]) else {
+                        let Some(script_idx) = sizes.remove(&id) else {
                             continue;
                         };
-                        let first = &script.blocks[0].measure;
-                        let y_pos = y + if first.outline.shape == crate::definitions::Shape::Hat {
-                            HAT_HEIGHT
-                        } else {
-                            0.0
+                        let (y_pos, at) = {
+                            let script = &layout.scripts[script_idx];
+                            let first = &script.blocks[0].measure;
+                            let y_pos = y + if first.outline.shape == crate::definitions::Shape::Hat {
+                                HAT_HEIGHT
+                            } else {
+                                0.0
+                            };
+                            let monitor = monitor_id(&result.workspace, &id, defaults, definitions);
+                            if let Some(monitor) = &monitor {
+                                result.checkboxes.push(Checkbox {
+                                    id: monitor.clone(),
+                                    displayed_id: monitored_value_id(
+                                        monitor,
+                                        &result.workspace.blocks[&id],
+                                    ),
+                                    source: id.clone(),
+                                    rect: Rect::from_center_size(
+                                        pos2(MARGIN + 12.5, y_pos + first.stack_height / 2.0),
+                                        vec2(25.0, 25.0),
+                                    ),
+                                });
+                            }
+                            (
+                                y_pos,
+                                pos2(MARGIN + if monitor.is_some() { 37.0 } else { 0.0 }, y_pos),
+                            )
                         };
-                        let monitor = monitor_id(&result.workspace, &id, defaults, definitions);
-                        if let Some(monitor) = &monitor {
-                            result.checkboxes.push(Checkbox {
-                                id: monitor.clone(),
-                                displayed_id: monitored_value_id(
-                                    monitor,
-                                    &result.workspace.blocks[&id],
-                                ),
-                                source: id.clone(),
-                                rect: Rect::from_center_size(
-                                    pos2(MARGIN + 12.5, y_pos + first.stack_height / 2.0),
-                                    vec2(25.0, 25.0),
-                                ),
-                            });
-                        }
-                        let at = pos2(MARGIN + if monitor.is_some() { 37.0 } else { 0.0 }, y_pos);
                         result
                             .workspace
                             .blocks
                             .get_mut(&id)
                             .expect("flyout script")
                             .at = at;
-                        let delta = at - script.blocks[0].at;
-                        script.bounds = script.bounds.translate(delta);
-                        for block in &mut script.blocks {
-                            block.at += delta;
-                            block.bounds = block.bounds.translate(delta);
-                        }
-                        for vertex in &mut std::sync::Arc::make_mut(&mut script.mesh).vertices {
-                            vertex.pos += delta;
-                        }
-                        y = y_pos + first_height(script) + gap.unwrap_or(MARGIN);
+                        let delta = at - layout.scripts[script_idx].blocks[0].at;
+                        layout.translate_script(script_idx, delta);
+                        y = y_pos + first_height(&layout.scripts[script_idx]) + gap.unwrap_or(MARGIN);
                     }
                     Entry::Label(text) => {
                         result.labels.push(Label {
@@ -267,6 +266,7 @@ impl Flyout {
                 }
             }
         }
+        layout.rebuild_spatial_index();
         result.scroll_height = y;
         result.layout = layout;
         result

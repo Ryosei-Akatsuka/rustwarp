@@ -1,7 +1,8 @@
 // Vertical outline geometry derived from Scratch Blocks, core/block_render_svg_vertical.js.
 // Copyright 2012 Google Inc. Licensed under the Apache License, Version 2.0.
 
-use egui::{Pos2, Rect, Vec2, pos2, vec2};
+use bytemuck::{Pod, Zeroable};
+use egui::{Color32, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::definitions::Shape;
@@ -23,6 +24,13 @@ pub(crate) const NOTCH_HEIGHT: f32 = 2.0 * GRID_UNIT;
 pub(crate) const HAT_HEIGHT: f32 = 16.0;
 pub(crate) const SOCKET_HEIGHT: f32 = 8.0 * GRID_UNIT;
 pub(crate) const CORNER: f32 = GRID_UNIT;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Pod, Zeroable)]
+pub(crate) struct SolidVertex {
+    pub pos: [f32; 2],
+    pub color: [u8; 4],
+}
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Mouth {
@@ -53,111 +61,781 @@ impl Outline {
         Rect::from_min_max(pos2(0.0, top), pos2(self.size.x, bottom))
     }
 
-    pub fn points(&self) -> Vec<Pos2> {
+    /// Fast O(1) analytic point-in-outline test without allocating polygon vertices.
+    pub fn hit(&self, point: Pos2) -> bool {
+        if !self.bounds().contains(point) {
+            return false;
+        }
         let Vec2 { x: w, y: h } = self.size;
-        let mut path = Vec::new();
+        let r = h * 0.5;
+        match self.shape {
+            Shape::Round => {
+                if point.y < 0.0 || point.y > h {
+                    return false;
+                }
+                if point.x >= r && point.x <= w - r {
+                    return true;
+                }
+                let cx = if point.x < r { r } else { w - r };
+                let dx = point.x - cx;
+                let dy = point.y - r;
+                dx * dx + dy * dy <= r * r
+            }
+            Shape::Boolean => {
+                if point.y < 0.0 || point.y > h {
+                    return false;
+                }
+                let inset = (point.y - r).abs();
+                point.x >= inset && point.x <= w - inset
+            }
+            Shape::Square => {
+                point.x >= 0.0 && point.x <= w && point.y >= 0.0 && point.y <= h
+            }
+            _ => {
+                if point.x < 0.0 || point.x > w {
+                    return false;
+                }
+                // Check mouth cutouts: anything to the right of `mouth.edge` inside `(mouth.top, mouth.top + mouth.height)` is outside.
+                for mouth in &self.mouths {
+                    if point.y > mouth.top
+                        && point.y < mouth.top + mouth.height
+                        && point.x > mouth.edge
+                    {
+                        return false;
+                    }
+                }
+                if point.y < 0.0 {
+                    if self.define_hat {
+                        return point.y >= -20.0;
+                    }
+                    if self.shape == Shape::Hat {
+                        return point.x <= 96.0;
+                    }
+                    return false;
+                }
+                if point.y > h {
+                    return self.shape.next() && point.x >= 12.0 && point.x <= 48.0;
+                }
+                true
+            }
+        }
+    }
+
+    pub fn points(&self) -> Vec<Pos2> {
+        let mut path = Vec::with_capacity(64);
+        self.write_points(&mut path);
+        path
+    }
+
+    pub fn write_points(&self, path: &mut Vec<Pos2>) {
+        path.clear();
+        let Vec2 { x: w, y: h } = self.size;
         let radius = h / 2.0;
         match self.shape {
             Shape::Round => {
                 path.push(pos2(radius, 0.0));
+                arc(path, pos2(w - radius, radius), radius, -FRAC_PI_2, FRAC_PI_2);
                 arc(
-                    &mut path,
-                    pos2(w - radius, radius),
-                    radius,
-                    -FRAC_PI_2,
-                    FRAC_PI_2,
-                );
-                arc(
-                    &mut path,
+                    path,
                     pos2(radius, radius),
                     radius,
                     FRAC_PI_2,
                     PI + FRAC_PI_2,
                 );
-                return path;
+                return;
             }
             Shape::Boolean => {
-                return vec![
+                path.extend_from_slice(&[
                     pos2(radius, 0.0),
                     pos2(w - radius, 0.0),
                     pos2(w, radius),
                     pos2(w - radius, h),
                     pos2(radius, h),
                     pos2(0.0, radius),
-                ];
+                ]);
+                return;
             }
             _ => {}
         }
         if self.define_hat {
-            arc(&mut path, pos2(20.0, 0.0), 20.0, PI, PI + FRAC_PI_2);
-            arc(&mut path, pos2(w - 20.0, 0.0), 20.0, -FRAC_PI_2, 0.0);
+            arc(path, pos2(20.0, 0.0), 20.0, PI, PI + FRAC_PI_2);
+            arc(path, pos2(w - 20.0, 0.0), 20.0, -FRAC_PI_2, 0.0);
         } else {
             if self.shape == Shape::Hat {
                 path.push(Pos2::ZERO);
                 cubic(
-                    &mut path,
+                    path,
                     pos2(25.0, -22.0),
                     pos2(71.0, -22.0),
                     pos2(96.0, 0.0),
                     20,
                 );
             } else {
-                arc(&mut path, pos2(CORNER, CORNER), CORNER, PI, PI + FRAC_PI_2);
+                arc(path, pos2(CORNER, CORNER), CORNER, PI, PI + FRAC_PI_2);
             }
             if self.shape.previous() {
-                notch(&mut path, pos2(12.0, 0.0), 1.0);
+                notch(path, pos2(12.0, 0.0), 1.0);
             }
-            arc(&mut path, pos2(w - CORNER, CORNER), CORNER, -FRAC_PI_2, 0.0);
+            arc(path, pos2(w - CORNER, CORNER), CORNER, -FRAC_PI_2, 0.0);
         }
         for mouth in &self.mouths {
             let y = mouth.top;
             let end = y + mouth.height;
             let edge = mouth.edge;
+            arc(path, pos2(w - CORNER, y - CORNER), CORNER, 0.0, FRAC_PI_2);
+            notch(path, pos2(edge + 48.0, y), -1.0);
             arc(
-                &mut path,
-                pos2(w - CORNER, y - CORNER),
-                CORNER,
-                0.0,
-                FRAC_PI_2,
-            );
-            notch(&mut path, pos2(edge + 48.0, y), -1.0);
-            arc(
-                &mut path,
+                path,
                 pos2(edge + CORNER, y + CORNER),
                 CORNER,
                 -FRAC_PI_2,
                 -PI,
             );
             arc(
-                &mut path,
+                path,
                 pos2(edge + CORNER, end - CORNER),
                 CORNER,
                 PI,
                 FRAC_PI_2,
             );
             if mouth.bottom_notch {
-                notch(&mut path, pos2(edge + 12.0, end), 1.0);
+                notch(path, pos2(edge + 12.0, end), 1.0);
             }
             arc(
-                &mut path,
+                path,
                 pos2(w - CORNER, end + CORNER),
                 CORNER,
                 -FRAC_PI_2,
                 0.0,
             );
         }
+        arc(path, pos2(w - CORNER, h - CORNER), CORNER, 0.0, FRAC_PI_2);
+        if self.shape.next() {
+            notch(path, pos2(48.0, h), -1.0);
+        }
+        arc(path, pos2(CORNER, h - CORNER), CORNER, FRAC_PI_2, PI);
+    }
+}
+
+/// Reusable scratch buffers to achieve zero heap allocations during block triangulation.
+#[derive(Default)]
+pub(crate) struct TriangulateScratch {
+    pub path: Vec<Pos2>,
+    pub top: Vec<Pos2>,
+    pub bot: Vec<Pos2>,
+    pub clean: Vec<Pos2>,
+}
+
+/// Directly triangulate a Scratch block outline (fill + optional stroke) into `SolidVertex` / `u32`
+/// buffers with zero `lyon_tessellation` overhead and zero per-block heap allocations.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn triangulate_outline(
+    outline: &Outline,
+    offset: Vec2,
+    fill: Color32,
+    stroke: Stroke,
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+    scratch: &mut TriangulateScratch,
+) {
+    let has_fill = fill != Color32::TRANSPARENT;
+    let has_stroke = !stroke.is_empty();
+    if !has_fill && !has_stroke {
+        return;
+    }
+
+    match outline.shape {
+        Shape::Round | Shape::Boolean | Shape::Square => {
+            outline.write_points(&mut scratch.path);
+            if has_fill {
+                triangulate_convex_fan(&scratch.path, offset, fill, vertices, indices);
+            }
+            if has_stroke {
+                triangulate_stroke_ring(
+                    &scratch.path,
+                    offset,
+                    stroke.width,
+                    stroke.color,
+                    vertices,
+                    indices,
+                    &mut scratch.clean,
+                );
+            }
+        }
+        _ => {
+            if has_fill {
+                triangulate_block_fill(outline, offset, fill, vertices, indices, scratch);
+            }
+            if has_stroke {
+                outline.write_points(&mut scratch.path);
+                triangulate_stroke_ring(
+                    &scratch.path,
+                    offset,
+                    stroke.width,
+                    stroke.color,
+                    vertices,
+                    indices,
+                    &mut scratch.clean,
+                );
+            }
+        }
+    }
+}
+
+/// General polygon triangulation (ear-clipping fill + analytic stroke ring) used for
+/// non-outline custom polygons such as the Make a Block procedure preview.
+pub(crate) fn triangulate_polygon_to_egui(
+    mesh: &mut egui::Mesh,
+    path: &[Pos2],
+    offset: Vec2,
+    fill: Color32,
+    stroke: Stroke,
+) {
+    let mut verts = Vec::with_capacity(path.len() * 3);
+    let mut idxs = Vec::with_capacity(path.len() * 6);
+    let mut clean = Vec::with_capacity(path.len());
+    if fill != Color32::TRANSPARENT {
+        triangulate_earclip(path, offset, fill, &mut verts, &mut idxs, &mut clean);
+    }
+    if !stroke.is_empty() {
+        triangulate_stroke_ring(
+            path,
+            offset,
+            stroke.width,
+            stroke.color,
+            &mut verts,
+            &mut idxs,
+            &mut clean,
+        );
+    }
+    let base = mesh.vertices.len() as u32;
+    mesh.vertices.extend(verts.into_iter().map(|v| egui::epaint::Vertex {
+        pos: pos2(v.pos[0], v.pos[1]),
+        uv: egui::epaint::WHITE_UV,
+        color: Color32::from_rgba_premultiplied(v.color[0], v.color[1], v.color[2], v.color[3]),
+    }));
+    mesh.indices.extend(idxs.into_iter().map(|i| base + i));
+}
+
+/// Bake a solid axis-aligned rectangle into the solid geometry batch.
+pub(crate) fn push_rect(
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+    rect: Rect,
+    color: Color32,
+) {
+    if color == Color32::TRANSPARENT || !rect.is_positive() {
+        return;
+    }
+    let c = color.to_array();
+    let base = vertices.len() as u32;
+    vertices.extend_from_slice(&[
+        SolidVertex { pos: [rect.min.x, rect.min.y], color: c },
+        SolidVertex { pos: [rect.max.x, rect.min.y], color: c },
+        SolidVertex { pos: [rect.max.x, rect.max.y], color: c },
+        SolidVertex { pos: [rect.min.x, rect.max.y], color: c },
+    ]);
+    indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+/// Bake a rounded rectangle (fill + middle stroke) into the solid geometry batch.
+pub(crate) fn push_rounded_rect(
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+    rect: Rect,
+    radius: f32,
+    fill: Color32,
+    stroke: Stroke,
+    scratch: &mut TriangulateScratch,
+) {
+    if !rect.is_positive() {
+        return;
+    }
+    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5).max(0.0);
+    scratch.path.clear();
+    if r <= 0.01 {
+        scratch.path.extend_from_slice(&[
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ]);
+    } else {
+        arc(&mut scratch.path, pos2(rect.min.x + r, rect.min.y + r), r, PI, PI + FRAC_PI_2);
+        arc(&mut scratch.path, pos2(rect.max.x - r, rect.min.y + r), r, -FRAC_PI_2, 0.0);
+        arc(&mut scratch.path, pos2(rect.max.x - r, rect.max.y - r), r, 0.0, FRAC_PI_2);
+        arc(&mut scratch.path, pos2(rect.min.x + r, rect.max.y - r), r, FRAC_PI_2, PI);
+    }
+    if fill != Color32::TRANSPARENT {
+        triangulate_convex_fan(&scratch.path, Vec2::ZERO, fill, vertices, indices);
+    }
+    if !stroke.is_empty() {
+        triangulate_stroke_ring(
+            &scratch.path,
+            Vec2::ZERO,
+            stroke.width,
+            stroke.color,
+            vertices,
+            indices,
+            &mut scratch.clean,
+        );
+    }
+}
+
+/// Bake the `dropdown-arrow.svg` chevron directly into the solid geometry batch so thousands of
+/// dropdown fields require zero image draw calls.
+pub(crate) fn push_dropdown_arrow(
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+    rect: Rect,
+    opacity: f32,
+) {
+    // dropdown-arrow.svg viewBox is 12.71 x 8.79, fitted with aspect-preserving contain inside rect (12x12).
+    let vb_w = 12.71_f32;
+    let vb_h = 8.79_f32;
+    let scale = (rect.width() / vb_w).min(rect.height() / vb_h);
+    let ox = rect.center().x - vb_w * scale * 0.5;
+    let oy = rect.center().y - vb_h * scale * 0.5;
+    let pt = |x: f32, y: f32| pos2(ox + x * scale, oy + y * scale);
+
+    // Outer subtle shadow (#231f20 at 10% alpha)
+    let shadow_pts = [
+        pt(0.71, 0.71),
+        pt(6.36, 0.0),
+        pt(12.0, 0.71),
+        pt(12.71, 2.44),
+        pt(12.0, 4.16),
+        pt(8.08, 8.08),
+        pt(6.36, 8.79),
+        pt(4.63, 8.08),
+        pt(0.72, 4.16),
+        pt(0.0, 2.44),
+    ];
+    let shadow_col = Color32::from_rgba_unmultiplied(0x23, 0x1f, 0x20, (25.5 * opacity).round() as u8);
+    triangulate_convex_fan(&shadow_pts, Vec2::ZERO, shadow_col, vertices, indices);
+
+    // Inner crisp white arrow (#ffffff)
+    let arrow_pts = [
+        pt(1.42, 1.45),
+        pt(6.36, 1.03),
+        pt(11.29, 1.45),
+        pt(11.71, 2.45),
+        pt(11.29, 3.45),
+        pt(7.37, 7.37),
+        pt(6.36, 7.79),
+        pt(5.36, 7.37),
+        pt(1.42, 3.45),
+        pt(1.0, 2.45),
+    ];
+    let white_col = Color32::WHITE.gamma_multiply(opacity);
+    triangulate_convex_fan(&arrow_pts, Vec2::ZERO, white_col, vertices, indices);
+}
+
+/// Bake the 5x5 LED matrix field thumbnail directly into the solid geometry batch.
+pub(crate) fn push_matrix(
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+    origin: Pos2,
+    cells: &[bool; 25],
+    off: Color32,
+    opacity: f32,
+) {
+    let lit_col = Color32::WHITE.gamma_multiply(opacity);
+    let off_col = off.gamma_multiply(opacity);
+    for (index, &lit) in cells.iter().enumerate() {
+        let col = (index % 5) as f32;
+        let row = (index / 5) as f32;
+        let cell_min = origin + vec2(1.0 + col * 5.0, 1.0 + row * 5.0);
+        push_rect(
+            vertices,
+            indices,
+            Rect::from_min_size(cell_min, Vec2::splat(4.0)),
+            if lit { lit_col } else { off_col },
+        );
+    }
+}
+
+fn triangulate_convex_fan(
+    path: &[Pos2],
+    offset: Vec2,
+    color: Color32,
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+) {
+    if path.len() < 3 {
+        return;
+    }
+    let c = color.to_array();
+    let base = vertices.len() as u32;
+    let mut count = 0u32;
+    let mut prev: Option<Pos2> = None;
+    for &p in path {
+        if prev.is_some_and(|q| (p - q).length_sq() < 1e-6) {
+            continue;
+        }
+        prev = Some(p);
+        let wp = p + offset;
+        vertices.push(SolidVertex { pos: [wp.x, wp.y], color: c });
+        count += 1;
+    }
+    if count >= 3
+        && (pos2(vertices[base as usize].pos[0], vertices[base as usize].pos[1])
+            - pos2(
+                vertices[(base + count - 1) as usize].pos[0],
+                vertices[(base + count - 1) as usize].pos[1],
+            ))
+        .length_sq()
+            < 1e-6
+    {
+        vertices.pop();
+        count -= 1;
+    }
+    if count < 3 {
+        vertices.truncate(base as usize);
+        return;
+    }
+    indices.reserve(((count - 2) * 3) as usize);
+    for i in 1..(count - 1) {
+        indices.push(base);
+        indices.push(base + i);
+        indices.push(base + i + 1);
+    }
+}
+
+/// Exact O(V) X-monotone trapezoid slab decomposition for Stack / Hat / Cap / DefineHat / C / E blocks.
+fn triangulate_block_fill(
+    outline: &Outline,
+    offset: Vec2,
+    fill: Color32,
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+    scratch: &mut TriangulateScratch,
+) {
+    let Vec2 { x: w, y: h } = outline.size;
+    if w <= 0.0 || h <= 0.0 {
+        return;
+    }
+    let c = fill.to_array();
+
+    // Build top chain of the first bar (x: 0 -> w)
+    scratch.top.clear();
+    if outline.define_hat {
+        arc(&mut scratch.top, pos2(20.0, 0.0), 20.0, PI, PI + FRAC_PI_2);
+        arc(&mut scratch.top, pos2(w - 20.0, 0.0), 20.0, -FRAC_PI_2, 0.0);
+    } else {
+        if outline.shape == Shape::Hat {
+            scratch.top.push(Pos2::ZERO);
+            cubic(
+                &mut scratch.top,
+                pos2(25.0, -22.0),
+                pos2(71.0, -22.0),
+                pos2(96.0, 0.0),
+                20,
+            );
+        } else {
+            arc(&mut scratch.top, pos2(CORNER, CORNER), CORNER, PI, PI + FRAC_PI_2);
+        }
+        if outline.shape.previous() {
+            notch(&mut scratch.top, pos2(12.0, 0.0), 1.0);
+        }
+        arc(&mut scratch.top, pos2(w - CORNER, CORNER), CORNER, -FRAC_PI_2, 0.0);
+    }
+
+    for mouth in &outline.mouths {
+        let y = mouth.top;
+        let end = y + mouth.height;
+        let edge = mouth.edge;
+
+        // Bottom chain of bar above this mouth (x: 0 -> w)
+        scratch.bot.clear();
+        scratch.bot.push(pos2(0.0, y + CORNER));
         arc(
-            &mut path,
-            pos2(w - CORNER, h - CORNER),
+            &mut scratch.bot,
+            pos2(edge + CORNER, y + CORNER),
             CORNER,
-            0.0,
+            -PI,
+            -FRAC_PI_2,
+        );
+        notch(&mut scratch.bot, pos2(edge + 12.0, y), 1.0);
+        arc(&mut scratch.bot, pos2(w - CORNER, y - CORNER), CORNER, FRAC_PI_2, 0.0);
+
+        emit_monotone_band(&scratch.top, &scratch.bot, offset, c, vertices, indices);
+
+        // Left spine quad connecting top bar and bottom bar
+        let spine_top = y + CORNER;
+        let spine_bot = end - CORNER;
+        if spine_bot > spine_top {
+            push_rect(
+                vertices,
+                indices,
+                Rect::from_min_max(pos2(0.0, spine_top) + offset, pos2(edge, spine_bot) + offset),
+                fill,
+            );
+        }
+
+        // Top chain of the bar below this mouth (x: 0 -> w)
+        scratch.top.clear();
+        scratch.top.push(pos2(0.0, end - CORNER));
+        arc(
+            &mut scratch.top,
+            pos2(edge + CORNER, end - CORNER),
+            CORNER,
+            PI,
             FRAC_PI_2,
         );
-        if self.shape.next() {
-            notch(&mut path, pos2(48.0, h), -1.0);
+        if mouth.bottom_notch {
+            notch(&mut scratch.top, pos2(edge + 12.0, end), 1.0);
         }
-        arc(&mut path, pos2(CORNER, h - CORNER), CORNER, FRAC_PI_2, PI);
-        path
+        arc(&mut scratch.top, pos2(w - CORNER, end + CORNER), CORNER, -FRAC_PI_2, 0.0);
+    }
+
+    // Bottom chain of the final bar (x: 0 -> w)
+    scratch.bot.clear();
+    arc(&mut scratch.bot, pos2(CORNER, h - CORNER), CORNER, PI, FRAC_PI_2);
+    if outline.shape.next() {
+        notch(&mut scratch.bot, pos2(12.0, h), 1.0);
+    }
+    arc(&mut scratch.bot, pos2(w - CORNER, h - CORNER), CORNER, FRAC_PI_2, 0.0);
+
+    emit_monotone_band(&scratch.top, &scratch.bot, offset, c, vertices, indices);
+}
+
+/// Emit exact vertical trapezoid slabs between monotonically non-decreasing-X `top` and `bot` chains.
+fn emit_monotone_band(
+    top: &[Pos2],
+    bot: &[Pos2],
+    offset: Vec2,
+    color: [u8; 4],
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+) {
+    if top.len() < 2 || bot.len() < 2 {
+        return;
+    }
+    let mut ti = 0usize;
+    let mut bi = 0usize;
+    let x_min = top[0].x.max(bot[0].x);
+    let x_max = top[top.len() - 1].x.min(bot[bot.len() - 1].x);
+    if x_max <= x_min {
+        return;
+    }
+    while ti + 1 < top.len() && top[ti + 1].x <= x_min {
+        ti += 1;
+    }
+    while bi + 1 < bot.len() && bot[bi + 1].x <= x_min {
+        bi += 1;
+    }
+
+    let sample = |chain: &[Pos2], idx: usize, x: f32| -> f32 {
+        let a = chain[idx];
+        let b = chain[(idx + 1).min(chain.len() - 1)];
+        let dx = b.x - a.x;
+        if dx.abs() < 1e-6 {
+            a.y
+        } else {
+            let t = ((x - a.x) / dx).clamp(0.0, 1.0);
+            a.y + (b.y - a.y) * t
+        }
+    };
+
+    let mut x = x_min;
+    let mut yt = sample(top, ti, x);
+    let mut yb = sample(bot, bi, x);
+    let base = vertices.len() as u32;
+    vertices.push(SolidVertex { pos: [x + offset.x, yt + offset.y], color });
+    vertices.push(SolidVertex { pos: [x + offset.x, yb + offset.y], color });
+    let mut prev_top = base;
+    let mut prev_bot = base + 1;
+
+    while x < x_max - 1e-5 {
+        let next_t = if ti + 1 < top.len() { top[ti + 1].x } else { x_max };
+        let next_b = if bi + 1 < bot.len() { bot[bi + 1].x } else { x_max };
+        let next_x = next_t.min(next_b).min(x_max);
+
+        // Advance indices whose x <= next_x
+        if ti + 1 < top.len() && top[ti + 1].x <= next_x + 1e-5 {
+            ti += 1;
+            while ti + 1 < top.len() && top[ti + 1].x <= next_x + 1e-5 {
+                ti += 1;
+            }
+            yt = top[ti].y;
+        } else {
+            yt = sample(top, ti, next_x);
+        }
+        if bi + 1 < bot.len() && bot[bi + 1].x <= next_x + 1e-5 {
+            bi += 1;
+            while bi + 1 < bot.len() && bot[bi + 1].x <= next_x + 1e-5 {
+                bi += 1;
+            }
+            yb = bot[bi].y;
+        } else {
+            yb = sample(bot, bi, next_x);
+        }
+
+        if next_x > x + 1e-5 {
+            let cur_top = vertices.len() as u32;
+            vertices.push(SolidVertex { pos: [next_x + offset.x, yt + offset.y], color });
+            vertices.push(SolidVertex { pos: [next_x + offset.x, yb + offset.y], color });
+            let cur_bot = cur_top + 1;
+            indices.extend_from_slice(&[
+                prev_top, cur_top, cur_bot,
+                prev_top, cur_bot, prev_bot,
+            ]);
+            prev_top = cur_top;
+            prev_bot = cur_bot;
+            x = next_x;
+        } else {
+            // Vertical step at same x: update current top/bot without zero-width quad
+            vertices[prev_top as usize].pos[1] = yt + offset.y;
+            vertices[prev_bot as usize].pos[1] = yb + offset.y;
+            if ti + 1 >= top.len() && bi + 1 >= bot.len() {
+                break;
+            }
+        }
+    }
+}
+
+/// Exact O(V) closed-loop mitered stroke ring around any simple polygon.
+fn triangulate_stroke_ring(
+    path: &[Pos2],
+    offset: Vec2,
+    width: f32,
+    color: Color32,
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+    clean: &mut Vec<Pos2>,
+) {
+    clean.clear();
+    for &p in path {
+        if clean.last().is_none_or(|&q| (p - q).length_sq() > 1e-5) {
+            clean.push(p);
+        }
+    }
+    while clean.len() >= 2 && (clean[0] - *clean.last().unwrap()).length_sq() <= 1e-5 {
+        clean.pop();
+    }
+    let n = clean.len();
+    if n < 3 {
+        return;
+    }
+
+    let half = width * 0.5;
+    let max_miter = half * 2.5;
+    let c = color.to_array();
+    let base = vertices.len() as u32;
+    vertices.reserve(n * 2);
+    indices.reserve(n * 6);
+
+    for i in 0..n {
+        let prev = clean[(i + n - 1) % n];
+        let curr = clean[i];
+        let next = clean[(i + 1) % n];
+
+        let e0 = (curr - prev).normalized();
+        let e1 = (next - curr).normalized();
+        // Left/outward normal in Y-down clockwise polygon: (e.y, -e.x)
+        let n0 = vec2(e0.y, -e0.x);
+        let n1 = vec2(e1.y, -e1.x);
+        let bisector = n0 + n1;
+        let blen = bisector.length();
+        let (dir, len) = if blen < 1e-4 {
+            (n1, half)
+        } else {
+            let b = bisector / blen;
+            let denom = b.dot(n1).max(0.25);
+            (b, (half / denom).min(max_miter))
+        };
+        let outer = curr + dir * len + offset;
+        let inner = curr - dir * len + offset;
+        vertices.push(SolidVertex { pos: [outer.x, outer.y], color: c });
+        vertices.push(SolidVertex { pos: [inner.x, inner.y], color: c });
+    }
+
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let a = base + (i * 2) as u32;
+        let b = base + (j * 2) as u32;
+        indices.extend_from_slice(&[a, b, b + 1, a, b + 1, a + 1]);
+    }
+}
+
+/// Simple ear-clipping triangulator for arbitrary non-outline polygons (e.g., procedure preview).
+fn triangulate_earclip(
+    path: &[Pos2],
+    offset: Vec2,
+    color: Color32,
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+    clean: &mut Vec<Pos2>,
+) {
+    clean.clear();
+    for &p in path {
+        if clean.last().is_none_or(|&q| (p - q).length_sq() > 1e-5) {
+            clean.push(p);
+        }
+    }
+    while clean.len() >= 2 && (clean[0] - *clean.last().unwrap()).length_sq() <= 1e-5 {
+        clean.pop();
+    }
+    let n = clean.len();
+    if n < 3 {
+        return;
+    }
+    let mut area2 = 0.0_f32;
+    for i in 0..n {
+        let a = clean[i];
+        let b = clean[(i + 1) % n];
+        area2 += a.x * b.y - b.x * a.y;
+    }
+    let sign = if area2 >= 0.0 { 1.0 } else { -1.0 };
+
+    let c = color.to_array();
+    let base = vertices.len() as u32;
+    for &p in clean.iter() {
+        let wp = p + offset;
+        vertices.push(SolidVertex { pos: [wp.x, wp.y], color: c });
+    }
+    let mut poly: Vec<usize> = (0..n).collect();
+    let cross = |a: Pos2, b: Pos2, c: Pos2| (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+    let point_in_tri = |p: Pos2, a: Pos2, b: Pos2, c: Pos2| -> bool {
+        let c1 = cross(a, b, p) * sign;
+        let c2 = cross(b, c, p) * sign;
+        let c3 = cross(c, a, p) * sign;
+        c1 >= -1e-5 && c2 >= -1e-5 && c3 >= -1e-5
+    };
+    let mut guard = n * n;
+    while poly.len() > 3 && guard > 0 {
+        guard -= 1;
+        let m = poly.len();
+        let mut clipped = false;
+        for i in 0..m {
+            let ia = poly[(i + m - 1) % m];
+            let ib = poly[i];
+            let ic = poly[(i + 1) % m];
+            let (a, b, c_pt) = (clean[ia], clean[ib], clean[ic]);
+            if cross(a, b, c_pt) * sign <= 1e-6 {
+                continue;
+            }
+            let has_inside = poly.iter().any(|&idx| {
+                idx != ia && idx != ib && idx != ic && point_in_tri(clean[idx], a, b, c_pt)
+            });
+            if !has_inside {
+                indices.extend_from_slice(&[base + ia as u32, base + ib as u32, base + ic as u32]);
+                poly.remove(i);
+                clipped = true;
+                break;
+            }
+        }
+        if !clipped {
+            break;
+        }
+    }
+    if poly.len() == 3 {
+        indices.extend_from_slice(&[
+            base + poly[0] as u32,
+            base + poly[1] as u32,
+            base + poly[2] as u32,
+        ]);
     }
 }
 
@@ -210,6 +888,7 @@ fn notch(path: &mut Vec<Pos2>, at: Pos2, direction: f32) {
     );
 }
 
+#[cfg(test)]
 pub(crate) fn hit(path: &[Pos2], point: Pos2) -> bool {
     let mut inside = false;
     for (&a, &b) in path.iter().zip(path.iter().cycle().skip(1)) {
@@ -265,5 +944,50 @@ mod tests {
         assert!(hit(&points, pos2(10.0, 62.0)));
         assert!(!hit(&points, pos2(80.0, 62.0)));
         assert!(hit(&points, pos2(80.0, 90.0)));
+        assert!(outline.hit(pos2(10.0, 62.0)));
+        assert!(!outline.hit(pos2(80.0, 62.0)));
+        assert!(outline.hit(pos2(80.0, 90.0)));
+    }
+
+    #[test]
+    fn analytic_triangulation_covers_all_block_shapes_with_valid_triangles() {
+        let shapes = [
+            Outline { size: vec2(120.0, 48.0), shape: Shape::Stack, mouths: vec![], define_hat: false },
+            Outline { size: vec2(120.0, 48.0), shape: Shape::Hat, mouths: vec![], define_hat: false },
+            Outline { size: vec2(120.0, 48.0), shape: Shape::Cap, mouths: vec![], define_hat: false },
+            Outline { size: vec2(140.0, 56.0), shape: Shape::Hat, mouths: vec![], define_hat: true },
+            Outline { size: vec2(80.0, 40.0), shape: Shape::Round, mouths: vec![], define_hat: false },
+            Outline { size: vec2(80.0, 40.0), shape: Shape::Boolean, mouths: vec![], define_hat: false },
+            Outline { size: vec2(80.0, 32.0), shape: Shape::Square, mouths: vec![], define_hat: false },
+            Outline {
+                size: vec2(160.0, 160.0),
+                shape: Shape::Stack,
+                mouths: vec![
+                    Mouth { top: 48.0, height: 24.0, edge: 16.0, bottom_notch: true },
+                    Mouth { top: 104.0, height: 24.0, edge: 16.0, bottom_notch: true },
+                ],
+                define_hat: false,
+            },
+        ];
+        let mut scratch = TriangulateScratch::default();
+        for outline in &shapes {
+            let mut verts = Vec::new();
+            let mut idxs = Vec::new();
+            triangulate_outline(
+                outline,
+                Vec2::ZERO,
+                Color32::from_rgb(76, 151, 255),
+                Stroke::new(1.0, Color32::from_rgb(51, 115, 204)),
+                &mut verts,
+                &mut idxs,
+                &mut scratch,
+            );
+            assert!(!verts.is_empty());
+            assert_eq!(idxs.len() % 3, 0);
+            assert!(idxs.len() >= 12);
+            for &i in &idxs {
+                assert!((i as usize) < verts.len());
+            }
+        }
     }
 }

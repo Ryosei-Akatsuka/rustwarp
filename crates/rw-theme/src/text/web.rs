@@ -64,6 +64,7 @@ struct Canvas {
 
 thread_local! {
     static CANVAS: RefCell<Option<Canvas>> = const { RefCell::new(None) };
+    static ATLAS_CANVAS: RefCell<Option<Canvas>> = const { RefCell::new(None) };
     static MEASUREMENTS: RefCell<HashMap<RunKey, Measurements>> = RefCell::new(HashMap::new());
     static LINE_METRICS: RefCell<LineMetricsCache> = RefCell::new(HashMap::new());
     static FONTS_INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -132,7 +133,7 @@ fn measurements(key: RunKey, style: TextStyle) -> Option<Measurements> {
     })?;
     if cacheable {
         MEASUREMENTS.with_borrow_mut(|cache| {
-            if cache.len() >= 2048 {
+            if cache.len() >= 32768 {
                 cache.clear();
             }
             cache.insert(key, result);
@@ -205,7 +206,7 @@ pub(super) fn line_metrics(
     let result = (rect.height() as f32, baseline as f32);
     if sample.len() <= 256 {
         LINE_METRICS.with_borrow_mut(|cache| {
-            if cache.len() >= 1024 {
+            if cache.len() >= 8192 {
                 cache.clear();
             }
             cache.insert(key, result);
@@ -216,6 +217,70 @@ pub(super) fn line_metrics(
 
 pub(super) fn measure(value: &str, style: TextStyle) -> Option<RunMetrics> {
     measurements(RunKey::new(value, style), style).map(|result| result.metrics)
+}
+
+pub(super) fn measure_ink(value: &str, style: TextStyle) -> Option<super::TextInk> {
+    let m = measurements(RunKey::new(value, style), style)?;
+    let (line_height, baseline) = line_metrics(value, style, style.line_height)
+        .unwrap_or_else(|| {
+            let natural = m.metrics.ascent + m.metrics.descent;
+            (natural, m.metrics.ascent)
+        });
+    Some(super::TextInk {
+        width: m.metrics.width,
+        line_height,
+        baseline,
+        ink_left: m.ink_left,
+        ink_right: m.ink_right,
+        ink_ascent: m.ink_ascent,
+        ink_descent: m.ink_descent,
+    })
+}
+
+pub(super) fn rasterize_atlas_batch(
+    width: u32,
+    height: u32,
+    draws: &[super::AtlasDraw<'_>],
+) -> Option<HtmlCanvasElement> {
+    if width == 0 || height == 0 || draws.is_empty() {
+        return None;
+    }
+    ATLAS_CANVAS.with_borrow_mut(|state| {
+        if state.is_none() {
+            *state = Canvas::new();
+        }
+        let canvas = state.as_mut()?;
+        if canvas.element.width() != width {
+            canvas.element.set_width(width);
+        }
+        if canvas.element.height() != height {
+            canvas.element.set_height(height);
+        }
+        let ctx = &canvas.ctx;
+        ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0).ok()?;
+        ctx.clear_rect(0.0, 0.0, f64::from(width), f64::from(height));
+        ctx.set_text_align("left");
+        ctx.set_text_baseline("alphabetic");
+        ctx.set_fill_style_str("#ffffff");
+        let mut last_style: Option<TextStyle> = None;
+        for draw in draws {
+            if last_style != Some(draw.style) {
+                ctx.set_font(&draw.style.canvas_font());
+                last_style = Some(draw.style);
+            }
+            ctx.set_transform(
+                draw.scale,
+                0.0,
+                0.0,
+                draw.scale,
+                draw.origin_x,
+                draw.origin_y,
+            )
+            .ok()?;
+            let _ = ctx.fill_text(draw.text, 0.0, 0.0);
+        }
+        Some(canvas.element.clone())
+    })
 }
 
 pub(super) fn paint(

@@ -111,16 +111,7 @@ pub(crate) fn find(
         bounds = bounds.union(Rect::from_pos(at + mouth.to_vec2()));
     }
     let bounds = bounds.expand(CONNECTING_RADIUS);
-    let nearby = layout
-        .scripts
-        .iter()
-        .filter(|s| s.bounds.intersects(bounds))
-        .flat_map(|s| {
-            s.blocks
-                .iter()
-                .filter(|b| b.bounds.intersects(bounds))
-                .map(|b| (&s.root, b))
-        });
+    let nearby = layout.query_rect(bounds);
     for (root_id, target) in nearby {
         if workspace.blocks[&target.id].shadow {
             continue;
