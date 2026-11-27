@@ -8,10 +8,10 @@
         "text": "foo"
       }
     ],
-    "colour": {},
-    "colourSecondary": {},
-    "colourTertiary": {},
-    "colourQuaternary": {},
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField",
     "extensions": [
       "output_boolean"
     ]
@@ -25,10 +25,10 @@
         "text": "foo"
       }
     ],
-    "colour": {},
-    "colourSecondary": {},
-    "colourTertiary": {},
-    "colourQuaternary": {},
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField",
     "extensions": [
       "output_number",
       "output_string"
@@ -1900,10 +1900,10 @@
     ],
     "output": "Number",
     "outputShape": 2,
-    "colour": {},
-    "colourSecondary": {},
-    "colourTertiary": {},
-    "colourQuaternary": {}
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField"
   },
   "math_integer": {
     "message0": "%1",
@@ -1916,10 +1916,10 @@
     ],
     "output": "Number",
     "outputShape": 2,
-    "colour": {},
-    "colourSecondary": {},
-    "colourTertiary": {},
-    "colourQuaternary": {}
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField"
   },
   "math_number": {
     "message0": "%1",
@@ -1932,10 +1932,10 @@
     ],
     "output": "Number",
     "outputShape": 2,
-    "colour": {},
-    "colourSecondary": {},
-    "colourTertiary": {},
-    "colourQuaternary": {}
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField"
   },
   "math_positive_number": {
     "message0": "%1",
@@ -1948,10 +1948,10 @@
     ],
     "output": "Number",
     "outputShape": 2,
-    "colour": {},
-    "colourSecondary": {},
-    "colourTertiary": {},
-    "colourQuaternary": {}
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField"
   },
   "math_whole_number": {
     "message0": "%1",
@@ -1965,10 +1965,10 @@
     ],
     "output": "Number",
     "outputShape": 2,
-    "colour": {},
-    "colourSecondary": {},
-    "colourTertiary": {},
-    "colourQuaternary": {}
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField"
   },
   "matrix": {
     "message0": "%1",
@@ -2429,10 +2429,10 @@
     ],
     "outputShape": 2,
     "output": "Number",
-    "colour": {},
-    "colourSecondary": {},
-    "colourTertiary": {},
-    "colourQuaternary": {}
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField"
   },
   "operator_add": {
     "message0": "%1 + %2",
@@ -3562,9 +3562,9 @@
     ],
     "output": "String",
     "outputShape": 2,
-    "colour": {},
-    "colourSecondary": {},
-    "colourTertiary": {},
-    "colourQuaternary": {}
+    "colour": "$textField",
+    "colourSecondary": "$textField",
+    "colourTertiary": "$textField",
+    "colourQuaternary": "$textField"
   }
 }

@@ -15,7 +15,7 @@ const Blockly = {
     Msg: {},
     Categories: new Proxy({}, {get: (_, name) => name}),
     Colours: new Proxy({}, {
-        get: (_, name) => new Proxy({}, {get: (_, key) => `$${name}.${key}`})
+        get: (_, name) => name === 'textField' ? '$textField' : new Proxy({}, {get: (_, key) => `$${name}.${key}`})
     }),
     ScratchBlocks: {ProcedureUtils: {}, VerticalExtensions: {}}, Constants: {Data: {}, Procedures: {}},
     ScratchMsgs: {translate: (_, fallback) => fallback},
@@ -124,13 +124,14 @@ function palette(path) {
 const palettes = {};
 for (const mode of ['light', 'dark']) {
     for (const accent of ['red', 'purple', 'blue', 'rainbow']) {
-        palettes[`${mode}-${accent}`] = {
-            ...palette('blocks/three'), ...(mode === 'dark' ? palette('blocks/dark') : {}),
-            ...palette(`gui/${mode}`), ...palette(`accent/${accent}`)
-        };
+        for (const blocks of ['three', 'dark', 'high-contrast']) {
+            palettes[`${mode}-${accent}-${blocks}`] = {
+                ...palette('blocks/three'), ...palette(`blocks/${blocks}`),
+                ...palette(`gui/${mode}`), ...palette(`accent/${accent}`)
+            };
+        }
     }
 }
-palettes['high-contrast'] = {...palette('blocks/three'), ...palette('blocks/high-contrast')};
 context.defaultBlockColors = palette('blocks/three');
 const toolbox = read('scratch-gui/src/lib/make-toolbox-xml.js')
     .replace(/^import .*;$/gm, '').replace('export default makeToolboxXML;', '');
