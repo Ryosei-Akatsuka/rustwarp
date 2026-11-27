@@ -64,7 +64,7 @@ impl fmt::Display for SettingsError {
 
 impl std::error::Error for SettingsError {}
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct SettingsStore {
     storage: BTreeMap<String, Overrides>,
     capabilities: Capabilities,

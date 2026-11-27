@@ -37,6 +37,7 @@ pub(super) struct Procedure {
     warp: bool,
     editing: Option<String>,
     return_kind: Option<String>,
+    active_part: Option<usize>,
 }
 
 impl Default for Procedure {
@@ -46,6 +47,7 @@ impl Default for Procedure {
             warp: false,
             editing: None,
             return_kind: None,
+            active_part: None,
         }
     }
 }
@@ -87,6 +89,7 @@ impl Procedure {
             warp: mutation.attr("warp") == Some("true"),
             editing: Some(code.to_owned()),
             return_kind: mutation.attr("return").map(str::to_owned),
+            active_part: None,
         }
     }
 
@@ -135,6 +138,8 @@ enum MenuAction {
     Rename(Id),
     DeleteVariable(Id),
     EditProcedure(Id),
+    BlockAddon(rw_addons::blocks::BlockAction),
+    Switch(&'static rw_addons::switches::BlockSwitch),
     Addon(String),
 }
 
@@ -166,7 +171,8 @@ impl Editor {
                 workspace
             };
             let grid_painter = painter.with_clip_rect(painter.clip_rect().intersect(grid_rect));
-            grid(&grid_painter, grid_rect, view, palette.get("gridColor"));
+            let grid_size = self.addon_settings.as_deref().and_then(rw_addons::SettingsStore::script_grid).unwrap_or(40.0);
+            grid(&grid_painter, grid_rect, view, palette.get("gridColor"), grid_size);
         }
         render::draw(
             painter,
@@ -190,7 +196,21 @@ impl Editor {
                 ));
             }
         }
+        if let Some(color) = self.addon_settings.as_deref()
+            .filter(|settings| settings.enabled("editor-stepping"))
+            .and_then(|settings| settings.color_setting("editor-stepping", "highlight-color"))
+        {
+            for id in &self.executing_blocks {
+                if let Some(block) = self.layout.block(id) {
+                    wp.add(egui::Shape::closed_line(
+                        block.measure.path.iter().map(|point| view.point(block.at + point.to_vec2())).collect(),
+                        Stroke::new(4.0 * view.zoom, color),
+                    ));
+                }
+            }
+        }
         self.draw_comments(&wp, view);
+        self.draw_comment_preview(ui, workspace, view);
         if let Some(hooks) = &self.hooks {
             hooks.overlay(
                 WorkspaceView {
@@ -324,6 +344,7 @@ impl Editor {
             let stroke = Stroke::new(1.0, theme.ui_black_transparent);
             painter.vline(flyout.left() + 0.5, flyout.y_range(), stroke);
             painter.vline(flyout.right() + 0.5, flyout.y_range(), stroke);
+            self.draw_flyout_lock(ui, flyout, theme);
         }
         for bar in self.scrollbars(workspace, flyout) {
             let hover = ui
@@ -455,12 +476,16 @@ impl Editor {
                 inner.rect_filled(row, 0.0, palette.get("toolboxSelected"));
             }
             let center = pos2(row.center().x, row.top() + 16.0);
+            let colors = self.addon_settings.as_deref().and_then(|settings| settings.block_colors(&category.id, None));
             inner.circle(
                 center,
                 9.5,
-                category.color[0],
-                Stroke::new(1.0, category.color[1]),
+                colors.map_or(category.color[0], |custom| custom.icon_background),
+                Stroke::new(1.0, colors.map_or(category.color[1], |custom| custom.icon_border)),
             );
+            if let Some(icon) = self.addon_settings.as_deref().and_then(|settings| settings.palette_icon(&category.id)) {
+                egui::Image::new(icon).paint_at(ui, Rect::from_center_size(center, vec2(12.0, 12.0)));
+            }
             render::paint_text(
                 &inner,
                 pos2(center.x, row.top() + 34.0),
@@ -658,14 +683,31 @@ impl Editor {
         if let Some(hooks) = &self.hooks {
             hooks.context_menu(block_view, &mut items);
         }
+        use rw_addons::blocks::{BlockAction, Menu};
+        let settings = self.addon_settings.clone();
+        let block = self.context_block.as_deref().and_then(|id| self.workspace.blocks.get(id));
+        let menu = block.map_or(Menu::Workspace { has_clipboard: self.clipboard.is_some() }, |block| Menu::Block {
+            is_shadow: block.shadow,
+            at_root: self.context_block.as_ref().is_some_and(|id| self.workspace.roots.contains(id)),
+            is_reporter: block.shape(&self.definitions).reporter(),
+        });
+        let mut popup = egui::Popup::context_menu(response);
+        let menu_colors = settings.as_deref().filter(|settings| settings.enabled("editor-colored-context-menus"))
+            .and_then(|_| self.context_block.as_deref()).and_then(|id| self.layout.block(id))
+            .map(|block| block.measure.colors);
+        if let Some([fill, _, border]) = menu_colors {
+            popup = popup.frame(egui::Frame::popup(ui.style()).fill(fill).stroke(Stroke::new(1.0, border)));
+        }
         let mut chosen = None;
-        let popup = egui::Popup::context_menu(response);
         let popup = if let Some(point) = self.capture_context {
             popup.open(true).anchor(point)
         } else {
             popup
         };
         popup.show(|ui| {
+            if menu_colors.is_some() {
+                ui.visuals_mut().override_text_color = Some(Color32::WHITE);
+            }
             let mut entry = |ui: &mut egui::Ui, enabled, label: &str, action| {
                 if ui.add_enabled(enabled, egui::Button::new(label)).clicked() {
                     chosen = Some(action);
@@ -746,6 +788,25 @@ impl Editor {
                 };
                 entry(ui, count > 0, &label, MenuAction::DeleteAll);
             }
+            if let Some(settings) = settings.as_deref() {
+                if let Some(block) = block.filter(|block| !block.shadow) {
+                    let procedure = block.mutation.as_ref().and_then(|mutation| mutation.attr("proccode"));
+                    for rule in settings.block_switches(&block.opcode, procedure) {
+                        let label = rule.msg.clone().unwrap_or_else(|| {
+                            rule.opcode.as_deref().and_then(|opcode| definitions::definition(&self.definitions, opcode))
+                                .and_then(|definition| definition.rows.first())
+                                .map(|(label, _)| label.clone())
+                                .unwrap_or_else(|| block.opcode.replace('_', " "))
+                        });
+                        entry(ui, true, &label, MenuAction::Switch(rule));
+                    }
+                }
+                for action in settings.block_menu(menu) {
+                    if !matches!(action, BlockAction::CopyReporter | BlockAction::SaveImage | BlockAction::RenameMessage) {
+                        entry(ui, true, action.label(), MenuAction::BlockAddon(action));
+                    }
+                }
+            }
             for item in items {
                 entry(ui, item.enabled, &item.label, MenuAction::Addon(item.id));
             }
@@ -817,6 +878,27 @@ impl Editor {
                 };
                 if let Some(mutation) = mutation {
                     self.dialog = Some(Dialog::Procedure(Procedure::from_mutation(mutation)));
+                }
+            }
+            Some(MenuAction::BlockAddon(action)) => {
+                match action {
+                    BlockAction::Paste => self.paste_blocks(self.context_at, rt),
+                    BlockAction::CleanUpPlus => self.cleanup_plus(None, rt),
+                    BlockAction::MakeSpace => self.cleanup_plus(self.context_block.clone().as_deref(), rt),
+                    BlockAction::CopyAll | BlockAction::CopyBlock | BlockAction::CutBlock => {
+                        if let Some(id) = self.context_block.clone() {
+                            self.clipboard = Some((self.workspace.clone(), id.clone(), action == BlockAction::CopyAll));
+                            if action == BlockAction::CutBlock {
+                                self.remove_block(&id, true, rt);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            Some(MenuAction::Switch(rule)) => {
+                if let Some(id) = self.context_block.clone() {
+                    self.switch_block(&id, rule, rt);
                 }
             }
             Some(MenuAction::Addon(id)) => self.addon_actions.push(AddonAction {
@@ -938,12 +1020,16 @@ impl Editor {
             arg.kind.as_str(),
             "field_number" | "field_numberdropdown" | "field_angle"
         );
-        let touch = numeric && edit.touch;
-        let options = if menu {
+        let settings = self.addon_settings.clone();
+        let touch = numeric && (edit.touch || settings.as_deref().is_some_and(|settings| settings.enabled("number-pad")));
+        let mut options = if menu {
             toolbox::menu_options(&self.workspace, state, block, arg)
         } else {
             Vec::new()
         };
+        if let Some(settings) = settings.as_deref() {
+            settings.add_extra_keys(&block.opcode, &mut options);
+        }
         let anchor = if menu || color || matrix {
             edit.anchor.left_bottom()
         } else {
@@ -957,6 +1043,14 @@ impl Editor {
             .show(ui.ctx(), |ui| {
                 style.show(ui, |ui| {
                     if menu {
+                        let options = if let Some(settings) = settings.as_deref().filter(|settings| settings.enabled("editor-searchable-dropdowns"))
+                            && options.len() > 1
+                        {
+                            let search = ui.add(egui::TextEdit::singleline(&mut edit.search).hint_text("Search"));
+                            if edit.fresh && arg.kind != "field_numberdropdown" { search.request_focus(); }
+                            settings.filter_dropdown(&edit.search, options.into_iter().map(|(label, value)| (value, label)))
+                                .into_iter().map(|(value, label)| (label, value)).collect()
+                        } else { options };
                         egui::ScrollArea::vertical()
                             .max_height(240.0)
                             .show(ui, |ui| {
@@ -986,6 +1080,13 @@ impl Editor {
                                                     (edit.block.clone(), arg.name.clone())
                                                 }),
                                             });
+                                        }
+                                        if self.workspace.variables.contains_key(&edit.value)
+                                            && settings.as_deref().is_some_and(|settings| settings.enabled("rename-broadcasts"))
+                                            && ui.button("Rename message").clicked()
+                                        {
+                                            self.rename_dialog(edit.value.clone());
+                                            close = true;
                                         }
                                     } else if self.workspace.variables.contains_key(&edit.value) {
                                         if ui.button(format!("Rename {item}")).clicked() {
@@ -1026,6 +1127,13 @@ impl Editor {
                             edit.value = format!("#{r:02x}{g:02x}{b:02x}");
                             edit.hsv = Some(hsv);
                         }
+                        if let Some(color) = settings
+                            .as_deref()
+                            .and_then(|settings| rw_addons::blocks::hex_color_input(ui, settings, rgb))
+                        {
+                            edit.value = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
+                            edit.hsv = None;
+                        }
                         if ui.button("Pick color from stage").clicked() {
                             edit.eyedropper = true;
                             raw(rt, "stageEyedropper.start", json!([]));
@@ -1053,6 +1161,9 @@ impl Editor {
                                 ));
                                 egui::TextEdit::store_state(ui.ctx(), response.id, edit_state);
                             }
+                        }
+                        if numeric && response.has_focus() && let Some(settings) = settings.as_deref() {
+                            settings.step_number(ui, &mut edit.value);
                         }
                         if arg.kind == "field_angle" {
                             let mut angle: f32 = edit.value.parse().unwrap_or(0.0);
@@ -1237,7 +1348,8 @@ impl Editor {
         let procedure_title = rw_i18n::t("gui.customProcedures.myblockModalTitle", "Make a Block");
         let title = match &dialog {
             Dialog::Variable { kind, id, .. } => match (kind.as_str(), id.is_some()) {
-                ("broadcast_msg", _) => "New Message",
+                ("broadcast_msg", false) => "New Message",
+                ("broadcast_msg", true) => "Rename Message",
                 ("list", false) => "New List",
                 ("list", true) => "Rename List",
                 (_, false) => "New Variable",
@@ -1326,6 +1438,8 @@ impl Editor {
                         ui.label(format!("Delete {name}?"));
                     }
                     Dialog::Procedure(procedure) => {
+                        let settings = self.addon_settings.clone();
+                        let reorder = settings.as_deref().filter(|settings| settings.enabled("reorder-custom-inputs"));
                         let (preview, _) = ui
                             .allocate_exact_size(vec2(ui.available_width(), 200.0), Sense::hover());
                         ui.painter().rect_filled(preview, 0.0, theme.ui_primary);
@@ -1340,6 +1454,8 @@ impl Editor {
                                         .show(ui, |ui| {
                                             ui.horizontal_wrapped(|ui| {
                                                 let mut remove = None;
+                                                let mut move_part = None;
+                                                let count = procedure.parts.len();
                                                 for (index, part) in
                                                     procedure.parts.iter_mut().enumerate()
                                                 {
@@ -1350,10 +1466,21 @@ impl Editor {
                                                     let width =
                                                         layout::text_width(ui.ctx(), name, 16.0)
                                                             .clamp(64.0, 180.0);
-                                                    ui.add(
+                                                    let response = ui.add(
                                                         egui::TextEdit::singleline(name)
                                                             .desired_width(width),
                                                     );
+                                                    if response.has_focus() {
+                                                        procedure.active_part = Some(index);
+                                                    }
+                                                    if reorder.is_some() && procedure.active_part == Some(index) {
+                                                        if index > 0 && ui.small_button("←").clicked() {
+                                                            move_part = Some((index, index - 1));
+                                                        }
+                                                        if index + 1 < count && ui.small_button("→").clicked() {
+                                                            move_part = Some((index, index + 1));
+                                                        }
+                                                    }
                                                     if index > 0 && ui.small_button("×").clicked()
                                                     {
                                                         remove = Some(index);
@@ -1361,6 +1488,12 @@ impl Editor {
                                                 }
                                                 if let Some(index) = remove {
                                                     procedure.parts.remove(index);
+                                                    procedure.active_part = None;
+                                                } else if let Some(settings) = reorder
+                                                    && let Some((from, to)) = move_part
+                                                    && settings.update_procedure_order(&mut procedure.parts, from, to)
+                                                {
+                                                    procedure.active_part = Some(to);
                                                 }
                                             });
                                         });
@@ -1442,7 +1575,11 @@ impl Editor {
                                 );
                             }
                             if response.clicked() {
-                                procedure.parts.push(match i {
+                                let index = reorder
+                                    .filter(|settings| settings.bool_setting("reorder-custom-inputs", "InsertInputsAfter"))
+                                    .and(procedure.active_part)
+                                    .map_or(procedure.parts.len(), |index| index + 1);
+                                procedure.parts.insert(index, match i {
                                     0 | 1 => Part::Input {
                                         kind: if i == 0 { 's' } else { 'b' },
                                         name: if i == 0 { "number or text" } else { "boolean" }
@@ -1451,6 +1588,7 @@ impl Editor {
                                     },
                                     _ => Part::Label("label text".into()),
                                 });
+                                procedure.active_part = Some(index);
                             }
                         }
                         ui.add_space(16.0);
@@ -1524,6 +1662,14 @@ impl Editor {
                 target_block,
             } => {
                 let name = value.trim();
+                if kind == "broadcast_msg" && !name.is_empty()
+                    && let Some(id) = id.as_deref()
+                    && let Some(token) = self.addon_settings.as_deref().and_then(|settings| settings.rename_broadcast_in_vm(id, name))
+                {
+                    let limit = (80_000 / self.workspace.blocks.len().max(1)).clamp(4, 64);
+                    self.history.push_undo(UndoEntry::Broadcast(token), limit);
+                    return true;
+                }
                 if name.is_empty()
                     || self.workspace.variables.iter().any(|(other, var)| {
                         Some(other) != id.as_ref()
@@ -1898,11 +2044,12 @@ fn theme_frame(palette: Palette) -> Frame {
         .stroke(Stroke::new(1.0, palette.get("contextMenuBorder")))
 }
 
-fn grid(painter: &Painter, rect: Rect, view: View, color: Color32) {
-    let spacing = 40.0 * view.zoom;
+fn grid(painter: &Painter, rect: Rect, view: View, color: Color32, grid_size: f32) {
+    let spacing = grid_size * view.zoom;
     let extent = 2.0 * view.zoom;
-    let mut x = rect.left() + (view.origin.x - rect.left() + 20.5 * view.zoom).rem_euclid(spacing);
-    let start_y = rect.top() + (view.origin.y - rect.top() + 20.5 * view.zoom).rem_euclid(spacing);
+    let offset = (grid_size * 0.5 + 0.5) * view.zoom;
+    let mut x = rect.left() + (view.origin.x - rect.left() + offset).rem_euclid(spacing);
+    let start_y = rect.top() + (view.origin.y - rect.top() + offset).rem_euclid(spacing);
     while x < rect.right() {
         let mut y = start_y;
         while y < rect.bottom() {

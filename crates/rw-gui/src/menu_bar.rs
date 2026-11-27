@@ -220,6 +220,12 @@ fn show_mode(
 
     let font = bar_font();
     let fg = theme.menu_bar_foreground;
+    use rw_addons::{Addons, theme::MenuLabels};
+    let settings = Addons::settings_for(&ctx);
+    let labels_mode = settings.as_ref().map_or(MenuLabels::Both, |settings| settings.menu_labels(bar_rect.width()));
+    let show_icons = labels_mode != MenuLabels::Labels;
+    let show_labels = labels_mode != MenuLabels::Icons;
+    let show_feedback = settings.as_ref().is_none_or(|settings| !settings.enabled("tw-remove-feedback"));
 
     // ---- 左側のメニュー項目 -------------------------------------------------
     let mut labels = vec![
@@ -256,11 +262,15 @@ fn show_mode(
     let mut x = bar_rect.left();
     let mut labels_and_widths: Vec<(BarKind, &String, f32)> = Vec::with_capacity(5);
     for (index, (kind, label)) in labels.iter().enumerate() {
+        let has_label = show_labels && *kind != BarKind::Compiler;
         let width = 8.0
-            + 20.0
-            + if *kind == BarKind::Compiler { 0.0 } else { 4.0 }
-            + text_width(&ctx, label)
-            + label_margin_right[index]
+            + if show_icons { 20.0 } else { 0.0 }
+            + if show_icons && has_label { 4.0 } else { 0.0 }
+            + if has_label {
+                text_width(&ctx, label) + label_margin_right[index]
+            } else {
+                0.0
+            }
             + if has_caret[index] { 8.0 } else { 0.0 }
             + 8.0;
         labels_and_widths.push((*kind, label, width));
@@ -307,7 +317,7 @@ fn show_mode(
     let available = bar_rect.width()
         - 8.0
         - (title_x - bar_rect.left())
-        - (GAP + community_width + GAP + feedback_width);
+        - (GAP + community_width + if show_feedback { GAP + feedback_width } else { 0.0 });
     let title_width = TITLE_MAX_WIDTH.min(available.max(32.0));
     let title_rect = Rect::from_min_size(
         Pos2::new(title_x, bar_rect.top()),
@@ -340,29 +350,31 @@ fn show_mode(
         }
 
         let label = labels[index].1.as_str();
-        text::paint_aligned(
-            ui.painter(),
-            Pos2::new(rect.left() + 8.0 + 20.0 + 4.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            label,
-            font,
-            fg,
-        );
-        icons[index].paint(
-            ui,
-            Rect::from_min_size(
-                Pos2::new(rect.left() + 8.0, rect.center().y - 10.0),
-                Vec2::new(20.0, 20.0),
-            ),
-            None,
-        );
+        if show_labels && !label.is_empty() {
+            text::paint_aligned(
+                ui.painter(),
+                Pos2::new(
+                    rect.left() + 8.0 + if show_icons { 20.0 + 4.0 } else { 0.0 },
+                    rect.center().y,
+                ),
+                Align2::LEFT_CENTER,
+                label,
+                font,
+                fg,
+            );
+        }
+        if show_icons {
+            icons[index].paint(
+                ui,
+                Rect::from_min_size(
+                    Pos2::new(rect.left() + 8.0, rect.center().y - 10.0),
+                    Vec2::splat(20.0),
+                ),
+                None,
+            );
+        }
         if has_caret[index] {
-            let caret_x = rect.left()
-                + 8.0
-                + 20.0
-                + 4.0
-                + text_width(&ctx, label)
-                + label_margin_right[index];
+            let caret_x = rect.right() - 16.0;
             Icon::DropdownCaret.paint(
                 ui,
                 Rect::from_min_size(
@@ -413,12 +425,24 @@ fn show_mode(
         rt,
         &mut ms,
     );
-    draw_feedback(
-        ui,
-        Rect::from_min_size(Pos2::new(feedback_x, 7.0), Vec2::new(feedback_width, 34.0)),
-        &feedback_label,
-        theme,
-    );
+    if show_feedback {
+        draw_feedback(
+            ui,
+            Rect::from_min_size(Pos2::new(feedback_x, 7.0), Vec2::new(feedback_width, 34.0)),
+            &feedback_label,
+            theme,
+        );
+    }
+    if let Some(count) = Addons::block_count_for(&ctx) {
+        text::paint_aligned(
+            ui.painter(),
+            Pos2::new(bar_rect.right() - 8.0, bar_rect.center().y),
+            Align2::RIGHT_CENTER,
+            format!("Blocks: {count}"),
+            font,
+            fg,
+        );
+    }
 
     let saving = crate::is_pixel_state(&ctx, "alert-saving");
     if saving || crate::is_pixel_state(&ctx, "alert-saved") {
@@ -519,7 +543,7 @@ fn show_mode(
             ms.sub_pinned = true;
         } else if let Some(index) = outcome.clicked_item {
             if let Some(action) = entries[index].action {
-                run_action(action, &mut ms, state, rt);
+                run_action(action, &ctx, &mut ms, state, rt);
             }
             ms.close();
         }
@@ -567,7 +591,7 @@ fn show_mode(
 
             if let Some(index) = sub_outcome.clicked_item {
                 if let Some(action) = sub_entries[index].action {
-                    run_action(action, &mut ms, state, rt);
+                    run_action(action, &ctx, &mut ms, state, rt);
                 }
                 ms.close();
             }
@@ -679,7 +703,13 @@ fn edit_entries(state: &AppState, menu: &MenuBarState) -> Vec<Entry> {
     ]
 }
 
-fn run_action(action: Action, ms: &mut MenuBarState, state: &mut AppState, rt: &mut dyn Runtime) {
+fn run_action(
+    action: Action,
+    _ctx: &egui::Context,
+    ms: &mut MenuBarState,
+    state: &mut AppState,
+    rt: &mut dyn Runtime,
+) {
     match action {
         Action::NewProject => raw(rt, "tw.newProject", "[]"),
         Action::LoadFromComputer => file_load::pick_and_load(rt),

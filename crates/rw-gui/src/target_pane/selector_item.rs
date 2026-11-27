@@ -35,6 +35,18 @@ pub fn draw(
     options: &ItemOptions<'_>,
     theme: &Theme,
 ) -> ItemResponse {
+    draw_with_thumbnail_limit(ui, painter, rect, id, options, theme, Some(32.0))
+}
+
+pub(crate) fn draw_with_thumbnail_limit(
+    ui: &mut Ui,
+    painter: &egui::Painter,
+    rect: Rect,
+    id: egui::Id,
+    options: &ItemOptions<'_>,
+    theme: &Theme,
+    thumbnail_limit: Option<f32>,
+) -> ItemResponse {
     let response = ui.interact(rect, id, Sense::click_and_drag());
     let hovered = response.hovered();
     let selected = options.selected;
@@ -78,10 +90,10 @@ pub fn draw(
     let info_area = Rect::from_min_max(Pos2::new(inner.left(), image_area.bottom()), inner.max);
 
     // サムネイル（最大 32x32、中央）
-    let image_rect = Rect::from_center_size(
-        image_area.center(),
-        Vec2::new(image_area.width().min(32.0), image_area.height().min(32.0)),
-    );
+    let image_size = thumbnail_limit.map_or(image_area.size() * 0.95, |limit| {
+        image_area.size().min(Vec2::splat(limit))
+    });
+    let image_rect = Rect::from_center_size(image_area.center(), image_size);
     if let Some(source) = options.thumbnail.clone() {
         if image_rect.width() > 0.0 && image_rect.height() > 0.0 {
             widgets::paint_image_contained(ui, image_rect, source);

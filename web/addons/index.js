@@ -6,6 +6,7 @@ import disableVibration from "./upstream/addons/tw-disable-vibration/userscript.
 import disableCompiler from "./upstream/addons/tw-disable-compiler/userscript.js";
 import { installEditorRuntime } from "./runtime.js";
 import { startGamepad } from "./gamepad.js";
+import { installBackpack } from "./backpack.js";
 
 const storageKey = "tw:addons";
 const upstreamScripts = new Map([
@@ -74,6 +75,17 @@ export function installAddons(vm, host) {
     scripts.set("mute-project", ({ addon }) => runtime.enableMute(addon));
     scripts.set("vol-slider", ({ addon }) => runtime.enableVolume(addon));
     scripts.set("debugger", ({ addon }) => runtime.enableDebugger(addon));
+    scripts.set("editor-stepping", ({ addon }) => runtime.enableStepping(addon));
+    scripts.set("remove-sprite-confirm", ({ addon }) => {
+        const remove = vm.deleteSprite;
+        vm.deleteSprite = function (...args) {
+            if (!addon.self.disabled && addon.tab.editorMode === "editor"
+                && !globalThis.confirm("Do you want to delete the sprite?")) {
+                return Promise.resolve();
+            }
+            return remove.apply(this, args);
+        };
+    });
     scripts.set("tw-disable-cloud-variables", () => {
         if (host.setCloudEnabled) host.setCloudEnabled(false);
         else vm.setCloudProvider(null);
@@ -147,6 +159,8 @@ export function installAddons(vm, host) {
         }
         for (const notify of notifications) notify();
         for (const record of records.values()) run(record, late);
+        const stage = page.document?.getElementById("stage");
+        if (stage) stage.style.borderRadius = records.get("remove-curved-stage-border").enabled ? "0" : "";
     }
 
     function listen(name, handle) {
@@ -200,6 +214,7 @@ export function installAddons(vm, host) {
     };
     installed.set(vm, controller);
     host.addons = controller;
+    host.backpack = installBackpack(vm);
 
     // The URL override starts from manifest settings, without reading localStorage.
     const initial = query === null ? readStore() : Object.fromEntries(

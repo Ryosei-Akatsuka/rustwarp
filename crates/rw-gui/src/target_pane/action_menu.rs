@@ -33,6 +33,28 @@ pub struct ActionMenuSpec {
     pub tooltip_place: TooltipPlace,
 }
 
+pub(crate) fn apply_default(ctx: &egui::Context, kind: &str, spec: &mut ActionMenuSpec) {
+    use rw_addons::stage::AddAsset;
+    let Some(settings) = rw_addons::Addons::settings_for(ctx) else {
+        return;
+    };
+    let prefix = match settings.default_add_asset(kind) {
+        AddAsset::Library => return,
+        AddAsset::Paint => "paintNew",
+        AddAsset::Record => "record",
+        AddAsset::Surprise => "surprise",
+        AddAsset::Upload => "upload",
+    };
+    let Some(button) = spec.more.iter().find(|button| {
+        matches!(&button.action, Command::Raw { method, .. } if method.starts_with(prefix))
+    }) else {
+        return;
+    };
+    spec.title.clone_from(&button.title);
+    spec.main_icon = button.icon.clone();
+    spec.main_action = button.action.clone();
+}
+
 #[derive(Clone, Default)]
 struct MenuState {
     open: bool,

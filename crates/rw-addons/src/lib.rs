@@ -14,6 +14,12 @@ pub mod switches;
 pub mod theme;
 
 use std::collections::BTreeSet;
+use std::sync::Arc;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn settings_route() -> egui::Id {
+    egui::Id::unique("rw-addon-settings-route")
+}
 
 use rw_bridge::Runtime;
 use rw_core::AppState;
@@ -26,7 +32,7 @@ use runtime::RuntimeState;
 
 pub struct Addons {
     desired: SettingsStore,
-    active: SettingsStore,
+    active: Arc<SettingsStore>,
     platform: Platform,
     reload_required: bool,
     dirty: BTreeSet<String>,
@@ -41,7 +47,7 @@ impl Default for Addons {
     fn default() -> Self {
         let mut platform = Platform::new();
         let desired = platform.load();
-        let active = desired.active_copy();
+        let active = Arc::new(desired.active_copy());
         Self {
             desired,
             active,
@@ -73,6 +79,16 @@ impl Addons {
         &self.active
     }
 
+    /// The active settings for editor components in the current egui frame.
+    pub fn settings_for(ctx: &egui::Context) -> Option<Arc<SettingsStore>> {
+        ctx.data(|data| data.get_temp(egui::Id::unique("rw-active-addons")))
+    }
+
+    pub fn block_count_for(ctx: &egui::Context) -> Option<u32> {
+        ctx.data(|data| data.get_temp(egui::Id::unique("rw-addon-block-count")))
+            .flatten()
+    }
+
     pub fn runtime(&self) -> &RuntimeState {
         &self.runtime
     }
@@ -90,16 +106,55 @@ impl Addons {
     pub fn test_state(&mut self, pause_enabled: bool) {
         let enabled = if pause_enabled { "pause" } else { "" };
         self.desired.force_enabled(enabled);
-        self.active.force_enabled(enabled);
+        Arc::make_mut(&mut self.active).force_enabled(enabled);
+    }
+
+    pub fn open_settings(ctx: &egui::Context, addon: Option<&str>) {
+        #[cfg(target_arch = "wasm32")]
+        ctx.open_url(egui::OpenUrl::new_tab(match addon {
+            Some(id) => format!("addons.html#{id}"),
+            None => "addons.html".into(),
+        }));
+        #[cfg(not(target_arch = "wasm32"))]
+        ctx.data_mut(|data| {
+            data.insert_temp(settings_route(), addon.unwrap_or_default().to_owned())
+        });
     }
 
     pub fn is_settings_page(&self) -> bool {
-        self.platform.is_settings_page()
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.platform.is_settings_page()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            false
+        }
+    }
+
+    pub fn settings_visible(&self, ctx: &egui::Context) -> bool {
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = ctx;
+            self.is_settings_page()
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        ctx.data(|data| data.get_temp::<String>(settings_route()).is_some())
     }
 
     /// Draw the entire addon settings page in the caller's central UI.
     pub fn show_settings(&mut self, ui: &mut egui::Ui, theme: &rw_theme::Theme, locale: &str) {
         self.platform.bind_context(ui.ctx());
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(query) = ui.data(|data| data.get_temp::<String>(settings_route())) {
+            if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                ui.data_mut(|data| data.remove::<String>(settings_route()));
+                self.page = settings_ui::SettingsPage::default();
+                ui.ctx().request_repaint();
+                return;
+            }
+            self.platform.set_search(query);
+        }
         let reload = self.page.show(
             ui,
             settings_ui::PageState {
@@ -119,7 +174,7 @@ impl Addons {
 
     pub fn reload(&mut self) {
         if !self.platform.reload() {
-            self.active = self.desired.active_copy();
+            self.active = Arc::new(self.desired.active_copy());
         }
         self.reload_required = false;
         self.dirty.clear();
@@ -136,7 +191,7 @@ impl Addons {
             if change.reload_required {
                 self.reload_required = true;
             } else {
-                self.active.apply_live(&self.desired, &change);
+                Arc::make_mut(&mut self.active).apply_live(&self.desired, &change);
                 broadcast = true;
             }
         }
@@ -154,13 +209,19 @@ impl Addons {
         self.commit_settings();
         for snapshot in self.platform.receive() {
             if let Some(snapshot) = snapshot.as_object() {
-                self.active.apply_remote(snapshot);
+                Arc::make_mut(&mut self.active).apply_remote(snapshot);
                 if let Some(stored) = self.platform.stored() {
                     self.desired = stored;
                 }
                 self.dirty.clear();
             }
         }
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("rw-active-addons"),
+                Arc::clone(&self.active),
+            )
+        });
         if let Some(state) = self.platform.runtime_state() {
             self.blocks.reset_for_project(state.generation);
             self.runtime = state;
@@ -172,6 +233,8 @@ impl Addons {
                 "pause",
                 "mute-project",
                 "vol-slider",
+                "editor-stepping",
+                "fullscreen",
             ]
             .iter()
             .any(|id| self.active.enabled(id))
@@ -179,6 +242,9 @@ impl Addons {
                 ctx.request_repaint_after(std::time::Duration::from_millis(32));
             }
         }
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("rw-addon-block-count"), self.block_count())
+        });
         #[cfg(not(target_arch = "wasm32"))]
         let wants_input = ctx.egui_wants_keyboard_input();
         #[cfg(not(target_arch = "wasm32"))]
@@ -198,5 +264,21 @@ impl Addons {
 
     pub(crate) fn invoke(&self, method: &str, args: &Value) -> Option<Value> {
         self.platform.invoke(method, args)
+    }
+
+    pub fn move_sprite_to_front(ctx: &egui::Context, target: &str) {
+        if Self::settings_for(ctx).is_some_and(|settings| settings.enabled("move-to-top-layer")) {
+            Platform::new().invoke(
+                "moveSpriteToFront",
+                &serde_json::json!({ "target": target }),
+            );
+        }
+    }
+
+    pub fn set_browser_fullscreen(&self, enabled: bool) {
+        self.invoke(
+            "browserFullscreen",
+            &serde_json::json!({ "enabled": enabled }),
+        );
     }
 }

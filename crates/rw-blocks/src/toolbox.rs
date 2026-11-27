@@ -31,6 +31,7 @@ enum Entry {
 }
 
 pub(crate) struct Category {
+    pub id: String,
     pub name: String,
     pub color: [Color32; 2],
     pub y: f32,
@@ -184,7 +185,7 @@ impl Flyout {
         }
         let choices =
             |block: &crate::model::Block, arg: &Arg| menu_options(project, state, block, arg);
-        let mut layout = Layout::build(ctx, &result.workspace, definitions, palette, choices);
+        let mut layout = Layout::build(ctx, &result.workspace, definitions, palette, Some(rw_addons::theme::StackAppearance::Flyout), choices);
         let mut sizes: BTreeMap<_, _> = layout
             .scripts
             .iter()
@@ -367,6 +368,7 @@ impl Flyout {
             [colors[0], colors[2]]
         };
         self.categories.push(Category {
+            id,
             name,
             color,
             y: 0.0,

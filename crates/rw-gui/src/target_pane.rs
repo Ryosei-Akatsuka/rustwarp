@@ -124,6 +124,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         rt,
         theme,
     );
+    crate::backpack::accept(ui.ctx(), selector_rect, None, &[crate::backpack::Kind::Sprite], None);
 
     // 追加ボタン（`.add-button { bottom: .75rem; right: 1rem; }`）
     let main_rect = Rect::from_center_size(
@@ -133,7 +134,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         ),
         egui::Vec2::splat(widgets::MAIN_BUTTON),
     );
-    let spec = action_menu::ActionMenuSpec {
+    let mut spec = action_menu::ActionMenuSpec {
         title: rw_i18n::t("gui.spriteSelector.addSpriteFromLibrary", "Choose a Sprite"),
         main_icon: rw_theme::gui_asset!("components/action-menu/icon--sprite.svg"),
         main_action: rw_core::Command::OpenLibrary { kind: rw_core::LibraryKind::Sprite },
@@ -161,6 +162,7 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         ],
         tooltip_place: widgets::TooltipPlace::Left,
     };
+    action_menu::apply_default(ui.ctx(), "sprite", &mut spec);
     action_menu::show(
         ui,
         egui::Id::unique("rw_sprite_add_menu"),
@@ -184,6 +186,13 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         rt,
         theme,
     );
+    if let Some(stage) = stage.as_ref() {
+        crate::backpack::accept(
+            ui.ctx(), stage_rect, Some(&stage.id),
+            &[crate::backpack::Kind::Costume, crate::backpack::Kind::Sound, crate::backpack::Kind::Script],
+            Some(egui::pos2(30.0 / 0.675, 30.0 / 0.675)),
+        );
+    }
 }
 
 /// 開発用。`RUSTWARP_DEBUG_TARGETS=1` のときだけ偽のスプライトを入れる（既定では無効）。

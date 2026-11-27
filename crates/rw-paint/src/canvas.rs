@@ -213,7 +213,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         )
     });
     crosshair(&painter, mapping.to_screen(CENTER), drag_center);
+    editor.onions.paint(ui, &painter, true, |bounds| mapping.rect(bounds));
     image(editor, ui, &painter, mapping);
+    editor.onions.paint(ui, &painter, false, |bounds| mapping.rect(bounds));
     let artboard = mapping.rect(ARTBOARD);
     painter.rect_stroke(
         artboard.expand((editor.view.zoom * 2.5) as f32),

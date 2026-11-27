@@ -40,6 +40,17 @@ pub fn show(
     if list_rect.width() <= 0.0 || list_rect.height() <= 0.0 {
         return;
     }
+    let settings = rw_addons::Addons::settings_for(ui.ctx());
+    let search_id = ui.make_persistent_id("sprite-list-search");
+    let (list_rect, query) = if settings.as_deref().is_some_and(|settings| settings.enabled("search-sprites")) {
+        show_search(ui, list_rect, search_id, theme)
+    } else {
+        ui.data_mut(|data| data.remove::<String>(search_id));
+        (list_rect, String::new())
+    };
+    let visible: Vec<_> = sprites.iter().enumerate().filter(|(_, sprite)| {
+        query.is_empty() || sprite.name.to_lowercase().contains(&query)
+    }).collect();
     let scroll_id = ui.make_persistent_id("sprite_list_scroll");
     let drag_id = ui.make_persistent_id("sprite_list_drag");
     let menu_id = egui::Id::unique("rw_sprite_context_menu");
@@ -48,7 +59,7 @@ pub fn show(
     let tile_w = (content_w / 5.0 - MARGIN * 2.0).clamp(64.0, 96.0);
     let step_x = tile_w + MARGIN * 2.0;
     let columns = 5usize;
-    let rows = sprites.len().div_ceil(columns);
+    let rows = visible.len().div_ceil(columns);
     let content_h = MARGIN + rows as f32 * ROW_HEIGHT + MARGIN;
 
     let mut scroll = ui
@@ -71,9 +82,9 @@ pub fn show(
         .unwrap_or_default();
     let mut drag_from: Option<usize> = None;
 
-    for (index, sprite) in sprites.iter().enumerate() {
-        let col = index % columns;
-        let row = index / columns;
+    for (display, &(index, sprite)) in visible.iter().enumerate() {
+        let col = display % columns;
+        let row = display / columns;
         let x = list_rect.left() + 2.0 * MARGIN + col as f32 * step_x;
         let y = list_rect.top() + 2.0 * MARGIN + row as f32 * ROW_HEIGHT - scroll.offset;
         let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(tile_w, TILE_HEIGHT));
@@ -87,7 +98,8 @@ pub fn show(
             details: None,
             number: None,
             selected: selected == Some(sprite.id.as_str()),
-            show_delete: true,
+            show_delete: settings.as_deref()
+                .is_none_or(|settings| settings.show_asset_delete(rw_addons::theme::AssetKind::Sprite)),
             thumbnail,
             placeholder: None,
         };
@@ -139,6 +151,7 @@ pub fn show(
             );
         }
         if item.response.drag_started() {
+            crate::backpack::drag_sprite(ui.ctx(), &sprite.id);
             drag = DragState {
                 from: index,
                 active: true,
@@ -157,8 +170,8 @@ pub fn show(
         if item.response.drag_stopped()
             && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
         {
-            let target = index_at(p, list_rect, scroll.offset, tile_w, sprites.len());
-            if target != drag.from {
+            let target = visible[index_at(p, list_rect, scroll.offset, tile_w, visible.len())].0;
+            if !crate::backpack::is_drop_area(ui.ctx(), p) && target != drag.from {
                 // scratch-gui: ステージを数えないよう +1 した 1 始まりの index。
                 rt.send(raw(
                     "reorderTarget",
@@ -172,16 +185,24 @@ pub fn show(
             drag.active = false;
         }
         if item.response.clicked() && !item.response.dragged() {
+            if ui.input(|input| input.modifiers.shift) {
+                rw_addons::Addons::move_sprite_to_front(ui.ctx(), &sprite.id);
+            }
             rt.send(Command::SetEditingTarget {
                 id: sprite.id.clone(),
             });
         }
+        crate::backpack::accept(
+            ui.ctx(), rect.intersect(list_rect), Some(&sprite.id),
+            &[crate::backpack::Kind::Costume, crate::backpack::Kind::Sound, crate::backpack::Kind::Script],
+            Some(egui::pos2(30.0 / 0.675, 30.0 / 0.675)),
+        );
 
         // ドラッグ中のドロップ先ハイライト
         if drag.active && drag_from.is_some() {
             if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
-                let target = index_at(p, list_rect, scroll.offset, tile_w, sprites.len());
-                if target == index {
+                let target = index_at(p, list_rect, scroll.offset, tile_w, visible.len());
+                if target == display {
                     painter.rect_stroke(
                         rect.expand(2.0),
                         10.0,
@@ -223,6 +244,41 @@ pub fn show(
     ui.data_mut(|d| d.insert_temp(drag_id, drag));
 
     widgets::show_context_menu(ui, menu_id, theme, rt);
+}
+
+fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, String) {
+    let mut query = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
+    let field = Rect::from_min_size(list.min, egui::vec2(list.width(), 27.0_f32.min(list.height())));
+    let input = Rect::from_min_max(field.min + egui::vec2(10.0, 3.0), field.right_bottom() - egui::vec2(20.0, 3.0));
+    ui.add(
+        rw_theme::TextInput::unframed(
+            &mut query,
+            input,
+            rw_theme::text::TextStyle::gui(13.333),
+            theme.text_primary,
+        )
+        .id(id.with("input"))
+        .hint_text(rw_i18n::addon_msg_or("search-sprites/placeholder", "Search sprites...")),
+    );
+    if !query.is_empty() {
+        let clear = Rect::from_min_max(field.right_top() - egui::vec2(20.0, 0.0), field.right_bottom());
+        if ui.interact(clear, id.with("clear"), egui::Sense::click()).clicked() {
+            query.clear();
+        }
+        widgets::draw_text(
+            ui.painter(),
+            clear.center(),
+            egui::Align2::CENTER_CENTER,
+            "×",
+            25.0,
+            theme.text_primary,
+            false,
+        );
+    }
+    ui.painter().hline(field.x_range(), field.bottom() - 0.5, Stroke::new(1.0, theme.ui_black_transparent));
+    let matching = query.to_lowercase();
+    ui.data_mut(|data| data.insert_temp(id, query));
+    (Rect::from_min_max(field.left_bottom(), list.max), matching)
 }
 
 fn index_at(pos: Pos2, list_rect: Rect, scroll: f32, tile_w: f32, count: usize) -> usize {

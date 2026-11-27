@@ -212,6 +212,7 @@ impl Editor {
                             &self.workspace,
                             &self.definitions,
                             palette,
+                            None,
                             choices,
                         );
                         self.layout_dirty = false;
@@ -286,10 +287,24 @@ impl Editor {
             };
         }
         if released {
+            if self.script_drop_zone.is_some_and(|zone| zone.contains(pointer))
+                && let Some(drag) = &self.drag
+            {
+                if drag.before.is_some() && let Some(script) = drag.layout.scripts.first() {
+                    self.script_drop = Some(ScriptDrop {
+                        block: drag.root.clone(),
+                        block_ids: drag.workspace.blocks.keys().cloned().collect(),
+                        thumbnail: export::script_svg(script),
+                    });
+                }
+                self.cancel_drag();
+                return;
+            }
             if let Some(drag) = self.drag.take() {
                 let before = drag.before.unwrap_or_else(|| self.workspace.clone());
                 if workspace.contains(pointer) || !(in_flyout || categories.contains(pointer)) {
-                    let delta = drag.snap.as_ref().map_or(drag.at, |snap| snap.at)
+                    let at = self.addon_settings.as_deref().map_or(drag.at, |settings| settings.snap_script(drag.at));
+                    let delta = drag.snap.as_ref().map_or(at, |snap| snap.at)
                         - before
                             .blocks
                             .get(&drag.root)
@@ -302,7 +317,7 @@ impl Editor {
                         &mut self.workspace,
                         moving,
                         &drag.root,
-                        drag.at,
+                        at,
                         drag.snap,
                         &self.layout,
                         &self.definitions,
@@ -339,6 +354,11 @@ impl Editor {
                             let delta = click - at;
                             if delta.length() >= 3.0 {
                                 comment.at = original + delta;
+                                if self.addon_settings.as_deref().is_some_and(|settings| settings.enabled("tw-straighten-comments"))
+                                    && let Some(block) = comment.block.as_deref().and_then(|id| self.layout.block(id))
+                                {
+                                    comment.at.y = block.at.y;
+                                }
                             } else if click.x < comment.at.x + 32.0 {
                                 comment.minimized = !comment.minimized;
                             } else if click.x > comment_header(comment).right() - 32.0 {
@@ -415,6 +435,7 @@ impl Editor {
                 .map(|f| f.id.as_ref().unwrap_or(&f.text).clone())
                 .unwrap_or_else(|| field.arg.default_value());
             self.field = Some(FieldEdit {
+                search: String::new(),
                 block: block.id.clone(),
                 from_flyout,
                 field: field.clone(),
@@ -528,19 +549,14 @@ impl Editor {
             self.history(redo, rt);
         } else if let Some(id) = self.selected_block.clone() {
             if (copy || cut) && self.workspace.blocks.get(&id).is_some_and(|b| !b.shadow) {
-                self.clipboard = Some((self.workspace.clone(), id.clone()));
+                self.clipboard = Some((self.workspace.clone(), id.clone(), true));
             }
             if (delete || cut) && self.workspace.blocks.get(&id).is_some_and(|b| !b.shadow) {
                 self.remove_block(&id, true, rt);
             }
         }
-        if paste && let Some((source, id)) = self.clipboard.take() {
-            let old = self.workspace.clone();
-            let mut target = std::mem::take(&mut self.workspace);
-            self.selected_block = target.import(&source, &id, at, true, || self.new_id());
-            self.workspace = target;
-            self.clipboard = Some((source, id));
-            self.finish(old, rt);
+        if paste {
+            self.paste_blocks(at, rt);
         }
     }
 

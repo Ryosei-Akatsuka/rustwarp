@@ -149,6 +149,15 @@ impl Addons {
 }
 
 impl SettingsStore {
+    pub fn rename_broadcast_in_vm(&self, id: &str, name: &str) -> Option<u64> {
+        if !self.enabled("rename-broadcasts") {
+            return None;
+        }
+        crate::platform::Platform::new()
+            .invoke("renameBroadcast", &json!({ "id": id, "name": name }))?
+            .as_u64()
+    }
+
     pub fn block_menu(&self, menu: Menu) -> Vec<BlockAction> {
         let devtools = self.enabled("editor-devtools");
         let mut actions = Vec::new();
@@ -316,6 +325,123 @@ impl SettingsStore {
             })
             .collect()
     }
+
+    pub fn step_number(&self, ui: &Ui, value: &mut String) -> bool {
+        let addon = "editor-number-arrow-keys";
+        let Some((current, places)) = decimal(value).filter(|_| self.enabled(addon)) else {
+            return false;
+        };
+        let modifiers = ui.input(|input| input.modifiers);
+        let mode = if modifiers.shift {
+            "shift"
+        } else if modifiers.alt {
+            "alt"
+        } else {
+            "regular"
+        };
+        let step = if self.bool_setting(addon, "useCustom") {
+            let number = self.string_setting(addon, &format!("{mode}Custom"));
+            if number.is_empty() { "0" } else { number }
+        } else {
+            match self.string_setting(addon, mode) {
+                "hundredth" => "0.01",
+                "tenth" => "0.1",
+                "one" => "1",
+                "ten" => "10",
+                _ => "0",
+            }
+        };
+        let Some((step, step_places)) = decimal(step) else {
+            return false;
+        };
+        let scale = step_places.max(places);
+        let Some(current) = current.checked_mul(10_i128.pow(scale - places)) else {
+            return false;
+        };
+        let Some(step) = step.abs().checked_mul(10_i128.pow(scale - step_places)) else {
+            return false;
+        };
+        let direction = ui.input_mut(|input| {
+            if input.consume_key(modifiers, Key::ArrowUp) {
+                1
+            } else if input.consume_key(modifiers, Key::ArrowDown) {
+                -1
+            } else {
+                0
+            }
+        });
+        let Some(next) = current
+            .checked_add(direction * step)
+            .filter(|_| direction != 0)
+        else {
+            return false;
+        };
+        let magnitude = next.unsigned_abs();
+        let unit = 10_u128.pow(scale);
+        *value = format!("{}{}", if next < 0 { "-" } else { "" }, magnitude / unit);
+        let remainder = magnitude % unit;
+        if remainder != 0 {
+            let decimal = format!("{remainder:0width$}", width = scale as usize);
+            value.push('.');
+            value.push_str(decimal.trim_end_matches('0'));
+        }
+        true
+    }
+
+    pub fn add_extra_keys(&self, opcode: &str, choices: &mut Vec<(String, String)>) {
+        let addon = "editor-extra-keys";
+        if !self.enabled(addon) || !matches!(opcode, "sensing_keyoptions" | "event_whenkeypressed")
+        {
+            return;
+        }
+        choices.insert(5.min(choices.len()), ("enter".into(), "enter".into()));
+        let mut append = |keys: &[&str]| {
+            choices.extend(keys.iter().map(|key| (key.to_string(), key.to_string())))
+        };
+        append(&["-", ",", "."]);
+        if self.bool_setting(addon, "experimentalKeys") {
+            append(&["`", "=", "[", "]", "\\", ";", "'", "/"]);
+        }
+        if opcode == "event_whenkeypressed" && self.bool_setting(addon, "shiftKeys") {
+            append(&[
+                "!", "@", "#", "$", "%", "^", "&", "*", "(", ")", "_", "+", "{", "}", "|", ":",
+                "\"", "?", "<", ">", "~",
+            ]);
+        }
+        if self.bool_setting(addon, "twKeys") {
+            append(&[
+                "backspace",
+                "delete",
+                "shift",
+                "caps lock",
+                "scroll lock",
+                "control",
+                "escape",
+                "insert",
+                "home",
+                "end",
+                "page up",
+                "page down",
+            ]);
+        }
+    }
+}
+
+pub fn set_broadcast_history(token: u64, redo: bool) -> bool {
+    crate::platform::Platform::new()
+        .invoke("setBroadcastRedo", &json!({ "token": token, "redo": redo }))
+        .and_then(|value| value.as_bool())
+        .unwrap_or(false)
+}
+
+fn decimal(value: &str) -> Option<(i128, u32)> {
+    if value.is_empty() || value.len() > 30 {
+        return None;
+    }
+    let decimal_places = value
+        .split_once('.')
+        .map_or(0, |(_, rest)| rest.len() as u32);
+    Some((value.replacen('.', "", 1).parse().ok()?, decimal_places))
 }
 
 impl BlockAddons {
@@ -342,6 +468,7 @@ impl BlockAddons {
             TextEdit::singleline(&mut self.find_query)
                 .id(id)
                 .desired_width(160.0)
+                .return_key(None)
                 .hint_text("Find (Ctrl+F)"),
         );
         if self.focus_find
@@ -354,6 +481,7 @@ impl BlockAddons {
         if search.changed() || search.gained_focus() {
             self.show_find_results = true;
             self.selected_find = 0;
+            ui.ctx().request_repaint();
         }
         if search.has_focus()
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
@@ -410,6 +538,10 @@ impl BlockAddons {
 
     pub fn focus_find(&mut self) {
         self.focus_find = true;
+    }
+
+    pub fn find_is_open(&self) -> bool {
+        self.show_find_results
     }
 
     pub fn visit(&mut self, location: Location) {
@@ -478,6 +610,7 @@ impl BlockAddons {
             self.open_insert(settings, pos.unwrap_or(canvas.center()));
         }
         let popup = self.insert.as_mut()?;
+        let opening = popup.autofocus;
         let id = Id::unique("addon-block-insert");
         let mut chosen = None;
         let mut closed = false;
@@ -494,6 +627,8 @@ impl BlockAddons {
                     let search = ui.add(
                         TextEdit::singleline(&mut popup.query)
                             .desired_width(width)
+                            .return_key(None)
+                            .lock_focus(true)
                             .hint_text("Start Typing..."),
                     );
                     if popup.autofocus {
@@ -541,8 +676,9 @@ impl BlockAddons {
                 });
             });
         let screen_position = popup.position;
-        let consume =
-            ctx.input(|input| input.pointer.any_click()) && result.response.clicked_elsewhere();
+        let consume = !opening
+            && ctx.input(|input| input.pointer.any_click())
+            && result.response.clicked_elsewhere();
         if closed || consume || (chosen.is_some() && !ctx.input(|input| input.modifiers.shift)) {
             self.insert = None;
         }
@@ -550,6 +686,11 @@ impl BlockAddons {
             opcode: chosen?.opcode.clone(),
             screen_position,
         })
+    }
+
+    pub fn needs_insert_choices(&self, ctx: &Context) -> bool {
+        self.insert.is_some()
+            || ctx.input(|input| input.modifiers.ctrl && input.key_pressed(Key::Space))
     }
 }
 
@@ -569,6 +710,20 @@ pub fn paint_comment_preview(ui: &Ui, anchor: Rect, text: &str, opaque: bool) {
         .layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.scope_id()));
     painter.rect_filled(rect, 4, fill);
     painter.galley(position + vec2(8.0, 6.0), galley, text_color);
+}
+
+pub fn flyout_lock_icon(locked: bool) -> egui::Image<'static> {
+    if locked {
+        egui::Image::from_bytes(
+            "bytes://addons/flyout-lock.svg",
+            include_bytes!("../assets/icons/flyout-lock.svg").as_slice(),
+        )
+    } else {
+        egui::Image::from_bytes(
+            "bytes://addons/flyout-unlock.svg",
+            include_bytes!("../assets/icons/flyout-unlock.svg").as_slice(),
+        )
+    }
 }
 
 /// Returns unused local variable/list IDs after the workspace supplies the

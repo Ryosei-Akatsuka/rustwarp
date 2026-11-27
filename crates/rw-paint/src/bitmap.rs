@@ -20,14 +20,15 @@ pub(crate) fn decode_data_url(url: &str) -> Result<Vec<u8>, String> {
 }
 
 fn encode_png(image: &RgbaImage) -> Result<String, String> {
+    Ok(format!("data:image/png;base64,{}", STANDARD.encode(png_bytes(image)?)))
+}
+
+pub(crate) fn png_bytes(image: &RgbaImage) -> Result<Vec<u8>, String> {
     let mut encoded = Cursor::new(Vec::new());
     DynamicImage::from(image.clone())
         .write_to(&mut encoded, ImageFormat::Png)
         .map_err(|error| error.to_string())?;
-    Ok(format!(
-        "data:image/png;base64,{}",
-        STANDARD.encode(encoded.into_inner())
-    ))
+    Ok(encoded.into_inner())
 }
 
 #[derive(Clone, Debug, PartialEq)]
