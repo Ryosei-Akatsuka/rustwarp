@@ -159,7 +159,13 @@ impl Editor {
         let view = self.view(workspace);
         let wp = painter.with_clip_rect(painter.clip_rect().intersect(workspace));
         if self.options.show_grid && workspace.is_positive() {
-            grid(&wp, workspace, view, palette.get("gridColor"));
+            let grid_rect = if self.options.show_flyout {
+                workspace.union(flyout)
+            } else {
+                workspace
+            };
+            let grid_painter = painter.with_clip_rect(painter.clip_rect().intersect(grid_rect));
+            grid(&grid_painter, grid_rect, view, palette.get("gridColor"));
         }
         render::draw(
             painter,
@@ -451,7 +457,7 @@ impl Editor {
                 pos2(center.x, row.top() + 34.0),
                 Align2::CENTER_CENTER,
                 &category.name,
-                FontId::proportional(11.2),
+                FontId::proportional(10.4),
                 palette.get(if hover { "toolboxHover" } else { "toolboxText" }),
             );
         }

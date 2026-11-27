@@ -546,7 +546,7 @@ impl Editor {
 
     fn flyout_view(&self, flyout: Rect) -> View {
         View {
-            origin: flyout.min - vec2(0.0, self.flyout_scroll),
+            origin: flyout.min + vec2(0.0, 2.0 - self.flyout_scroll),
             zoom: START_SCALE,
         }
     }
@@ -847,8 +847,11 @@ mod tests {
         };
         let origin = frame(&mut editor, &mut runtime, vec![]);
         let template = editor.flyout.layout.scripts.first().unwrap();
+        // scratch-blocks flyout: 12px outer margin, 40px label and 12px gap,
+        // all in block units. The canvas adds the 2px scrollbar inset.
+        assert_eq!(template.blocks[0].at, pos2(12.0, 64.0));
         let from = origin
-            + vec2(CATEGORY_WIDTH, 0.0)
+            + vec2(CATEGORY_WIDTH, 2.0)
             + template.blocks[0].bounds.center().to_vec2() * START_SCALE;
         let to = origin + vec2(460.0, 180.0);
         let button = |at, pressed| egui::Event::PointerButton {

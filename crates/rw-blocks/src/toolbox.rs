@@ -191,13 +191,13 @@ impl Flyout {
             .collect();
         let mut y = MARGIN;
         for cat in &mut result.categories {
-            cat.y = y - MARGIN;
+            cat.y = y;
             result.labels.push(Label {
                 text: cat.name.clone(),
-                rect: Rect::from_min_size(pos2(MARGIN, y), vec2(0.0, 28.0)),
+                rect: Rect::from_min_size(pos2(MARGIN, y), vec2(0.0, 40.0)),
                 action: None,
             });
-            y += 28.0 + MARGIN;
+            y += 40.0 + MARGIN;
             for entry in std::mem::take(&mut cat.entries) {
                 match entry {
                     Entry::Block(id, gap) => {
@@ -246,10 +246,10 @@ impl Flyout {
                     Entry::Label(text) => {
                         result.labels.push(Label {
                             text,
-                            rect: Rect::from_min_size(pos2(MARGIN, y), vec2(0.0, 28.0)),
+                            rect: Rect::from_min_size(pos2(MARGIN, y), vec2(0.0, 40.0)),
                             action: None,
                         });
-                        y += 28.0 + MARGIN;
+                        y += 40.0 + MARGIN;
                     }
                     Entry::Button(text, action) => {
                         let width = text_width(ctx, &text, 16.0) + 80.0;

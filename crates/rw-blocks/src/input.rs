@@ -552,7 +552,12 @@ impl Editor {
         if !rect.is_positive() {
             return 0.0;
         }
-        (self.flyout.scroll_height * START_SCALE - rect.height()).max(0.0)
+        let last = self
+            .flyout
+            .categories
+            .last()
+            .map_or(0.0, |category| category.y * START_SCALE);
+        (self.flyout.scroll_height * START_SCALE - rect.height()).max(last)
     }
 
     fn clamp_scroll(&mut self, workspace: Rect, flyout: Rect, categories: Rect) {
@@ -615,8 +620,8 @@ impl Editor {
         let limit = self.flyout_limit(flyout);
         if self.options.show_flyout && limit > 0.0 {
             let track = Rect::from_min_max(
-                flyout.right_top() - vec2(12.0, -2.0),
-                flyout.right_bottom() - vec2(0.0, 2.0),
+                flyout.right_top() - vec2(13.5, -2.5),
+                flyout.right_bottom() - vec2(2.5, 2.5),
             );
             bars.push(Scrollbar::new(
                 track,
@@ -632,7 +637,7 @@ impl Editor {
 }
 
 pub(super) const EXTENSION_HEIGHT: f32 = 54.0;
-pub(super) const CATEGORY_ROW: f32 = 47.0;
+pub(super) const CATEGORY_ROW: f32 = 46.0;
 
 pub(super) struct Scrollbar {
     pub track: Rect,
@@ -674,7 +679,7 @@ impl Scrollbar {
 pub(super) fn zoom_buttons(rect: Rect) -> [Rect; 3] {
     core::array::from_fn(|i| {
         Rect::from_min_size(
-            rect.right_bottom() - vec2(60.0, 148.0 - 44.0 * i as f32),
+            rect.right_bottom() - vec2(59.0, 147.0 - 44.0 * i as f32),
             vec2(36.0, 36.0),
         )
     })
