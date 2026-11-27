@@ -19,7 +19,7 @@ use egui::{
 };
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, Event};
-use rw_theme::Theme;
+use rw_theme::{Theme, blocks::BlockTheme};
 use serde_json::{Value, json};
 
 use connect::Snap;
@@ -450,8 +450,8 @@ impl Editor {
         let signature = (
             theme.mode,
             theme.accent,
-            self.options.dark_blocks,
-            self.options.high_contrast_blocks,
+            self.options.dark_blocks || theme.blocks == BlockTheme::Dark,
+            self.options.high_contrast_blocks || theme.blocks == BlockTheme::HighContrast,
         );
         if self.palette_signature != Some(signature) {
             self.palette_signature = Some(signature);
@@ -522,8 +522,8 @@ impl Editor {
         );
         let palette = Palette::new(
             theme,
-            self.options.dark_blocks,
-            self.options.high_contrast_blocks,
+            self.options.dark_blocks || theme.blocks == BlockTheme::Dark,
+            self.options.high_contrast_blocks || theme.blocks == BlockTheme::HighContrast,
         );
         self.synchronize(state, rt);
         self.rebuild(ui.ctx(), state, theme, palette);
@@ -816,6 +816,7 @@ mod tests {
     fn flyout_drag_creates_a_vm_block_and_undo_deletes_it() {
         let ctx = Context::default();
         let theme = Theme::default();
+        theme.install(&ctx);
         let mut editor = Editor::default();
         let mut runtime = RecordingRuntime::default();
         let mut state = AppState {
@@ -839,10 +840,11 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            let _ = ctx.run_ui(input, |ui| {
+            ctx.run_ui(input, |ui| {
                 origin = ui.cursor().min;
                 editor.show(ui, &mut state, runtime, &theme);
-            });
+            })
+            .drop_without_applying_deltas();
             origin
         };
         let origin = frame(&mut editor, &mut runtime, vec![]);
@@ -888,13 +890,14 @@ mod tests {
     #[test]
     fn c_and_e_blocks_use_the_vertical_row_heights() {
         let ctx = Context::default();
+        Theme::default().install(&ctx);
         let mut result = None;
         let workspace = Workspace::parse(
             r#"<xml><block id="c" type="control_forever"/>
             <block id="e" type="control_if_else"/></xml>"#,
         )
         .unwrap();
-        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+        ctx.run_ui(egui::RawInput::default(), |ui| {
             let palette = Palette::new(&Theme::default(), false, false);
             result = Some(Layout::build(
                 ui.ctx(),
@@ -903,7 +906,8 @@ mod tests {
                 palette,
                 |_, _| Vec::new(),
             ));
-        });
+        })
+        .drop_without_applying_deltas();
         let result = result.unwrap();
         let c = &result.block("c").unwrap().measure.outline;
         assert_eq!(c.mouths.len(), 1);

@@ -4,8 +4,9 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use egui::{Align2, Color32, FontId, Mesh, Painter, Pos2, Rect, Shape, pos2};
+use egui::{Align2, Color32, Mesh, Painter, Pos2, Rect, Shape, pos2};
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
+use rw_theme::text::{self, Font, Overflow, TextStyle, Weight};
 use wgpu::util::DeviceExt;
 
 use crate::layout::{Layout, Visual};
@@ -84,11 +85,12 @@ pub(crate) fn draw(
                         size,
                         color,
                     } => {
-                        painter.text(
+                        paint_text(
+                            &painter,
                             view.point(*at),
                             Align2::LEFT_CENTER,
                             text,
-                            FontId::proportional(size * view.zoom),
+                            TextStyle::new(Font::Blocks, size * view.zoom).weight(Weight::Medium),
                             *color,
                         );
                     }
@@ -111,6 +113,21 @@ pub(crate) fn draw(
             }
         }
     }
+}
+
+pub(crate) fn paint_text(
+    painter: &Painter,
+    at: Pos2,
+    align: Align2,
+    value: &str,
+    style: TextStyle,
+    color: Color32,
+) {
+    if value.is_empty() {
+        return;
+    }
+    let layout = text::layout(painter.ctx(), value, style, Overflow::Visible);
+    layout.paint(painter, align.anchor_size(at, layout.size).min, color);
 }
 
 macro_rules! media_files {

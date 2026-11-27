@@ -2,7 +2,7 @@
 
 `Editor::show` lays out the category rail, flyout and code workspace. The editor owns each target's block XML model, edits and undo history. Pass eframe's target format to `Editor::new` to enable the wgpu paint callback. `Editor::default` uses egui meshes, which also lets tests exercise the editor without a GPU.
 
-Each script has a cached tessellated outline and a GPU buffer. Scrolling and zooming update the view transform and culling. Text uses the font installed in the shared egui context at Scratch Blocks' CSS sizes. The GUI mode and accent come from `rw_theme::Theme`. `RenderOptions` separately selects the Scratch Blocks palette, as in TurboWarp's settings.
+Each script has a cached tessellated outline and a GPU buffer. Scrolling and zooming update the view transform and culling. Install `rw_theme::Theme` in the egui context before showing the editor. The workspace uses its text renderer for block labels, flyout labels and category names. Color selection reads the theme's GUI mode, accent and block palette. `RenderOptions` can override the block palette for addons.
 
 ## Runtime
 

@@ -1,6 +1,7 @@
 use super::*;
 use egui::{Align2, FontId, Frame, Margin, Response, Stroke, StrokeKind};
 use model::{Block, Comment, Field, Input, Variable, Xml};
+use rw_theme::text::{Font, TextStyle, Weight};
 
 pub(super) enum Dialog {
     Variable {
@@ -260,19 +261,21 @@ impl Editor {
                         Stroke::new(view.zoom, palette.get("buttonBorder")),
                         StrokeKind::Inside,
                     );
-                    fp.text(
+                    render::paint_text(
+                        &fp,
                         rect.center(),
                         Align2::CENTER_CENTER,
                         &label.text,
-                        FontId::proportional(16.0 * view.zoom),
+                        TextStyle::new(Font::Blocks, 16.0 * view.zoom).weight(Weight::Medium),
                         palette.get("buttonForeground"),
                     );
                 } else {
-                    fp.text(
+                    render::paint_text(
+                        &fp,
                         rect.left_center(),
                         Align2::LEFT_CENTER,
                         &label.text,
-                        FontId::proportional((56.0 / 3.0) * view.zoom),
+                        TextStyle::new(Font::Blocks, (56.0 / 3.0) * view.zoom).bold(),
                         palette.get("flyoutLabelColor"),
                     );
                 }
@@ -453,11 +456,12 @@ impl Editor {
                 category.color[0],
                 Stroke::new(1.0, category.color[1]),
             );
-            inner.text(
+            render::paint_text(
+                &inner,
                 pos2(center.x, row.top() + 34.0),
                 Align2::CENTER_CENTER,
                 &category.name,
-                FontId::proportional(10.4),
+                TextStyle::gui(10.4),
                 palette.get(if hover { "toolboxHover" } else { "toolboxText" }),
             );
         }

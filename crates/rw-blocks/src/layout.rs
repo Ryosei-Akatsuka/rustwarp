@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, sync::Arc};
 
-use egui::{Color32, Context, FontId, Pos2, Rect, Stroke, Vec2, pos2, vec2};
+use egui::{Color32, Context, Pos2, Rect, Stroke, Vec2, pos2, vec2};
+use rw_theme::text::{self, Font, TextStyle, Weight};
 use serde_json::Value;
 
 use crate::{
@@ -738,13 +739,13 @@ fn add_label(
     *x += text_width(ctx, text, 16.0);
 }
 
-pub(crate) fn text_width(ctx: &Context, text: &str, size: f32) -> f32 {
-    ctx.fonts_mut(|fonts| {
-        fonts
-            .layout_no_wrap(text.to_owned(), FontId::proportional(size), Color32::WHITE)
-            .rect
-            .width()
-    })
+pub(crate) fn text_width(ctx: &Context, value: &str, size: f32) -> f32 {
+    text::measure(
+        ctx,
+        value,
+        TextStyle::new(Font::Blocks, size).weight(Weight::Medium),
+    )
+    .x
 }
 
 pub(crate) fn tessellate(
