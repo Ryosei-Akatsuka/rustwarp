@@ -144,6 +144,7 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
       - name: Run verify_batches (${{ matrix.group.id }})
         env:
           RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
@@ -238,6 +239,7 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
       - name: Run ${{ matrix.extra.id }} extra verification
         env:
           RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
