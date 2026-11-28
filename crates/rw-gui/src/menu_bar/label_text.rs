@@ -63,20 +63,21 @@ impl Surface {
 /// (`components/menu-bar/menu-bar.css:70-76`, `project-title-input.css:14`), so the
 /// backdrop under the text is the alpha-composited surface, never the raw translucent one.
 pub(super) fn over(bottom: egui::Color32, top: egui::Color32) -> egui::Color32 {
-    if top.a() == u8::MAX {
-        return top;
+    // `Color32` stores premultiplied bytes, so the source channels must be read back
+    // through `to_srgba_unmultiplied` before compositing (reading `r()/g()/b()` directly
+    // would multiply a translucent surface by its own alpha twice).
+    let [r, g, b, alpha] = top.to_srgba_unmultiplied();
+    let [br, bg, bb, _] = bottom.to_srgba_unmultiplied();
+    if alpha == u8::MAX {
+        return egui::Color32::from_rgb(r, g, b);
     }
-    let t = f32::from(top.a()) / 255.0;
+    let t = f32::from(alpha) / 255.0;
     let blend = |bottom: u8, top: u8| {
         (f32::from(bottom) * (1.0 - t) + f32::from(top) * t)
             .round()
             .clamp(0.0, 255.0) as u8
     };
-    egui::Color32::from_rgb(
-        blend(bottom.r(), top.r()),
-        blend(bottom.g(), top.g()),
-        blend(bottom.b(), top.b()),
-    )
+    egui::Color32::from_rgb(blend(br, r), blend(bg, g), blend(bb, b))
 }
 
 /// Paint a run whose CSS line box starts at `position` (top-left) onto an opaque tile.
