@@ -151,8 +151,7 @@ CARGO_BUILD_JOBS=1 cargo run --locked -p rw-app -- --smoke-sb3 --builtin
 Web host smoke test (needs Playwright Chromium from `tools/pixeldiff`, and a served `web/dist/`):
 
 ```sh
-npm --prefix tools/pixeldiff ci
-npx --prefix tools/pixeldiff playwright install chromium
+(cd tools/pixeldiff && npm ci && npx playwright install chromium)
 RUSTWARP_URL=http://127.0.0.1:5173/ node web/tests/host-smoke.mjs
 ```
 
