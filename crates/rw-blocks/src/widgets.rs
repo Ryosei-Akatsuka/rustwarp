@@ -1130,6 +1130,30 @@ impl Editor {
                 } else {
                     row.top() + toolbox::CATEGORY_LABEL_TOP_OFFSET
                 };
+                #[cfg(target_arch = "wasm32")]
+                if !compact.active {
+                    let rect = Rect::from_min_size(
+                        pos2(row.left(), label_y),
+                        vec2(row.width(), label_layout.size.y),
+                    );
+                    let background = palette.get(if i == selected {
+                        "toolboxSelected"
+                    } else {
+                        "toolbox"
+                    });
+                    if browser_text::paint_opaque_label(
+                        &inner,
+                        rect,
+                        &label_layout,
+                        label_style,
+                        label_color,
+                        background,
+                    )
+                    .is_some()
+                    {
+                        continue;
+                    }
+                }
                 toolbox::paint_centered_category_label(
                     &inner,
                     center.x,

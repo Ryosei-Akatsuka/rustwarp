@@ -598,21 +598,9 @@ fn svg_baseline_delta(alphabetic_top: f64, aligned_top: f64) -> Option<f32> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn svg_middle_baseline(style: TextStyle, scale: f32) -> Option<f32> {
-    use js_sys::{
-        Array, Function, Reflect,
-        wasm_bindgen::{JsCast, JsValue},
-    };
-
-    fn property(target: &JsValue, name: &str) -> Option<JsValue> {
-        Reflect::get(target, &JsValue::from_str(name)).ok()
-    }
-
-    fn call(target: &JsValue, name: &str, args: impl IntoIterator<Item = JsValue>) -> Option<JsValue> {
-        let method: Function = property(target, name)?.dyn_into().ok()?;
-        let args = Array::from_iter(args);
-        method.apply(target, &args).ok()
-    }
+fn svg_baseline_offset(style: TextStyle, scale: f32, baseline: &str) -> Option<f32> {
+    use crate::browser_text::{call, property};
+    use js_sys::{Reflect, wasm_bindgen::JsValue};
 
     let document = property(&js_sys::global(), "document")?;
     let body = property(&document, "body")?;
