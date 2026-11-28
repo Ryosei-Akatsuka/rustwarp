@@ -70,6 +70,7 @@
     }
 
     const vm = new VirtualMachine();
+    vm.securityManager.canLoadExtensionFromProject = () => false;
     vm.setCompatibilityMode(true);
     vm.setCompilerOptions({enabled: true, warpTimer: false});
     vm.runtime.cloudOptions.limit = Infinity;
@@ -85,6 +86,10 @@
     vm.attachV2BitmapAdapter(new g.__rw_HeadlessBitmapAdapter());
 
     const runtime = vm.runtime;
+    const builtins = new Set(['pen', 'music', 'videoSensing', 'text2speech', 'translate', 'makeymakey']);
+    for (const id of Object.keys(vm.extensionManager.builtinExtensions)) {
+        if (!builtins.has(id)) delete vm.extensionManager.builtinExtensions[id];
+    }
     g.__rw_install_extensions(vm);
     runtime.on('PROJECT_STOP_ALL', () => audio.stopAllSounds());
     runtime.on('AFTER_EXECUTE', () => audio.pollVoices());
@@ -135,16 +140,10 @@
     renderer.on('UseHighQualityRenderChanged', enabled => emit('highQualityPenChanged', {enabled}));
 
     vm.on('MONITORS_UPDATE', monitorMap => {
-        const monitors = [];
-        for (const m of monitorMap.values()) {
-            monitors.push({
-                id: m.id,
-                opcode: m.opcode,
-                visible: Boolean(m.visible),
-                value: m.value,
-                spriteName: m.spriteName ?? null,
-                params: m.params ?? {},
-            });
+        const monitors = Array.from(monitorMap.values(), m => ({...m}));
+        for (const monitor of monitors) {
+            const block = runtime.monitorBlocks.getBlock(monitor.id);
+            if (block) block.isMonitored = Boolean(monitor.visible);
         }
         emit('monitorsUpdate', {monitors_json: JSON.stringify(monitors)});
     });
@@ -190,10 +189,75 @@
         return runtime.getTargetById(id) || runtime.getSpriteTargetByName(id) || null;
     }
 
+    function requireAsset(targetId, index, kind) {
+        const owner = getTarget(targetId);
+        const asset = kind === 'costume' ? owner?.getCostumes()[index] : owner?.getSounds()[index];
+        if (!asset) throw new Error(`Missing ${kind} ${index} for target ${targetId}`);
+        return [owner, asset];
+    }
+
+    function emitSound(targetId, index, allChannels) {
+        const [owner, sound] = requireAsset(targetId, index, 'sound');
+        const label = allChannels ? sound.assetId : sound.name;
+        if (!g.__rw_emit_sound_data(owner.id, index, sound.soundId, label,
+            sound.asset?.data.byteLength ?? 0, allChannels)) {
+            throw new Error(`Missing decoded sound ${index} for target ${owner.id}`);
+        }
+    }
+
+    // scratch-vm/src/engine/adapter.js reads only outerHTML from the event XML.
+    function decodeBlockEvent(event) {
+        if (typeof event.xml !== 'string') return event;
+        const xml = event.xml.trim().replace(/^<xml(?:\s[^>]*)?>\s*([\s\S]*?)\s*<\/xml>$/, '$1');
+        return {...event, xml: {outerHTML: xml}};
+    }
+
     // -------------------------------------------------------------------------
     // Command dispatch (matches rw_core::Command serde tags)
     // -------------------------------------------------------------------------
     const rawHandlers = {
+        getSoundBuffer(index, target) {
+            emitSound(target, index, false);
+        },
+        setCostume(index) {
+            vm.editingTarget?.setCostume(index);
+            vm.emitTargetsUpdate();
+        },
+        updateSvg(index, svg, x, y, target) {
+            const [, costume] = requireAsset(target, index, 'costume');
+            vm._updateSvg(costume, svg, x, y);
+        },
+        setLocale(locale) {
+            vm.setLocale(locale, {}).catch(error => emit('error', {message: String(error), operation: 'setLocale'}));
+        },
+        blockListener(event) {
+            vm.blockListener(decodeBlockEvent(event));
+        },
+        flyoutBlockListener(event) {
+            const data = decodeBlockEvent(event);
+            vm.flyoutBlockListener(data);
+            vm.monitorBlockListener(data);
+        },
+        monitorBlockListener(event) {
+            vm.monitorBlockListener(decodeBlockEvent(event));
+        },
+        variableListener(event) {
+            vm.variableListener(decodeBlockEvent(event));
+        },
+        clearFlyoutBlocks() {
+            vm.clearFlyoutBlocks();
+        },
+        refreshWorkspace() {
+            vm.refreshWorkspace();
+        },
+        loadBuiltinExtension(id) {
+            if (!builtins.has(id)) {
+                throw new Error(`Extension is unavailable on desktop: ${id}`);
+            }
+            vm.extensionManager.loadExtensionIdSync(id);
+            vm.extensionManager.refreshBlocks().catch(error =>
+                emit('extensionLoadError', {message: String(error)}));
+        },
         renameSprite(id, name) {
             vm.renameSprite(id, name);
             vm.emitTargetsUpdate(false);
@@ -215,6 +279,10 @@
             vm.postIOData('keyboard', {key: String(key), isDown: false});
         },
         postIOData(device, data) {
+            if (device === 'mouse' && data.canvasWidth > 0 && data.canvasHeight > 0) {
+                renderer.canvas.clientWidth = data.canvasWidth;
+                renderer.canvas.clientHeight = data.canvasHeight;
+            }
             vm.postIOData(device, data);
         },
         setCompilerOptions(options) {
@@ -252,7 +320,7 @@
             break;
         case 'saveProject':
             vm.saveProjectSb3('uint8array').then(bytes => {
-                emit('projectSaved', {bytes: Array.from(bytes)});
+                g.__rw_emit_project_saved(bytes);
             }).catch(err => {
                 emit('error', {message: String(err?.message ?? err), operation: 'saveProject'});
             });
@@ -260,9 +328,14 @@
         case 'setTurboMode':
             vm.setTurboMode(Boolean(cmd.enabled));
             break;
-        case 'setFramerate':
-            vm.setFramerate(Number(cmd.fps));
+        case 'setFramerate': {
+            const fps = Number(cmd.fps);
+            vm.setFramerate(fps);
+            // The native shell owns the tick loop, so frameLoop.start() never
+            // sets the sequencer's time budget.
+            runtime.currentStepTime = 1000 / (fps || 60);
             break;
+        }
         case 'setInterpolation':
             vm.setInterpolation(Boolean(cmd.enabled));
             break;
@@ -271,6 +344,26 @@
             break;
         case 'setStageSize':
             vm.setStageSize(Number(cmd.width), Number(cmd.height));
+            break;
+        case 'getCostumeAsset': {
+            const [owner, costume] = requireAsset(cmd.target, cmd.index, 'costume');
+            const dataUrl = costume.asset?.encodeDataURI();
+            if (!dataUrl) throw new Error('Missing costume asset data');
+            emit('costumeAsset', {target: owner.id, index: cmd.index, asset_id: costume.assetId, data_url: dataUrl});
+            break;
+        }
+        case 'getCostumeThumbnail': {
+            const [owner, costume] = requireAsset(cmd.target, cmd.index, 'costume');
+            if (!g.__rw_emit_thumbnail(owner.id, cmd.index, costume.asset?.data, costume.dataFormat === 'svg')) {
+                throw new Error('Could not render costume thumbnail');
+            }
+            break;
+        }
+        case 'getSoundSamples':
+            emitSound(cmd.target, cmd.index, true);
+            break;
+        case 'blockEvent':
+            vm.blockListener(decodeBlockEvent(JSON.parse(cmd.json)));
             break;
         case 'getToolbox': {
             const target = getTarget(cmd.target);
@@ -295,7 +388,7 @@
         }
         default:
             emit('error', {
-                message: `Unsupported command in Stage 1 headless native runtime: ${cmd.type}`,
+                message: `Unsupported desktop runtime command: ${cmd.type}`,
                 operation: cmd.type,
             });
         }

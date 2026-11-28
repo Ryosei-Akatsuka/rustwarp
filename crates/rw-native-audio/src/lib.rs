@@ -232,6 +232,11 @@ impl NativeAudioEngine {
         self.output.is_hardware_active()
     }
 
+    /// PCM shared by the VM's sound player and the native sound editor.
+    pub fn decoded_sound(&self, sound_id: &str) -> Option<&DecodedSound> {
+        self.sounds.get(sound_id).map(Arc::as_ref)
+    }
+
     /// Configure TurboWarp's "Remove Miscellaneous Limits" mode (`false` expands pitch range
     /// to `-1000..=1000`; default `true` clamps to `-360..=360`).
     pub fn set_misc_limits(&mut self, enabled: bool) {

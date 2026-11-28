@@ -793,11 +793,13 @@
                 skinId, p.bytes, p.width, p.height, p.resolution, p.hasCenter, p.cx, p.cy,
             );
         }
-        createTextSkin() {
-            // Stage 3 will replace with rustybuzz + tiny-skia TextBubbleSkin.
-            return g.__rw_stage_create_bitmap_skin(new Uint8Array(4), 1, 1, 1, false, 0, 0);
+        createTextSkin(type, text, pointsLeft) {
+            return g.__rw_stage_text_skin(null, type, text, pointsLeft);
         }
-        updateTextSkin() {}
+        updateTextSkin(id, type, text, pointsLeft) {
+            this.flushBatch();
+            g.__rw_stage_text_skin(id, type, text, pointsLeft);
+        }
         createPenSkin() {
             return g.__rw_stage_create_pen_skin();
         }
@@ -1039,9 +1041,49 @@
         getLoudness() { return g.__rw_audio_get_loudness(); }
     }
 
+    // The scratch-vm costume loader passes a Blob with one encoded asset to
+    // createImageBitmap. The returned image carries straight-alpha RGBA.
+    g.Blob = class NativeBlob {
+        constructor(parts) {
+            this.parts = parts;
+        }
+    };
+
+    function unpackBitmap(decoded) {
+        if (!decoded) throw new Error('Could not decode or resize bitmap costume');
+        const [width, height, data] = decoded;
+        return new ImageData(data, width, height);
+    }
+
+    g.createImageBitmap = async blob => {
+        const [part] = blob.parts;
+        const bytes = ArrayBuffer.isView(part) ? part : new Uint8Array(part);
+        return unpackBitmap(g.__rw_decode_bitmap(bytes));
+    };
+
+    // The VM calls toDataURL on a resized canvas to replace a 1x bitmap asset.
+    class NativeBitmapCanvas {
+        constructor(image) {
+            Object.assign(this, image);
+        }
+        toDataURL() {
+            const url = g.__rw_encode_png_data_url(this.data, this.width, this.height);
+            if (!url) throw new Error('Could not encode bitmap costume as PNG');
+            return url;
+        }
+    }
+    g.HTMLCanvasElement = NativeBitmapCanvas;
+
     class HeadlessBitmapAdapter {
-        importBitmap(dataUrl) { return Promise.resolve(dataUrl); }
-        convertResolution1To2(data) { return Promise.resolve(data); }
+        resize(image, width, height) {
+            const resized = unpackBitmap(g.__rw_resize_bitmap(image.data, image.width, image.height, width, height));
+            return new NativeBitmapCanvas({width, height, data: resized.data});
+        }
+        convertDataURIToBinary(dataUrl) {
+            const bytes = g.__rw_decode_data_url(dataUrl);
+            if (!bytes) throw new Error('Could not decode bitmap data URL');
+            return bytes;
+        }
     }
 
     g.__rw_RustStageRenderer = RustStageRenderer;

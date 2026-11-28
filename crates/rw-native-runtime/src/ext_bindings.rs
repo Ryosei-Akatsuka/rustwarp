@@ -1,5 +1,8 @@
 //! V8 callbacks for the six software extensions shipped with scratch-vm.
 
+use std::collections::HashSet;
+
+use rw_core::Event;
 use rw_native_audio::{AudioBackend, DecodedSound, decode_audio};
 use rw_native_extensions::{
     NativeExtensions, PenColorParam, SensingAttribute, SpeechProvider, StereoPcmBuffer,
@@ -8,7 +11,7 @@ use rw_native_extensions::{
 use rw_stage_render::StageRenderer;
 
 use crate::audio_bindings::{engine, engine_mut, play_generated, return_voice};
-use crate::isolate::bind_fn;
+use crate::isolate::{bind_fn, emit_event};
 
 #[derive(Default)]
 pub(crate) struct ExtensionBindings {
@@ -17,6 +20,7 @@ pub(crate) struct ExtensionBindings {
     pub(crate) translate_provider: Option<Box<dyn TranslateProvider>>,
     pub(crate) speech_provider: Option<Box<dyn SpeechProvider>>,
     video_provider: Option<Box<dyn VideoFrameProvider>>,
+    reported_unavailable: HashSet<&'static str>,
 }
 
 impl ExtensionBindings {
@@ -81,6 +85,18 @@ pub(crate) fn bindings<'a>(scope: &'a mut v8::PinScope<'_, '_>) -> &'a mut Exten
     scope
         .get_slot_mut::<ExtensionBindings>()
         .expect("ExtensionBindings slot must be installed")
+}
+
+fn report_unavailable(scope: &mut v8::PinScope<'_, '_>, extension: &'static str, message: &str) {
+    if bindings(scope).reported_unavailable.insert(extension) {
+        emit_event(
+            scope,
+            Event::Error {
+                message: message.into(),
+                operation: Some(extension.into()),
+            },
+        );
+    }
 }
 
 fn number(scope: &mut v8::PinScope<'_, '_>, value: v8::Local<v8::Value>) -> f64 {
@@ -327,6 +343,15 @@ fn video_analyze(
     } else {
         None
     };
+    if bindings(scope).video_provider.is_none() {
+        report_unavailable(
+            scope,
+            "videoSensing",
+            "Video Sensing is unavailable without a camera provider.",
+        );
+        rv.set_double(-1.0);
+        return;
+    }
     let state = bindings(scope);
     let video = &mut state.extensions.video_sensing;
     video.set_privacy_restricted(restricted);
@@ -391,6 +416,15 @@ fn tts_speak(
 ) {
     let target = args.get(0).to_rust_string_lossy(scope);
     let words = args.get(1).to_rust_string_lossy(scope);
+    if bindings(scope).speech_provider.is_none() {
+        report_unavailable(
+            scope,
+            "text2speech",
+            "Text to Speech is unavailable without a speech provider.",
+        );
+        return_voice(rv, None);
+        return;
+    }
     let state = bindings(scope);
     let decoded = state.speech_provider.as_mut().and_then(|provider| {
         let speech = state
@@ -421,6 +455,13 @@ fn translate(
 ) {
     let words = args.get(0).to_rust_string_lossy(scope);
     let language = args.get(1).to_rust_string_lossy(scope);
+    if bindings(scope).translate_provider.is_none() {
+        report_unavailable(
+            scope,
+            "translate",
+            "Translate is unavailable without a translation provider.",
+        );
+    }
     let state = bindings(scope);
     let translated = if let Some(provider) = &mut state.translate_provider {
         state
