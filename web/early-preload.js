@@ -23,7 +23,9 @@ import {resolveRoute} from './routing.js';
         typeof WebAssembly !== 'undefined' && typeof WebAssembly.instantiateStreaming === 'function') {
         // Keep the original response so Chromium can associate compiled code with its URL.
         const compile = wasmMode === 'compile-early' && typeof WebAssembly.compileStreaming === 'function';
-        let source = fetch(wasmUrl);
+        // Same priority as the HTML shell's early fetch: the Wasm is the tail of the
+        // first-frame critical path and must not queue behind the deferred bundles.
+        let source = fetch(wasmUrl, {priority: 'high'});
         if (compile && perf) {
             source = source.then(raw => {
                 performance.mark('rustwarp:wasm-headers');

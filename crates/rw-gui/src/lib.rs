@@ -5,6 +5,7 @@ pub mod backpack;
 pub mod drop_zones;
 pub mod menu_bar;
 pub mod modals;
+mod perf;
 pub mod stage_header;
 pub mod target_pane;
 

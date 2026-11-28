@@ -163,12 +163,15 @@ function observeEditorReady() {
     });
 }
 
-function registerServiceWorker() {
-    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+function serviceWorkerAllowed() {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return false;
     const params = new URLSearchParams(location.search);
-    if (params.get('pixeltest') === '1' || params.get('nosw') === '1') return;
-    const isSecureOrigin = location.protocol === 'https:' || location.hostname === 'localhost';
-    if (!isSecureOrigin) return;
+    if (params.get('pixeltest') === '1' || params.get('nosw') === '1') return false;
+    return location.protocol === 'https:' || location.hostname === 'localhost';
+}
+
+function registerServiceWorker() {
+    if (!serviceWorkerAllowed()) return;
     const register = () => {
         navigator.serviceWorker.register('/sw.js', {scope: '/'}).catch(error => {
             console.warn('[RustWarp] Service Worker registration failed', error);
@@ -178,6 +181,78 @@ function registerServiceWorker() {
         register();
     } else {
         window.addEventListener('load', register, {once: true});
+    }
+}
+
+// The first visit is never controlled by the Service Worker, so nothing the
+// browser fetched has reached Cache Storage yet: a reload would pay the CDN for
+// the HTML shell and every content-hashed bundle again. Once the editor is
+// usable, hand the Service Worker the document path and the bundle URLs it has
+// already downloaded. It stores them under the same keys the fetch handler
+// uses, so the next load is served from Cache Storage instead of the network.
+// This never runs before Editor Ready, so the cold critical path is unchanged.
+function scheduleServiceWorkerWarm() {
+    if (!serviceWorkerAllowed()) return;
+    const warm = () => {
+        const controller = navigator.serviceWorker?.controller;
+        if (!controller) return;
+        const urls = new Set([`${location.origin}${location.pathname}`]);
+        for (const element of document.querySelectorAll('script[src], link[rel="stylesheet"][href]')) {
+            const value = element.src || element.href;
+            try {
+                const url = new URL(value, location.href);
+                if (url.origin === location.origin) urls.add(url.href);
+            } catch {
+                // Ignore malformed URLs.
+            }
+        }
+        controller.postMessage({type: 'rustwarp-warm', urls: [...urls]});
+    };
+    const idle = () => {
+        if (typeof requestIdleCallback === 'function') {
+            requestIdleCallback(warm, {timeout: 1000});
+        } else {
+            setTimeout(warm, 0);
+        }
+    };
+    // Stay clear of the first frames and of the costume-font idle fallback.
+    setTimeout(idle, 500);
+}
+
+// `rw-theme` rasterizes GUI text with Canvas2D, so the first label in the menu
+// bar pays for creating a 2D context, resolving the CSS font stack through
+// fontconfig/FreeType and rasterizing glyphs. That one-time work is ~90 ms on a
+// cold browser profile and ~7 ms once the browser process has done it before
+// (see `first-pass-menu-bar` in docs/perf.md). Run the same work while the
+// editor is blocked on the Wasm fetch instead: the results are identical, the
+// cost overlaps network I/O, and the first egui pass starts warm.
+function warmCanvasTextStack() {
+    try {
+        const canvas = document.createElement('canvas');
+        canvas.width = 320;
+        canvas.height = 64;
+        const ctx = canvas.getContext('2d', {willReadFrequently: true});
+        if (!ctx) return;
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'alphabetic';
+        ctx.fillStyle = '#575e75';
+        // The GUI and block stacks from `rw-theme` typography.rs, at the sizes
+        // the menu bar, tabs and sprite list use on the first frame.
+        for (const font of [
+            '12px "Helvetica Neue", Helvetica, Arial, sans-serif',
+            '600 12px "Helvetica Neue", Helvetica, Arial, sans-serif',
+            '700 12px "Helvetica Neue", Helvetica, Arial, sans-serif',
+            '12pt "Helvetica Neue", Helvetica, Arial, sans-serif',
+            '700 12pt "Helvetica Neue", Helvetica, Arial, sans-serif',
+        ]) {
+            ctx.font = font;
+            ctx.measureText('File Edit Settings Addons Advanced See Project Page');
+            ctx.fillText('File Edit Settings', 2, 20);
+        }
+        // Force the glyph rasterization the measurements rely on.
+        ctx.getImageData(0, 0, 24, 24);
+    } catch {
+        // A missing Canvas2D path only means the first pass stays cold.
     }
 }
 
@@ -941,6 +1016,15 @@ async function main() {
                     }
                     delete window.__rustwarpStartupMark;
                 });
+                // Diagnostic: a zero-delay task scheduled from the end of the pass. It runs
+                // as soon as the main thread yields again. If it lands next to the RAF
+                // above, the paint blocked the main thread (GPU submit/present); if it
+                // lands immediately after the pass, the wait is in the browser's frame
+                // pipeline instead.
+                setTimeout(() => {
+                    mark('post-pass-task');
+                    measure('first-paint-main-thread', 'first-egui-pass', 'post-pass-task');
+                }, 0);
             }
         };
         editorReady = observeEditorReady();
@@ -957,6 +1041,11 @@ async function main() {
     addons.installAddons?.(host.vm, window.rustwarpHost);
     mark('vm-init-end');
     measure('vm-init', 'vm-init-start', 'vm-init-end');
+
+    // The Wasm fetch/compile is still in flight here on a cold load, and the main
+    // thread would otherwise idle until `await wasmReady` below resolves. Use that
+    // window to warm the browser's Canvas2D text stack.
+    setTimeout(warmCanvasTextStack, 0);
 
     const loadInitialProject = async () => {
         mark('initial-project-start');
@@ -1019,6 +1108,7 @@ async function main() {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     }
     if (!eagerPaintFonts) schedulePaintFonts();
+    scheduleServiceWorkerWarm();
     if (profileStartup) {
         console.table(performance.getEntriesByType('measure')
             .filter(entry => entry.name.startsWith('rustwarp:'))

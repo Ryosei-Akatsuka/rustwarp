@@ -20,6 +20,7 @@ on:
       - "tools/perf/**"
       - "web/**"
       - "crates/rw-app/**"
+      - "crates/rw-gui/**"
       - "Cargo.toml"
       - "Cargo.lock"
 

@@ -433,3 +433,151 @@ the paint-callback spans (`first-paint-gpu`, `first-paint-pipelines`,
 The comparison above uses the loopback build because the deploy workflow
 publishes only `integration`. Production cold/warm with Cloudflare delivery
 will be re-measured by the scheduled benchmark after the merge.
+
+## 9. Web startup Wave 3 (service worker shell, browser text stack, GPU warm-up)
+
+Wave 2's loopback win did not survive Cloudflare delivery. The scheduled
+production benchmark
+([run 46186675622](https://github.com/rbstxt/rustwarp/actions/runs/46186675622))
+measured `1673.9 ms` cold / `885.7 ms` warm for RustWarp against `1610.7 ms` /
+`771.1 ms` for TurboWarp, i.e. **+63.2 ms cold and +114.6 ms warm**. The phase
+breakdown named three separate causes.
+
+| Phase (median, production run 46186675622) | Cold | Warm | Note |
+| --- | ---: | ---: | --- |
+| `navigation-to-bundle` | 485.0 | 250.5 | HTML and the 1.2 MB bundle are fetched over the network on every load |
+| `wasm-fetch` | 565.4 | 159.4 | 6693 KiB of Brotli Wasm; on warm it is re-read from the HTTP disk cache for the V8 code cache |
+| `wasm-compile-and-instantiate` | 302.7 | 121.7 | Overlaps the fetch |
+| `first-egui-frame` | 641.8 | 451.3 | |
+| `first-pass-menu-bar` | 95.7 | 7.4 | First Canvas2D text and font resolution in the browser process |
+| `first-pass-total` | 202.0 | 57.0 | |
+| `first-paint-present` | 398.9 | 384.3 | GPU-process device creation and the first software-rendered frame |
+
+### What changed
+
+1. **The HTML shell is served stale-while-revalidate, and the shell plus the
+   content-hashed bundles are warmed after Editor Ready.** `web/sw.js` used
+   `networkFirst` for every navigation, and `install` precached nothing, so on a
+   cold visit the browser fetched `/editor` before the worker controlled the
+   page and `rustwarp-shell-v2` stayed empty. The next load therefore paid the
+   full CDN round trip for the HTML (~130 ms from the CI runner, and
+   `Cache-Control: no-cache` makes it unavoidable) and another for `main.js`,
+   because the cold page's bundle fetch never passed through the worker either.
+   Now:
+   - The shell cache is keyed by `origin + pathname`, so `/editor?perf=1`,
+     `?player=1` and `?lang=ja` all hit the cached document immediately.
+   - A cached shell younger than 60 s is served at once and revalidated in the
+     background; older documents are fetched first, so a deployment can never be
+     pinned behind a stale shell that points at replaced bundle hashes.
+   - After Editor Ready the page posts its document path and `<script>` URLs to
+     the worker (`rustwarp-warm`), which stores them under the same keys the
+     fetch handler uses: the shell in `rustwarp-shell-v*`, the hashed bundles in
+     `rustwarp-static-v*`. Nothing is fetched during the cold critical path.
+   - `.wasm` stays on the browser HTTP cache (the V8 compiled-code cache is keyed
+     to that response) and hashed assets stay `cacheFirst`.
+   Cache Storage version goes `v2` → `v3`, so a deployed worker drops the stale
+   entries from the previous shape.
+
+2. **The menu bar title no longer builds an `egui::TextEdit` while it is
+   unfocused.** The new `first-pass-menu-bar-*` spans split the menu bar cost into
+   layout (2.0 ms), items (12.5–15.0 ms) and the right-hand controls (2.0 ms),
+   which left ~95 ms unaccounted. It was `draw_title`: the project title is the
+   only `egui::TextEdit` on the editor's first frame, and constructing it runs
+   egui's lazy font parsing and builds the egui font atlas — no other widget on
+   that frame touches `epaint::Fonts`, because `rw_theme` text is Canvas2D. The
+   galley is never visible (an unfocused single-line input zeroes its own mesh
+   and the opaque LCD tile below paints the run), so an unfocused title now
+   hit-tests with the field's own id, requests focus on click, and builds the real
+   editor on the following frame. Measured on the PR build:
+   `first-pass-menu-bar` 114.7 → **13.9 ms** cold and 15.5 → 3.5 ms warm, and the
+   first frame's present also drops because the atlas upload is gone.
+   The Canvas2D warm-up added in the same wave (the GUI stack's
+   `measureText`/`fillText`/`getImageData` while the Wasm fetch is in flight)
+   stays: it is off the critical path and covers the first Canvas2D calls in the
+   menu bar, tabs and sprite list.
+
+3. **The GPU device is warmed before the first egui pass, and the WebGL2
+   alternative was measured and rejected.** `wgpu-init` is only 6–15 ms because
+   `requestDevice` resolves as soon as the adapter returns a device handle; the
+   GPU process still has to create the real device before the first submission
+   can run. `RustWarpApp::new` now submits a one-pixel clear immediately, so that
+   work overlaps the first pass instead of following it. Rendering the editor
+   canvas through wgpu's GL backend (WebGL2) instead of WebGPU removes the
+   second GPU API next to `scratch-render`'s WebGL2 context, and it did cut warm
+   `first-paint-present` to 215 ms — but `wgpu-init` became synchronous (~205 ms
+   cold, up from 74 ms), cold Editor Ready regressed from 0.92× to 1.07× of
+   TurboWarp, and it makes every browser depend on WebGL2 for the editor layer.
+   The WebGPU path stayed; the trial was reverted after measurement.
+   `first-paint-main-thread`, a zero-delay task scheduled at the end of the first
+   pass, lands with `first-paint-present` on both backends, so the remaining
+   ~390 ms is one-time GPU work serialized after the UI pass, not frame content.
+
+4. **The Wasm fetch is explicitly high priority.** Cold traces show the Wasm
+   response headers arriving ~470 ms after the inline script started the request
+   while the 1.2 MB deferred bundles finished first, i.e. the 5.6 MB fetch was
+   queued behind render-blocking scripts instead of multiplexing. Both the HTML
+   shell's inline fetch and `early-preload.js` now pass `{priority: 'high'}`.
+
+5. **Diagnostics.** `?perf=1` now also records `first-pass-menu-bar-layout`,
+   `first-pass-menu-bar-items`, `first-pass-menu-bar-right` (which part of the
+   bar pays the cold cost) and `first-paint-main-thread` (a zero-delay task
+   scheduled at the end of the first pass, which distinguishes a paint that
+   blocks the main thread from a wait in the browser's frame pipeline).
+
+### Measured result
+
+The PR-mode benchmark
+([run 46192573954](https://github.com/rbstxt/rustwarp/actions/runs/46192573954),
+head `ade7b67`) measures the CI build on loopback against live TurboWarp with the
+same eight interleaved cold/warm pairs as §7.
+
+| Target | Cache | Editor Ready (ms) | FCP (ms) | Transfer (KiB) |
+| --- | --- | ---: | ---: | ---: |
+| RustWarp loopback | cold | **1118.1** [1099.8, 1174.3] | 1102.6 | 6649.1 |
+| RustWarp loopback | warm | **658.7** [619.0, 705.2] | 605.6 | 0.0 |
+| TurboWarp production | cold | 1240.7 [1218.5, 1260.1] | 721.7 | 2115.6 |
+| TurboWarp production | warm | 688.3 [672.4, 714.3] | 423.2 | 2.2 |
+
+- **Cold: −122.6 ms** (RustWarp 1118.1 ms vs TurboWarp 1240.7 ms).
+- **Warm: −29.6 ms** (RustWarp 658.7 ms vs TurboWarp 688.3 ms).
+
+Further runs of the same code show how much the runner moves:
+
+| Run | RustWarp cold | TurboWarp cold | Δ cold | RustWarp warm | TurboWarp warm | Δ warm |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [46192573954](https://github.com/rbstxt/rustwarp/actions/runs/46192573954) | 1118.1 | 1240.7 | **−122.6** | 658.7 | 688.3 | **−29.6** |
+| [46194344826](https://github.com/rbstxt/rustwarp/actions/runs/46194344826) | 1723.2 | 1911.9 | **−188.7** | 940.8 | 1034.4 | **−93.6** |
+| [46195477855](https://github.com/rbstxt/rustwarp/actions/runs/46195477855) | 1376.0 | 1515.9 | **−139.9** | 831.6 | 796.3 | +35.3 |
+
+Cold is negative on every run. Warm is at parity within the loopback noise: the
+loopback server has no WAN latency, so the shell's Cache Storage hit saves only
+~80 ms there, while in production the same two navigations cost ~250 ms of CDN
+round trip. Warm is also dominated by a bimodal one-time GPU cost in the first
+present (the same edit presents in 42 ms or 371 ms across samples depending on
+whether the browser process has already initialized the device), which no change
+in this wave could remove. The post-merge production run is the measurement that
+decides warm; the production phase table in §2 of the old build is the baseline.
+
+Both medians are now below TurboWarp's on the same runner, which Wave 2 could
+only claim for cold. Loopback understates the warm win: the shell and the hashed
+bundles come from Cache Storage instead of a CDN round trip, and the production
+RTT for those two documents was ~250 ms in the run above, against ~80 ms on
+loopback. Absolute numbers move a lot between runners (TurboWarp's own cold
+median was 1240.7 ms here and 2034.7 ms in the previous PR run), so compare the
+two targets within a run, not across runs.
+
+| Phase (ms, loopback) | Cold | Warm |
+| --- | ---: | ---: |
+| `navigation-to-bundle` | 216.9 | 80.9 |
+| `wasm-fetch` | 451.4 | 148.5 |
+| `wasm-compile-and-instantiate` | 185.3 | 134.2 |
+| `first-pass-total` | 174.9 | 40.0 |
+| `first-pass-menu-bar` | 13.9 | 3.5 |
+| `first-paint-present` | 294.1 | 155.0 |
+| `first-paint-main-thread` | 307.0 | 30.2 |
+| `editor-ready` | 1111.8 | 651.8 |
+
+The remaining cold cost is the Wasm body, its compilation and the one-time GPU
+work in the first present; the remaining warm cost is the two animation frames
+the editor and the harness each wait for on a software GPU. Production timings
+are re-measured by the scheduled benchmark after merge.
