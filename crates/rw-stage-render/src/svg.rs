@@ -167,9 +167,9 @@ mod tests {
         let rasterizer = NativeSvgRasterizer;
         for family in SCRATCH_FAMILIES {
             let svg = format!(
-                r#"<svg xmlns="http://www.w3.org/2000/svg" width="90" height="30">
+                r##"<svg xmlns="http://www.w3.org/2000/svg" width="90" height="30">
                     <text x="2" y="24" font-family="{family}" font-size="24" fill="#000000">Ag</text>
-                </svg>"#
+                </svg>"##
             );
             let image = rasterizer
                 .rasterize(svg.as_bytes(), 1.0, 2048)
