@@ -144,6 +144,7 @@ enum MenuAction {
     Rename(Id),
     DeleteVariable(Id),
     EditProcedure(Id),
+    JumpToDefinition(Id),
     BlockAddon(rw_addons::blocks::BlockAction),
     Switch(&'static rw_addons::switches::BlockSwitch),
     Addon(String),
@@ -202,6 +203,10 @@ impl Editor {
                 None,
             );
         }
+        let now = ui.input(|i| i.time);
+        if let Some(pending_id) = self.flash_pending.take() {
+            self.flash = Some((pending_id, now));
+        }
         for id in &self.highlights {
             let b = preview
                 .and_then(|p| p.overlay.block(id))
@@ -220,23 +225,60 @@ impl Editor {
                 ));
             }
         }
-        if let Some(color) = self.addon_settings.as_deref()
+        if let Some(color) = self
+            .addon_settings
+            .as_deref()
             .filter(|settings| settings.enabled("editor-stepping"))
             .and_then(|settings| settings.color_setting("editor-stepping", "highlight-color"))
         {
+            let halo = color.gamma_multiply(0.45);
             for id in &self.executing_blocks {
                 if let Some(block) = self.layout.block(id) {
+                    let pts: Vec<Pos2> = block
+                        .measure
+                        .outline
+                        .points()
+                        .into_iter()
+                        .map(|point| view.point(block.at + point.to_vec2()))
+                        .collect();
                     wp.add(egui::Shape::closed_line(
-                        block
-                            .measure
-                            .outline
-                            .points()
-                            .into_iter()
-                            .map(|point| view.point(block.at + point.to_vec2()))
-                            .collect(),
-                        Stroke::new(4.0 * view.zoom, color),
+                        pts.clone(),
+                        Stroke::new(8.0 * view.zoom, halo),
+                    ));
+                    wp.add(egui::Shape::closed_line(
+                        pts,
+                        Stroke::new(3.5 * view.zoom, color),
                     ));
                 }
+            }
+        }
+        if let Some((flash_id, started)) = self.flash.clone() {
+            let elapsed = now - started;
+            if elapsed < 0.9 {
+                let pulse = (((elapsed * std::f64::consts::TAU * 2.0).sin() * 0.5 + 0.5) as f32)
+                    .max(0.25)
+                    * (1.0 - (elapsed / 0.9) as f32);
+                if let Some(block) = self.layout.block(&flash_id) {
+                    let pts: Vec<Pos2> = block
+                        .measure
+                        .outline
+                        .points()
+                        .into_iter()
+                        .map(|point| view.point(block.at + point.to_vec2()))
+                        .collect();
+                    let flash_color = Color32::from_rgb(0xFF, 0xCC, 0x00).gamma_multiply(pulse);
+                    wp.add(egui::Shape::closed_line(
+                        pts.clone(),
+                        Stroke::new(10.0 * view.zoom, flash_color.gamma_multiply(0.45)),
+                    ));
+                    wp.add(egui::Shape::closed_line(
+                        pts,
+                        Stroke::new(4.0 * view.zoom, flash_color),
+                    ));
+                }
+                ui.ctx().request_repaint();
+            } else {
+                self.flash = None;
             }
         }
         self.draw_comments(&wp, view);
@@ -832,6 +874,13 @@ impl Editor {
             ) {
                 entry(true, "Edit", MenuAction::EditProcedure(id.clone()));
             }
+            if block.opcode == "procedures_call"
+                && settings
+                    .as_deref()
+                    .is_some_and(|s| s.enabled("jump-to-def"))
+            {
+                entry(true, "Jump to definition", MenuAction::JumpToDefinition(id.clone()));
+            }
         } else {
             entry(!self.history.undo.is_empty(), "Undo", MenuAction::Undo);
             entry(!self.history.redo.is_empty(), "Redo", MenuAction::Redo);
@@ -1014,6 +1063,9 @@ impl Editor {
                 if let Some(mutation) = mutation {
                     self.dialog = Some(Dialog::Procedure(Procedure::from_mutation(mutation)));
                 }
+            }
+            Some(MenuAction::JumpToDefinition(id)) => {
+                self.jump_to_definition_of(&id);
             }
             Some(MenuAction::BlockAddon(action)) => {
                 match action {
@@ -1204,41 +1256,32 @@ impl Editor {
             let x = (edit.anchor.center().x - size.x / 2.0)
                 .clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left()));
             let y = if above {
-                edit.anchor.top() - size.y - 20.0 * progress
+                edit.anchor.top() - size.y - 12.0 * progress
             } else {
-                edit.anchor.bottom() + 20.0 * progress
+                edit.anchor.bottom() + 12.0 * progress
             };
             pos2(x, y)
         } else {
             edit.anchor.left_top()
         };
-        let [primary, _, tertiary] = definitions::definition(&self.definitions, &block.opcode)
+        let [primary, secondary, tertiary] = definitions::definition(&self.definitions, &block.opcode)
             .map(|definition| palette.block(definition))
             .unwrap_or_else(|| palette.category("more"));
-        let keypad_colors = model
-            .parents()
-            .get(edit.block.as_str())
-            .and_then(|parent| model.blocks.get(parent.parent()))
-            .and_then(|parent| definitions::definition(&self.definitions, &parent.opcode))
-            .map_or([primary, primary, tertiary], |definition| {
-                palette.block(definition)
-            });
-        // Highlight an open non-shadow boxed dropdown on the block itself (FieldDropdown active state).
-        if menu && !block.shadow {
-            let view = if edit.from_flyout {
-                self.flyout_view(flyout)
-            } else {
-                self.view(workspace)
-            };
-            let active_clip = if edit.from_flyout { flyout } else { workspace };
-            let active_painter = ui.painter().with_clip_rect(ui.clip_rect().intersect(active_clip));
-            active_painter.rect_stroke(
-                edit.anchor.shrink2(vec2(2.0 * view.zoom, 0.0)),
-                4.0 * view.zoom,
-                Stroke::new(2.0 * view.zoom, tertiary),
-                StrokeKind::Inside,
-            );
-        }
+        // Only shadow blocks (e.g. sound_sounds_menu, math_number) inherit their parent input
+        // block's color. Non-shadow blocks (e.g. event_whenkeypressed, or a block stacked under
+        // an Events hat via `next`) must always use their own block color!
+        let keypad_colors = if block.shadow {
+            model
+                .parents()
+                .get(edit.block.as_str())
+                .and_then(|parent| model.blocks.get(parent.parent()))
+                .and_then(|parent| definitions::definition(&self.definitions, &parent.opcode))
+                .map_or([primary, secondary, tertiary], |definition| {
+                    palette.block(definition)
+                })
+        } else {
+            [primary, secondary, tertiary]
+        };
         let (dd_fill, dd_border, dd_text) = if color {
             (
                 palette.get("valueReportBackground"),
@@ -1300,15 +1343,56 @@ impl Editor {
                     ui.visuals_mut().override_text_color = Some(dd_text);
                 }
                 style.show(ui, |ui| {
+                    let mut enter_committed = false;
                     if menu {
                         let all_options = edit.cached_options.as_deref().unwrap_or(&[]);
+                        let max_label_w = all_options
+                            .iter()
+                            .take(64)
+                            .map(|(label, _)| {
+                                rw_theme::text::measure(ui.ctx(), label, TextStyle::gui(13.0)).x
+                            })
+                            .fold(0.0_f32, f32::max);
+                        let min_menu_w = edit
+                            .anchor
+                            .width()
+                            .max(max_label_w + 44.0)
+                            .clamp(150.0, 260.0);
+                        ui.set_width(min_menu_w);
                         let filtered: Option<Vec<(String, String)>> = if let Some(settings) = settings
                             .as_deref()
                             .filter(|settings| settings.enabled("editor-searchable-dropdowns"))
                             && all_options.len() > 1
                         {
-                            let search = ui.add(egui::TextEdit::singleline(&mut edit.search).hint_text("Search"));
-                            if edit.fresh && arg.kind != "field_numberdropdown" { search.request_focus(); }
+                            let field_bg = palette.get("textField");
+                            let field_fg = if field_bg.r() > 128 {
+                                Color32::from_gray(24)
+                            } else {
+                                palette.get("textFieldText")
+                            };
+                            let hint_fg = if field_bg.r() > 128 {
+                                Color32::from_gray(165)
+                            } else {
+                                Color32::from_gray(150)
+                            };
+                            let search_resp = ui
+                                .scope(|ui| {
+                                    ui.visuals_mut().override_text_color = None;
+                                    ui.visuals_mut().extreme_bg_color = field_bg;
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut edit.search)
+                                            .desired_width(min_menu_w)
+                                            .text_color(field_fg)
+                                            .hint_text(egui::RichText::new("Search").color(hint_fg)),
+                                    )
+                                })
+                                .inner;
+                            if edit.fresh && arg.kind != "field_numberdropdown" {
+                                search_resp.request_focus();
+                            }
+                            if search_resp.changed() {
+                                edit.highlighted = Some(0);
+                            }
                             if edit.search.is_empty() {
                                 None
                             } else {
@@ -1316,7 +1400,9 @@ impl Editor {
                                     settings
                                         .filter_dropdown(
                                             &edit.search,
-                                            all_options.iter().map(|(label, value)| (value.clone(), label.clone())),
+                                            all_options
+                                                .iter()
+                                                .map(|(label, value)| (value.clone(), label.clone())),
                                         )
                                         .into_iter()
                                         .map(|(value, label)| (label, value))
@@ -1327,15 +1413,115 @@ impl Editor {
                             None
                         };
                         let visible_options = filtered.as_deref().unwrap_or(all_options);
+                        if visible_options.is_empty() {
+                            edit.highlighted = None;
+                        } else if let Some(idx) = edit.highlighted
+                            && idx >= visible_options.len()
+                        {
+                            edit.highlighted = Some(visible_options.len() - 1);
+                        }
+
+                        // Keyboard navigation (ArrowDown / ArrowUp / Enter) across dropdown options.
+                        let mut scroll_to_highlighted = false;
+                        if !visible_options.is_empty() {
+                            let nav = ui.input_mut(|input| {
+                                if input.consume_key(egui::Modifiers::NONE, Key::ArrowDown) {
+                                    Some(1_isize)
+                                } else if input.consume_key(egui::Modifiers::NONE, Key::ArrowUp) {
+                                    Some(-1_isize)
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some(dir) = nav {
+                                let len = visible_options.len() as isize;
+                                let start = edit.highlighted.or_else(|| {
+                                    visible_options
+                                        .iter()
+                                        .position(|(_, value)| *value == edit.value)
+                                });
+                                let next = match start {
+                                    Some(cur) => (cur as isize + dir).rem_euclid(len) as usize,
+                                    None if dir > 0 => 0,
+                                    None => (len - 1) as usize,
+                                };
+                                edit.highlighted = Some(next);
+                                scroll_to_highlighted = true;
+                            }
+                            if arg.kind != "field_numberdropdown"
+                                && ui.input_mut(|input| {
+                                    input.consume_key(egui::Modifiers::NONE, Key::Enter)
+                                })
+                            {
+                                let pick_idx = edit.highlighted.or_else(|| {
+                                    (!edit.search.is_empty()).then_some(0)
+                                });
+                                if let Some((label, value)) =
+                                    pick_idx.and_then(|i| visible_options.get(i))
+                                {
+                                    let record = sound_menu
+                                        && value == definitions::CALLBACK_OPTION_VALUE
+                                        && label == "record...";
+                                    if record {
+                                        raw(rt, "recordSound", json!([]));
+                                        close = true;
+                                    } else {
+                                        selected = Some((label.clone(), value.clone()));
+                                    }
+                                    enter_committed = true;
+                                }
+                            }
+                        }
+
+                        let row_h = 26.0;
                         let mut render_option =
-                            |ui: &mut egui::Ui, label: &str, value: &str, close: &mut bool| {
+                            |ui: &mut egui::Ui,
+                             idx: usize,
+                             label: &str,
+                             value: &str,
+                             close: &mut bool| {
                                 let record = sound_menu
                                     && value == definitions::CALLBACK_OPTION_VALUE
                                     && label == "record...";
-                                if ui
-                                    .selectable_label(!record && edit.value == value, label)
-                                    .clicked()
-                                {
+                                let is_active = !record && edit.value == value;
+                                let is_highlighted = edit.highlighted == Some(idx);
+                                let row_w = min_menu_w;
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    vec2(row_w, row_h),
+                                    Sense::click(),
+                                );
+                                if scroll_to_highlighted && is_highlighted {
+                                    resp.scroll_to_me(Some(egui::Align::Center));
+                                }
+                                if resp.hovered() {
+                                    edit.highlighted = Some(idx);
+                                }
+                                if resp.hovered() || is_highlighted {
+                                    ui.painter().rect_filled(
+                                        rect,
+                                        0.0,
+                                        Color32::from_black_alpha(51),
+                                    );
+                                }
+                                if is_active {
+                                    render::paint_text(
+                                        ui.painter(),
+                                        pos2(rect.left() + 12.0, rect.center().y),
+                                        Align2::CENTER_CENTER,
+                                        "✓",
+                                        TextStyle::gui(13.0).bold(),
+                                        dd_text,
+                                    );
+                                }
+                                render::paint_text(
+                                    ui.painter(),
+                                    pos2(rect.left() + 24.0, rect.center().y),
+                                    Align2::LEFT_CENTER,
+                                    label,
+                                    TextStyle::gui(13.0),
+                                    dd_text,
+                                );
+                                if resp.clicked() {
                                     if record {
                                         raw(rt, "recordSound", json!([]));
                                         *close = true;
@@ -1381,28 +1567,42 @@ impl Editor {
                                 }
                             }
                         };
-                        if visible_options.len() > 24 {
-                            let row_height = ui.text_style_height(&egui::TextStyle::Button)
-                                + ui.spacing().button_padding.y * 2.0;
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        if visible_options.len() > 24 && !scroll_to_highlighted {
                             egui::ScrollArea::vertical()
                                 .max_height(240.0)
-                                .show_rows(ui, row_height, visible_options.len(), |ui, range| {
-                                    for (label, value) in &visible_options[range] {
-                                        render_option(ui, label, value, &mut close);
+                                .auto_shrink([false, true])
+                                .show_rows(ui, row_h, visible_options.len(), |ui, range| {
+                                    ui.set_min_width(min_menu_w);
+                                    for (offset, (label, value)) in
+                                        visible_options[range.clone()].iter().enumerate()
+                                    {
+                                        render_option(
+                                            ui,
+                                            range.start + offset,
+                                            label,
+                                            value,
+                                            &mut close,
+                                        );
                                     }
                                 });
                             render_var_actions(ui, &mut close);
                         } else {
                             egui::ScrollArea::vertical()
                                 .max_height(240.0)
+                                .auto_shrink([false, true])
                                 .show(ui, |ui| {
-                                    for (label, value) in visible_options {
-                                        render_option(ui, label, value, &mut close);
+                                    ui.set_min_width(min_menu_w);
+                                    for (idx, (label, value)) in
+                                        visible_options.iter().enumerate()
+                                    {
+                                        render_option(ui, idx, label, value, &mut close);
                                     }
                                     render_var_actions(ui, &mut close);
                                 });
                         }
                     }
+                    let _ = enter_committed;
                     if matrix {
                         crate::special_fields::edit_matrix(
                             ui,
@@ -1411,7 +1611,16 @@ impl Editor {
                             matrix_off,
                         );
                     } else if note {
-                        ui.add(egui::TextEdit::singleline(&mut edit.value).desired_width(64.0));
+                        ui.scope(|ui| {
+                            ui.visuals_mut().override_text_color =
+                                Some(palette.get("textFieldText"));
+                            ui.visuals_mut().extreme_bg_color = palette.get("textField");
+                            ui.add(
+                                egui::TextEdit::singleline(&mut edit.value)
+                                    .desired_width(64.0)
+                                    .text_color(palette.get("textFieldText")),
+                            );
+                        });
                         if let Some(pitch) = crate::special_fields::edit_note(ui, &mut edit.value) {
                             raw(rt, "playNote", json!([pitch, note_extension]));
                         }
@@ -1467,15 +1676,44 @@ impl Editor {
                             raw(rt, "stageEyedropper.start", json!([]));
                         }
                     } else if !menu || arg.kind == "field_numberdropdown" {
-                        let response = ui.add(
-                            egui::TextEdit::singleline(&mut edit.value)
-                                .desired_width(edit.anchor.width().max(if numeric {
-                                    48.0
-                                } else {
-                                    56.0
-                                }))
-                                .font(FontId::proportional(12.0)),
-                        );
+                        let edit_id =
+                            ui.make_persistent_id(("rw_block_field_edit", &edit.block, &edit.field.arg.name));
+                        let had_focus = ui.memory(|m| m.has_focus(edit_id));
+                        if had_focus
+                            && let Some(settings) = settings.as_deref()
+                            && settings.step_number(ui, &mut edit.value)
+                        {
+                            if numeric {
+                                restrict_number_input(&mut edit.value, arg);
+                            }
+                            if let Some(mut edit_state) =
+                                egui::TextEdit::load_state(ui.ctx(), edit_id)
+                            {
+                                let len = edit.value.chars().count();
+                                edit_state.cursor.set_char_range(Some(
+                                    egui::text::CCursorRange::one(egui::text::CCursor::new(len)),
+                                ));
+                                egui::TextEdit::store_state(ui.ctx(), edit_id, edit_state);
+                            }
+                        }
+                        let response = ui
+                            .scope(|ui| {
+                                ui.visuals_mut().override_text_color =
+                                    Some(palette.get("textFieldText"));
+                                ui.visuals_mut().extreme_bg_color = palette.get("textField");
+                                ui.add(
+                                    egui::TextEdit::singleline(&mut edit.value)
+                                        .id(edit_id)
+                                        .desired_width(edit.anchor.width().max(if numeric {
+                                            48.0
+                                        } else {
+                                            56.0
+                                        }))
+                                        .text_color(palette.get("textFieldText"))
+                                        .font(FontId::proportional(12.0)),
+                                )
+                            })
+                            .inner;
                         if numeric && response.changed() {
                             restrict_number_input(&mut edit.value, arg);
                         }
@@ -1492,9 +1730,6 @@ impl Editor {
                                 ));
                                 egui::TextEdit::store_state(ui.ctx(), response.id, edit_state);
                             }
-                        }
-                        if numeric && response.has_focus() && let Some(settings) = settings.as_deref() {
-                            settings.step_number(ui, &mut edit.value);
                         }
                         if arg.kind == "field_angle" {
                             let mut angle: f32 = edit.value.parse().unwrap_or(0.0);
@@ -1670,6 +1905,7 @@ impl Editor {
             field: next_field.clone(),
             value,
             search: String::new(),
+            highlighted: None,
             anchor: view.rect(next_field.rect.translate(placed.at.to_vec2())),
             fresh: true,
             touch,

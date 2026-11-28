@@ -1,7 +1,7 @@
 use super::*;
 use rw_addons::{
     Addons, SettingsStore,
-    blocks::{BlockAddons, BlockChoice, FindItem, Location, Procedure},
+    blocks::{BlockAddons, BlockChoice, ChoicePart, FindItem, FindKind, Location, Procedure},
 };
 
 impl Editor {
@@ -95,49 +95,67 @@ impl Editor {
             return false;
         };
         let world = self.view(workspace).world(pointer);
-        if let Some(block) = self.layout.hit(world) {
-            let mut cursor = Some(block.id.as_str());
-            let parents = self.workspace.parents();
-            while let Some(id) = cursor {
-                let source = &self.workspace.blocks[id];
-                if source.opcode == "procedures_call" {
-                    let code = source
-                        .mutation
-                        .as_ref()
-                        .and_then(|mutation| mutation.attr("proccode"));
-                    let definitions: Vec<_> = self
-                        .workspace
-                        .blocks
-                        .iter()
-                        .filter(|(_, block)| block.opcode == "procedures_definition")
-                        .filter_map(|(id, block)| {
-                            let child = block.inputs.get("custom_block")?.visible()?;
-                            let code = self
-                                .workspace
-                                .blocks
-                                .get(child)?
-                                .mutation
-                                .as_ref()?
-                                .attr("proccode")?;
-                            Some(Procedure { code, block_id: id })
-                        })
-                        .collect();
-                    if let Some(id) = settings
-                        .jump_to_definition(true, code, &definitions)
-                        .map(str::to_owned)
-                    {
-                        self.focus_block(&id);
-                        self.press = None;
-                        return true;
-                    }
-                    break;
-                }
-                cursor = parents.get(id).map(|socket| socket.parent().as_str());
+        if let Some(block_id) = self.layout.hit(world).map(|b| b.id.clone()) {
+            if settings.enabled("jump-to-def") && self.jump_to_definition_of(&block_id) {
+                self.press = None;
+                return true;
             }
         } else if settings.enabled("middle-click-popup") {
             self.insert_at = Some(pointer);
             self.press = None;
             return true;
+        }
+        false
+    }
+
+    pub(crate) fn jump_to_definition_of(&mut self, start_block_id: &str) -> bool {
+        let Some(settings) = self.addon_settings.as_deref() else {
+            return false;
+        };
+        if !settings.enabled("jump-to-def") {
+            return false;
+        }
+        let mut cursor = Some(start_block_id);
+        let parents = self.workspace.parents();
+        let mut visited = BTreeSet::new();
+        while let Some(id) = cursor
+            && visited.insert(id)
+        {
+            let Some(source) = self.workspace.blocks.get(id) else {
+                break;
+            };
+            if source.opcode == "procedures_call" {
+                let code = source
+                    .mutation
+                    .as_ref()
+                    .and_then(|mutation| mutation.attr("proccode"));
+                let definitions: Vec<_> = self
+                    .workspace
+                    .blocks
+                    .iter()
+                    .filter(|(_, block)| block.opcode == "procedures_definition")
+                    .filter_map(|(id, block)| {
+                        let child = block.inputs.get("custom_block")?.visible()?;
+                        let code = self
+                            .workspace
+                            .blocks
+                            .get(child)?
+                            .mutation
+                            .as_ref()?
+                            .attr("proccode")?;
+                        Some(Procedure { code, block_id: id })
+                    })
+                    .collect();
+                if let Some(def_id) = settings
+                    .jump_to_definition(true, code, &definitions)
+                    .map(str::to_owned)
+                {
+                    self.focus_block(&def_id);
+                    return true;
+                }
+                break;
+            }
+            cursor = parents.get(id).map(|socket| socket.parent().as_str());
         }
         false
     }
@@ -172,17 +190,16 @@ impl Editor {
                     return None;
                 }
                 let definition = definitions::definition(&self.definitions, &block.opcode);
+                let (parts, label, aliases) =
+                    build_block_choice(&self.flyout.workspace, &self.flyout.layout, id, definition, &key);
                 Some(BlockChoice {
-                    label: self
-                        .flyout
-                        .layout
-                        .block(id)
-                        .map(|block| block_label(block, &key))
-                        .unwrap_or_else(|| key.clone()),
+                    label,
                     opcode: key,
                     category: definition
                         .map(|def| def.category.clone())
                         .unwrap_or_default(),
+                    parts,
+                    aliases,
                 })
             })
             .collect();
@@ -204,64 +221,255 @@ impl Editor {
         let mut workspace = std::mem::take(&mut self.workspace);
         let position =
             settings.snap_script(self.view(self.workspace_rect).world(insert.screen_position));
-        self.selected_block = workspace.import(&source, &root, position, true, || self.new_id());
+        let imported = workspace.import(&source, &root, position, true, || self.new_id());
+        if let Some(root_id) = imported.as_deref() {
+            apply_insert_args(&mut workspace, root_id, &insert.args);
+        }
+        self.selected_block = imported;
         self.workspace = workspace;
         self.finish(before, rt);
     }
 
     pub fn find_items(&self, state: &AppState) -> Vec<FindItem> {
         let mut items = Vec::new();
-        if let Some(target) = state.editing() {
-            items.extend(
-                self.layout
-                    .scripts
-                    .iter()
-                    .flat_map(|script| &script.blocks)
-                    .filter(|block| {
-                        self.workspace
+        let active_target = state.editing();
+        match state.tab {
+            rw_core::EditorTab::Code => {
+                if let Some(target) = active_target {
+                    let target_id = target.id.as_str();
+                    // 1. Event hats & clone hats (grouped by label)
+                    let mut hat_groups: BTreeMap<String, Vec<Location>> = BTreeMap::new();
+                    for script in &self.layout.scripts {
+                        let Some(root_block) = self.workspace.blocks.get(&script.root) else {
+                            continue;
+                        };
+                        if root_block.shadow {
+                            continue;
+                        }
+                        if is_event_hat(&root_block.opcode) {
+                            let label = self
+                                .layout
+                                .block(&script.root)
+                                .map(|b| block_label(b, &root_block.opcode))
+                                .unwrap_or_else(|| root_block.opcode.replace('_', " "));
+                            hat_groups.entry(label).or_default().push(Location::Block {
+                                target: target_id.to_owned(),
+                                block: script.root.clone(),
+                            });
+                        }
+                    }
+                    for (label, locs) in hat_groups {
+                        let first = locs[0].clone();
+                        items.push(FindItem {
+                            label,
+                            detail: "event".into(),
+                            kind: FindKind::Event,
+                            location: first,
+                            instances: locs,
+                        });
+                    }
+
+                    // 2. Custom block definitions + all calls (definition first, then calls)
+                    for script in &self.layout.scripts {
+                        let Some(root_block) = self.workspace.blocks.get(&script.root) else {
+                            continue;
+                        };
+                        if root_block.opcode != "procedures_definition" {
+                            continue;
+                        }
+                        let Some(proto_id) = root_block
+                            .inputs
+                            .get("custom_block")
+                            .and_then(model::Input::visible)
+                        else {
+                            continue;
+                        };
+                        let Some(proccode) = self
+                            .workspace
                             .blocks
-                            .get(&block.id)
-                            .is_some_and(|source| !source.shadow)
-                    })
-                    .map(|block| FindItem {
-                        label: block_label(block, &self.workspace.blocks[&block.id].opcode),
-                        detail: target.name.clone(),
-                        location: Location::Block {
+                            .get(proto_id)
+                            .and_then(|b| b.mutation.as_ref())
+                            .and_then(|m| m.attr("proccode"))
+                        else {
+                            continue;
+                        };
+                        let mut locs = vec![Location::Block {
+                            target: target_id.to_owned(),
+                            block: script.root.clone(),
+                        }];
+                        for s in &self.layout.scripts {
+                            for placed in &s.blocks {
+                                if let Some(b) = self.workspace.blocks.get(&placed.id)
+                                    && b.opcode == "procedures_call"
+                                    && b.mutation
+                                        .as_ref()
+                                        .and_then(|m| m.attr("proccode"))
+                                        == Some(proccode)
+                                {
+                                    locs.push(Location::Block {
+                                        target: target_id.to_owned(),
+                                        block: placed.id.clone(),
+                                    });
+                                }
+                            }
+                        }
+                        items.push(FindItem {
+                            label: format!("define {proccode}"),
+                            detail: "define".into(),
+                            kind: FindKind::Define,
+                            location: locs[0].clone(),
+                            instances: locs,
+                        });
+                    }
+
+                    // 3. Variables, Lists, and Broadcasts with all references in current target
+                    let mut var_uses: BTreeMap<String, Vec<Location>> = BTreeMap::new();
+                    let mut broadcast_uses: BTreeMap<String, Vec<Location>> = BTreeMap::new();
+                    for script in &self.layout.scripts {
+                        for placed in &script.blocks {
+                            let Some(block) = self.workspace.blocks.get(&placed.id) else {
+                                continue;
+                            };
+                            for (fname, field) in &block.fields {
+                                if fname == "BROADCAST_OPTION" && !field.text.is_empty() {
+                                    let target_block = if block.shadow {
+                                        self.workspace
+                                            .parent_of(&placed.id)
+                                            .map(|s| s.parent().clone())
+                                            .unwrap_or_else(|| placed.id.clone())
+                                    } else {
+                                        placed.id.clone()
+                                    };
+                                    broadcast_uses
+                                        .entry(field.text.clone())
+                                        .or_default()
+                                        .push(Location::Block {
+                                            target: target_id.to_owned(),
+                                            block: target_block,
+                                        });
+                                } else if let Some(var_id) = &field.id
+                                    && self.workspace.variables.contains_key(var_id)
+                                {
+                                    var_uses.entry(var_id.clone()).or_default().push(
+                                        Location::Block {
+                                            target: target_id.to_owned(),
+                                            block: placed.id.clone(),
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    for (var_id, var) in &self.workspace.variables {
+                        if var.kind == "broadcast_msg" {
+                            continue;
+                        }
+                        if let Some(locs) = var_uses.get(var_id)
+                            && !locs.is_empty()
+                        {
+                            let is_list = var.kind == "list";
+                            items.push(FindItem {
+                                label: var.name.clone(),
+                                detail: if is_list { "list" } else { "var" }.into(),
+                                kind: if is_list {
+                                    FindKind::List
+                                } else {
+                                    FindKind::Variable
+                                },
+                                location: locs[0].clone(),
+                                instances: locs.clone(),
+                            });
+                        }
+                    }
+                    for (msg_name, locs) in broadcast_uses {
+                        items.push(FindItem {
+                            label: msg_name,
+                            detail: "event".into(),
+                            kind: FindKind::Broadcast,
+                            location: locs[0].clone(),
+                            instances: locs,
+                        });
+                    }
+
+                    // 4. All other non-shadow blocks in current target, grouped by label
+                    let mut block_groups: BTreeMap<String, Vec<Location>> = BTreeMap::new();
+                    for script in &self.layout.scripts {
+                        for placed in &script.blocks {
+                            let Some(source) = self.workspace.blocks.get(&placed.id) else {
+                                continue;
+                            };
+                            if source.shadow
+                                || is_event_hat(&source.opcode)
+                                || source.opcode == "procedures_definition"
+                            {
+                                continue;
+                            }
+                            let label = block_label(placed, &source.opcode);
+                            block_groups.entry(label).or_default().push(Location::Block {
+                                target: target_id.to_owned(),
+                                block: placed.id.clone(),
+                            });
+                        }
+                    }
+                    for (label, locs) in block_groups {
+                        let first = locs[0].clone();
+                        items.push(FindItem {
+                            label,
+                            detail: target.name.clone(),
+                            kind: FindKind::Block,
+                            location: first,
+                            instances: locs,
+                        });
+                    }
+                }
+            }
+            rw_core::EditorTab::Costumes => {
+                if let Some(target) = active_target {
+                    for (index, item) in target.costumes.iter().enumerate() {
+                        let loc = Location::Costume {
                             target: target.id.clone(),
-                            block: block.id.clone(),
-                        },
-                    }),
-            );
+                            index,
+                        };
+                        items.push(FindItem {
+                            label: item.name.clone(),
+                            detail: format!("#{}", index + 1),
+                            kind: FindKind::Costume,
+                            location: loc.clone(),
+                            instances: vec![loc],
+                        });
+                    }
+                }
+            }
+            rw_core::EditorTab::Sounds => {
+                if let Some(target) = active_target {
+                    for (index, item) in target.sounds.iter().enumerate() {
+                        let loc = Location::Sound {
+                            target: target.id.clone(),
+                            index,
+                        };
+                        items.push(FindItem {
+                            label: item.name.clone(),
+                            detail: format!("#{}", index + 1),
+                            kind: FindKind::Sound,
+                            location: loc.clone(),
+                            instances: vec![loc],
+                        });
+                    }
+                }
+            }
         }
+        // Always include sprites so users can search/jump to any sprite from any tab.
         for target in &state.targets {
-            items.extend(
-                target
-                    .costumes
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| FindItem {
-                        label: item.name.clone(),
-                        detail: target.name.clone(),
-                        location: Location::Costume {
-                            target: target.id.clone(),
-                            index,
-                        },
-                    }),
-            );
-            items.extend(
-                target
-                    .sounds
-                    .iter()
-                    .enumerate()
-                    .map(|(index, item)| FindItem {
-                        label: item.name.clone(),
-                        detail: target.name.clone(),
-                        location: Location::Sound {
-                            target: target.id.clone(),
-                            index,
-                        },
-                    }),
-            );
+            let loc = Location::Sprite {
+                target: target.id.clone(),
+            };
+            items.push(FindItem {
+                label: target.name.clone(),
+                detail: if target.is_stage { "Stage" } else { "Sprite" }.into(),
+                kind: FindKind::Sprite,
+                location: loc.clone(),
+                instances: vec![loc],
+            });
         }
         items
     }
@@ -270,13 +478,41 @@ impl Editor {
         let Some(block) = self.layout.block(id) else {
             return false;
         };
-        self.pan = self.workspace_rect.size() * 0.35 - block.at.to_vec2() * self.zoom;
+        let center = block.bounds.center();
+        self.pan = self.workspace_rect.size() * 0.45 - center.to_vec2() * self.zoom;
         self.selected_block = Some(id.to_owned());
+        self.flash_pending = Some(id.to_owned());
         true
     }
 
     pub fn current_target(&self) -> Option<&str> {
         self.target.as_deref()
+    }
+}
+
+fn is_event_hat(opcode: &str) -> bool {
+    matches!(
+        opcode,
+        "event_whenflagclicked"
+            | "event_whenkeypressed"
+            | "event_whenthisspriteclicked"
+            | "event_whenstageclicked"
+            | "event_whenbackdropswitchesto"
+            | "event_whengreaterthan"
+            | "event_whenbroadcastreceived"
+            | "control_start_as_clone"
+    )
+}
+
+fn image_token(source: &str) -> Option<&'static str> {
+    if source.ends_with("rotate-right.svg") {
+        Some("↻")
+    } else if source.ends_with("rotate-left.svg") {
+        Some("↺")
+    } else if source.ends_with("green-flag.svg") {
+        Some("green flag")
+    } else {
+        None
     }
 }
 
@@ -296,6 +532,7 @@ fn block_label(block: &layout::PlacedBlock, fallback: &str) -> String {
         .iter()
         .filter_map(|decoration| match decoration {
             layout::Visual::Text { text, .. } => Some(text.as_str()),
+            layout::Visual::Image { source, .. } => image_token(source),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -304,6 +541,148 @@ fn block_label(block: &layout::PlacedBlock, fallback: &str) -> String {
         fallback.replace('_', " ")
     } else {
         label
+    }
+}
+
+fn build_block_choice(
+    workspace: &model::Workspace,
+    layout: &layout::Layout,
+    block_id: &str,
+    definition: Option<&definitions::Definition>,
+    fallback: &str,
+) -> (Vec<ChoicePart>, String, Vec<String>) {
+    let mut parts = Vec::new();
+    let mut aliases = Vec::new();
+    if let Some(block) = workspace.blocks.get(block_id) {
+        if block.opcode == "motion_turnright" {
+            aliases.extend(["right".into(), "cw".into(), "clockwise".into()]);
+        } else if block.opcode == "motion_turnleft" {
+            aliases.extend(["left".into(), "ccw".into(), "counterclockwise".into()]);
+        } else if block.opcode == "event_whenflagclicked" {
+            aliases.extend(["flag".into(), "green flag".into(), "gf".into()]);
+        }
+        if let Some(def) = definition {
+            for (message, args, _) in &def.rows {
+                let mut rest = message.as_str();
+                while let Some(pct) = rest.find('%') {
+                    let before = rest[..pct].trim();
+                    if !before.is_empty() {
+                        parts.push(ChoicePart::Literal(before.to_owned()));
+                    }
+                    let after = &rest[pct + 1..];
+                    let digits_len = after
+                        .bytes()
+                        .take_while(|b| b.is_ascii_digit())
+                        .count();
+                    if digits_len == 0 {
+                        rest = after;
+                        continue;
+                    }
+                    let idx: usize = after[..digits_len].parse().unwrap_or(0);
+                    rest = &after[digits_len..];
+                    if let Some(arg) = idx.checked_sub(1).and_then(|i| args.get(i)) {
+                        match arg.kind.as_str() {
+                            "field_image" => {
+                                if let Some(tok) = image_token(&arg.src) {
+                                    parts.push(ChoicePart::Literal(tok.to_owned()));
+                                }
+                            }
+                            "input_statement" => {}
+                            "input_value" => {
+                                let default = block
+                                    .inputs
+                                    .get(&arg.name)
+                                    .and_then(model::Input::visible)
+                                    .and_then(|cid| workspace.blocks.get(cid))
+                                    .and_then(|child| child.fields.values().next())
+                                    .map(|f| f.text.clone())
+                                    .unwrap_or_default();
+                                parts.push(ChoicePart::Input {
+                                    name: arg.name.clone(),
+                                    default,
+                                    options: Vec::new(),
+                                });
+                            }
+                            _ => {
+                                let default = block
+                                    .fields
+                                    .get(&arg.name)
+                                    .map(|f| f.text.clone())
+                                    .unwrap_or_else(|| arg.default_value());
+                                let options = arg
+                                    .choices()
+                                    .into_iter()
+                                    .map(|(lbl, _)| lbl)
+                                    .collect();
+                                parts.push(ChoicePart::Input {
+                                    name: arg.name.clone(),
+                                    default,
+                                    options,
+                                });
+                            }
+                        }
+                    }
+                }
+                let tail = rest.trim();
+                if !tail.is_empty() {
+                    parts.push(ChoicePart::Literal(tail.to_owned()));
+                }
+            }
+        }
+    }
+    let label = if !parts.is_empty() {
+        parts
+            .iter()
+            .map(|p| match p {
+                ChoicePart::Literal(text) => text.clone(),
+                ChoicePart::Input { default, .. } => {
+                    if default.is_empty() {
+                        "()".to_owned()
+                    } else {
+                        format!("({default})")
+                    }
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    } else {
+        layout
+            .block(block_id)
+            .map(|b| block_label(b, fallback))
+            .unwrap_or_else(|| fallback.to_owned())
+    };
+    (parts, label, aliases)
+}
+
+fn apply_insert_args(workspace: &mut model::Workspace, root_id: &str, args: &[(String, String)]) {
+    if args.is_empty() {
+        return;
+    }
+    for (name, value) in args {
+        let mut target_shadow: Option<Id> = None;
+        if let Some(root) = workspace.blocks.get_mut(root_id) {
+            if let Some(field) = root.fields.get_mut(name) {
+                field.text.clone_from(value);
+                continue;
+            }
+            if let Some(input) = root.inputs.get(name) {
+                target_shadow = input.visible().cloned();
+            }
+        }
+        if let Some(shadow_id) = target_shadow
+            && let Some(shadow) = workspace.blocks.get_mut(&shadow_id)
+        {
+            let key = ["NUM", "TEXT", "VALUE"]
+                .into_iter()
+                .find(|k| shadow.fields.contains_key(*k))
+                .map(str::to_owned)
+                .or_else(|| shadow.fields.keys().next().cloned());
+            if let Some(key) = key
+                && let Some(field) = shadow.fields.get_mut(&key)
+            {
+                field.text.clone_from(value);
+            }
+        }
     }
 }
 

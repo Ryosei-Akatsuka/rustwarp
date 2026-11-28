@@ -255,6 +255,25 @@ pub fn buffered_input(
         };
     }
 
+    let mut stepped = false;
+    if !disabled
+        && had_focus
+        && let Some(settings) = rw_addons::Addons::settings_for(ui.ctx())
+        && settings.step_number(ui, &mut buffer)
+    {
+        stepped = true;
+        if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), id) {
+            let len = buffer.chars().count();
+            edit_state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(
+                    len,
+                ))));
+            egui::TextEdit::store_state(ui.ctx(), id, edit_state);
+        }
+        ui.ctx().request_repaint();
+    }
+
     let mut input = TextInput::singleline(&mut buffer, theme);
     if style.centered {
         input = input.small();
@@ -282,12 +301,12 @@ pub fn buffered_input(
         response.surrender_focus();
     }
     let lost = response.lost_focus() && !entered;
-    let submitted = if !disabled && (entered || lost) {
+    let submitted = if !disabled && (entered || lost || stepped) {
         Some(buffer.clone())
     } else {
         None
     };
-    if submitted.is_some() {
+    if submitted.is_some() && !stepped {
         buffer = if disabled {
             String::new()
         } else {

@@ -12,18 +12,61 @@ pub enum Location {
     Block { target: String, block: String },
     Costume { target: String, index: usize },
     Sound { target: String, index: usize },
+    Sprite { target: String },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FindKind {
+    Event,
+    Define,
+    Variable,
+    List,
+    Broadcast,
+    Block,
+    Costume,
+    Sound,
+    Sprite,
+}
+
+impl FindKind {
+    fn color(self) -> Color32 {
+        match self {
+            Self::Event | Self::Broadcast => Color32::from_rgb(0xFF, 0xBF, 0x00),
+            Self::Define => Color32::from_rgb(0xFF, 0x66, 0x80),
+            Self::Variable => Color32::from_rgb(0xFF, 0x8C, 0x1A),
+            Self::List => Color32::from_rgb(0xFF, 0x66, 0x1A),
+            Self::Block => Color32::from_rgb(0x4C, 0x97, 0xFF),
+            Self::Costume => Color32::from_rgb(0x99, 0x66, 0xFF),
+            Self::Sound => Color32::from_rgb(0xCF, 0x63, 0xCF),
+            Self::Sprite => Color32::from_rgb(0x4D, 0x97, 0xFF),
+        }
+    }
 }
 
 pub struct FindItem {
     pub label: String,
     pub detail: String,
+    pub kind: FindKind,
     pub location: Location,
+    pub instances: Vec<Location>,
+}
+
+#[derive(Clone, Debug)]
+pub enum ChoicePart {
+    Literal(String),
+    Input {
+        name: String,
+        default: String,
+        options: Vec<String>,
+    },
 }
 
 pub struct BlockChoice {
     pub label: String,
     pub opcode: String,
     pub category: String,
+    pub parts: Vec<ChoicePart>,
+    pub aliases: Vec<String>,
 }
 
 /// The workspace resolves a selected location after setting the editing target
@@ -32,14 +75,24 @@ pub struct BlockChoice {
 pub struct InsertBlock {
     pub opcode: String,
     pub screen_position: Pos2,
+    pub args: Vec<(String, String)>,
+}
+
+struct FindCarousel {
+    label: String,
+    instances: Vec<Location>,
+    index: usize,
 }
 
 #[derive(Default)]
 pub struct BlockAddons {
     find_query: String,
     show_find_results: bool,
+    find_was_focused: bool,
     focus_find: bool,
+    select_all_find: bool,
     selected_find: usize,
+    carousel: Option<FindCarousel>,
     history: Vec<Location>,
     history_index: usize,
     insert: Option<InsertPopup>,
@@ -328,16 +381,27 @@ impl SettingsStore {
 
     pub fn step_number(&self, ui: &Ui, value: &mut String) -> bool {
         let addon = "editor-number-arrow-keys";
-        let Some((current, places)) = decimal(value).filter(|_| self.enabled(addon)) else {
+        let Some((current, places)) = decimal(value.trim()).filter(|_| self.enabled(addon)) else {
             return false;
         };
-        let modifiers = ui.input(|input| input.modifiers);
-        let mode = if modifiers.shift {
-            "shift"
-        } else if modifiers.alt {
-            "alt"
-        } else {
-            "regular"
+        let Some((direction, mode)) = ui.input_mut(|input| {
+            if input.consume_key(Modifiers::SHIFT, Key::ArrowUp) {
+                Some((1_i128, "shift"))
+            } else if input.consume_key(Modifiers::SHIFT, Key::ArrowDown) {
+                Some((-1_i128, "shift"))
+            } else if input.consume_key(Modifiers::ALT, Key::ArrowUp) {
+                Some((1_i128, "alt"))
+            } else if input.consume_key(Modifiers::ALT, Key::ArrowDown) {
+                Some((-1_i128, "alt"))
+            } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                Some((1_i128, "regular"))
+            } else if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                Some((-1_i128, "regular"))
+            } else {
+                None
+            }
+        }) else {
+            return false;
         };
         let step = if self.bool_setting(addon, "useCustom") {
             let number = self.string_setting(addon, &format!("{mode}Custom"));
@@ -370,19 +434,7 @@ impl SettingsStore {
         let Some(unit) = 10_u128.checked_pow(scale) else {
             return false;
         };
-        let direction = ui.input_mut(|input| {
-            if input.consume_key(modifiers, Key::ArrowUp) {
-                1
-            } else if input.consume_key(modifiers, Key::ArrowDown) {
-                -1
-            } else {
-                0
-            }
-        });
-        let Some(next) = current
-            .checked_add(direction * step)
-            .filter(|_| direction != 0)
-        else {
+        let Some(next) = current.checked_add(direction * step) else {
             return false;
         };
         let magnitude = next.unsigned_abs();
@@ -469,9 +521,45 @@ impl BlockAddons {
         items: &[FindItem],
     ) -> Option<Location> {
         if !settings.enabled("find-bar") {
+            self.show_find_results = false;
+            self.carousel = None;
             return None;
         }
         let id = ui.make_persistent_id("addon-find");
+        // egui's Context::begin_pass surrenders focus on Key::Escape before widgets run, so we
+        // track `find_was_focused` from the previous frame to handle two-stage Escape reliably!
+        let had_focus = ui.memory(|m| m.has_focus(id)) || self.find_was_focused;
+        // Stage 1: non-empty query -> clear query, keep focus & dropdown open (shows full list).
+        // Stage 2: empty query -> close dropdown & surrender focus.
+        let escape_stage = if (had_focus || self.show_find_results)
+            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
+        {
+            if !self.find_query.is_empty() {
+                self.find_query.clear();
+                self.selected_find = 0;
+                self.carousel = None;
+                self.show_find_results = true;
+                self.focus_find = true;
+                1
+            } else {
+                self.show_find_results = false;
+                self.carousel = None;
+                self.find_was_focused = false;
+                ui.memory_mut(|m| m.surrender_focus(id));
+                2
+            }
+        } else {
+            0
+        };
+
+        // Ctrl/Cmd+F (strictly without Shift!) focuses find bar and selects all existing text.
+        let shortcut_find = (!ui.ctx().text_edit_focused() || had_focus)
+            && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F));
+        if shortcut_find {
+            self.focus_find = true;
+            self.select_all_find = true;
+        }
+
         let search = ui.add(
             TextEdit::singleline(&mut self.find_query)
                 .id(id)
@@ -479,66 +567,283 @@ impl BlockAddons {
                 .return_key(None)
                 .hint_text("Find (Ctrl+F)"),
         );
-        if self.focus_find
-            || (!ui.ctx().egui_wants_keyboard_input()
-                && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F)))
-        {
+        if self.focus_find && escape_stage != 2 {
             search.request_focus();
+            if self.select_all_find {
+                if let Some(mut state) = TextEdit::load_state(ui.ctx(), id) {
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(self.find_query.chars().count()),
+                    )));
+                    TextEdit::store_state(ui.ctx(), id, state);
+                }
+                self.select_all_find = false;
+            }
             self.focus_find = false;
-        }
-        if search.changed() || search.gained_focus() {
             self.show_find_results = true;
-            self.selected_find = 0;
             ui.ctx().request_repaint();
         }
-        if search.has_focus()
-            && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
-        {
-            self.show_find_results = false;
-            search.surrender_focus();
+        let is_focused = (search.has_focus() || escape_stage == 1) && escape_stage != 2;
+        self.find_was_focused = is_focused;
+        if search.changed() {
+            self.show_find_results = true;
+            self.selected_find = 0;
+            self.carousel = None;
+            ui.ctx().request_repaint();
+        } else if search.gained_focus() && escape_stage != 2 {
+            self.show_find_results = true;
+            ui.ctx().request_repaint();
         }
         if !self.show_find_results {
             return None;
         }
+
         let choices = matching_find(&self.find_query, items);
+        if choices.is_empty() {
+            // Match upstream find-bar: when no items match on the active tab, all <li> are
+            // display:none so no empty popup box is drawn.
+            self.selected_find = 0;
+            if ui.input(|input| input.pointer.any_click()) && search.clicked_elsewhere() {
+                self.show_find_results = false;
+                self.carousel = None;
+            }
+            return None;
+        }
+        self.selected_find = self.selected_find.min(choices.len() - 1);
+
+        // If a multi-instance carousel is active, Left/Right arrows step through instances.
+        let mut carousel_jump: Option<Location> = None;
+        if let Some(carousel) = &mut self.carousel
+            && is_focused
+            && !carousel.instances.is_empty()
+        {
+            let dir = ui.input_mut(|input| {
+                if input.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+                    Some(-1_isize)
+                } else if input.consume_key(Modifiers::NONE, Key::ArrowRight) {
+                    Some(1_isize)
+                } else {
+                    None
+                }
+            });
+            if let Some(delta) = dir {
+                let len = carousel.instances.len() as isize;
+                carousel.index = ((carousel.index as isize + delta).rem_euclid(len)) as usize;
+                carousel_jump = Some(carousel.instances[carousel.index].clone());
+            }
+        }
+
         let mut chosen = choose_with_keys(
             ui.ctx(),
             &mut self.selected_find,
             &choices,
-            search.has_focus(),
+            is_focused,
         );
+        let mut carousel_btn_dir: Option<(String, isize)> = None;
         let result = egui::Area::new(id.with("results"))
             .order(egui::Order::Foreground)
-            .fixed_pos(search.rect.left_bottom())
+            .fixed_pos(search.rect.left_bottom() + vec2(0.0, 2.0))
+            .constrain(true)
             .show(ui.ctx(), |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    let drop_w = 280.0_f32;
+                    ui.set_min_width(drop_w);
+                    ui.set_max_width(420.0);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 1.0);
                     egui::ScrollArea::vertical()
                         .max_height(280.0)
+                        .auto_shrink([false, true])
                         .show(ui, |ui| {
+                            ui.set_min_width(drop_w);
+                            if choices.is_empty() {
+                                ui.add_space(6.0);
+                                ui.label(RichText::new("No results").weak().italics());
+                                ui.add_space(6.0);
+                                return;
+                            }
                             for (index, item) in choices.iter().enumerate() {
-                                let text = if item.detail.is_empty() {
-                                    item.label.clone()
+                                let row_w = ui.available_width().max(drop_w);
+                                let is_selected = index == self.selected_find;
+                                let active_carousel = self
+                                    .carousel
+                                    .as_ref()
+                                    .filter(|c| c.label == item.label && c.instances.len() > 1);
+                                let (rect, row_resp) = ui.allocate_exact_size(
+                                    vec2(row_w, 24.0),
+                                    egui::Sense::click(),
+                                );
+                                if is_selected || row_resp.hovered() {
+                                    let bg = if is_selected {
+                                        ui.visuals().selection.bg_fill.gamma_multiply(0.35)
+                                    } else {
+                                        Color32::from_black_alpha(18)
+                                    };
+                                    ui.painter().rect_filled(rect, 3.0, bg);
+                                }
+                                // Category color indicator bar
+                                let bar = Rect::from_min_size(
+                                    pos2(rect.left() + 2.0, rect.top() + 3.0),
+                                    vec2(4.0, rect.height() - 6.0),
+                                );
+                                ui.painter().rect_filled(bar, 2.0, item.kind.color());
+
+                                let mut right_edge = rect.right() - 6.0;
+                                if let Some(carousel) = active_carousel {
+                                    // Draw `◀ idx/N ▶` interactive carousel controls on the right
+                                    let count_text =
+                                        format!("{}/{}", carousel.index + 1, carousel.instances.len());
+                                    let right_btn = Rect::from_min_size(
+                                        pos2(right_edge - 18.0, rect.top() + 2.0),
+                                        vec2(18.0, rect.height() - 4.0),
+                                    );
+                                    let count_w = (count_text.len() as f32 * 6.5).max(24.0);
+                                    let count_rect = Rect::from_min_size(
+                                        pos2(right_btn.left() - count_w - 2.0, rect.top()),
+                                        vec2(count_w, rect.height()),
+                                    );
+                                    let left_btn = Rect::from_min_size(
+                                        pos2(count_rect.left() - 20.0, rect.top() + 2.0),
+                                        vec2(18.0, rect.height() - 4.0),
+                                    );
+                                    right_edge = left_btn.left() - 6.0;
+
+                                    let l_resp = ui.interact(
+                                        left_btn,
+                                        id.with(("carousel-l", index)),
+                                        egui::Sense::click(),
+                                    );
+                                    let r_resp = ui.interact(
+                                        right_btn,
+                                        id.with(("carousel-r", index)),
+                                        egui::Sense::click(),
+                                    );
+                                    let fg = ui.visuals().text_color();
+                                    ui.painter().text(
+                                        left_btn.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "◀",
+                                        egui::FontId::proportional(11.0),
+                                        fg,
+                                    );
+                                    ui.painter().text(
+                                        count_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        &count_text,
+                                        egui::FontId::proportional(11.0),
+                                        fg,
+                                    );
+                                    ui.painter().text(
+                                        right_btn.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "▶",
+                                        egui::FontId::proportional(11.0),
+                                        fg,
+                                    );
+                                    if l_resp.clicked() {
+                                        carousel_btn_dir = Some((item.label.clone(), -1));
+                                    } else if r_resp.clicked() {
+                                        carousel_btn_dir = Some((item.label.clone(), 1));
+                                    }
                                 } else {
-                                    format!("{}  {}", item.label, item.detail)
-                                };
-                                let item_response =
-                                    ui.selectable_label(index == self.selected_find, text);
-                                if item_response.clicked() {
+                                    let badge = if item.instances.len() > 1 {
+                                        format!("{} ({})", item.detail, item.instances.len())
+                                    } else {
+                                        item.detail.clone()
+                                    };
+                                    if !badge.is_empty() {
+                                        let galley = ui.painter().layout_no_wrap(
+                                            badge,
+                                            egui::FontId::proportional(11.0),
+                                            ui.visuals().weak_text_color(),
+                                        );
+                                        let bw = galley.size().x;
+                                        ui.painter().galley(
+                                            pos2(
+                                                right_edge - bw,
+                                                rect.center().y - galley.size().y * 0.5,
+                                            ),
+                                            galley,
+                                            ui.visuals().weak_text_color(),
+                                        );
+                                        right_edge -= bw + 8.0;
+                                    }
+                                }
+
+                                let text_left = rect.left() + 12.0;
+                                let max_label_w = (right_edge - text_left).max(40.0);
+                                let clipped = ui.painter().with_clip_rect(Rect::from_min_max(
+                                    pos2(text_left, rect.top()),
+                                    pos2(text_left + max_label_w, rect.bottom()),
+                                ));
+                                let galley = clipped.layout_no_wrap(
+                                    item.label.clone(),
+                                    egui::FontId::proportional(12.5),
+                                    ui.visuals().text_color(),
+                                );
+                                clipped.galley(
+                                    pos2(text_left, rect.center().y - galley.size().y * 0.5),
+                                    galley,
+                                    ui.visuals().text_color(),
+                                );
+
+                                if row_resp.clicked() && carousel_btn_dir.is_none() {
+                                    self.selected_find = index;
                                     chosen = Some(*item);
                                 }
                             }
                         });
                 });
             });
+
+        if let Some((label, dir)) = carousel_btn_dir
+            && let Some(carousel) = &mut self.carousel
+            && carousel.label == label
+            && !carousel.instances.is_empty()
+        {
+            let len = carousel.instances.len() as isize;
+            carousel.index = ((carousel.index as isize + dir).rem_euclid(len)) as usize;
+            let loc = carousel.instances[carousel.index].clone();
+            self.visit(loc.clone());
+            return Some(loc);
+        }
+
+        if let Some(loc) = carousel_jump {
+            self.visit(loc.clone());
+            return Some(loc);
+        }
+
         if ui.input(|input| input.pointer.any_click())
             && search.clicked_elsewhere()
             && result.response.clicked_elsewhere()
             && chosen.is_none()
         {
             self.show_find_results = false;
+            self.carousel = None;
         }
-        let location = chosen?.location.clone();
+
+        let item = chosen?;
+        if item.instances.len() > 1 {
+            if let Some(carousel) = &mut self.carousel
+                && carousel.label == item.label
+            {
+                carousel.index = (carousel.index + 1) % carousel.instances.len();
+                let loc = carousel.instances[carousel.index].clone();
+                self.visit(loc.clone());
+                return Some(loc);
+            }
+            let loc = item.instances[0].clone();
+            self.carousel = Some(FindCarousel {
+                label: item.label.clone(),
+                instances: item.instances.clone(),
+                index: 0,
+            });
+            self.visit(loc.clone());
+            return Some(loc);
+        }
+
+        let location = item.location.clone();
         self.show_find_results = false;
+        self.carousel = None;
         search.surrender_focus();
         self.visit(location.clone());
         Some(location)
@@ -546,6 +851,7 @@ impl BlockAddons {
 
     pub fn focus_find(&mut self) {
         self.focus_find = true;
+        self.select_all_find = true;
     }
 
     pub fn find_is_open(&self) -> bool {
@@ -564,14 +870,18 @@ impl BlockAddons {
     pub fn find_history(&mut self, ctx: &Context, settings: &SettingsStore) -> Option<Location> {
         if !settings.enabled("find-bar")
             || self.history.len() < 2
-            || ctx.egui_wants_keyboard_input()
+            || ctx.text_edit_focused()
         {
             return None;
         }
         let next = ctx.input_mut(|input| {
-            if input.consume_key(Modifiers::CTRL, Key::ArrowLeft) {
+            if input.consume_key(Modifiers::COMMAND, Key::ArrowLeft)
+                || input.consume_key(Modifiers::CTRL, Key::ArrowLeft)
+            {
                 Some(self.history_index.saturating_sub(1))
-            } else if input.consume_key(Modifiers::CTRL, Key::ArrowRight) {
+            } else if input.consume_key(Modifiers::COMMAND, Key::ArrowRight)
+                || input.consume_key(Modifiers::CTRL, Key::ArrowRight)
+            {
                 Some((self.history_index + 1).min(self.history.len() - 1))
             } else {
                 None
@@ -609,8 +919,11 @@ impl BlockAddons {
             return None;
         }
         if self.insert.is_none()
-            && !ctx.egui_wants_keyboard_input()
-            && ctx.input_mut(|input| input.consume_key(Modifiers::CTRL, Key::Space))
+            && !ctx.text_edit_focused()
+            && ctx.input_mut(|input| {
+                input.consume_key(Modifiers::COMMAND, Key::Space)
+                    || input.consume_key(Modifiers::CTRL, Key::Space)
+            })
         {
             let pos = ctx
                 .input(|input| input.pointer.hover_pos())
@@ -620,17 +933,39 @@ impl BlockAddons {
         let popup = self.insert.as_mut()?;
         let opening = popup.autofocus;
         let id = Id::unique("addon-block-insert");
-        let mut chosen = None;
+        let viewport = ctx.content_rect();
+        let width_pct = settings
+            .number_setting("middle-click-popup", "popup_width")
+            .clamp(1.0, 100.0) as f32;
+        let max_height_pct = settings
+            .number_setting("middle-click-popup", "popup_max_height")
+            .clamp(1.0, 100.0) as f32;
+        let scale_pct = settings
+            .number_setting("middle-click-popup", "popup_scale")
+            .clamp(1.0, 200.0) as f32;
+        let width = (viewport.width() * width_pct / 100.0).clamp(180.0, (viewport.width() - 16.0).max(180.0));
+        let max_height = (viewport.height() * max_height_pct / 100.0).clamp(120.0, (viewport.height() - 60.0).max(120.0));
+        let preview_scale = (viewport.width() * 0.00005 + scale_pct / 100.0).clamp(0.5, 2.0);
+        let font_size = (12.5 * preview_scale).clamp(10.0, 22.0);
+        let clamped_pos = pos2(
+            popup
+                .position
+                .x
+                .clamp(viewport.left() + 8.0, (viewport.right() - width - 16.0).max(viewport.left() + 8.0)),
+            popup
+                .position
+                .y
+                .clamp(viewport.top() + 8.0, (viewport.bottom() - max_height - 48.0).max(viewport.top() + 8.0)),
+        );
+
+        let mut chosen: Option<(&BlockChoice, Vec<(String, String)>)> = None;
         let mut closed = false;
         let result = egui::Area::new(id)
             .order(egui::Order::Foreground)
-            .fixed_pos(popup.position)
+            .fixed_pos(clamped_pos)
+            .constrain(true)
             .show(ctx, |ui| {
                 egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    let width = (settings
-                        .number_setting("middle-click-popup", "popup_width")
-                        .clamp(1.0, 100.0)
-                        * 16.0) as f32;
                     ui.set_width(width);
                     let search = ui.add(
                         TextEdit::singleline(&mut popup.query)
@@ -647,58 +982,87 @@ impl BlockAddons {
                         popup.selected = 0;
                     }
                     closed = ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
-                    let mut ranked: Vec<_> = choices
+                    let mut ranked: Vec<RankedChoice<'_>> = choices
                         .iter()
                         .filter_map(|choice| {
-                            match_score(
-                                &popup.query,
-                                [&choice.label[..], &choice.opcode[..], &choice.category[..]],
-                            )
-                            .map(|score| (choice, score))
+                            match_block_choice(&popup.query, choice).map(|m| RankedChoice {
+                                choice,
+                                score: m.score,
+                                args: m.args,
+                                preview: m.preview,
+                            })
                         })
                         .collect();
-                    ranked.sort_by_key(|(_, score)| *score);
-                    let items: Vec<_> = ranked.iter().take(50).map(|(choice, _)| *choice).collect();
-                    chosen = choose_with_keys(ctx, &mut popup.selected, &items, search.has_focus());
-                    if search.has_focus()
-                        && ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Tab))
-                        && let Some(choice) = items.get(popup.selected)
-                    {
-                        popup.query.clone_from(&choice.label);
+                    ranked.sort_by_key(|r| r.score);
+                    ranked.truncate(50);
+                    if !ranked.is_empty() {
+                        popup.selected = popup.selected.min(ranked.len() - 1);
+                    } else {
+                        popup.selected = 0;
                     }
-                    let max = (settings
-                        .number_setting("middle-click-popup", "popup_max_height")
-                        .clamp(1.0, 100.0)
-                        * 16.0) as f32;
-                    egui::ScrollArea::vertical().max_height(max).show(ui, |ui| {
-                        for (i, choice) in items.iter().enumerate() {
-                            let mut label = RichText::new(&choice.label);
-                            if let Some(palette) = settings.block_colors(&choice.category, None) {
-                                label = label.background_color(palette.primary).color(palette.text);
+                    if search.has_focus() && !ranked.is_empty() {
+                        ctx.input_mut(|input| {
+                            if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                                popup.selected = (popup.selected + 1) % ranked.len();
+                            } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                                popup.selected = (popup.selected + ranked.len() - 1) % ranked.len();
                             }
-                            if ui.selectable_label(i == popup.selected, label).clicked() {
-                                chosen = Some(*choice);
+                            if input.consume_key(Modifiers::NONE, Key::Enter) {
+                                let item = &ranked[popup.selected];
+                                chosen = Some((item.choice, item.args.clone()));
+                            } else if input.consume_key(Modifiers::NONE, Key::Tab) {
+                                popup.query.clone_from(&ranked[popup.selected].preview);
                             }
-                        }
-                    });
+                        });
+                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(max_height)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_min_width(width);
+                            for (i, item) in ranked.iter().enumerate() {
+                                let mut label = RichText::new(&item.preview).size(font_size);
+                                if let Some(palette) = settings.block_colors(&item.choice.category, None) {
+                                    label = label.background_color(palette.primary).color(palette.text);
+                                }
+                                if ui.selectable_label(i == popup.selected, label).clicked() {
+                                    chosen = Some((item.choice, item.args.clone()));
+                                }
+                            }
+                        });
                 });
             });
         let screen_position = popup.position;
         let consume = !opening
             && ctx.input(|input| input.pointer.any_click())
             && result.response.clicked_elsewhere();
-        if closed || consume || (chosen.is_some() && !ctx.input(|input| input.modifiers.shift)) {
+        let shift_held = ctx.input(|input| input.modifiers.shift);
+        if closed || consume || (chosen.is_some() && !shift_held) {
             self.insert = None;
         }
+        let (choice, args) = chosen?;
         Some(InsertBlock {
-            opcode: chosen?.opcode.clone(),
+            opcode: choice.opcode.clone(),
             screen_position,
+            args,
         })
     }
 
     pub fn needs_insert_choices(&self, ctx: &Context) -> bool {
         self.insert.is_some()
-            || ctx.input(|input| input.modifiers.ctrl && input.key_pressed(Key::Space))
+            || ctx.input(|input| {
+                input.events.iter().any(|ev| {
+                    matches!(
+                        ev,
+                        egui::Event::Key {
+                            key: Key::Space,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } if modifiers.command || modifiers.ctrl
+                    )
+                })
+            })
     }
 }
 
@@ -764,6 +1128,241 @@ fn match_score<'a>(query: &str, values: impl IntoIterator<Item = &'a str>) -> Op
         .iter()
         .map(|term| values.iter().filter_map(|value| value.find(term)).min())
         .sum()
+}
+
+fn tokenize_query(query: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    for ch in query.chars() {
+        if let Some(q) = quote {
+            if ch == q {
+                quote = None;
+                tokens.push(std::mem::take(&mut current));
+            } else {
+                current.push(ch);
+            }
+        } else if ch == '"' || ch == '\'' {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+            quote = Some(ch);
+        } else if ch.is_whitespace() {
+            if !current.is_empty() {
+                tokens.push(std::mem::take(&mut current));
+            }
+        } else {
+            current.push(ch);
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+struct ChoiceMatch {
+    score: usize,
+    args: Vec<(String, String)>,
+    preview: String,
+}
+
+struct RankedChoice<'a> {
+    choice: &'a BlockChoice,
+    score: usize,
+    args: Vec<(String, String)>,
+    preview: String,
+}
+
+fn match_block_choice(query: &str, choice: &BlockChoice) -> Option<ChoiceMatch> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return Some(ChoiceMatch {
+            score: 0,
+            args: Vec::new(),
+            preview: choice.label.clone(),
+        });
+    }
+
+    let tokens = tokenize_query(trimmed);
+    if tokens.is_empty() {
+        return Some(ChoiceMatch {
+            score: 0,
+            args: Vec::new(),
+            preview: choice.label.clone(),
+        });
+    }
+
+    // 1. Try structured template matching (supports arguments like "move 42", "say hello for 3",
+    // "turn right 90", "turn ↻ 90", "set x to -50").
+    if !choice.parts.is_empty() {
+        // Flatten literals into word-level expectations while keeping Input slots intact.
+        enum Slot<'a> {
+            Word(String),
+            Input {
+                name: &'a str,
+                options: &'a [String],
+            },
+        }
+        let mut slots: Vec<Slot<'_>> = Vec::new();
+        for part in &choice.parts {
+            match part {
+                ChoicePart::Literal(lit) => {
+                    for w in lit.split_whitespace() {
+                        slots.push(Slot::Word(w.to_lowercase()));
+                    }
+                }
+                ChoicePart::Input { name, options, .. } => {
+                    slots.push(Slot::Input {
+                        name: name.as_str(),
+                        options: options.as_slice(),
+                    });
+                }
+            }
+        }
+        let lower_aliases: Vec<String> = choice.aliases.iter().map(|a| a.to_lowercase()).collect();
+
+        let mut token_idx = 0usize;
+        let mut slot_idx = 0usize;
+        let mut args: Vec<(String, String)> = Vec::new();
+        let mut literal_matches = 0usize;
+        let mut score = 0usize;
+
+        while token_idx < tokens.len() && slot_idx < slots.len() {
+            let tok = &tokens[token_idx];
+            let tok_lower = tok.to_lowercase();
+            match &slots[slot_idx] {
+                Slot::Word(word) => {
+                    let alias_hit = (word == "↻" || word == "↺" || word == "green" || word == "flag")
+                        && lower_aliases
+                            .iter()
+                            .any(|a| a == &tok_lower || a.starts_with(&tok_lower));
+                    if word == &tok_lower || alias_hit {
+                        literal_matches += 1;
+                        token_idx += 1;
+                        slot_idx += 1;
+                    } else if word.starts_with(&tok_lower) {
+                        literal_matches += 1;
+                        score += 2;
+                        token_idx += 1;
+                        slot_idx += 1;
+                    } else if word.contains(&tok_lower) {
+                        literal_matches += 1;
+                        score += 5;
+                        token_idx += 1;
+                        slot_idx += 1;
+                    } else {
+                        // Allow skipping an optional literal word only if a later slot matches.
+                        slot_idx += 1;
+                        score += 4;
+                    }
+                }
+                Slot::Input { name, options } => {
+                    // Check if this token actually matches the NEXT literal word instead of being an argument
+                    let matches_next_word = slots.get(slot_idx + 1).is_some_and(|next| {
+                        matches!(next, Slot::Word(w) if w == &tok_lower || w.starts_with(&tok_lower))
+                    });
+                    if matches_next_word {
+                        slot_idx += 1;
+                        continue;
+                    }
+                    // If this is a dropdown with options, resolve prefix/contains match if possible
+                    let resolved = if !options.is_empty() {
+                        options
+                            .iter()
+                            .find(|opt| opt.eq_ignore_ascii_case(tok))
+                            .or_else(|| {
+                                options
+                                    .iter()
+                                    .find(|opt| opt.to_lowercase().starts_with(&tok_lower))
+                            })
+                            .or_else(|| {
+                                options
+                                    .iter()
+                                    .find(|opt| opt.to_lowercase().contains(&tok_lower))
+                            })
+                            .cloned()
+                            .unwrap_or_else(|| tok.clone())
+                    } else {
+                        tok.clone()
+                    };
+                    args.push(((*name).to_owned(), resolved));
+                    token_idx += 1;
+                    slot_idx += 1;
+                    score += 1;
+                }
+            }
+        }
+
+        // If extra tokens remain after filling a string/text input at the end (e.g. "say hello world"),
+        // append them to the last argument if there are no remaining literal words matching them.
+        if token_idx < tokens.len() && literal_matches > 0 && !args.is_empty() {
+            let last_name = args.last().map(|(n, _)| n.clone());
+            if let Some(last_name) = last_name {
+                let is_text_input = choice.parts.iter().any(|p| {
+                    matches!(p, ChoicePart::Input { name, options, .. } if name == &last_name && options.is_empty())
+                });
+                if is_text_input {
+                    let extra = tokens[token_idx..].join(" ");
+                    if let Some((_, val)) = args.last_mut() {
+                        val.push(' ');
+                        val.push_str(&extra);
+                    }
+                    token_idx = tokens.len();
+                }
+            }
+        }
+
+        if token_idx == tokens.len() && literal_matches > 0 {
+            let preview = format_choice_preview(choice, &args);
+            return Some(ChoiceMatch {
+                score,
+                args,
+                preview,
+            });
+        }
+    }
+
+    // 2. Fallback: fuzzy substring match across label, aliases, opcode, and category.
+    let mut search_fields: Vec<&str> = vec![
+        choice.label.as_str(),
+        choice.opcode.as_str(),
+        choice.category.as_str(),
+    ];
+    for alias in &choice.aliases {
+        search_fields.push(alias.as_str());
+    }
+    match_score(trimmed, search_fields).map(|s| ChoiceMatch {
+        score: s + 20,
+        args: Vec::new(),
+        preview: choice.label.clone(),
+    })
+}
+
+fn format_choice_preview(choice: &BlockChoice, args: &[(String, String)]) -> String {
+    if choice.parts.is_empty() || args.is_empty() {
+        return choice.label.clone();
+    }
+    choice
+        .parts
+        .iter()
+        .map(|part| match part {
+            ChoicePart::Literal(text) => text.clone(),
+            ChoicePart::Input { name, default, .. } => {
+                let val = args
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(_, v)| v.as_str())
+                    .unwrap_or(default.as_str());
+                if val.is_empty() {
+                    "()".to_owned()
+                } else {
+                    format!("({val})")
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn choose_with_keys<'a, T>(

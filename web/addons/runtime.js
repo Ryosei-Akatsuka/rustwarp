@@ -207,8 +207,8 @@ export function installEditorRuntime(vm, host) {
         const stored = Boolean(gamepadComment?.());
         const gpCount = gamepad?.gamepads?.size || 0;
         const execLen = executingBlocks.length;
-        const execHead = execLen > 0 ? executingBlocks[0] : '';
-        const sig = `${generation}|${paused}|${vol}|${clones}|${blockCount}|${execLen}:${execHead}|${fullscreenExit}|${maxClones}|${mx},${my}|${logs.length}|${connected}|${cursor}|${stored}|${gpCount}`;
+        const execSig = execLen > 0 ? executingBlocks.join(',') : '';
+        const sig = `${generation}|${paused}|${vol}|${clones}|${blockCount}|${execLen}:${execSig}|${fullscreenExit}|${maxClones}|${mx},${my}|${logs.length}|${connected}|${cursor}|${stored}|${gpCount}`;
         if (sig === lastPollSig && gpCount === 0 && logs.length === 0 && execLen === 0) {
             return null;
         }
@@ -276,10 +276,35 @@ export function installEditorRuntime(vm, host) {
             runtime._step = function (...args) {
                 original.apply(this, args);
                 if (!addon.self.disabled) {
-                    executingBlocks = this.threads
-                        .filter(thread => thread !== pause.getRunningThread() && !thread.isCompiled && !thread.target.blocks.forceNoGlow)
-                        .map(thread => thread.peekStack())
-                        .filter(Boolean);
+                    const runningThread = pause.getRunningThread();
+                    const active = new Set();
+                    for (const thread of this.threads) {
+                        if (thread === runningThread || thread.isCompiled || thread.target?.blocks?.forceNoGlow) {
+                            continue;
+                        }
+                        const stack = thread.stack || [];
+                        const blocks = thread.target?.blocks?._blocks;
+                        for (let i = 0; i < stack.length; i++) {
+                            const blockId = stack[i];
+                            if (!blockId) continue;
+                            // Match upstream editor-stepping/highlighter.js: skip an outer block
+                            // only if a block later in its `next` chain is also in `thread.stack`.
+                            let hasNextInStack = false;
+                            if (blocks) {
+                                let cur = blocks[blockId];
+                                let hops = 0;
+                                while (cur && cur.next && hops++ < 1024) {
+                                    if (stack.includes(cur.next)) {
+                                        hasNextInStack = true;
+                                        break;
+                                    }
+                                    cur = blocks[cur.next];
+                                }
+                            }
+                            if (!hasNextInStack) active.add(blockId);
+                        }
+                    }
+                    executingBlocks = [...active];
                 }
             };
             addon.self.addEventListener("disabled", () => { executingBlocks = []; });

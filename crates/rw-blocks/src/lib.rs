@@ -185,6 +185,7 @@ struct FieldEdit {
     field: FieldHit,
     value: String,
     search: String,
+    highlighted: Option<usize>,
     anchor: Rect,
     fresh: bool,
     touch: bool,
@@ -286,6 +287,8 @@ pub struct Editor {
     clipboard: Option<(Workspace, Id, Pos2, bool)>,
     highlights: BTreeSet<Id>,
     executing_blocks: Vec<Id>,
+    flash: Option<(Id, f64)>,
+    flash_pending: Option<Id>,
     report: Option<(Id, String)>,
 }
 
@@ -364,6 +367,8 @@ impl Editor {
             clipboard: None,
             highlights: BTreeSet::new(),
             executing_blocks: Vec::new(),
+            flash: None,
+            flash_pending: None,
             report: None,
         }
     }
@@ -491,6 +496,8 @@ impl Editor {
                 self.context_block = None;
                 self.dialog = None;
                 self.highlights.clear();
+                self.flash = None;
+                self.flash_pending = None;
                 self.report = None;
                 self.monitor_specs.clear();
                 self.monitors.clear();

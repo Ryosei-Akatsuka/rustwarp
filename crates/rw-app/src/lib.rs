@@ -721,19 +721,22 @@ impl eframe::App for RustWarpApp {
             let (tab, target) = match location {
                 Location::Block { target, block } => {
                     self.pending_block = Some((target.clone(), block));
-                    (EditorTab::Code, target)
+                    (Some(EditorTab::Code), target)
                 }
                 Location::Costume { target, index } => {
                     self.asset_selection[AssetKind::Costumes as usize] = Some((target.clone(), index));
-                    (EditorTab::Costumes, target)
+                    (Some(EditorTab::Costumes), target)
                 }
                 Location::Sound { target, index } => {
                     self.asset_selection[AssetKind::Sounds as usize] = Some((target.clone(), index));
-                    (EditorTab::Sounds, target)
+                    (Some(EditorTab::Sounds), target)
                 }
+                Location::Sprite { target } => (None, target),
             };
             if state.targets.iter().any(|item| item.id == target) {
-                state.tab = tab;
+                if let Some(tab) = tab {
+                    state.tab = tab;
+                }
                 if state.editing_target.as_deref() != Some(target.as_str()) {
                     rt.send(rw_core::Command::SetEditingTarget { id: target });
                 }

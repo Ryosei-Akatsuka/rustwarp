@@ -1725,7 +1725,8 @@ fn number(
 
         return None;
     }
-    let mut text = if ui.memory(|memory| memory.focused()) == Some(id) {
+    let had_focus = ui.memory(|memory| memory.focused()) == Some(id);
+    let mut text = if had_focus {
         ui.ctx().data(|data| {
             data.get_temp::<String>(id)
                 .unwrap_or_else(|| format!("{value:.0}"))
@@ -1733,6 +1734,33 @@ fn number(
     } else {
         format!("{value:.0}")
     };
+    let mut stepped = false;
+    if had_focus
+        && let Some(settings) = rw_addons::Addons::settings_for(ui.ctx())
+        && settings.step_number(ui, &mut text)
+    {
+        stepped = true;
+        if let Ok(parsed) = text.trim().parse::<f64>()
+            && parsed.is_finite()
+        {
+            let clamped = parsed.clamp(minimum, 100.0);
+            if (clamped - clamped.round()).abs() < 1e-6 {
+                text = format!("{clamped:.0}");
+            } else {
+                text = format!("{clamped}");
+            }
+        }
+        if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), id) {
+            let len = text.chars().count();
+            edit_state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(
+                    len,
+                ))));
+            egui::TextEdit::store_state(ui.ctx(), id, edit_state);
+        }
+        ui.ctx().request_repaint();
+    }
     input_frame(ui, rect, id, theme, CornerRadius::same(16));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     let response = child.add(
@@ -1745,9 +1773,10 @@ fn number(
         .centered(true)
         .id(id),
     );
-    if response.changed() {
+    if response.changed() || stepped {
         ui.ctx().data_mut(|data| data.insert_temp(id, text.clone()));
         return text
+            .trim()
             .parse::<f64>()
             .ok()
             .filter(|value| value.is_finite())
