@@ -546,6 +546,7 @@ pub fn compute_snap_move(
 }
 
 /// Compute `paint-snap` delta adjustment & guides for handle scaling.
+#[allow(clippy::too_many_arguments)]
 pub fn compute_snap_scale(
     state: &PaintSnapState,
     bounds: [f64; 4],

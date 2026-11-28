@@ -147,6 +147,7 @@ impl FloatingBitmap {
         })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_text(
         base: Bitmap,
         anchor: Point,
@@ -1195,12 +1196,13 @@ impl Editor {
             }
             FloatingKind::Pixels => false,
         };
-        if changed && floating.rerender(self.board, &self.project_fonts) {
-            if let Document::Bitmap(bitmap) = &mut self.document {
-                let rect = floating.compose(bitmap);
-                self.selection = Selection::Bitmap(rect);
-                self.invalidate();
-            }
+        if changed
+            && floating.rerender(self.board, &self.project_fonts)
+            && let Document::Bitmap(bitmap) = &mut self.document
+        {
+            let rect = floating.compose(bitmap);
+            self.selection = Selection::Bitmap(rect);
+            self.invalidate();
         }
     }
 
@@ -1342,11 +1344,11 @@ impl Editor {
                         self.fill_mixed = false;
                     }
                 }
-                Mode::Fill | Mode::Rectangle | Mode::Oval => {
-                    if self.fill_mixed || self.fill.is_transparent() {
-                        self.fill = Paint::solid(Some(default_fill));
-                        self.fill_mixed = false;
-                    }
+                Mode::Fill | Mode::Rectangle | Mode::Oval
+                    if self.fill_mixed || self.fill.is_transparent() =>
+                {
+                    self.fill = Paint::solid(Some(default_fill));
+                    self.fill_mixed = false;
                 }
                 _ => {}
             }
@@ -1388,11 +1390,9 @@ impl Editor {
                     self.stroke_mixed = false;
                 }
             }
-            Mode::Text => {
-                if self.fill_mixed || self.fill.is_transparent() {
-                    self.fill = Paint::solid(Some(default_fill));
-                    self.fill_mixed = false;
-                }
+            Mode::Text if self.fill_mixed || self.fill.is_transparent() => {
+                self.fill = Paint::solid(Some(default_fill));
+                self.fill_mixed = false;
             }
             _ => {}
         }

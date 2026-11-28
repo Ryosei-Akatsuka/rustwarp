@@ -568,10 +568,10 @@ pub(crate) fn move_point(path: &BezPath, index: usize, point: Point) -> BezPath 
 
     // Update outgoing segment handle (if the next element is in the same subpath)
     if let Some((start, last_seg, is_closed)) = range {
-        if index < last_seg {
-            if let PathEl::CurveTo(a, b, end) = next[index + 1] {
-                next[index + 1] = PathEl::CurveTo(a + delta, b, end);
-            }
+        if index < last_seg
+            && let PathEl::CurveTo(a, b, end) = next[index + 1]
+        {
+            next[index + 1] = PathEl::CurveTo(a + delta, b, end);
         }
         // If moving anchor 0 (`start`) of a closed subpath whose closing segment coincides with `start`,
         // move that closing segment's endpoint and incoming handle together so closed shapes never rip!

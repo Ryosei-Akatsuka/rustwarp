@@ -243,6 +243,7 @@ impl Bitmap {
 
     /// Incrementally stamp one segment `[from, to]` in O(segment_length), returning the dirty rect
     /// for GPU `set_partial` upload. For semi-transparent brush, composites once over `base`.
+    #[allow(clippy::too_many_arguments)]
     pub fn brush_segment(
         &mut self,
         base: &Bitmap,
