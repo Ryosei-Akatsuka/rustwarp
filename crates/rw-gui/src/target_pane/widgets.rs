@@ -726,12 +726,6 @@ fn show_context_menu_inner(
                     for (item, layout, height) in &items {
                         let (rect, response) =
                             ui.allocate_exact_size(Vec2::new(width, *height), Sense::click());
-                        if item.bordered {
-                            ui.painter().line_segment(
-                                [rect.left_top(), rect.right_top()],
-                                Stroke::new(1.0, black_transparent(theme)),
-                            );
-                        }
                         if response.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             let bg = if item.dangerous {
@@ -740,6 +734,13 @@ fn show_context_menu_inner(
                                 theme.looks_secondary
                             };
                             ui.painter().rect_filled(rect, 0.0, bg);
+                        }
+                        if item.bordered {
+                            let y = rect.top() + border / 2.0;
+                            ui.painter().line_segment(
+                                [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+                                Stroke::new(border, black_transparent(theme)),
+                            );
                         }
                         let color = if response.hovered() {
                             Color32::WHITE
