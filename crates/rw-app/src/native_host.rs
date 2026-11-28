@@ -134,6 +134,8 @@ pub struct CloudController {
     username: String,
     enabled: bool,
     invalid_username: bool,
+    /// Last state reported to the UI (`enabled`, `available`, host).
+    last_state: (bool, bool, Option<String>),
 }
 
 /// Cloneable UI-thread handle sharing [`DesktopRuntimeState`] with `NativeDesktopApp`.
@@ -202,6 +204,7 @@ impl DesktopRuntimeState {
             username: username.clone(),
             enabled: settings.cloud_enabled(),
             invalid_username: false,
+            last_state: (settings.cloud_enabled(), false, None),
         };
         pending_events.push(Event::UsernameChanged {
             username: username.clone(),
@@ -795,7 +798,7 @@ impl DesktopRuntimeState {
     }
 
     fn sync_cloud(&mut self) {
-        let before = self.cloud_state();
+        let before = self.cloud.last_state.clone();
         let host = self.cloud_host();
         let project_id = self.project_id.clone();
         let should_connect = self.cloud.enabled
@@ -821,6 +824,7 @@ impl DesktopRuntimeState {
         }
         let after = self.cloud_state();
         if before != after {
+            self.cloud.last_state = after.clone();
             self.pending_events.push(Event::CloudVariablesChanged {
                 enabled: after.0,
                 available: Some(after.1),
