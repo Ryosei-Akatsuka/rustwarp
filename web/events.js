@@ -195,6 +195,34 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
     runtime.on('BLOCKS_NEED_UPDATE', () => {
         encodedWorkspaceCache.clear();
     });
+    let lastAssetProgressAt = 0;
+    runtime.on('ASSET_PROGRESS', (finished, total) => {
+        const now = performance.now();
+        if (finished >= total || now - lastAssetProgressAt >= 66) {
+            lastAssetProgressAt = now;
+            emit('assetProgress', {loaded: Number(finished) || 0, total: Number(total) || 0});
+        }
+    });
+
+    let nextPlatformId = 0;
+    const platformCallbacks = new Map();
+    runtime.on('PLATFORM_MISMATCH', (platform, callback) => {
+        const id = ++nextPlatformId;
+        if (typeof callback === 'function') {
+            platformCallbacks.set(id, callback);
+        }
+        emit('unknownPlatformPrompt', {
+            id,
+            name: typeof platform?.name === 'string' ? platform.name : null,
+            url: typeof platform?.url === 'string' ? platform.url : null,
+        });
+    });
+    const respondUnknownPlatform = id => {
+        const cb = platformCallbacks.get(id);
+        platformCallbacks.delete(id);
+        if (typeof cb === 'function') cb();
+    };
+
     runtime.on('RUNTIME_DISPOSED', () => {
         cachedBlocksJson = null;
         encodedWorkspaceCache.clear();
@@ -204,6 +232,10 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
             clearTimeout(targetsFlushTimer);
             targetsFlushTimer = null;
         }
+        for (const [id] of platformCallbacks) {
+            emit('unknownPlatformClose', {id});
+        }
+        platformCallbacks.clear();
     });
     vm.on('PROJECT_RUN_START', () => emit('runningChanged', {running: true}));
     vm.on('PROJECT_RUN_STOP', () => {
@@ -273,10 +305,11 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
     }
     vm.on('VISUAL_REPORT', ({id, value}) => emit('visualReport', {id, value: String(value)}));
     vm.on('COMPILE_ERROR', (target, error) => {
-        if (!String(error).includes('Script explicitly disables compilation')) {
-            reportError(error, `Compile error in ${target.getName()}`);
-        }
+        const msg = String(error);
+        if (msg.includes('Script explicitly disables compilation')) return;
+        emit('compileError', {sprite: target?.getName?.() ?? 'Stage', error: msg});
     });
+    runtime.on('RUNTIME_STARTED', () => emit('clearCompileErrors'));
     for (const name of ['error', 'RUNTIME_ERROR', 'PERIPHERAL_REQUEST_ERROR']) {
         runtime.on(name, error => reportError(error, name));
     }
@@ -289,5 +322,6 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
     return {
         updateToolbox,
         invalidateWorkspaceCache: () => encodedWorkspaceCache.clear(),
+        respondUnknownPlatform,
     };
 }

@@ -10,9 +10,10 @@ import {audioMethods} from './editor-audio.js';
 import {editorActions} from './editor-actions.js';
 import {download, withExtension} from './download.js';
 import {connectEvents} from './events.js';
-import {tryFastLoadSb3} from './fast-sb3.js';
+import {extractProjectJson, tryFastLoadSb3} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
 import {createStorage, defaultProject, extractProjectIdFromLocation, initialProject, loadProjectId, loadProjectUrl, ProjectUnavailableLegalReasons, ProjectUnsharedError} from './projects.js';
+import {installSecurityManager} from './security-manager.js';
 import {connectStage} from './stage.js';
 import {VideoProvider} from './video-provider.js';
 import {concatBinaryFrames, frameProjectSaved} from './workspace-binary.js';
@@ -176,7 +177,10 @@ export function createHost(editorCanvas) {
 
     function reportError(error, operation) {
         const message = error?.message ?? String(error ?? 'Operation failed');
-        emit('error', {message: operation ? `${operation}: ${message}` : message});
+        emit('error', {
+            message: operation ? `${operation}: ${message}` : message,
+            operation: operation || null,
+        });
         console.error('[RustWarp]', operation, error);
     }
 
@@ -191,6 +195,12 @@ export function createHost(editorCanvas) {
     vm.attachStorage(createStorage());
 
     const canvas = document.getElementById('stage-canvas');
+    let renderer = new Renderer(canvas, -240, 240, -180, 180);
+    installFastSvgSkin(renderer);
+    renderer._rwAttachVm?.(vm);
+    vm.setStageSize(480, 360);
+    vm.attachRenderer(renderer);
+
     canvas.addEventListener('webglcontextlost', event => {
         event.preventDefault();
         console.warn('[RustWarp] Stage WebGL context lost');
@@ -198,16 +208,46 @@ export function createHost(editorCanvas) {
     canvas.addEventListener('webglcontextrestored', () => {
         console.info('[RustWarp] Stage WebGL context restored');
         try {
-            renderer.draw();
+            const w = vm.runtime.stageWidth || 480;
+            const h = vm.runtime.stageHeight || 360;
+            const hq = Boolean(renderer.useHighQualityRender);
+            const oldOverlay = renderer.overlayContainer;
+            const nextRenderer = new Renderer(canvas, -w / 2, w / 2, -h / 2, h / 2);
+            installFastSvgSkin(nextRenderer);
+            nextRenderer._rwAttachVm?.(vm);
+            nextRenderer.setUseHighQualityRender(hq);
+            const overlays = document.getElementById('stage-overlays');
+            if (overlays) {
+                if (oldOverlay && oldOverlay.parentNode === overlays) {
+                    overlays.removeChild(oldOverlay);
+                }
+                overlays.prepend(nextRenderer.overlayContainer);
+            }
+            vm.attachRenderer(nextRenderer);
+            renderer = nextRenderer;
+            if (vm.runtime.ext_pen && vm.runtime.ext_pen._penSkinId >= 0) {
+                vm.runtime.ext_pen._penSkinId = nextRenderer.createPenSkin();
+                vm.runtime.ext_pen._penDrawableId = nextRenderer.createDrawable('pen');
+                nextRenderer.updateDrawableSkinId(vm.runtime.ext_pen._penDrawableId, vm.runtime.ext_pen._penSkinId);
+            }
+            for (const target of vm.runtime.targets) {
+                target.drawableID = nextRenderer.createDrawable(target.isStage ? 'background' : 'sprite');
+                for (const costume of target.sprite.costumes) {
+                    costume.skinId = null;
+                }
+                if (target.sprite.costumes.length > 0) {
+                    target.setCostume(target.currentCostume);
+                }
+                target.updateAllDrawableProperties?.();
+            }
+            const cw = canvas.clientWidth || w;
+            const ch = canvas.clientHeight || h;
+            nextRenderer.resize(cw, ch);
+            nextRenderer.draw();
         } catch (error) {
             reportError(error, 'Stage WebGL restore');
         }
     }, false);
-    const renderer = new Renderer(canvas, -240, 240, -180, 180);
-    installFastSvgSkin(renderer);
-    renderer._rwAttachVm?.(vm);
-    vm.setStageSize(480, 360);
-    vm.attachRenderer(renderer);
     vm.attachV2BitmapAdapter(new BitmapAdapter());
     vm.setVideoProvider(new VideoProvider());
     try {
@@ -251,16 +291,38 @@ export function createHost(editorCanvas) {
     renderer.draw();
 
     const stage = connectStage(vm, editorCanvas, emit, reportError);
-    const {updateToolbox, invalidateWorkspaceCache} = connectEvents(vm, stage, emit, reportError, emitBinary);
+    const {updateToolbox, invalidateWorkspaceCache, respondUnknownPlatform} =
+        connectEvents(vm, stage, emit, reportError, emitBinary);
     vm.on('PROJECT_RUN_START', () => {
         renderer._rwPrioritizeRunSkins?.(vm, 0);
     });
+    let fileHandle = null;
+    const isFileSystemAccessSupported = () =>
+        typeof window.showSaveFilePicker === 'function' && window.self === window.top;
+    const emitFsAccess = () => emit('fileSystemAccessChanged', {
+        available: isFileSystemAccessSupported(),
+        handle_name: fileHandle?.name ?? null,
+    });
+    const clearFileHandle = () => {
+        if (fileHandle !== null) {
+            fileHandle = null;
+            emitFsAccess();
+        }
+    };
+
     const file = document.getElementById('project-file');
     file.addEventListener('change', event => {
         const selected = event.target.files[0];
         file.value = '';
-        if (selected) enqueue(async () => loadProject(await selected.arrayBuffer(),
-            selected.name.replace(/\.sb[23]?$/i, '')), 'Load project file');
+        if (selected) {
+            clearFileHandle();
+            enqueue(async () => loadProject(
+                await selected.arrayBuffer(),
+                selected.name.replace(/\.sb[23]?$/i, ''),
+                null,
+                {explicitTitle: true},
+            ), 'Load project file');
+        }
     });
 
     const urlParams = new URLSearchParams(location.search);
@@ -273,12 +335,34 @@ export function createHost(editorCanvas) {
         hashLower === 'embed' || hashLower.startsWith('embed/') || hashLower.endsWith('/embed') ||
         truthyParam('embed')
     );
+    const isFullscreenRoute = !isPixelTest && (
+        pathLower.endsWith('/fullscreen') || pathLower.endsWith('/fullscreen.html') ||
+        hashLower === 'fullscreen' || hashLower.startsWith('fullscreen/') || hashLower.endsWith('/fullscreen') ||
+        truthyParam('fullscreen')
+    );
     const isPlayerOnly = !isPixelTest && (
         isEmbedded ||
+        isFullscreenRoute ||
         pathLower.endsWith('/player') || pathLower.endsWith('/player.html') ||
         hashLower === 'player' || hashLower.startsWith('player/') || hashLower.endsWith('/player') ||
         truthyParam('player')
     );
+    let inEditor = !isPlayerOnly;
+    let projectChanged = false;
+    vm.on('PROJECT_CHANGED', () => {
+        projectChanged = true;
+    });
+    window.addEventListener('beforeunload', event => {
+        if (projectChanged && !isEmbedded) {
+            event.preventDefault();
+            event.returnValue = '';
+        }
+    });
+    const emitFullscreenChange = () => emit('windowFullscreenChanged', {
+        fullscreen: Boolean(document.fullscreenElement || document.webkitFullscreenElement),
+    });
+    document.addEventListener('fullscreenchange', emitFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', emitFullscreenChange);
 
     if (isEmbedded) {
         document.documentElement.style.background = 'transparent';
@@ -294,16 +378,19 @@ export function createHost(editorCanvas) {
 
     if (!isPixelTest) {
         if (urlParams.has('size')) {
-            const match = /^(\d+)x(\d+)$/i.exec(urlParams.get('size') || '');
+            const match = /^(\d+)[^\d]+(\d+)$/.exec((urlParams.get('size') || '').trim());
             if (match) {
-                const w = Math.max(1, Number(match[1]));
-                const h = Math.max(1, Number(match[2]));
+                const w = Math.max(1, Math.min(4096, Number(match[1])));
+                const h = Math.max(1, Math.min(4096, Number(match[2])));
                 if (Number.isFinite(w) && Number.isFinite(h)) vm.setStageSize(w, h);
             }
         }
         if (urlParams.has('fps')) {
-            const fps = Number(urlParams.get('fps'));
-            if (!Number.isNaN(fps) && fps >= 0) vm.setFramerate(fps);
+            const rawFps = urlParams.get('fps');
+            const fps = Number(rawFps);
+            if (rawFps !== null && rawFps.trim() !== '' && Number.isFinite(fps) && fps >= 0) {
+                vm.setFramerate(fps);
+            }
         } else if (urlParams.has('60fps')) {
             vm.setFramerate(60);
         }
@@ -313,29 +400,61 @@ export function createHost(editorCanvas) {
         if (urlParams.has('stuck') || urlParams.has('warp_timer')) vm.setCompilerOptions({warpTimer: true});
         if (urlParams.has('nocompile')) vm.setCompilerOptions({enabled: false});
         if (urlParams.has('clones')) {
-            const clones = Number(urlParams.get('clones'));
-            if (!Number.isNaN(clones) && clones >= 0) vm.setRuntimeOptions({maxClones: clones});
+            const rawClones = (urlParams.get('clones') || '').trim();
+            if (rawClones.toLowerCase() === 'infinity') {
+                vm.setRuntimeOptions({maxClones: Infinity});
+            } else if (rawClones !== '') {
+                const clones = Number(rawClones);
+                if (Number.isFinite(clones) && clones >= 0) vm.setRuntimeOptions({maxClones: clones});
+            }
         }
         if (urlParams.has('offscreen')) vm.setRuntimeOptions({fencing: false});
         if (urlParams.has('limitless')) vm.setRuntimeOptions({miscLimits: false});
     }
 
+    const security = installSecurityManager(vm, emit, isEmbedded);
+    const cloudHost = !isPixelTest && urlParams.has('cloud_host')
+        ? (urlParams.get('cloud_host') ?? '')
+        : null;
     const editor = editorActions(vm, stage, emit, enqueue, {
         loadProject, title: () => title, projectId: () => projectId,
         isEmbedded,
+        isPlayerOnly,
         urlUsername: !isPixelTest && urlParams.has('username') ? urlParams.get('username') : null,
+        cloudHost,
+        security,
     });
+    emitFsAccess();
 
     if (!isPixelTest) {
         for (const extUrl of urlParams.getAll('extension')) {
-            enqueue(() => vm.extensionManager.loadExtensionURL(extUrl), 'Load URL extension');
+            enqueue(async () => {
+                try {
+                    await vm.extensionManager.loadExtensionURL(extUrl);
+                } catch (error) {
+                    emit('extensionLoadError', {message: String(error?.message || error)});
+                }
+            }, 'Load URL extension');
         }
     }
 
     let precompileTimer = null;
     let startingGreenFlag = false;
 
-    async function loadProject(data, nextTitle = 'Project', nextId = null) {
+    async function loadProject(data, nextTitle = 'Project', nextId = null, opts = {}) {
+        const creating = data === defaultProject;
+        const preJson = creating ? null : await extractProjectJson(data);
+        if (preJson) {
+            const allowed = await security.precheckProjectJson(preJson);
+            if (!allowed) {
+                security.clearProjectApprovedExtensions();
+                emit('projectLoadEnd');
+                return;
+            }
+        }
+        if (!isPixelTest && !creating) {
+            emit('projectLoadStart', {creating});
+        }
         projectGen++;
         if (precompileTimer !== null) {
             clearTimeout(precompileTimer);
@@ -350,14 +469,23 @@ export function createHost(editorCanvas) {
         stage.finishPress();
         vm.quit();
         try {
-            const loadedFast = await tryFastLoadSb3(vm, data);
-            if (!loadedFast) {
+            const fastStatus = await tryFastLoadSb3(vm, data, json => security.precheckProjectJson(json));
+            if (fastStatus === 'aborted') {
+                emit('projectLoadEnd');
+                return;
+            }
+            if (fastStatus !== 'loaded') {
                 await vm.loadProject(data);
             }
             title = nextTitle;
             projectId = nextId;
+            projectChanged = false;
             editor.projectLoaded();
-            emit('projectMetadata', {title, project_id: projectId});
+            emit('projectMetadata', {
+                title,
+                project_id: projectId,
+                is_default: !opts.explicitTitle && nextTitle === 'Project',
+            });
             renderer.draw();
             await renderer._rwWaitHydratingSkins?.();
             renderer.draw();
@@ -382,7 +510,23 @@ export function createHost(editorCanvas) {
                 deferredBinary = [];
                 for (let i = 0; i < pending.length; i++) emitBinary(pending[i]);
             }
+        } catch (error) {
+            if (vm.runtime.targets.length === 0) {
+                try {
+                    if (vm.runtime._monitorState?.clear) {
+                        vm.runtime._monitorState = vm.runtime._monitorState.clear();
+                    }
+                    stage.updateMonitors([]);
+                    renderer.draw();
+                } catch {}
+                title = 'Project';
+                projectId = null;
+                projectChanged = false;
+                emit('projectMetadata', {title, project_id: projectId, is_default: true});
+            }
+            emit('projectLoadError', {message: String(error?.message || error)});
         } finally {
+            security.clearProjectApprovedExtensions();
             holdingBinary = false;
             if (deferredBinary.length > 0) deferredBinary.length = 0;
             vm.start();
@@ -390,9 +534,77 @@ export function createHost(editorCanvas) {
     }
 
     async function saveProject(filename = title) {
-        const blob = await vm.saveProjectSb3();
-        download(blob, withExtension(filename || 'Project', '.sb3'));
-        emitBinary(frameProjectSaved(new Uint8Array(await blob.arrayBuffer())));
+        emit('showAlert', {alert_id: 'saving'});
+        try {
+            const blob = await vm.saveProjectSb3();
+            download(blob, withExtension(filename || 'Project', '.sb3'));
+            projectChanged = false;
+            emitBinary(frameProjectSaved(new Uint8Array(await blob.arrayBuffer())));
+        } catch (error) {
+            emit('showAlert', {alert_id: 'savingError'});
+            throw error;
+        }
+    }
+
+    async function writeProjectToHandle(handle) {
+        emit('showAlert', {alert_id: 'saving'});
+        try {
+            const blob = await vm.saveProjectSb3();
+            const writable = await handle.createWritable();
+            await writable.write(blob);
+            await writable.close();
+            projectChanged = false;
+            emit('projectSaved', {bytes: []});
+        } catch (error) {
+            emit('showAlert', {alert_id: 'savingError'});
+            throw error;
+        }
+    }
+
+    async function saveAsNew() {
+        if (!isFileSystemAccessSupported()) {
+            return saveProject();
+        }
+        let handle;
+        try {
+            handle = await window.showSaveFilePicker({
+                suggestedName: withExtension(title || 'Project', '.sb3'),
+                types: [{
+                    description: 'Scratch 3 Project',
+                    accept: {'application/x.scratch.sb3': ['.sb3']},
+                }],
+                excludeAcceptAllOption: true,
+            });
+        } catch (error) {
+            if (error?.name === 'AbortError') {
+                emit('closeAlert', {alert_id: 'saving'});
+                return;
+            }
+            emit('showAlert', {alert_id: 'savingError'});
+            throw error;
+        }
+        await writeProjectToHandle(handle);
+        fileHandle = handle;
+        const nextTitle = handle.name?.replace(/\.sb3$/i, '') || title;
+        if (nextTitle && nextTitle !== title) {
+            title = nextTitle;
+            emit('projectMetadata', {title, project_id: projectId, is_default: false});
+        }
+        emitFsAccess();
+    }
+
+    async function saveToHandle() {
+        if (fileHandle) {
+            return writeProjectToHandle(fileHandle);
+        }
+        return saveAsNew();
+    }
+
+    async function smartSave() {
+        if (isFileSystemAccessSupported()) {
+            return fileHandle ? saveToHandle() : saveAsNew();
+        }
+        return saveProject();
     }
 
     function dispatchBlock(event, listener = event.listener ?? 'workspace') {
@@ -420,18 +632,56 @@ export function createHost(editorCanvas) {
     const assets = assetMethods(vm);
     const actions = assetActions(vm, assets, enqueue, editor.rememberDeletion);
     const audio = audioMethods(vm, emit, assets.addSound);
+    const loadExtension = async (value, unsandboxed) => {
+        if (typeof unsandboxed === 'boolean') {
+            security.trustCustomExtension(value, unsandboxed);
+        }
+        try {
+            return await vm.extensionManager.loadExtensionURL(value);
+        } catch (error) {
+            emit('extensionLoadError', {message: String(error?.message || error)});
+        }
+    };
+
     const raw = {
         ...assets,
         ...actions,
         ...audio,
         ...editor.raw,
         loadProjectFile: () => file.click(),
-        loadDefaultProject: () => loadProject(defaultProject),
-        'tw.newProject': () => loadProject(defaultProject),
-        'tw.setProjectTitle': title => raw.setProjectTitle(title),
-        'tw.setLocale': locale => vm.setLocale(locale, {}),
+        loadDefaultProject: () => {
+            clearFileHandle();
+            return loadProject(defaultProject);
+        },
+        'tw.newProject': () => {
+            clearFileHandle();
+            return loadProject(defaultProject);
+        },
+        'tw.setProjectTitle': next => raw.setProjectTitle(next),
+        'tw.setLocale': (locale, messages = {}) => {
+            if (typeof locale === 'string' && locale) {
+                document.documentElement.lang = locale;
+                document.documentElement.dir = /^(ar|fa|he|ckb|ug|ur)(-|$)/i.test(locale) ? 'rtl' : 'ltr';
+                return vm.setLocale(locale, messages || {});
+            }
+        },
         'tw.reload': () => window.location.reload(),
-        'tw.setInEditor': inEditor => vm.setInEditor(Boolean(inEditor)),
+        'tw.setInEditor': next => {
+            const ed = Boolean(next);
+            inEditor = ed;
+            vm.setInEditor(ed);
+            vm.setCompilerOptions({warpTimer: ed || Boolean(urlParams.has('stuck'))});
+            window.rustwarpHost?.addons?.setEditorMode?.(ed);
+            if (ed) {
+                editor.markEnteredEditor();
+            }
+        },
+        'tw.securityManagerResponse': (id, allowed, unsandboxed) =>
+            security.respond(id, Boolean(allowed), Boolean(unsandboxed)),
+        'tw.unknownPlatformResponse': id => respondUnknownPlatform(id),
+        'tw.saveToHandle': saveToHandle,
+        'tw.saveAsNew': saveAsNew,
+        'tw.smartSave': smartSave,
         'tw.setWindowFullscreen': enabled => {
             if (enabled) {
                 if (!document.fullscreenElement) {
@@ -442,7 +692,7 @@ export function createHost(editorCanvas) {
             }
         },
         setFramerate: fps => {
-            if (!Number.isFinite(fps) || fps <= 0) throw new Error('Expected a positive framerate');
+            if (!Number.isFinite(fps) || fps < 0) throw new Error('Expected a non-negative framerate');
             return vm.setFramerate(fps);
         },
         saveProject,
@@ -467,8 +717,8 @@ export function createHost(editorCanvas) {
         clearFlyoutBlocks: () => vm.clearFlyoutBlocks(),
         refreshWorkspace: () => vm.refreshWorkspace(),
         storeProjectOptions: () => vm.storeProjectOptions(),
-        loadExtensionURL: value => vm.extensionManager.loadExtensionURL(value),
-        'extensionManager.loadExtensionURL': value => vm.extensionManager.loadExtensionURL(value),
+        loadExtensionURL: loadExtension,
+        'extensionManager.loadExtensionURL': loadExtension,
         handleExtensionButtonPress: value => vm.handleExtensionButtonPress(value),
         shareBlocksToTarget: async (blocks, target, source) => {
             await vm.shareBlocksToTarget(blocks, target, source);
@@ -628,11 +878,13 @@ export function createHost(editorCanvas) {
         updateSoundBuffer: raw.updateSoundBuffer,
         'tw.newProject': raw.loadDefaultProject,
         'tw.setProjectTitle': ({title}) => raw.setProjectTitle(title),
-        'tw.setLocale': ({locale}) => vm.setLocale(locale, {}),
+        'tw.setLocale': ({locale, messages}) => raw['tw.setLocale'](locale, messages || {}),
     };
 
     const immediate = new Set([
         'loadProjectFile', 'openURL', 'tw.openPackager', 'tw.openProjectPage',
+        'tw.setWindowFullscreen', 'tw.saveToHandle', 'tw.saveAsNew', 'tw.smartSave', 'saveProject',
+        'tw.securityManagerResponse', 'tw.unknownPlatformResponse',
         'uploadSprite', 'uploadCostume', 'uploadBackdrop', 'uploadSound', 'playSoundPreview', 'stopSoundPreview',
     ]);
 
@@ -655,8 +907,12 @@ export function createHost(editorCanvas) {
             vm.stopAll();
         },
         setEditingTarget: ({id}) => vm.setEditingTarget(getTarget(vm, id).id),
-        loadProject: ({bytes}) => loadProject(Uint8Array.from(bytes)),
+        loadProject: ({bytes}) => {
+            clearFileHandle();
+            return loadProject(Uint8Array.from(bytes));
+        },
         loadProjectUrl: async ({url}) => {
+            clearFileHandle();
             try {
                 return await loadProject(await loadProjectUrl(url));
             } catch (error) {
@@ -665,6 +921,7 @@ export function createHost(editorCanvas) {
             }
         },
         loadProjectId: async ({id}) => {
+            clearFileHandle();
             try {
                 return await loadProject(await loadProjectId(id), 'Project', scratchId(id));
             } catch (error) {
@@ -727,9 +984,13 @@ export function createHost(editorCanvas) {
             return concatBinaryFrames(pending);
         },
         setStageRect(json) {
-            const rect = JSON.parse(json);
-            if (rect === null || (Array.isArray(rect) && rect.length === 4 && rect.every(Number.isFinite))) {
-                stage.setRect(rect);
+            try {
+                const rect = JSON.parse(json);
+                if (rect === null || (Array.isArray(rect) && rect.length === 4 && rect.every(Number.isFinite))) {
+                    stage.setRect(rect);
+                }
+            } catch (error) {
+                reportError(error, 'setStageRect');
             }
         },
         setEventCallback(callback) {
@@ -739,9 +1000,43 @@ export function createHost(editorCanvas) {
         notify() {
             onEvents?.();
         },
+        get playerOnly() {
+            return !inEditor;
+        },
+        setCloudEnabled(enabled, opts) {
+            editor.setCloudEnabled(enabled, opts);
+        },
+        resyncState() {
+            emit('projectMetadata', {title, project_id: projectId});
+            vm.emitTargetsUpdate?.(false);
+            vm.emitWorkspaceUpdate?.();
+            emit('framerateChanged', {fps: vm.runtime.frameLoop?.framerate ?? 30});
+            emit('interpolationChanged', {enabled: Boolean(vm.runtime.interpolationEnabled)});
+            emit('stageSizeChanged', {width: vm.runtime.stageWidth || 480, height: vm.runtime.stageHeight || 360});
+            const ro = vm.runtime.runtimeOptions || {};
+            emit('runtimeOptionsChanged', {
+                fencing: ro.fencing !== false,
+                misc_limits: ro.miscLimits !== false,
+                max_clones: Number.isFinite(ro.maxClones) ? ro.maxClones : null,
+            });
+            const co = vm.runtime.compilerOptions || {};
+            emit('compilerOptionsChanged', {
+                enabled: co.enabled !== false,
+                warp_timer: Boolean(co.warpTimer),
+            });
+            emitFsAccess();
+            editor.emitCloudState();
+        },
         dropFiles(zone, files, options) {
-            return actions.dropFiles(zone, files, options, async file =>
-                loadProject(await file.arrayBuffer(), file.name.replace(/\.sb[23]?$/i, '')));
+            return actions.dropFiles(zone, files, options, async selected => {
+                clearFileHandle();
+                return loadProject(
+                    await selected.arrayBuffer(),
+                    selected.name.replace(/\.sb[23]?$/i, ''),
+                    null,
+                    {explicitTitle: true},
+                );
+            });
         },
     };
 

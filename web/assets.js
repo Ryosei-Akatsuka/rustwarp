@@ -14,8 +14,9 @@ let sharedThumbCtx = null;
 function getThumbCanvas(width, height) {
     if (!sharedThumbCanvas) {
         sharedThumbCanvas = document.createElement('canvas');
-        sharedThumbCtx = sharedThumbCanvas.getContext('2d');
+        sharedThumbCtx = sharedThumbCanvas.getContext('2d', {willReadFrequently: true});
     }
+    if (!sharedThumbCtx) throw new Error('2D canvas context unavailable');
     if (sharedThumbCanvas.width !== width || sharedThumbCanvas.height !== height) {
         sharedThumbCanvas.width = width;
         sharedThumbCanvas.height = height;
@@ -169,14 +170,21 @@ export function emitSoundData(vm, emitBinary, index, id) {
 
 async function imageData(bitmap) {
     if (typeof bitmap !== 'string') {
+        if (!bitmap || !bitmap.width || !bitmap.height || bitmap.width <= 0 || bitmap.height <= 0) {
+            throw new Error('Empty image dimensions');
+        }
         return new ImageData(Uint8ClampedArray.from(bitmap.data), bitmap.width, bitmap.height);
     }
     if (!/^data:image\/png[;,]/i.test(bitmap)) throw new Error('Expected a PNG data URL');
     const image = new Image();
     image.src = bitmap;
     await image.decode();
+    if (!image.naturalWidth || !image.naturalHeight) {
+        throw new Error('Empty image dimensions');
+    }
     const canvas = canvasFor(image.naturalWidth, image.naturalHeight);
     const context = canvas.getContext('2d', {willReadFrequently: true});
+    if (!context) throw new Error('2D canvas context unavailable');
     context.drawImage(image, 0, 0);
     return context.getImageData(0, 0, canvas.width, canvas.height);
 }

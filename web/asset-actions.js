@@ -310,8 +310,51 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
         deleteSprite: id => rememberDeletion(vm.deleteSprite(id), 'sprite'),
         deleteCostume: (...args) => rememberDeletion(assets.deleteCostume(...args), 'costume'),
         deleteSound: (...args) => rememberDeletion(assets.deleteSound(...args), 'sound'),
-        uploadSprite: () => picker('Sprite', '.sprite,.sprite2,.sprite3', async file =>
-            vm.addSprite(await file.arrayBuffer())),
+        uploadSprite: () => picker(
+            'Sprite',
+            '.svg,.png,.bmp,.jpg,.jpeg,.jfif,.webp,.gif,.sprite,.sprite2,.sprite3',
+            async (file, name, format) => {
+                if (/^sprite[23]?$/.test(format) || /scratch.*sprite/i.test(file.type)) {
+                    await vm.addSprite(await file.arrayBuffer());
+                    return;
+                }
+                const storage = vm.runtime.storage;
+                const descriptors = await importImageAsCostumes(file, name, format);
+                const builtCostumes = descriptors.map(desc => {
+                    const assetType = desc.dataFormat === 'svg'
+                        ? storage.AssetType.ImageVector
+                        : storage.AssetType.ImageBitmap;
+                    const asset = storage.createAsset(assetType, desc.dataFormat, desc.bytes, null, true);
+                    storage.cache(assetType, desc.dataFormat, asset.data, asset.assetId);
+                    return {
+                        name: desc.name,
+                        assetId: asset.assetId,
+                        md5ext: `${asset.assetId}.${desc.dataFormat}`,
+                        dataFormat: desc.dataFormat,
+                        bitmapResolution: desc.bitmapResolution ?? 1,
+                        rotationCenterX: desc.rotationCenterX,
+                        rotationCenterY: desc.rotationCenterY,
+                    };
+                });
+                await addSprite({
+                    name: name || 'Sprite',
+                    isStage: false,
+                    visible: true,
+                    size: 100,
+                    direction: 90,
+                    draggable: false,
+                    rotationStyle: 'all around',
+                    currentCostume: 0,
+                    blocks: {},
+                    variables: {},
+                    lists: {},
+                    broadcasts: {},
+                    comments: {},
+                    sounds: [],
+                    costumes: builtCostumes,
+                });
+            },
+        ),
         uploadCostume: () => picker('Costume', 'image/*', (...args) => loadImage('Costume', ...args)),
         uploadBackdrop: () => picker('Backdrop', 'image/*', (...args) => loadImage('Backdrop', ...args)),
         uploadSound: () => picker('Sound', 'audio/*', importSoundFile),

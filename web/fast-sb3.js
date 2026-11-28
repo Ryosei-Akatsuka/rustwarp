@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Fast .sb3 loader using a zero-copy ZIP Central Directory parser, native Chromium
-// DecompressionStream('deflate-raw') with filename deduplication, and MD5 asset caching.
+// DecompressionStream('deflate-raw') with filename deduplication, scratch-parser/sb3fix
+// validation, and true MD5 asset caching.
 // Falls back to vm.loadProject(data) for SB1/SB2/JSON/Zip64/non-standard inputs.
+
+import validate from 'scratch-parser/lib/validate';
 
 const EOCD_SIG = 0x06054b50;
 const CD_SIG = 0x02014b50;
 const LOCAL_SIG = 0x04034b50;
-const MD5_FILENAME_RE = /^([0-9a-f]{32})\.[a-z0-9]+$/i;
 
 const textDecoder = new TextDecoder('utf-8');
 
@@ -82,17 +84,31 @@ async function inflateRawNative(compressed, expectedSize) {
     const ds = new DecompressionStream('deflate-raw');
     const writer = ds.writable.getWriter();
     // Do not await write before reading; drain reader concurrently to avoid backpressure deadlock.
+    // Attach a no-op rejection handler immediately so corrupt deflate streams never trigger
+    // an unhandledrejection before we await writePromise below.
     const writePromise = writer.write(compressed).then(() => writer.close());
+    writePromise.catch(() => {});
     const reader = ds.readable.getReader();
     const chunks = [];
     let total = 0;
-    for (;;) {
-        const {done, value} = await reader.read();
-        if (done) break;
-        chunks.push(value);
-        total += value.byteLength;
+    let readErr = null;
+    try {
+        for (;;) {
+            const {done, value} = await reader.read();
+            if (done) break;
+            chunks.push(value);
+            total += value.byteLength;
+        }
+    } catch (err) {
+        readErr = err;
+    } finally {
+        try {
+            await writePromise;
+        } catch (writeErr) {
+            if (!readErr) readErr = writeErr;
+        }
     }
-    await writePromise;
+    if (readErr) throw readErr;
     if (chunks.length === 1) return chunks[0];
     const out = new Uint8Array(total || expectedSize);
     let offset = 0;
@@ -103,7 +119,17 @@ async function inflateRawNative(compressed, expectedSize) {
     return out;
 }
 
-function createFastZip(bytes, entries, knownMd5ByBuffer) {
+function stripBackspaceControlChars(input) {
+    // Matches scratch-parser/lib/parse.js:21-35.
+    return input.replace(/(\\+)(b|u0008)/g, (match, backslash, code) => {
+        if (backslash.length % 2 === 1) {
+            return match.replace(`\\${code}`, '');
+        }
+        return match;
+    });
+}
+
+function createFastZip(bytes, entries) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const limit = createLimiter(24);
     const cache = new Map();
@@ -125,16 +151,10 @@ function createFastZip(bytes, entries, knownMd5ByBuffer) {
                 throw new Error(`Truncated ZIP entry ${entry.name}`);
             }
             const slice = bytes.subarray(dataStart, dataEnd);
-            let raw;
             if (entry.method === 0) {
-                raw = slice.slice();
-            } else {
-                raw = await limit(() => inflateRawNative(slice, entry.uncompSize));
+                return slice.slice();
             }
-            const stem = entry.name.split('/').pop();
-            const match = MD5_FILENAME_RE.exec(stem);
-            if (match) knownMd5ByBuffer.set(raw, match[1].toLowerCase());
-            return raw;
+            return limit(() => inflateRawNative(slice, entry.uncompSize));
         })();
         cache.set(entry.name, promise);
         return promise;
@@ -188,24 +208,71 @@ function createFastZip(bytes, entries, knownMd5ByBuffer) {
 }
 
 /**
- * Fast-path loader for binary .sb3 archives.
- * Returns `true` if loaded via the fast path, or `false` if the caller should fall back to `vm.loadProject(data)`.
+ * Best-effort extraction of `project.json` from raw `.sb3`/JSON input without modifying the VM.
+ * Used to pre-check untrusted custom `extensionURLs` before `vm.quit()` / `vm.clear()`.
  */
-export async function tryFastLoadSb3(vm, data) {
-    if (typeof DecompressionStream !== 'function') return false;
+export async function extractProjectJson(data) {
+    if (typeof data === 'string') {
+        try {
+            return JSON.parse(stripBackspaceControlChars(data));
+        } catch {
+            return null;
+        }
+    }
+    if (data && typeof data === 'object' && !(data instanceof ArrayBuffer) && !ArrayBuffer.isView(data)) {
+        return data;
+    }
+    if (typeof DecompressionStream !== 'function') return null;
     let bytes;
     if (data instanceof ArrayBuffer) {
         bytes = new Uint8Array(data);
     } else if (ArrayBuffer.isView(data)) {
         bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
     } else {
-        return false;
+        return null;
+    }
+    if (bytes.byteLength < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) return null;
+    const entries = parseZipEntries(bytes);
+    if (!entries) return null;
+    let projectEntry = entries.get('project.json');
+    if (!projectEntry) {
+        for (const entry of entries.values()) {
+            if (/^([^/]*\/)?project\.json$/.test(entry.name)) {
+                projectEntry = entry;
+                break;
+            }
+        }
+    }
+    if (!projectEntry) return null;
+    try {
+        const fastZip = createFastZip(bytes, entries);
+        const text = await fastZip.file(projectEntry.name).async('string');
+        return JSON.parse(stripBackspaceControlChars(text));
+    } catch {
+        return null;
+    }
+}
+
+/**
+ * Fast-path loader for binary .sb3 archives.
+ * Returns `'loaded'` if loaded via the fast path, `'aborted'` if cancelled by `precheck`,
+ * or `'fallback'` if the caller should fall back to `vm.loadProject(data)`.
+ */
+export async function tryFastLoadSb3(vm, data, precheck = null) {
+    if (typeof DecompressionStream !== 'function') return 'fallback';
+    let bytes;
+    if (data instanceof ArrayBuffer) {
+        bytes = new Uint8Array(data);
+    } else if (ArrayBuffer.isView(data)) {
+        bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    } else {
+        return 'fallback';
     }
     // Check ZIP magic ("PK\x03\x04" or "PK\x05\x06").
-    if (bytes.byteLength < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) return false;
+    if (bytes.byteLength < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) return 'fallback';
 
     const entries = parseZipEntries(bytes);
-    if (!entries) return false;
+    if (!entries) return 'fallback';
 
     let projectEntry = entries.get('project.json');
     if (!projectEntry) {
@@ -216,53 +283,66 @@ export async function tryFastLoadSb3(vm, data) {
             }
         }
     }
-    if (!projectEntry) return false;
+    if (!projectEntry) return 'fallback';
 
-    const knownMd5ByBuffer = new WeakMap();
-    const fastZip = createFastZip(bytes, entries, knownMd5ByBuffer);
+    const fastZip = createFastZip(bytes, entries);
     let projectJson;
     try {
         const text = await fastZip.file(projectEntry.name).async('string');
-        projectJson = JSON.parse(text);
+        projectJson = JSON.parse(stripBackspaceControlChars(text));
     } catch {
-        return false;
+        return 'fallback';
     }
 
     // Only handle Scratch 3 projects on the fast path; let scratch-vm handle SB1/SB2.
-    if (!projectJson || !Array.isArray(projectJson.targets)) return false;
-    const semver = projectJson.meta?.semver;
-    if (typeof semver !== 'string' || !semver.startsWith('3.')) {
-        if (projectJson.projectVersion !== 3) return false;
-    }
-    projectJson.projectVersion = 3;
+    if (!projectJson || !Array.isArray(projectJson.targets)) return 'fallback';
 
-    // During fast SB3 deserialization, reuse exact Asset instances for duplicate costumes and
-    // skip redundant pure-JS MD5 computation when the zip entry filename is already a 32-hex MD5.
+    // Validate (and automatically repair via @turbowarp/sb3fix when possible).
+    let validated;
+    try {
+        validated = await new Promise((resolve, reject) => {
+            validate(false, projectJson, (err, res) => (err ? reject(err) : resolve(res)));
+        });
+    } catch {
+        return 'fallback';
+    }
+    if (!validated || validated.projectVersion !== 3) return 'fallback';
+
+    if (typeof precheck === 'function') {
+        const ok = await precheck(validated);
+        if (!ok) return 'aborted';
+    }
+
+    // During fast SB3 deserialization, reuse exact Asset instances for duplicate costumes by
+    // computing true content MD5 (memoized per Uint8Array) rather than trusting ZIP filenames.
     const storage = vm.runtime.storage;
     const origCreateAsset = storage?.createAsset;
     const assetCache = new Map();
-    if (storage && origCreateAsset) {
+    const md5ByBuffer = new WeakMap();
+    if (storage && origCreateAsset && typeof storage.md5 === 'function') {
         storage.createAsset = function fastCreateAsset(assetType, dataFormat, assetData, assetId, generateId) {
             if (generateId && !assetId && assetData instanceof Uint8Array) {
-                const knownMd5 = knownMd5ByBuffer.get(assetData);
-                if (knownMd5) {
-                    const key = `${assetType?.name ?? ''}:${dataFormat}:${knownMd5}`;
-                    let cached = assetCache.get(key);
-                    if (!cached) {
-                        cached = origCreateAsset.call(this, assetType, dataFormat, assetData, knownMd5, false);
-                        assetCache.set(key, cached);
-                    }
-                    return cached;
+                let realMd5 = md5ByBuffer.get(assetData);
+                if (!realMd5) {
+                    realMd5 = storage.md5(assetData);
+                    md5ByBuffer.set(assetData, realMd5);
                 }
+                const key = `${assetType?.name ?? ''}:${dataFormat}:${realMd5}`;
+                let cached = assetCache.get(key);
+                if (!cached) {
+                    cached = origCreateAsset.call(this, assetType, dataFormat, assetData, realMd5, false);
+                    assetCache.set(key, cached);
+                }
+                return cached;
             }
             return origCreateAsset.call(this, assetType, dataFormat, assetData, assetId, generateId);
         };
     }
 
     try {
-        await vm.deserializeProject(projectJson, fastZip);
+        await vm.deserializeProject(validated, fastZip);
         vm.runtime.handleProjectLoaded();
-        return true;
+        return 'loaded';
     } finally {
         if (storage && origCreateAsset) {
             storage.createAsset = origCreateAsset;

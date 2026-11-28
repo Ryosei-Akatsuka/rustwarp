@@ -1,4 +1,4 @@
-import init, {start, start_addons} from './pkg/rw_app.js';
+import init, {restart_addons, restart_ui, start, start_addons} from './pkg/rw_app.js';
 import wasm from './pkg/rw_app_bg.wasm';
 import {createHost} from './host.js';
 import {
@@ -198,9 +198,25 @@ async function main() {
         event.preventDefault();
         console.warn('[RustWarp] UI WebGL context lost');
     }, false);
-    canvas.addEventListener('webglcontextrestored', () => {
+    let restartingUi = false;
+    canvas.addEventListener('webglcontextrestored', async () => {
         console.info('[RustWarp] UI WebGL context restored');
-        window.rustwarpHost?.notify?.();
+        if (restartingUi) return;
+        restartingUi = true;
+        try {
+            await wasmReady;
+            if (isAddonsPage) {
+                await restart_addons(canvas.id);
+            } else {
+                await restart_ui(canvas.id);
+                window.rustwarpHost?.resyncState?.();
+            }
+        } catch (error) {
+            console.error('[RustWarp] UI WebGL restart failed', error);
+            window.rustwarpHost?.notify?.();
+        } finally {
+            restartingUi = false;
+        }
     }, false);
     if (isAddonsPage) {
         document.title = 'Addon Settings - TurboWarp';
