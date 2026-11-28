@@ -11,7 +11,7 @@
 //! - [`rfd::FileDialog`] (native macOS / Linux / Windows `.sb3` open & save dialogs)
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -23,10 +23,12 @@ use rw_host_core::{
     MonitorLayout, RestorePointInput, RestorePointKind, RestorePointManager, SecurityCapability,
     SecurityDecision, SecurityPolicy,
 };
-use rw_native_extensions::{BuiltinExtensionId, NativeExtensions};
+use rw_native_extensions::BuiltinExtensionId;
 use rw_native_runtime::{NativeError, NativeRuntime};
 use rw_stage_render::GpuStageRenderer;
 use serde_json::{Value, json};
+
+use crate::native_monitors::StageMonitors;
 
 const DEFAULT_FPS: u32 = 30;
 const MIN_FPS: u32 = 1;
@@ -44,6 +46,15 @@ const V8_RAW_METHODS: &[&str] = &[
     "setRuntimeOptions",
     "setVariableValue",
     "precompile",
+    "blockListener",
+    "flyoutBlockListener",
+    "monitorBlockListener",
+    "variableListener",
+    "clearFlyoutBlocks",
+    "refreshWorkspace",
+    "getSoundBuffer",
+    "setCostume",
+    "updateSvg",
 ];
 
 /// Summary returned by [`run_smoke_sb3`] for headless verification & CI smoke tests.
@@ -56,11 +67,12 @@ pub struct SmokeReport {
     pub steps_executed: u32,
     pub saved_sb3_bytes: usize,
     pub target_count: usize,
-}
-
-#[derive(Clone, Debug)]
-struct PendingSecurityPrompt {
-    capability: SecurityCapability,
+    pub monitor_count: usize,
+    pub costume_bytes: usize,
+    pub sound_frames: usize,
+    pub nonzero_mix_samples: usize,
+    pub audio_mode: &'static str,
+    pub stopped: bool,
 }
 
 /// Shared desktop runtime state accessed by both `RustWarpApp` (via [`DesktopNativeRuntime`])
@@ -71,21 +83,20 @@ pub struct DesktopRuntimeState {
     restore_points: RestorePointManager,
     restore_archives: HashMap<u64, Vec<u8>>,
     monitor_layout: MonitorLayout,
-    extensions: NativeExtensions,
+    monitors: StageMonitors,
     interactive_dialogs: bool,
     fps: u32,
     turbo: bool,
-    running: bool,
     last_step_at: Option<Instant>,
     stage_rect: Option<[f32; 4]>,
     input_blocked: bool,
     popup_rects: Vec<[f32; 4]>,
     pointer_down_on_stage: bool,
+    pressed_keys: HashSet<&'static str>,
     project_title: String,
     current_file_path: Option<PathBuf>,
     pending_events: Vec<Event>,
-    next_security_prompt_id: u64,
-    pending_security_prompts: HashMap<u64, PendingSecurityPrompt>,
+    open_dialog_pending: bool,
     save_dialog_pending: bool,
     save_target_override: Option<PathBuf>,
 }
@@ -102,8 +113,19 @@ pub struct DesktopNativeRuntime {
 }
 
 impl DesktopRuntimeState {
-    fn new(interactive_dialogs: bool) -> Result<Self, NativeError> {
-        let vm = NativeRuntime::new()?;
+    fn new(interactive_dialogs: bool, realtime_audio: bool) -> Result<Self, NativeError> {
+        let vm = if realtime_audio {
+            NativeRuntime::new()?
+        } else {
+            NativeRuntime::new_headless(44_100)?
+        };
+        let mut pending_events = Vec::new();
+        if interactive_dialogs && !vm.audio_engine().is_hardware_active() {
+            pending_events.push(Event::Error {
+                message: "Audio output is unavailable. Projects will run silently.".into(),
+                operation: Some("audioOutput".into()),
+            });
+        }
         let mut security = SecurityPolicy::default();
         for ext in BuiltinExtensionId::ALL {
             security.register_builtin_extension(ext.as_scratch_id());
@@ -115,21 +137,20 @@ impl DesktopRuntimeState {
             restore_points: RestorePointManager::default(),
             restore_archives: HashMap::new(),
             monitor_layout: MonitorLayout::new(),
-            extensions: NativeExtensions::new("en"),
+            monitors: StageMonitors::default(),
             interactive_dialogs,
             fps: DEFAULT_FPS,
             turbo: false,
-            running: false,
             last_step_at: None,
             stage_rect: None,
             input_blocked: false,
             popup_rects: Vec::new(),
             pointer_down_on_stage: false,
+            pressed_keys: HashSet::new(),
             project_title: "Project".to_owned(),
             current_file_path: None,
-            pending_events: Vec::new(),
-            next_security_prompt_id: 1,
-            pending_security_prompts: HashMap::new(),
+            pending_events,
+            open_dialog_pending: false,
             save_dialog_pending: false,
             save_target_override: None,
         })
@@ -158,12 +179,6 @@ impl DesktopRuntimeState {
             plan.deferred_assets.len(),
         );
 
-        self.security.reset_session();
-        self.pending_security_prompts.clear();
-        self.monitor_layout.reset();
-        self.running = false;
-        self.last_step_at = None;
-
         // Check custom project extension URLs against TurboWarp's security policy.
         for untrusted_url in self
             .security
@@ -177,6 +192,13 @@ impl DesktopRuntimeState {
         self.vm
             .load_project_sync(bytes)
             .map_err(|err| err.to_string())?;
+        self.security.reset_session();
+        self.monitor_layout.reset();
+        self.monitors = StageMonitors::default();
+        self.last_step_at = None;
+        self.project_title = "Project".to_owned();
+        self.current_file_path = None;
+        self.publish_file_metadata(true, None);
         let _ = self.vm.flush_stage_commands();
         self.restore_points
             .set_auto_save_baseline(Self::now_unix_ms());
@@ -200,12 +222,17 @@ impl DesktopRuntimeState {
             .and_then(|s| s.to_str())
             .map(str::to_owned);
 
-        self.project_title = title.clone();
+        self.project_title = title;
         self.current_file_path = Some(path.to_path_buf());
+        self.publish_file_metadata(false, file_name);
+        Ok(())
+    }
+
+    fn publish_file_metadata(&mut self, is_default: bool, file_name: Option<String>) {
         self.pending_events.push(Event::ProjectMetadata {
-            title,
+            title: self.project_title.clone(),
             project_id: None,
-            is_default: Some(false),
+            is_default: Some(is_default),
             author_username: None,
             author_id: None,
             author_thumbnail: None,
@@ -216,17 +243,13 @@ impl DesktopRuntimeState {
             available: true,
             handle_name: file_name,
         });
-        Ok(())
     }
 
     /// Load a minimal valid default Scratch 3 project (Stage + visible Sprite) so the native
     /// editor starts with a live, drawable stage even when no `.sb3` path is passed on the CLI.
     pub fn load_default_project(&mut self) -> Result<(), String> {
         let sb3 = rw_native_runtime::sb3::build_svg_sprite_sb3();
-        self.load_sb3_bytes(&sb3)?;
-        self.project_title = "Project".to_owned();
-        self.current_file_path = None;
-        Ok(())
+        self.load_sb3_bytes(&sb3)
     }
 
     /// Ask V8 `scratch-vm` to serialize the current project, pump until settled, and verify /
@@ -289,7 +312,6 @@ impl DesktopRuntimeState {
         }
         let picked = rfd::FileDialog::new()
             .add_filter("Scratch 3 Project", &["sb3"])
-            .add_filter("Scratch Project", &["sb3", "sb2", "sb"])
             .add_filter("All Files", &["*"])
             .pick_file();
         let Some(path) = picked else {
@@ -337,6 +359,14 @@ impl DesktopRuntimeState {
             return;
         };
 
+        let path = if path.extension().is_none() {
+            path.with_extension("sb3")
+        } else {
+            path
+        };
+        self.pending_events.push(Event::CloseAlert {
+            alert_id: "saving".into(),
+        });
         match self.save_sb3_to_file(&path) {
             Ok(_) => {
                 self.pending_events.push(Event::ProjectSaved { bytes: Vec::new() });
@@ -356,52 +386,32 @@ impl DesktopRuntimeState {
         let active_threads = self.vm.step()?;
         let _ = self.vm.flush_stage_commands();
         self.last_step_at = Some(Instant::now());
-        if active_threads == 0 {
-            self.running = false;
-        }
         Ok(active_threads)
     }
 
-    /// Advance the VM if a frame interval (`1 / fps`) has elapsed since the previous tick.
-    ///
-    /// Returns `true` when the runtime is still actively running and needs another repaint.
-    pub fn tick_frame(&mut self, now: Instant) -> bool {
-        if self.save_dialog_pending {
-            self.save_dialog_pending = false;
+    /// Scratch runs monitor reporters and edge-activated hats even when the
+    /// green flag is idle. Keep stepping on the VM's frame cadence.
+    pub fn tick_frame(&mut self, now: Instant) -> Duration {
+        if std::mem::take(&mut self.open_dialog_pending) {
+            self.pick_and_load_file();
+        }
+        if std::mem::take(&mut self.save_dialog_pending) {
             let override_path = self.save_target_override.take();
             self.save_with_dialog(override_path);
         }
 
-        let has_threads = self.vm.active_thread_count().unwrap_or(0) > 0;
-        let should_step = self.running || has_threads;
-        if !should_step {
-            let _ = self.vm.pump();
-            return false;
-        }
-
         let interval = self.frame_interval();
-        let due = match self.last_step_at {
-            None => true,
-            Some(prev) => now.saturating_duration_since(prev) >= interval,
-        };
-        if due {
-            match self.vm.step() {
-                Ok(active) => {
-                    let _ = self.vm.flush_stage_commands();
-                    self.last_step_at = Some(now);
-                    if active == 0 && self.running {
-                        // Run one trailing idle tick so scratch-vm emits PROJECT_RUN_STOP.
-                        let _ = self.vm.step();
-                        self.running = false;
-                    }
-                }
-                Err(err) => {
-                    log::error!("[rw-native-host] step error: {err}");
-                    self.running = false;
-                }
+        if let Some(prev) = self.last_step_at {
+            let remaining = interval.saturating_sub(now.saturating_duration_since(prev));
+            if !remaining.is_zero() {
+                return remaining;
             }
         }
-        self.running || self.vm.active_thread_count().unwrap_or(0) > 0
+        if let Err(err) = self.step_frame() {
+            log::error!("[rw-native-host] step error: {err}");
+        }
+        self.last_step_at = Some(Instant::now());
+        interval
     }
 
     /// Render the current stage frame to an RGBA8 pixel buffer `(width, height, pixels)`.
@@ -526,7 +536,7 @@ impl DesktopRuntimeState {
                 };
                 self.post_pointer(x, y, is_down, canvas_w, canvas_h);
             }
-            "loadProjectFile" => self.pick_and_load_file(),
+            "loadProjectFile" => self.open_dialog_pending = true,
             "tw.newProject" | "loadDefaultProject" => {
                 if let Err(message) = self.load_default_project() {
                     self.pending_events.push(Event::ProjectLoadError {
@@ -551,20 +561,12 @@ impl DesktopRuntimeState {
             }
             "tw.setLocale" => {
                 if let Some(locale) = args.get(0).and_then(Value::as_str) {
-                    self.extensions = NativeExtensions::new(locale);
+                    self.vm.send_raw("setLocale", json!([locale]));
                 }
             }
             "setFramerate" => {
                 if let Some(fps) = args.get(0).and_then(Value::as_u64) {
                     self.send_command(Command::SetFramerate { fps: fps as u32 });
-                }
-            }
-            "setCostume" => {
-                if let Some(idx) = args.get(0).and_then(Value::as_u64) {
-                    let expr = format!(
-                        "(() => {{ if (vm.editingTarget) {{ vm.editingTarget.setCostume({idx}); vm.emitTargetsUpdate(false); }} return true; }})()"
-                    );
-                    let _ = self.vm.eval_json(&expr);
                 }
             }
             "restorePoints.list" => self.emit_restore_points_updated(),
@@ -599,57 +601,15 @@ impl DesktopRuntimeState {
                     });
                 }
             }
-            "extensionManager.loadExtensionURL" => {
-                let url = args
-                    .get(0)
-                    .and_then(Value::as_str)
-                    .unwrap_or_default()
-                    .to_owned();
-                let cap = SecurityCapability::LoadExtension { url: url.clone() };
-                match self.security.evaluate(&cap) {
-                    SecurityDecision::Allow => {
-                        log::info!("[rw-native-host] extension allowed by SecurityPolicy: {url}");
-                    }
-                    SecurityDecision::Deny => {
-                        self.pending_events.push(Event::ExtensionLoadError {
-                            message: format!("Extension blocked by security policy: {url}"),
-                        });
-                    }
-                    SecurityDecision::PromptUser => {
-                        let id = self.next_security_prompt_id;
-                        self.next_security_prompt_id += 1;
-                        let can_change_unsandboxed = SecurityPolicy::can_change_unsandboxed(&url);
-                        let kind = cap.prompt_kind();
-                        self.pending_security_prompts
-                            .insert(id, PendingSecurityPrompt { capability: cap });
-                        self.pending_events.push(Event::SecurityManagerPrompt {
-                            id,
-                            kind,
-                            url,
-                            name: String::new(),
-                            unsandboxed: false,
-                            can_change_unsandboxed,
-                        });
-                    }
-                }
-            }
-            "tw.securityManagerResponse" => {
-                let id = args.get(0).and_then(Value::as_u64).unwrap_or(0);
-                let allowed = args.get(1).and_then(Value::as_bool).unwrap_or(false);
-                let unsandboxed = args.get(2).and_then(Value::as_bool).unwrap_or(false);
-                if let Some(prompt) = self.pending_security_prompts.remove(&id) {
-                    if allowed {
-                        if unsandboxed
-                            && let SecurityCapability::LoadExtension { ref url } = prompt.capability
-                        {
-                            self.security.trust_custom_extension(url, true);
-                        } else {
-                            self.security.allow_session(&prompt.capability);
-                        }
-                    } else {
-                        self.security.deny_session(&prompt.capability);
-                    }
-                    self.pending_events.push(Event::SecurityManagerClose { id });
+            "extensionManager.loadExtensionURL" | "loadExtensionURL" => {
+                let id = args.get(0).and_then(Value::as_str).unwrap_or_default();
+                let id = id.strip_prefix("builtin:").unwrap_or(id);
+                if BuiltinExtensionId::from_scratch_id(id).is_some() {
+                    self.vm.send_raw("loadBuiltinExtension", json!([id]));
+                } else {
+                    self.pending_events.push(Event::ExtensionLoadError {
+                        message: format!("Custom extensions are unavailable on desktop: {id}"),
+                    });
                 }
             }
             // Benign web-shell UI sync methods that have no side effects in pure native mode.
@@ -671,15 +631,10 @@ impl DesktopRuntimeState {
 
     fn send_command(&mut self, cmd: Command) {
         match cmd {
-            Command::GreenFlag => {
-                self.vm.send(Command::GreenFlag);
-                self.running = true;
+            Command::GreenFlag | Command::StopAll => {
+                self.vm.send(cmd);
+                // Run the next tick promptly, including the stop notification.
                 self.last_step_at = None;
-            }
-            Command::StopAll => {
-                self.vm.send(Command::StopAll);
-                self.running = false;
-                self.extensions.on_project_stop_all(None);
             }
             Command::SetTurboMode { enabled } => {
                 self.turbo = enabled;
@@ -730,15 +685,15 @@ impl DesktopRuntimeState {
         let mut out = std::mem::take(&mut self.pending_events);
         for ev in self.vm.poll() {
             match &ev {
-                Event::RunningChanged { running } => {
-                    self.running = *running;
-                }
                 Event::FramerateChanged { fps } if *fps > 0.0 => {
                     self.fps = (fps.round() as u32).clamp(MIN_FPS, MAX_FPS);
                 }
                 Event::StageSizeChanged { width, height } => {
                     self.monitor_layout
                         .set_stage_size(*width as f64, *height as f64);
+                }
+                Event::MonitorsUpdate { monitors_json } => {
+                    self.monitors.update(monitors_json);
                 }
                 Event::TurboModeChanged { enabled } => {
                     self.turbo = *enabled;
@@ -781,15 +736,20 @@ impl DesktopNativeRuntime {
     /// Suitable for unit tests and CLI `--smoke-sb3` verification in headless CI environments.
     #[allow(dead_code)]
     pub fn new_headless() -> Result<Self, NativeError> {
-        let state = DesktopRuntimeState::new(false)?;
+        let state = DesktopRuntimeState::new(false, false)?;
         Ok(Self {
             inner: Rc::new(RefCell::new(state)),
         })
     }
 
     /// Create a paired `(DesktopNativeRuntime, DesktopRuntimeHandle)` for interactive desktop UI.
-    pub fn new_shared(interactive_dialogs: bool) -> Result<(Self, DesktopRuntimeHandle), NativeError> {
-        let inner = Rc::new(RefCell::new(DesktopRuntimeState::new(interactive_dialogs)?));
+    pub fn new_shared(
+        interactive_dialogs: bool,
+    ) -> Result<(Self, DesktopRuntimeHandle), NativeError> {
+        let inner = Rc::new(RefCell::new(DesktopRuntimeState::new(
+            interactive_dialogs,
+            interactive_dialogs,
+        )?));
         Ok((
             Self {
                 inner: Rc::clone(&inner),
@@ -897,10 +857,22 @@ impl DesktopRuntimeHandle {
         self.inner.borrow_mut().load_default_project()
     }
 
-    pub fn tick_frame(&self, now: Instant) -> (bool, Duration) {
-        let mut st = self.inner.borrow_mut();
-        let active = st.tick_frame(now);
-        (active, st.frame_interval())
+    pub fn tick_frame(&self, now: Instant) -> Duration {
+        self.inner.borrow_mut().tick_frame(now)
+    }
+
+    pub fn monitor_shapes(
+        &self,
+        painter: &egui::Painter,
+        stage_rect: egui::Rect,
+    ) -> Vec<egui::Shape> {
+        let mut state = self.inner.borrow_mut();
+        let DesktopRuntimeState {
+            monitors,
+            monitor_layout,
+            ..
+        } = &mut *state;
+        monitors.shapes(painter, stage_rect, monitor_layout)
     }
 
     pub fn stage_rect(&self) -> Option<[f32; 4]> {
@@ -922,22 +894,30 @@ impl DesktopRuntimeHandle {
                 )
             });
 
-        if !wants_keyboard && !st.input_blocked {
-            for ev in &events {
-                if let egui::Event::Key {
-                    key,
-                    pressed,
-                    repeat,
-                    ..
-                } = ev
-                {
-                    if *repeat {
-                        continue;
-                    }
-                    if let Some(scratch_key) = egui_key_to_scratch_key(*key) {
-                        st.post_key(scratch_key, *pressed);
+        for ev in &events {
+            match ev {
+                egui::Event::WindowFocused(false) => {
+                    for key in std::mem::take(&mut st.pressed_keys) {
+                        st.post_key(key, false);
                     }
                 }
+                egui::Event::Key {
+                    key,
+                    pressed,
+                    repeat: false,
+                    ..
+                } => {
+                    if let Some(key) = egui_key_to_scratch_key(*key) {
+                        if *pressed {
+                            if !wants_keyboard && !st.input_blocked && st.pressed_keys.insert(key) {
+                                st.post_key(key, true);
+                            }
+                        } else if st.pressed_keys.remove(key) {
+                            st.post_key(key, false);
+                        }
+                    }
+                }
+                _ => {}
             }
         }
 
@@ -973,6 +953,9 @@ impl DesktopRuntimeHandle {
                 st.pointer_down_on_stage = false;
                 st.post_pointer(0.0, 0.0, Some(false), sw as f64, sh as f64);
             }
+        } else if st.pointer_down_on_stage {
+            st.pointer_down_on_stage = false;
+            st.post_pointer(0.0, 0.0, Some(false), 1.0, 1.0);
         }
     }
 
@@ -1107,10 +1090,8 @@ impl DesktopStagePresenter {
             if needs_upload {
                 let (w, h, rgba) = st.render_stage_rgba();
                 if w > 0 && h > 0 && rgba.len() == (w as usize * h as usize * 4) {
-                    let image = egui::ColorImage::from_rgba_unmultiplied(
-                        [w as usize, h as usize],
-                        &rgba,
-                    );
+                    let image =
+                        egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
                     match &mut self.rgba_texture {
                         Some(handle) => handle.set(image, egui::TextureOptions::LINEAR),
                         None => {
@@ -1129,64 +1110,148 @@ impl DesktopStagePresenter {
     }
 }
 
-/// Run a headless end-to-end smoke check:
-/// 1. Boot V8 + TurboWarp `scratch-vm` via [`DesktopNativeRuntime::new_headless`].
-/// 2. Load the `.sb3` at `path` (or the built-in pen+motion `.sb3` fixture when `None`).
-/// 3. Trigger `Command::GreenFlag` and step 10 frames.
-/// 4. Render the stage to RGBA8 via `rw-stage-render` and verify non-empty pixel output.
-/// 5. Save `.sb3` back via `rw-host-core::sb3::Sb3Project` and validate the round-tripped archive.
-pub fn run_smoke_sb3(path: Option<&Path>) -> Result<SmokeReport, String> {
-    let mut rt = DesktopNativeRuntime::new_headless().map_err(|e| e.to_string())?;
+/// Run the desktop host without creating a window or opening native dialogs.
+pub fn run_smoke_sb3(path: Option<&Path>, realtime_audio: bool) -> Result<SmokeReport, String> {
+    let mut rt = DesktopNativeRuntime {
+        inner: Rc::new(RefCell::new(
+            DesktopRuntimeState::new(false, realtime_audio).map_err(|err| err.to_string())?,
+        )),
+    };
     match path {
-        Some(p) => rt.load_sb3_file(p)?,
-        None => {
-            let fixture = rw_native_runtime::sb3::build_pen_motion_sb3();
-            rt.load_sb3_bytes(&fixture)?;
-        }
+        Some(path) => rt.load_sb3_file(path)?,
+        None => rt.load_sb3_bytes(&crate::native_smoke_fixture::build()?)?,
     }
     let load_events = rt.poll();
-    let target_count = load_events
-        .iter()
-        .rev()
-        .find_map(|ev| match ev {
-            Event::TargetsUpdate { targets, .. } => Some(targets.len()),
-            _ => None,
-        })
-        .unwrap_or(0);
+    let Some(targets) = load_events.iter().rev().find_map(|ev| match ev {
+        Event::TargetsUpdate { targets, .. } => Some(targets),
+        _ => None,
+    }) else {
+        return Err("No target snapshot after project load".into());
+    };
+    let target_count = targets.len();
+    let mut costume_bytes = 0;
+    let mut sound_frames = 0;
+    if let Some(sprite) = targets.iter().find(|target| !target.is_stage) {
+        if !sprite.costumes.is_empty() {
+            rt.send(Command::GetCostumeAsset {
+                target: sprite.id.clone(),
+                index: 0,
+            });
+            rt.send(Command::GetCostumeThumbnail {
+                target: sprite.id.clone(),
+                index: 0,
+            });
+        }
+        if !sprite.sounds.is_empty() {
+            rt.send(Command::Raw {
+                method: "getSoundBuffer".to_owned(),
+                args_json: json!([0, sprite.id]).to_string(),
+            });
+        }
+        for event in rt.poll() {
+            match event {
+                Event::CostumeThumbnail { png, .. } => costume_bytes = png.len(),
+                Event::SoundData { samples, .. } => sound_frames = samples.len(),
+                Event::Error { message, .. } => return Err(message),
+                _ => {}
+            }
+        }
+    }
 
     rt.send(Command::GreenFlag);
-    let steps_executed = 10u32;
+    let steps_executed = 10;
     for _ in 0..steps_executed {
-        rt.step_frame().map_err(|e| e.to_string())?;
+        rt.step_frame().map_err(|err| err.to_string())?;
     }
-    let _ = rt.poll();
+    let run_events = rt.poll();
+    let monitor_count = run_events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            Event::MonitorsUpdate { monitors_json } => {
+                serde_json::from_str::<Vec<Value>>(monitors_json).ok()
+            }
+            _ => None,
+        })
+        .map_or(0, |monitors| {
+            monitors
+                .iter()
+                .filter(|monitor| monitor["visible"] == true)
+                .count()
+        });
 
     let (w, h, rgba) = rt.render_stage_rgba();
-    let expected_bytes = (w as usize) * (h as usize) * 4;
-    if rgba.is_empty() || rgba.len() != expected_bytes {
+    if rgba.is_empty() || rgba.len() != w as usize * h as usize * 4 {
         return Err(format!(
-            "Invalid RGBA stage output: got {} bytes, expected {} ({}x{})",
-            rgba.len(),
-            expected_bytes,
-            w,
-            h
+            "Invalid RGBA stage output ({} bytes for {w}x{h})",
+            rgba.len()
         ));
     }
     let non_white_pixels = rgba
         .as_chunks::<4>()
         .0
         .iter()
-        .filter(|px| px[0] != 255 || px[1] != 255 || px[2] != 255)
+        .filter(|pixel| pixel[..3] != [255; 3])
         .count();
-
-    let saved = rt.save_sb3_bytes()?;
-    // Verify saved archive parses cleanly through rw-host-core.
-    let reparsed = Sb3Project::from_zip_bytes(&saved)
-        .map_err(|err| format!("Round-tripped .sb3 invalid: {err}"))?;
-    if !reparsed.project_json.is_object() {
-        return Err("Round-tripped project.json is not a JSON object".into());
+    let (audio_mode, nonzero_mix_samples) = rt.with_state_mut(|st| {
+        let audio = st.vm.audio_engine_mut();
+        if realtime_audio {
+            (
+                if audio.is_hardware_active() {
+                    "cpal"
+                } else {
+                    "silent-realtime"
+                },
+                0,
+            )
+        } else {
+            let mut mix = [0.0; 1024];
+            audio.render_frames(&mut mix);
+            (
+                "offline",
+                mix.iter().filter(|&&sample| sample != 0.0).count(),
+            )
+        }
+    });
+    if realtime_audio && path.is_none() {
+        // The fixture plays a quarter-second tone. A live CPAL callback (or
+        // the silent wall-clock fallback) must retire the voice on its own.
+        std::thread::sleep(Duration::from_millis(500));
+        rt.step_frame().map_err(|err| err.to_string())?;
+        let voices = rt
+            .with_state_mut(|st| st.vm.eval_json("runtime.audioEngine.voices.size"))
+            .map_err(|err| err.to_string())?;
+        if voices != 0 {
+            return Err("Native audio voice did not complete".into());
+        }
     }
 
+    rt.send(Command::StopAll);
+    rt.step_frame().map_err(|err| err.to_string())?;
+    let stop_events = rt.poll();
+    let stopped = stop_events
+        .iter()
+        .any(|event| matches!(event, Event::RunningChanged { running: false }))
+        && rt
+            .with_state_mut(|st| st.vm.active_thread_count())
+            .map_err(|err| err.to_string())?
+            == 0;
+    if path.is_none()
+        && !(run_events
+            .iter()
+            .any(|event| matches!(event, Event::RunningChanged { running: true }))
+            && stopped
+            && monitor_count == 1
+            && costume_bytes > 0
+            && sound_frames == crate::native_smoke_fixture::SOUND_FRAMES as usize
+            && (realtime_audio || nonzero_mix_samples > 0))
+    {
+        return Err(format!(
+            "Built-in smoke project did not exercise every path (stopped={stopped}, monitors={monitor_count}, costume_bytes={costume_bytes}, sound_frames={sound_frames}, nonzero_mix_samples={nonzero_mix_samples})"
+        ));
+    }
+
+    let saved = rt.save_sb3_bytes()?;
     Ok(SmokeReport {
         stage_width: w,
         stage_height: h,
@@ -1195,6 +1260,12 @@ pub fn run_smoke_sb3(path: Option<&Path>) -> Result<SmokeReport, String> {
         steps_executed,
         saved_sb3_bytes: saved.len(),
         target_count,
+        monitor_count,
+        costume_bytes,
+        sound_frames,
+        nonzero_mix_samples,
+        audio_mode,
+        stopped,
     })
 }
 
@@ -1316,7 +1387,7 @@ mod tests {
         ));
         std::fs::write(&tmp_path, &sb3).expect("write temp sb3");
 
-        let report = run_smoke_sb3(Some(&tmp_path)).expect("run_smoke_sb3");
+        let report = run_smoke_sb3(Some(&tmp_path), false).expect("run_smoke_sb3");
         let _ = std::fs::remove_file(&tmp_path);
 
         assert_eq!((report.stage_width, report.stage_height), (480, 360));
@@ -1337,6 +1408,94 @@ mod tests {
         let saved = rt.save_sb3_bytes().expect("save_sb3_bytes");
         let parsed = Sb3Project::from_zip_bytes(&saved).expect("parse saved sb3");
         assert!(parsed.project_json.get("targets").is_some());
+    }
+
+    #[test]
+    fn built_in_smoke_checks_assets_monitors_audio_and_stop() {
+        let report = run_smoke_sb3(None, false).expect("run built-in smoke project");
+        assert_eq!(
+            report.sound_frames,
+            crate::native_smoke_fixture::SOUND_FRAMES as usize
+        );
+        assert!(report.nonzero_mix_samples > 0);
+        assert_eq!(report.monitor_count, 1);
+        assert!(report.costume_bytes > 0);
+        assert!(report.stopped);
+    }
+
+    #[test]
+    fn native_layout_composites_stage_texture_and_monitor_shapes() {
+        let (mut rt, handle) = DesktopNativeRuntime::new_shared(false).unwrap();
+        rt.load_sb3_bytes(&crate::native_smoke_fixture::build().unwrap())
+            .unwrap();
+        handle.tick_frame(Instant::now()); // The project is idle.
+        let events = rt.poll();
+        let monitor = events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::MonitorsUpdate { monitors_json } => {
+                    serde_json::from_str::<Vec<Value>>(monitors_json)
+                        .ok()?
+                        .pop()
+                }
+                _ => None,
+            })
+            .expect("idle step updates monitors");
+        assert_eq!(monitor["value"], 42);
+        assert_eq!(monitor["x"], 5);
+
+        let ctx = egui::Context::default();
+        rw_theme::Theme::default().install(&ctx);
+        let mut presenter = DesktopStagePresenter::new(None);
+        let stage_rect =
+            egui::Rect::from_min_size(egui::pos2(800.0, 90.0), egui::vec2(240.0, 180.0));
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let texture = presenter
+                .prepare_stage_texture(ui.ctx(), &handle, stage_rect)
+                .unwrap();
+            assert!(matches!(texture, egui::TextureId::Managed(_)));
+            let shapes = handle.monitor_shapes(ui.painter(), stage_rect);
+            assert!(!shapes.is_empty());
+            let egui::Shape::Rect(monitor) = &shapes[0] else {
+                panic!("monitor should start with a background rectangle");
+            };
+            assert_eq!(monitor.rect.min, egui::pos2(802.5, 92.5));
+        });
+        assert!(!output.textures_delta.set.is_empty());
+    }
+
+    #[test]
+    fn smart_save_keeps_associated_path_and_new_project_clears_it() {
+        let path =
+            std::env::temp_dir().join(format!("rustwarp-smart-save-{}.sb3", std::process::id()));
+        std::fs::write(&path, crate::native_smoke_fixture::build().unwrap()).unwrap();
+        let (mut rt, handle) = DesktopNativeRuntime::new_shared(false).unwrap();
+        rt.load_sb3_file(&path).unwrap();
+        rt.send(Command::Raw {
+            method: "tw.smartSave".into(),
+            args_json: "[]".into(),
+        });
+        handle.tick_frame(Instant::now());
+        assert!(
+            rt.poll()
+                .iter()
+                .any(|event| matches!(event, Event::ProjectSaved { .. }))
+        );
+        let saved = Sb3Project::from_zip_bytes(&std::fs::read(&path).unwrap()).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(saved.assets.keys().any(|name| name.ends_with(".wav")));
+        assert!(saved.assets.keys().any(|name| name.ends_with(".png")));
+
+        handle.load_default_project().unwrap();
+        assert!(rt.poll().iter().any(|event| matches!(
+            event,
+            Event::FileSystemAccessChanged {
+                handle_name: None,
+                ..
+            }
+        )));
+        assert!(rt.with_state(|state| state.current_file_path.is_none()));
     }
 
     #[test]
@@ -1364,7 +1523,7 @@ mod tests {
     }
 
     #[test]
-    fn security_policy_integration_trusts_builtins_and_prompts_for_untrusted_extensions() {
+    fn desktop_loads_builtin_extensions_and_rejects_custom_extensions() {
         let mut rt = DesktopNativeRuntime::new_headless().expect("create runtime");
 
         // All 6 built-in native software extensions are pre-registered as trusted.
@@ -1385,38 +1544,22 @@ mod tests {
             SecurityDecision::Allow
         );
 
-        // Untrusted third-party URL triggers a SecurityManagerPrompt event.
-        let untrusted = "https://example.com/custom-ext.js";
         rt.send(Command::Raw {
             method: "extensionManager.loadExtensionURL".into(),
-            args_json: json!([untrusted]).to_string(),
+            args_json: json!(["pen"]).to_string(),
         });
-        let events = rt.poll();
-        let prompt_id = events
-            .iter()
-            .find_map(|ev| match ev {
-                Event::SecurityManagerPrompt { id, url, .. } if url == untrusted => Some(*id),
-                _ => None,
-            })
-            .expect("expected SecurityManagerPrompt for untrusted extension");
-
-        // User approval updates SecurityPolicy for the session and closes the prompt.
-        rt.send(Command::Raw {
-            method: "tw.securityManagerResponse".into(),
-            args_json: json!([prompt_id, true, false]).to_string(),
-        });
-        let resp_events = rt.poll();
-        assert!(
-            resp_events
-                .iter()
-                .any(|ev| matches!(ev, Event::SecurityManagerClose { id } if *id == prompt_id))
-        );
         assert_eq!(
-            rt.evaluate_security_capability(&SecurityCapability::LoadExtension {
-                url: untrusted.into(),
-            }),
-            SecurityDecision::Allow
+            rt.with_state_mut(|st| st
+                .vm
+                .eval_json("vm.extensionManager.isExtensionLoaded('pen')")
+                .unwrap()),
+            true
         );
+        rt.send(Command::Raw {
+            method: "extensionManager.loadExtensionURL".into(),
+            args_json: json!(["https://example.com/custom-ext.js"]).to_string(),
+        });
+        assert!(rt.poll().iter().any(|event| matches!(event, Event::ExtensionLoadError { message } if message.contains("unavailable"))));
     }
 
     #[test]

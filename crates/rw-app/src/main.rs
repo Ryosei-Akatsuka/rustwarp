@@ -7,6 +7,10 @@
 
 #[cfg(not(target_arch = "wasm32"))]
 mod native_host;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_monitors;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_smoke_fixture;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop {
@@ -22,22 +26,28 @@ mod desktop {
         project_path: Option<PathBuf>,
         smoke_sb3: Option<Option<PathBuf>>,
         null_runtime: bool,
+        smoke_audio_output: bool,
         show_help: bool,
     }
 
     fn parse_cli_args(args: impl IntoIterator<Item = String>) -> Result<CliArgs, String> {
         let mut parsed = CliArgs::default();
-        let mut iter = args.into_iter().skip(1);
+        let mut iter = args.into_iter().skip(1).peekable();
         while let Some(arg) = iter.next() {
             match arg.as_str() {
                 "-h" | "--help" => parsed.show_help = true,
                 "--null-runtime" => parsed.null_runtime = true,
+                "--audio-output" => parsed.smoke_audio_output = true,
                 "--smoke-sb3" => {
-                    let next = iter.next();
-                    match next.as_deref() {
-                        Some("--builtin") | None => parsed.smoke_sb3 = Some(None),
-                        Some(path) => parsed.smoke_sb3 = Some(Some(PathBuf::from(path))),
-                    }
+                    let path = match iter.peek().map(String::as_str) {
+                        Some("--builtin") => {
+                            iter.next();
+                            None
+                        }
+                        Some(path) if !path.starts_with('-') => iter.next().map(PathBuf::from),
+                        _ => None,
+                    };
+                    parsed.smoke_sb3 = Some(path);
                 }
                 flag if flag.starts_with("--smoke-sb3=") => {
                     let val = &flag["--smoke-sb3=".len()..];
@@ -55,6 +65,9 @@ mod desktop {
                 }
             }
         }
+        if parsed.smoke_audio_output && parsed.smoke_sb3.is_none() {
+            return Err("--audio-output requires --smoke-sb3".into());
+        }
         Ok(parsed)
     }
 
@@ -67,6 +80,7 @@ mod desktop {
              \n\
              OPTIONS:\n\
                --smoke-sb3 [path|--builtin]  Run headless V8 + StageRenderer + .sb3 round-trip smoke test\n\
+               --audio-output                Use the desktop audio backend for --smoke-sb3\n\
                --null-runtime                Launch UI with NullRuntime stub instead of embedded V8\n\
                -h, --help                    Print this help message"
         );
@@ -134,13 +148,9 @@ mod desktop {
             // behind RustWarpApp's rounded-corner masks, 1px stage frame, modals, and popups.
             let stage_slot = ui.painter().add(egui::Shape::Noop);
 
-            let mut repaint_interval = None;
             if let Some(handle) = &self.runtime {
                 handle.forward_egui_input(&ctx);
-                let (active, interval) = handle.tick_frame(Instant::now());
-                if active {
-                    repaint_interval = Some(interval);
-                }
+                ctx.request_repaint_after(handle.tick_frame(Instant::now()));
             }
 
             self.inner.ui(ui, frame);
@@ -152,20 +162,17 @@ mod desktop {
             {
                 let stage_rect = egui::Rect::from_min_size(egui::pos2(x, y), egui::vec2(w, h));
                 if let Some(tex_id) = presenter.prepare_stage_texture(&ctx, handle, stage_rect) {
-                    ui.painter().set(
-                        stage_slot,
-                        egui::Shape::image(
-                            tex_id,
-                            stage_rect,
-                            egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                            egui::Color32::WHITE,
-                        ),
+                    let painter = ui.painter().with_clip_rect(stage_rect);
+                    let image = egui::Shape::image(
+                        tex_id,
+                        stage_rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
                     );
+                    let mut shapes = vec![image];
+                    shapes.extend(handle.monitor_shapes(&painter, stage_rect));
+                    painter.set(stage_slot, egui::Shape::Vec(shapes));
                 }
-            }
-
-            if let Some(interval) = repaint_interval {
-                ctx.request_repaint_after(interval);
             }
         }
     }
@@ -186,10 +193,10 @@ mod desktop {
         }
 
         if let Some(smoke_target) = cli.smoke_sb3 {
-            match run_smoke_sb3(smoke_target.as_deref()) {
+            match run_smoke_sb3(smoke_target.as_deref(), cli.smoke_audio_output) {
                 Ok(report) => {
                     println!(
-                        "smoke-sb3 OK: stage={}x{} rgba={}B non_white_px={} steps={} targets={} saved_sb3={}B",
+                        "smoke-sb3 OK: stage={}x{} rgba={}B non_white_px={} steps={} targets={} saved_sb3={}B monitors={} costume_bytes={} sound_frames={} nonzero_mix_samples={} audio={} stopped={}",
                         report.stage_width,
                         report.stage_height,
                         report.rgba_bytes,
@@ -197,6 +204,12 @@ mod desktop {
                         report.steps_executed,
                         report.target_count,
                         report.saved_sb3_bytes,
+                        report.monitor_count,
+                        report.costume_bytes,
+                        report.sound_frames,
+                        report.nonzero_mix_samples,
+                        report.audio_mode,
+                        report.stopped,
                     );
                     return Ok(());
                 }
