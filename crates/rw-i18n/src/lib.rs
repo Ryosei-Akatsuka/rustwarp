@@ -29,7 +29,7 @@ mod table;
 
 use std::fmt;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use table::Namespace;
 
@@ -95,7 +95,7 @@ static ALL_LOCALES: OnceLock<Vec<Locale>> = OnceLock::new();
 /// back to English. UI caches that bake translated strings (the block
 /// workspace layout, flyout labels, dropdown options) compare this revision so
 /// they rebuild when the pack finally arrives.
-static REVISION: AtomicU64 = AtomicU64::new(0);
+static REVISION: AtomicUsize = AtomicUsize::new(0);
 
 /// Every locale TurboWarp supports, in scratch-l10n's language-menu order.
 pub fn available_locales() -> &'static [Locale] {
@@ -130,7 +130,7 @@ pub fn locale_code() -> &'static str {
 /// Bumped by [`init_locale`], [`set_locale`] and [`install_locale_pack`].
 /// Caches that store translated text should include this value in their key:
 /// a lazily fetched locale pack can land while the locale code is unchanged.
-pub fn revision() -> u64 {
+pub fn revision() -> usize {
     REVISION.load(Ordering::Relaxed)
 }
 

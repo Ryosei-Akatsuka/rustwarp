@@ -149,7 +149,7 @@ type PaletteSignature = (
     bool,
     bool,
     rw_i18n::Locale,
-    u64,
+    usize,
 );
 
 /// LRU cache entry for recently visited sprites so switching back to a 15,000-block sprite
