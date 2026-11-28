@@ -23,6 +23,9 @@ use crate::{
 
 // scratch-paint reducers/fill-style.js:7 (DEFAULT_COLOR = '#9966FF')
 const SCRATCH_PURPLE: Color32 = Color32::from_rgb(153, 102, 255);
+pub(crate) const DEFAULT_ZOOM: f64 = 0.5; // scratch-paint helper/view.js:157-158
+const ZOOM_FIT_PADDING: f64 = 1.5; // scratch-paint helper/view.js:17,201-202 (25% on each side)
+const ZOOM_FIT_MIN_RATIO: f64 = 0.125; // scratch-paint helper/view.js:19,204
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -274,7 +277,7 @@ impl Default for View {
     fn default() -> Self {
         Self {
             center: ARTBOARD.center(),
-            zoom: 0.5, // scratch-paint helper/view.js:158 (resetZoom: paper.project.view.zoom = .5)
+            zoom: DEFAULT_ZOOM,
         }
     }
 }
@@ -925,7 +928,10 @@ impl Editor {
             self.commit_text();
             self.commit_floating();
             self.flush(runtime);
-            if let Some(active) = &self.active {
+            // scratch-paint containers/paper-canvas.jsx:87-90 only saves an initialized view.
+            if let Some(active) = &self.active
+                && !self.fit_next
+            {
                 self.views.insert(active.key.target.clone(), self.view);
             }
             let remembered = self.views.get(target).copied();
@@ -2007,32 +2013,34 @@ impl Editor {
         if !self.ready() || !std::mem::take(&mut self.fit_next) {
             return;
         }
-        // scratch-paint helper/view.js:158 (resetZoom: zoom = 0.5)
-        self.view.zoom = 0.5;
+        self.view.zoom = DEFAULT_ZOOM;
         let conversion_bounds = self.fit_conversion_bounds.take();
         let height_change = if conversion_bounds.is_some() && self.document.is_bitmap() {
             f64::from(toolbar::FORMAT_ROW_DELTA)
         } else {
             0.0
         };
-        let bounds = conversion_bounds.or_else(|| {
-            self.artwork_bounds().map(|bounds| {
-                if self.document.is_bitmap() {
-                    // scratch-paint helper/view.js:18,185 (BUFFER = 50 -> paper.js expand(50) = 25 per side)
-                    bounds.inflate(25.0, 25.0)
-                } else {
-                    bounds
-                }
-            })
+        let bounds = conversion_bounds.or_else(|| match &self.document {
+            Document::Vector(vector) => {
+                let tree = self.scene.as_deref()?;
+                // scratch-paint helper/view.js:187-195 fits the geometry of root items.
+                vector::union_bounds(
+                    (0..vector.items.len()).filter_map(|index| vector::geometry_bounds(tree, index)),
+                )
+            }
+            Document::Bitmap(bitmap) => {
+                // scratch-paint helper/view.js:18,185 (BUFFER = 50 -> paper.js expand(50) = 25 per side)
+                bitmap.bounds().map(|bounds| bounds.inflate(25.0, 25.0))
+            }
         });
-        if let Some(bounds) = bounds {
-            // scratch-paint helper/view.js:17,19,199-204 (0.5 * (1 + 2 * PADDING_PERCENT/100) = 0.75, MIN_RATIO = 0.125)
-            let ratio = (0.75
+        if let Some(bounds) = bounds.filter(|bounds| bounds.width() > 0.0 && bounds.height() > 0.0) {
+            // scratch-paint helper/view.js:196-209
+            let ratio = (DEFAULT_ZOOM * ZOOM_FIT_PADDING
                 * (bounds.width() / f64::from(canvas.width()))
                     .max(bounds.height() / (f64::from(canvas.height()) - height_change).max(1.0)))
-            .clamp(0.125, 1.0);
+            .clamp(ZOOM_FIT_MIN_RATIO, 1.0);
             if ratio < 1.0 {
-                self.view.zoom = 0.5 / ratio;
+                self.view.zoom = DEFAULT_ZOOM / ratio;
                 self.view.center =
                     bounds.center() + Vec2::new(0.0, height_change / (2.0 * self.view.zoom));
             }
@@ -3552,6 +3560,41 @@ mod tests {
         });
         output.textures_delta.clear();
         assert!(!output.shapes.is_empty());
+    }
+
+    #[test]
+    fn first_dango_view_fits_and_centers_the_artwork_after_import() {
+        use crate::default_costume::{DANGO, ROTATION_CENTER};
+
+        let mut editor = Editor::default();
+        let mut runtime = TestRuntime::default();
+        let costume = Costume {
+            asset_id: "dango".into(),
+            data_format: "svg".into(),
+            rotation_center_x: ROTATION_CENTER.x,
+            rotation_center_y: ROTATION_CENTER.y,
+            ..Default::default()
+        };
+        // Canvas client size in the 1280×720 TurboWarp audit fixture.
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(465.0, 393.0));
+        editor.sync(Some(("sprite", 0, &costume)), &mut runtime);
+        editor.fit(canvas);
+        assert!(editor.fit_next, "fit must wait for the asset");
+        editor.on_event(&Event::CostumeAsset {
+            target: "sprite".into(),
+            index: 0,
+            asset_id: costume.asset_id.clone(),
+            data_url: format!("data:image/svg+xml;base64,{}", STANDARD.encode(DANGO)),
+        });
+        editor.sync(Some(("sprite", 0, &costume)), &mut runtime);
+        editor.fit(canvas);
+
+        // scratch-paint helper/view.js:199-207 and scratch-gui lib/default-project/dango-cat.svg:1.
+        let expected_height = f64::from(canvas.height()) / 1.5;
+        let artwork_height = 2.0 * 117.72954;
+        assert!((editor.view.zoom * artwork_height - expected_height).abs() < 0.001);
+        assert!(editor.view.center.distance(ARTBOARD.center()) < 0.001);
+        assert!(!editor.fit_next);
     }
 
     #[test]
