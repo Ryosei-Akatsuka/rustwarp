@@ -214,6 +214,18 @@ def check_health(report: dict) -> list[str]:
     )
     audio = report.get("audio") or {}
     lines.append(f"audio: active voices {audio.get('active_voices')}")
+    renderer_end = report.get("renderer_end") or {}
+    lines.append(
+        f"renderer at end: {renderer_end.get('drawables')} drawables, "
+        f"{renderer_end.get('skins')} skins"
+    )
+    require(
+        (renderer_end.get("drawables") or 0) > 0,
+        "the stage renderer lost all drawables while the project ran",
+    )
+    threads = report.get("threads") or 0
+    lines.append(f"threads alive at end: {threads}")
+    require(threads <= 4000, f"{threads} scratch-vm threads alive; looks like a thread leak")
     lines.append(f"total wall time: {report.get('elapsed_ms')} ms")
     return lines
 

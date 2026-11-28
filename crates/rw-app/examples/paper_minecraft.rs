@@ -581,7 +581,8 @@ mod desktop {
             "frames": world_frames,
             "ms": world_started.elapsed().as_millis() as u64,
             "done": world_done,
-            "max_threads": world_threads_max,            "threads": thread_count(&mut rt),
+            "max_threads": world_threads_max,
+            "threads": thread_count(&mut rt),
             "level_tiles": level_tiles,
             "progress": world_progress,
         });
@@ -707,6 +708,30 @@ mod desktop {
         );
         report["clones"] = clones;
         report["threads"] = json!(thread_count(&mut rt));
+        // A stage must still be alive and correct at the end of the run: no thread leak, no
+        // renderer teardown, and the last frame must still be a real scene rather than white.
+        let (wf, hf, last_rgba) = rt.render_stage_rgba();
+        let (last_stats, last_json) =
+            dump_frame("22-final", wf, hf, &last_rgba, Some(&prev), &args.out_dir)?;
+        frames.push(last_json);
+        if last_stats.non_white < stage_pixels / 4 {
+            diagnostics.push(format!(
+                "the final stage frame is mostly blank ({} of {stage_pixels} pixels drawn)",
+                last_stats.non_white
+            ));
+        }
+        if drawables > 0 {
+            let (drawables_end, skins_end) = rt.renderer_counts();
+            report["renderer_end"] = json!({
+                "drawables": drawables_end,
+                "skins": skins_end,
+            });
+            if drawables_end == 0 || skins_end == 0 {
+                diagnostics.push(
+                    "the stage renderer lost all of its drawables/skins while running".to_owned(),
+                );
+            }
+        }
         report["diagnostics"] = json!(diagnostics);
         report["elapsed_ms"] = json!(started.elapsed().as_millis() as u64);
         report["frames"] = json!(frames);
