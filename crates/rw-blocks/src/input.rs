@@ -1255,7 +1255,9 @@ impl Editor {
 
     pub(super) fn center_workspace(&mut self, rect: Rect) {
         self.pan = self.layout.bounds.map_or(Vec2::ZERO, |bounds| {
-            rect.size() / 2.0 - bounds.center().to_vec2() * self.zoom
+            rect.size() / 2.0
+                - self.hide_flyout_origin_offset
+                - bounds.center().to_vec2() * self.zoom
         });
     }
 
@@ -1281,7 +1283,7 @@ impl Editor {
             .as_deref()
             .is_some_and(|s| s.enabled("columns"));
         let ext_h = if columns {
-            compact.toolbox_ext_btn_height.min(36.0)
+            columns_ext_height(&self.flyout.categories, compact)
         } else if compact.active {
             compact.toolbox_ext_btn_height
         } else {
@@ -1294,15 +1296,20 @@ impl Editor {
         let count = self.flyout.categories.len();
         let mut rects = Vec::with_capacity(count);
         if columns {
-            let row_h = if compact.active { 22.0 } else { 26.0 };
-            let col_w = (categories.width() - 8.0).max(20.0) * 0.5;
+            let row_h = columns_row_height(compact);
+            // scratch-gui/src/addons/addons/columns/style.css:8-10 (columns: 2, column-gap: 0.5rem, padding: 0.25rem)
+            let col_w =
+                (categories.width() - 2.0 * COLUMNS_MENU_PADDING - COLUMNS_COLUMN_GAP).max(20.0)
+                    * 0.5;
             let rtl = rw_i18n::is_rtl();
             for i in 0..count {
-                let row = i / 2;
-                let col = i % 2;
+                let (row, col) = columns_category_row_col(&self.flyout.categories, i);
                 let visual_col = if rtl { 1 - col } else { col };
-                let x = categories.left() + 4.0 + visual_col as f32 * col_w;
-                let y = categories.top() + 4.0 + row as f32 * row_h - self.category_scroll;
+                let x = categories.left()
+                    + COLUMNS_MENU_PADDING
+                    + visual_col as f32 * (col_w + COLUMNS_COLUMN_GAP);
+                let y = categories.top() + COLUMNS_MENU_PADDING + row as f32 * row_h
+                    - self.category_scroll;
                 rects.push(Rect::from_min_size(pos2(x, y), vec2(col_w, row_h)));
             }
         } else {
@@ -1341,9 +1348,9 @@ impl Editor {
             .is_some_and(|s| s.enabled("columns"));
         let (rows, row_h, ext_h) = if columns {
             (
-                self.flyout.categories.len().div_ceil(2) as f32,
-                if compact.active { 22.0 } else { 26.0 },
-                compact.toolbox_ext_btn_height.min(36.0),
+                columns_total_rows(&self.flyout.categories) as f32,
+                columns_row_height(compact),
+                columns_ext_height(&self.flyout.categories, compact),
             )
         } else {
             (
@@ -1370,7 +1377,11 @@ impl Editor {
 
     fn pan_limits(&self, rect: Rect) -> (Vec2, Vec2) {
         let bounds = self.layout.bounds.unwrap_or(Rect::from_pos(Pos2::ZERO));
-        scroll_limits(bounds * self.zoom, rect.size())
+        let (min, max) = scroll_limits(bounds * self.zoom, rect.size());
+        (
+            min - self.hide_flyout_origin_offset,
+            max - self.hide_flyout_origin_offset,
+        )
     }
 
     pub(super) fn scrollbars(&self, workspace: Rect, flyout: Rect) -> Vec<Scrollbar> {
@@ -1449,6 +1460,96 @@ pub(super) fn scroll_limits(bounds: Rect, view: Vec2) -> (Vec2, Vec2) {
 
 pub(super) const EXTENSION_HEIGHT: f32 = 54.0;
 pub(super) const CATEGORY_ROW: f32 = 46.0;
+// scratch-gui/src/addons/addons/columns/style.css:9,10,28,29,35 (1rem = 16px)
+pub(super) const COLUMNS_MENU_PADDING: f32 = 4.0; // 0.25rem (.scratchCategoryMenu padding)
+pub(super) const COLUMNS_COLUMN_GAP: f32 = 8.0; // 0.5rem (.scratchCategoryMenu column-gap)
+pub(super) const COLUMNS_ITEM_PADDING: f32 = 4.0; // 0.25rem (.scratchCategoryMenuItem padding)
+pub(super) const COLUMNS_ITEM_RADIUS: f32 = 14.0; // 0.875rem (.scratchCategoryMenuItem border-radius)
+pub(super) const COLUMNS_BUBBLE_GAP: f32 = 8.0; // 0.5rem (.scratchCategoryItemBubble margin-inline-end)
+
+/// Built-in categories that stay in `.scratchCategoryMenu` (`columns: 2`, column-major)
+/// while extension categories move to `.scratchCategorySecondMenu` (`grid-template-columns: repeat(2, 1fr)`).
+/// Source: scratch-gui/src/addons/addons/columns/userscript.js:89-120.
+pub(super) fn is_columns_builtin_category(id: &str) -> bool {
+    matches!(
+        id,
+        "motion"
+            | "looks"
+            | "sound"
+            | "events"
+            | "control"
+            | "sensing"
+            | "operators"
+            | "variables"
+            | "lists"
+            | "myBlocks"
+    )
+}
+
+/// Row height for a 2-column category item: bubble height (`1.25rem` = 20px,
+/// scratch-blocks/core/css.js:1345-1346; or compact bubble) + `2 * 0.25rem` padding
+/// (scratch-gui/src/addons/addons/columns/style.css:28).
+pub(super) fn columns_row_height(compact: rw_addons::theme::CompactMetrics) -> f32 {
+    compact.toolbox_bubble_size + 2.0 * COLUMNS_ITEM_PADDING
+}
+
+/// Add-extension button area reserved below the 2-column category list:
+/// `2rem` (32px) when no extensions are loaded, `2.25rem` (36px) with extensions
+/// (scratch-gui/src/addons/addons/columns/style.css:17,22).
+pub(super) fn columns_ext_height(
+    categories: &[toolbox::Category],
+    compact: rw_addons::theme::CompactMetrics,
+) -> f32 {
+    let has_extensions = categories
+        .iter()
+        .any(|c| !is_columns_builtin_category(&c.id));
+    let base = if has_extensions { 36.0 } else { 32.0 };
+    if compact.active {
+        compact.toolbox_ext_btn_height.min(base)
+    } else {
+        base
+    }
+}
+
+/// Compute `(row, col)` for category `index` in `columns` addon mode:
+/// built-in categories fill column-major (`columns: 2`), and extension categories fill
+/// row-major in the 2-column grid beneath them (columns/style.css:8,15-16, userscript.js:89-120).
+pub(super) fn columns_category_row_col(
+    categories: &[toolbox::Category],
+    index: usize,
+) -> (usize, usize) {
+    let builtin_count = categories
+        .iter()
+        .filter(|c| is_columns_builtin_category(&c.id))
+        .count();
+    let builtin_rows = builtin_count.div_ceil(2);
+    if categories
+        .get(index)
+        .is_some_and(|c| is_columns_builtin_category(&c.id))
+    {
+        let pos = categories[..index]
+            .iter()
+            .filter(|c| is_columns_builtin_category(&c.id))
+            .count();
+        let rows = builtin_rows.max(1);
+        (pos % rows, pos / rows)
+    } else {
+        let ext_pos = categories[..index]
+            .iter()
+            .filter(|c| !is_columns_builtin_category(&c.id))
+            .count();
+        (builtin_rows + ext_pos / 2, ext_pos % 2)
+    }
+}
+
+pub(super) fn columns_total_rows(categories: &[toolbox::Category]) -> usize {
+    let builtin_count = categories
+        .iter()
+        .filter(|c| is_columns_builtin_category(&c.id))
+        .count();
+    let ext_count = categories.len().saturating_sub(builtin_count);
+    builtin_count.div_ceil(2) + ext_count.div_ceil(2)
+}
 
 pub(super) struct Scrollbar {
     pub track: Rect,

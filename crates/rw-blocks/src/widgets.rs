@@ -961,16 +961,13 @@ impl Editor {
             .unwrap_or(0);
         let pointer = ui.ctx().pointer_hover_pos();
         let rtl = rw_i18n::is_rtl();
-        let bubble = if columns {
-            14.0
-        } else {
-            compact.toolbox_bubble_size
-        };
+        // scratch-blocks/core/css.js:1345-1346 (.scratchCategoryItemBubble { width: 1.25rem; height: 1.25rem; } = 20px)
+        let bubble = compact.toolbox_bubble_size;
         for (i, (category, row)) in self
             .flyout
             .categories
             .iter()
-            .zip(cat_rects.into_iter())
+            .zip(cat_rects)
             .enumerate()
         {
             if !row.intersects(inner.clip_rect()) {
@@ -982,7 +979,11 @@ impl Editor {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if i == selected {
-                inner.rect_filled(row, if columns { 4.0 } else { 0.0 }, palette.get("toolboxSelected"));
+                inner.rect_filled(
+                    row,
+                    if columns { input::COLUMNS_ITEM_RADIUS } else { 0.0 },
+                    palette.get("toolboxSelected"),
+                );
             }
             let colors = self
                 .addon_settings
@@ -990,10 +991,11 @@ impl Editor {
                 .and_then(|settings| settings.block_colors(&category.id, None));
             let label_color = palette.get(if hover { "toolboxHover" } else { "toolboxText" });
             if columns {
+                let inset = input::COLUMNS_ITEM_PADDING + bubble * 0.5;
                 let center = if rtl {
-                    pos2(row.right() - 12.0, row.center().y)
+                    pos2(row.right() - inset, row.center().y)
                 } else {
-                    pos2(row.left() + 12.0, row.center().y)
+                    pos2(row.left() + inset, row.center().y)
                 };
                 if let Some(icon_uri) = &category.icon_uri {
                     render::paint_media(
@@ -1017,21 +1019,26 @@ impl Editor {
                         .as_deref()
                         .and_then(|settings| settings.palette_icon(&category.id))
                     {
-                        egui::Image::new(icon)
-                            .paint_at(ui, Rect::from_center_size(center, vec2(10.0, 10.0)));
+                        egui::Image::new(icon).paint_at(
+                            ui,
+                            Rect::from_center_size(center, Vec2::splat((bubble * 0.6).max(8.0))),
+                        );
                     }
                 }
-                let max_w = (row.width() - 26.0).max(8.0);
+                let label_offset =
+                    input::COLUMNS_ITEM_PADDING + bubble + input::COLUMNS_BUBBLE_GAP;
+                let max_w = (row.width() - label_offset - input::COLUMNS_ITEM_PADDING).max(8.0);
+                // scratch-blocks/core/css.js:1303 (.scratchCategoryMenu { font-size: 0.7rem } = 11.2px)
                 let label_layout = rw_theme::text::layout(
                     ui.ctx(),
                     &category.name,
-                    TextStyle::gui(11.0),
+                    TextStyle::gui(11.2),
                     rw_theme::text::Overflow::Ellipsis(max_w),
                 );
                 let label_x = if rtl {
-                    row.right() - 23.0 - label_layout.size.x
+                    row.right() - label_offset - label_layout.size.x
                 } else {
-                    row.left() + 23.0
+                    row.left() + label_offset
                 };
                 label_layout.paint(
                     &inner,

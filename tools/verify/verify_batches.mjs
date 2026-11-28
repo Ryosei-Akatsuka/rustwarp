@@ -2985,12 +2985,12 @@ async function runBatch6(baseUrl, browser) {
             await page.waitForTimeout(150);
             const ddFilteredPng = await capturePng(page, shot('b6_sensing_of_filtered'));
             const ddFilteredDiff = diffRegion(wsPng, ddFilteredPng, { x: 310, y: 230, w: 360, h: 350 });
-            // Click where the first filtered item sits (just below the 28px search input at top of dropdown)
+            // Select the filtered item via ArrowDown + Enter (matches authentic TurboWarp
+            // searchable dropdown geometry: 20px PADDING_Y + 16px arrow + 34px searchbar + open pill fill).
             if (ddFilteredDiff.bbox && ddFilteredDiff.bbox.h >= 54) {
-                await page.mouse.click(
-                    Math.round(ddFilteredDiff.bbox.x + ddFilteredDiff.bbox.w / 2),
-                    Math.round(ddFilteredDiff.bbox.y + 42)
-                );
+                await page.keyboard.press('ArrowDown');
+                await waitForFrames(page, 2);
+                await page.keyboard.press('Enter');
                 await waitForFrames(page, 6);
                 await page.waitForTimeout(150);
             }

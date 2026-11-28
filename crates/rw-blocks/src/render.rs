@@ -641,6 +641,32 @@ macro_rules! media_files {
     };
 }
 
+pub(crate) fn media_for_theme_and_icons(
+    file: &str,
+    theme: BlockTheme,
+    dark_icons_override: Option<bool>,
+) -> Option<egui::ImageSource<'static>> {
+    let bare = file.strip_prefix("media://").unwrap_or(file);
+    // scratch-gui/src/addons/addons/editor-theme3/theme3.js:150-151,250-262,333-349
+    let is_theme3_icon = matches!(
+        bare,
+        "repeat.svg"
+            | "rotate-left.svg"
+            | "rotate-right.svg"
+            | "extensions/pen-block-icon.svg"
+            | "extensions/music-block-icon.svg"
+            | "extensions/text2speech-block-icon.svg"
+            | "extensions/translate-block-icon.svg"
+            | "extensions/videoSensing-block-icon.svg"
+    );
+    let effective_theme = match (is_theme3_icon, dark_icons_override) {
+        (true, Some(true)) => BlockTheme::HighContrast,
+        (true, Some(false)) => BlockTheme::Three,
+        _ => theme,
+    };
+    media_for_theme(bare, effective_theme)
+}
+
 pub(crate) fn media_for_theme(
     file: &str,
     theme: BlockTheme,
@@ -2385,8 +2411,11 @@ pub(crate) fn paint_media(painter: &Painter, source: &str, rect: Rect) {
 
 pub(crate) fn paint_media_flipped(painter: &Painter, source: &str, rect: Rect, flip_x: bool) {
     let theme = active_block_theme(painter.ctx());
-    let Some(source) =
-        media_for_theme(source, theme).or_else(|| extension_image(painter.ctx(), source))
+    let dark_icons = rw_addons::Addons::settings_for(painter.ctx())
+        .and_then(|settings| settings.field_colors())
+        .map(|fc| fc.dark_icons);
+    let Some(source) = media_for_theme_and_icons(source, theme, dark_icons)
+        .or_else(|| extension_image(painter.ctx(), source))
     else {
         return;
     };
@@ -2487,6 +2516,44 @@ mod tests {
     }
 
     #[test]
+    fn editor_theme3_dark_icons_override_switches_turn_repeat_and_extension_icons() {
+        use super::{BlockTheme, media_for_theme_and_icons};
+
+        for icon in ["rotate-right.svg", "rotate-left.svg", "repeat.svg", "media://repeat.svg"] {
+            // editor-theme3 `text: "black"` / `"colorOnWhite"` (`dark_icons = true`) on Three theme
+            // must resolve to the black HighContrast SVG bytes (`#000` fill, distinct URI).
+            let dark = media_for_theme_and_icons(icon, BlockTheme::Three, Some(true))
+                .unwrap_or_else(|| panic!("missing dark icon for {icon}"));
+            let egui::ImageSource::Bytes { uri, bytes } = dark else {
+                panic!("expected bytes source for dark {icon}");
+            };
+            assert!(uri.starts_with("bytes://blockly-hc/"), "expected hc uri for {icon}, got {uri}");
+            let svg = std::str::from_utf8(&bytes).unwrap();
+            assert!(svg.contains("#000"), "expected dark fill in {icon} SVG");
+
+            // editor-theme3 `text: "white"` / `"colorOnBlack"` (`dark_icons = false`) on HighContrast
+            // theme must force white icons (`bytes://blockly/...`).
+            let light = media_for_theme_and_icons(icon, BlockTheme::HighContrast, Some(false))
+                .unwrap_or_else(|| panic!("missing light icon for {icon}"));
+            let egui::ImageSource::Bytes { uri: light_uri, .. } = light else {
+                panic!("expected bytes source for light {icon}");
+            };
+            assert!(
+                light_uri.starts_with("bytes://blockly/"),
+                "expected default white uri for {icon}, got {light_uri}"
+            );
+        }
+
+        // Non-theme3 icons (e.g. zoom-in.svg) must keep the base BlockTheme untouched.
+        let zoom = media_for_theme_and_icons("zoom-in.svg", BlockTheme::Three, Some(true))
+            .expect("zoom-in.svg resolves");
+        let egui::ImageSource::Bytes { uri, .. } = zoom else {
+            panic!("expected bytes source for zoom-in.svg");
+        };
+        assert!(uri.starts_with("bytes://blockly/"), "unexpected override for zoom-in.svg: {uri}");
+    }
+
+    #[test]
     fn uniform_stroke_scaling_matches_svg_across_zoom_levels() {
         use super::stroke_params;
 
@@ -2546,7 +2613,7 @@ mod tests {
 
         assert_eq!(ATLAS_PAD, 1 << (ATLAS_MIPS - 1));
         assert_eq!(ATLAS_PAD, 16);
-        assert!(CELL_BORDER >= 2, "cell border must leave >=1px transparent guard ring inside clip");
+        const { assert!(CELL_BORDER >= 2, "cell border must leave >=1px transparent guard ring inside clip") };
 
         let mut shelf = AtlasShelf::new(256, 256);
         assert_eq!(shelf.generation, 1);
