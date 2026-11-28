@@ -487,14 +487,21 @@ breakdown named three separate causes.
    medium and bold weights immediately after VM initialization, while the page is
    blocked on the Wasm fetch and the main thread is otherwise idle.
 
-3. **The GPU device is warmed before the first egui pass.** `wgpu-init` is only
-   6–15 ms because `requestDevice` resolves as soon as the adapter returns a
-   device handle; the GPU process still has to create the real device before the
-   first submission can run, and that wait landed in `first-paint-present`
-   (~390 ms on both cold and warm, with ±4 ms spread, which is the signature of
-   one-time setup rather than of frame content). `RustWarpApp::new` now submits a
-   one-pixel clear right away, so device creation overlaps the ~200 ms first
-   pass instead of following it.
+3. **The GPU device is warmed before the first egui pass, and the WebGL2
+   alternative was measured and rejected.** `wgpu-init` is only 6–15 ms because
+   `requestDevice` resolves as soon as the adapter returns a device handle; the
+   GPU process still has to create the real device before the first submission
+   can run. `RustWarpApp::new` now submits a one-pixel clear immediately, so that
+   work overlaps the first pass instead of following it. Rendering the editor
+   canvas through wgpu's GL backend (WebGL2) instead of WebGPU removes the
+   second GPU API next to `scratch-render`'s WebGL2 context, and it did cut warm
+   `first-paint-present` to 215 ms — but `wgpu-init` became synchronous (~205 ms
+   cold, up from 74 ms), cold Editor Ready regressed from 0.92× to 1.07× of
+   TurboWarp, and it makes every browser depend on WebGL2 for the editor layer.
+   The WebGPU path stayed; the trial was reverted after measurement.
+   `first-paint-main-thread`, a zero-delay task scheduled at the end of the first
+   pass, lands with `first-paint-present` on both backends, so the remaining
+   ~390 ms is one-time GPU work serialized after the UI pass, not frame content.
 
 4. **Diagnostics.** `?perf=1` now also records `first-pass-menu-bar-layout`,
    `first-pass-menu-bar-items`, `first-pass-menu-bar-right` (which part of the
