@@ -275,7 +275,26 @@ impl SettingsPage {
         }
         if (!self.first_frame && self.search.is_empty())
             || (!response.has_focus()
-                && ui.input_mut(|input| input.consume_key(egui::Modifiers::COMMAND, egui::Key::F)))
+                && ui.input_mut(|input| {
+                    let mut matched = false;
+                    input.events.retain(|event| {
+                        if !matched
+                            && let egui::Event::Key {
+                                key: egui::Key::F,
+                                pressed: true,
+                                modifiers,
+                                ..
+                            } = event
+                            && modifiers.matches_exact(egui::Modifiers::COMMAND)
+                        {
+                            matched = true;
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    matched
+                }))
         {
             response.request_focus();
         }

@@ -36,6 +36,57 @@ function fastParseViewBox(svgData) {
     return {x, y, width, height};
 }
 
+const PIXELATED_STYLE = 'image-rendering: optimizespeed; image-rendering: pixelated;';
+const SVG_DIM_ATTR_RE = (name) => new RegExp(`\\b${name}\\s*=\\s*["']([^"']*)["']`, 'i');
+const STYLE_ATTR_RE = /\bstyle\s*=\s*(["'])([\s\S]*?)\1/i;
+
+// Lightweight normalization for single-<image> SVGs on the raw-svg-blob fast path:
+// 1) Ensures <svg> has explicit numeric width/height matching viewBox (without them,
+//    SVGSkin.createMIP(2) at DPR=2 clips/scales the SVG incorrectly and breaks touching color).
+// 2) Injects `@turbowarp/scratch-svg-renderer`'s pixelated image-rendering style onto <image>.
+// Returns null if the markup is unusual so caller falls back to full loadSvgString normalization.
+function normalizeRawSingleImageSvg(svgData, vb) {
+    const svgMatch = SVG_OPEN_RE.exec(svgData);
+    if (!svgMatch) return null;
+    let svgOpen = svgMatch[0];
+    const hasWidth = SVG_DIM_ATTR_RE('width').exec(svgOpen);
+    const hasHeight = SVG_DIM_ATTR_RE('height').exec(svgOpen);
+    // If width or height uses percentage/em/etc. (not plain number / px), defer to full loadSvgString.
+    const isPlainNumOrPx = m => /^\s*[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?(?:px)?\s*$/i.test(m[1]);
+    if ((hasWidth && !isPlainNumOrPx(hasWidth)) || (hasHeight && !isPlainNumOrPx(hasHeight))) {
+        return null;
+    }
+    let extraAttrs = '';
+    if (!hasWidth) extraAttrs += ` width="${vb.width}"`;
+    if (!hasHeight) extraAttrs += ` height="${vb.height}"`;
+    if (extraAttrs) {
+        const selfClose = svgOpen.endsWith('/>');
+        svgOpen = selfClose
+            ? `${svgOpen.slice(0, -2)}${extraAttrs}/>`
+            : `${svgOpen.slice(0, -1)}${extraAttrs}>`;
+    }
+    let out = svgData.slice(0, svgMatch.index) + svgOpen + svgData.slice(svgMatch.index + svgMatch[0].length);
+
+    IMAGE_TAG_RE.lastIndex = 0;
+    const imgMatch = IMAGE_TAG_RE.exec(out);
+    if (!imgMatch) return null;
+    let imgTag = imgMatch[0];
+    const styleMatch = STYLE_ATTR_RE.exec(imgTag);
+    if (styleMatch) {
+        if (!/image-rendering\s*:/i.test(styleMatch[2])) {
+            const quote = styleMatch[1];
+            const replacement = `style=${quote}${PIXELATED_STYLE} ${styleMatch[2]}${quote}`;
+            imgTag = imgTag.slice(0, styleMatch.index) + replacement + imgTag.slice(styleMatch.index + styleMatch[0].length);
+        }
+    } else {
+        const selfClose = imgTag.endsWith('/>');
+        imgTag = selfClose
+            ? `${imgTag.slice(0, -2)} style="${PIXELATED_STYLE}"/>`
+            : `${imgTag.slice(0, -1)} style="${PIXELATED_STYLE}">`;
+    }
+    return out.slice(0, imgMatch.index) + imgTag + out.slice(imgMatch.index + imgMatch[0].length);
+}
+
 // Fast-path detector for SVGs that only wrap a single embedded raster <image xlink:href="data:image/...">
 // (e.g. CharFX / video-to-SVG frames). Bypasses synchronous DOMParser + XMLSerializer completely.
 function detectSingleImageWrapper(svgData, vb) {
@@ -184,8 +235,24 @@ export function installFastSvgSkin(renderer) {
 
         const origSetSVG = proto.setSVG;
         const origGetTexture = proto.getTexture;
+        const origCreateMIP = proto.createMIP;
         const origUpdateSilhouette = proto.updateSilhouette;
         const origDispose = proto.dispose;
+
+        if (typeof origCreateMIP === 'function') {
+            proto.createMIP = function (scale) {
+                if (this._rwDirectRaster && this._context) {
+                    const prev = this._context.imageSmoothingEnabled;
+                    this._context.imageSmoothingEnabled = false;
+                    try {
+                        return origCreateMIP.call(this, scale);
+                    } finally {
+                        this._context.imageSmoothingEnabled = prev;
+                    }
+                }
+                return origCreateMIP.call(this, scale);
+            };
+        }
 
         const revokeBlob = skin => {
             if (skin._rwBlobUrl) {
@@ -213,6 +280,7 @@ export function installFastSvgSkin(renderer) {
             skin._rwPendingSvg = null;
             skin._renderer?._rwPendingSkins?.delete(skin);
             skin._svgImageLoaded = false;
+            skin._rwDirectRaster = false;
 
             const hasCustomFonts = Boolean(
                 skin._renderer?.customFonts && Object.keys(skin._renderer.customFonts).length > 0
@@ -225,15 +293,29 @@ export function installFastSvgSkin(renderer) {
             let width;
             let height;
             let imageSrc;
+            let usedFastWrapper = false;
 
             if (wrapper && wrapper.mode === 'direct-data-uri') {
                 ({x, y, width, height} = wrapper.vb);
                 imageSrc = wrapper.dataUri;
+                skin._rwDirectRaster = true;
+                usedFastWrapper = true;
             } else if (wrapper && wrapper.mode === 'raw-svg-blob') {
-                ({x, y, width, height} = wrapper.vb);
-                const blobUrl = URL.createObjectURL(new Blob([svgData], {type: 'image/svg+xml'}));
-                skin._rwBlobUrl = blobUrl;
-                imageSrc = blobUrl;
+                const normalized = normalizeRawSingleImageSvg(svgData, wrapper.vb);
+                if (normalized !== null) {
+                    ({x, y, width, height} = wrapper.vb);
+                    const blobUrl = URL.createObjectURL(new Blob([normalized], {type: 'image/svg+xml'}));
+                    skin._rwBlobUrl = blobUrl;
+                    imageSrc = blobUrl;
+                    usedFastWrapper = true;
+                } else {
+                    const svgTag = loadSvgString(svgData);
+                    const svgText = serializeSvgToString(svgTag, skin._renderer.customFonts);
+                    ({x, y, width, height} = svgTag.viewBox.baseVal);
+                    const blobUrl = URL.createObjectURL(new Blob([svgText], {type: 'image/svg+xml'}));
+                    skin._rwBlobUrl = blobUrl;
+                    imageSrc = blobUrl;
+                }
             } else {
                 const svgTag = loadSvgString(svgData);
                 const svgText = serializeSvgToString(svgTag, skin._renderer.customFonts);
@@ -267,6 +349,39 @@ export function installFastSvgSkin(renderer) {
             skin._rwLoadPromise = loadPromise;
             tracker?.add(loadPromise);
 
+            // Fallback to upstream origSetSVG while keeping loadPromise pending until the
+            // fallback _svgImage finishes decoding (prevents premature _rwPrioritizeRunSkins
+            // resolution and blank Frame-0 pen_stamp).
+            const fallbackToOrigSetSVG = () => {
+                skin._rwDirectRaster = false;
+                try {
+                    origSetSVG.call(skin, svgData, rotationCenter);
+                } catch {
+                    finishLoad();
+                    return;
+                }
+                if (skin._svgImageLoaded || !skin._svgImage) {
+                    finishLoad();
+                    return;
+                }
+                const origOnload = skin._svgImage.onload;
+                const origOnerror = skin._svgImage.onerror;
+                skin._svgImage.onload = (...args) => {
+                    try {
+                        origOnload?.apply(skin._svgImage, args);
+                    } finally {
+                        finishLoad();
+                    }
+                };
+                skin._svgImage.onerror = (...args) => {
+                    try {
+                        origOnerror?.apply(skin._svgImage, args);
+                    } finally {
+                        finishLoad();
+                    }
+                };
+            };
+
             skin._svgImage.onload = () => {
                 if (skin._rwHydrateGen !== gen) {
                     finishLoad();
@@ -279,12 +394,7 @@ export function installFastSvgSkin(renderer) {
                 if (wrapper?.mode === 'direct-data-uri'
                     && (Math.abs(skin._svgImage.naturalWidth - width) > 0.5
                         || Math.abs(skin._svgImage.naturalHeight - height) > 0.5)) {
-                    finishLoad();
-                    try {
-                        origSetSVG.call(skin, svgData, rotationCenter);
-                    } catch {
-                        // Ignore malformed SVG error after fallback attempt.
-                    }
+                    fallbackToOrigSetSVG();
                     return;
                 }
                 if (width === 0 || height === 0) {
@@ -325,13 +435,8 @@ export function installFastSvgSkin(renderer) {
                 }
                 revokeBlob(skin);
                 // If direct/raw fast-path failed on an unusual SVG, fall back to full normalization.
-                if (wrapper) {
-                    finishLoad();
-                    try {
-                        origSetSVG.call(skin, svgData, rotationCenter);
-                    } catch {
-                        // Ignore malformed SVG error after fallback attempt.
-                    }
+                if (usedFastWrapper) {
+                    fallbackToOrigSetSVG();
                     return;
                 }
                 finishLoad();
