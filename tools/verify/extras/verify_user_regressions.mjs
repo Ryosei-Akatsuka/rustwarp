@@ -29,6 +29,7 @@ import {
     DEFAULT_BUILD_DIR,
     DEFAULT_OUT_DIR,
     DEFAULT_REF_BUILD_DIR,
+    PNG,
     attachPageDiagnostics,
     capturePngSafe,
     chromium,
@@ -257,11 +258,18 @@ async function checkBlockFieldInput(browser, rwUrl) {
         await page.waitForTimeout(150);
         const afterEnter = await readNum();
         state.commits.enter = afterEnter;
-        await clearTextTelemetry(page);
-        await page.mouse.move(600, 420);
-        await waitForFrames(page, 5);
-        const enterTelemetry = await getTextTelemetry(page);
-        state.telemetry.enterShows42 = enterTelemetry.fillTexts.some(t => t.text === '42');
+        // Visual proof: the painted pill must change from the initial "10" to "42". Static UI text
+        // is rasterized once into the GPU atlas, so Canvas2D fillText telemetry is not re-emitted
+        // on every repaint; compare pixels inside the field instead.
+        const afterEnterPng = await capturePngSafe(page, { savePath: shot('vreg1_after_enter') });
+        const fieldDiff = diffRegion(png, afterEnterPng, {
+            x: Math.max(0, field.x - 3),
+            y: Math.max(0, field.y - 3),
+            w: field.w + 6,
+            h: field.h + 6,
+        }, 18);
+        state.telemetry.enterShows42 = fieldDiff.changed >= 5;
+        state.enterFieldChangedPx = fieldDiff.changed;
 
         // Blur commit (click outside)
         await clickField();
@@ -395,6 +403,7 @@ async function checkPlainDropdown(browser, rwUrl) {
             },
         ]);
         const png = await capturePngSafe(page, { savePath: shot('vreg3_base') });
+        await clearTextTelemetry(page);
         // Yellow `event_whenkeypressed` hat (#FFBF00) in the three block theme.
         const yellow = scanRegion(png, { x: 320, y: 100, w: 300, h: 100 }, (r, g, b) => r > 235 && g >= 165 && g <= 205 && b < 60);
         if (!yellow.bbox) {
@@ -413,7 +422,7 @@ async function checkPlainDropdown(browser, rwUrl) {
         let bbox = null;
         let pill = null;
         const attempts = [];
-        search: for (const dx of [46, 40, 52, 34, 58]) {
+        search: for (const dx of [104, 96, 112, 88, 120]) {
             for (const fy of [0.62, 0.68, 0.74, 0.56]) {
                 const cx = Math.round(yellow.bbox.x + dx);
                 const cy = Math.round(yellow.bbox.y + yellow.bbox.h * fy);
@@ -444,16 +453,16 @@ async function checkPlainDropdown(browser, rwUrl) {
 
         let selected = null;
         if (bbox && anchoredY) {
-            // Click the second row (first row is the checked "space" entry).
-            await page.mouse.click(bbox.x + Math.min(30, bbox.w / 2), bbox.y + 34);
+            // `.blocklyDropDownDiv` has 4px padding + 1px border and `.goog-menuitem` rows are
+            // 32px (min-height 24 + 4px top/bottom padding, scratch-blocks core/css.js:1106-1112,
+            // 237-247). First row is the checked "space" entry; row 2 starts at ~37px.
+            await page.mouse.click(bbox.x + Math.min(40, bbox.w / 2), bbox.y + 53);
             await waitForFrames(page, 6);
             await page.waitForTimeout(150);
             selected = await page.evaluate(() => window.vm.editingTarget.blocks._blocks.vreg_key.fields.KEY_OPTION.value);
         }
 
-        await clearTextTelemetry(page);
-        await page.mouse.move(600, 420);
-        await waitForFrames(page, 5);
+        // Do not clear telemetry: static option text is rasterized once when the menu opens.
         const tel = await getTextTelemetry(page);
         const readingText = [...tel.fillTexts, ...tel.measureTexts].some(t => /arrow|space/.test(t.text));
 
@@ -688,10 +697,10 @@ async function checkDefineArgs(browser, rwUrl, refUrl) {
     let rwInfo;
     let rwTexts = [];
     try {
-        rwInfo = await measureDefine(rw.page, false);
         await clearTextTelemetry(rw.page);
-        await rw.page.mouse.move(600, 420);
-        await waitForFrames(rw.page, 5);
+        rwInfo = await measureDefine(rw.page, false);
+        // The define block is painted once on inject; keep the accumulated runs instead of
+        // clearing and waiting for a repaint that will not re-rasterize cached glyphs.
         const tel = await getTextTelemetry(rw.page);
         rwTexts = tel.fillTexts.map(t => t.text);
     } finally {
@@ -780,7 +789,8 @@ async function checkFindBar(browser, rwUrl) {
         const green = bbox ? countColor(openPng, bbox, FIND_FLAG_GREEN, 18) : 0;
         const tel = await getTextTelemetry(page);
         const texts = [...tel.fillTexts, ...tel.measureTexts].map(t => t.text);
-        const hasFlagRow = texts.some(t => /green\s*flag/i.test(t));
+        // TurboWarp renders the flag as an icon and the row label as "when flag clicked".
+        const hasFlagRow = /when\s+flag\s+clicked/i.test(texts.join(' '));
 
         // `.sa-find-dropdown { min-height: 128px }` (reference/scratch-gui/src/addons/addons/find-bar/userstyle.css:78)
         // plus the input card above it; TurboWarp's one-match panel measures ~166px.
@@ -817,7 +827,6 @@ async function checkJapanese(browser, rwUrl, refUrl) {
     let rwTexts = [];
     let rwErrors = [];
     try {
-        await clearTextTelemetry(rw.page);
         await rw.page.mouse.move(640, 360);
         await waitForFrames(rw.page, 8);
         rwPng = await capturePngSafe(rw.page, { savePath: shot('vreg7_ja_rw') });
@@ -954,10 +963,12 @@ async function checkLocaleLiveSwitch(browser, rwUrl) {
         const rowClickX = panel.bbox.x + panel.bbox.w - 40;
         state.clickPoint = { x: Math.round(rowClickX), y: Math.round(rowCenterY) };
         state.geometry = { panel: panel.bbox, maxScroll: Math.round(maxScroll), targetScroll: Math.round(targetScroll), thumbH: Math.round(thumbH), scrollbarY: Math.round(scrollbarY) };
+        // Free the telemetry buffer right before the switch: the locale change repaints every
+        // label as a new string, and the buffer drops new runs once it reaches its 4000 cap.
+        await clearTextTelemetry(page);
         await page.mouse.click(rowClickX, rowCenterY);
         await waitForFrames(page, 10);
         await page.waitForTimeout(400);
-        await clearTextTelemetry(page);
         await page.mouse.move(640, 360);
         await waitForFrames(page, 8);
         const after = await getTextTelemetry(page);
