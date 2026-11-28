@@ -205,6 +205,14 @@
         }
     }
 
+    function monitorVariable(id, opcode) {
+        const monitor = runtime.getMonitorState().get(id);
+        if (!monitor?.visible || monitor.opcode !== opcode) return null;
+        const owner = monitor.targetId == null ? runtime.getTargetForStage() :
+            runtime.getTargetById(monitor.targetId);
+        return owner?.lookupVariableById(id) ? owner : null;
+    }
+
     // Match the web editor's wav-encoder PCM16 output.
     function encodeSoundEdit(pcm) {
         const {sampleRate, channels} = pcm;
@@ -382,6 +390,35 @@
         },
         setVariableValue(targetId, variableId, value) {
             vm.setVariableValue(targetId, variableId, value);
+        },
+        updateStageMonitor(id, changes, edited = true) {
+            if (runtime.requestUpdateMonitor({...changes, id}) && edited) {
+                runtime.emitProjectChanged();
+            }
+        },
+        setStageMonitorValue(id, value) {
+            const owner = monitorVariable(id, 'data_variable');
+            if (owner && Number.isFinite(value)) vm.setVariableValue(owner.id, id, value);
+        },
+        editStageMonitorList(id, operation, index, value) {
+            const owner = monitorVariable(id, 'data_listcontents');
+            const list = owner?.lookupVariableById(id);
+            if (!list || !Array.isArray(list.value)) return;
+            const items = list.value.slice();
+            if (!Number.isInteger(index) || index < 0 || index > items.length) return;
+            if (operation === 'insert' && typeof value === 'string') {
+                items.splice(index, 0, value);
+            } else if (operation === 'replace' && index < items.length && typeof value === 'string') {
+                items[index] = value;
+            } else if (operation === 'remove' && index < items.length) {
+                items.splice(index, 1);
+            } else {
+                return;
+            }
+            if (vm.setVariableValue(owner.id, id, items)) {
+                list._monitorUpToDate = false;
+                runtime.emitProjectChanged();
+            }
         },
         precompile() {
             if (typeof runtime.precompile === 'function') {

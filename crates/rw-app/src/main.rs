@@ -175,7 +175,7 @@ mod desktop {
                         egui::Color32::WHITE,
                     );
                     let mut shapes = vec![image];
-                    shapes.extend(handle.monitor_shapes(&painter, stage_rect));
+                    shapes.extend(handle.show_monitors(ui, stage_rect));
                     painter.set(stage_slot, egui::Shape::Vec(shapes));
                 }
             }
