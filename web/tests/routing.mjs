@@ -298,6 +298,44 @@ function trackResponses(page, origin) {
     return {bad, seen};
 }
 
+/**
+ * Sends a `raw` host command and returns the resulting route state, polling in
+ * the page so a failure reports the real pathname / mode instead of only a
+ * timeout. The Rust UI owns the mode, so the host handler is what a menu click
+ * ultimately calls (`tw.setInEditor` from rw-gui/src/menu_bar.rs:1727).
+ */
+async function driveRoute(page, command, accept, timeout = 20_000) {
+    const deadline = Date.now() + timeout;
+    let state = null;
+    await page.evaluate(payload => {
+        window.__routingErrors = [];
+        const poll = window.rustwarpHost.poll;
+        window.rustwarpHost.poll = () => {
+            const result = poll();
+            for (const event of JSON.parse(result)) {
+                if (event.type === 'error') window.__routingErrors.push(event.message);
+            }
+            return result;
+        };
+        window.rustwarpHost.send(JSON.stringify(payload));
+    }, command);
+    while (Date.now() < deadline) {
+        state = await page.evaluate(() => ({
+            pathname: location.pathname,
+            search: location.search,
+            hash: location.hash,
+            playerOnly: window.rustwarpHost?.playerOnly ?? null,
+            // `buildRouteUrl` writes `link[rel=canonical]` from the live project id
+            // (scratch-gui tw-state-manager-hoc.jsx:227), so it doubles as a probe.
+            canonical: document.querySelector('link[rel=canonical]')?.getAttribute('href') ?? null,
+            errors: window.__routingErrors ?? [],
+        }));
+        if (accept(state)) return state;
+        await page.waitForTimeout(50);
+    }
+    throw new Error(`route did not update: ${JSON.stringify(state)}`);
+}
+
 const ROUTES = [
     {path: '/', mode: 'editor'},
     {path: '/editor', mode: 'editor'},
@@ -499,19 +537,15 @@ async function main() {
 
                     // "See inside" flips mode through `tw.setInEditor`, the same
                     // command the Rust menu bar sends (rw-gui menu_bar.rs:1727).
-                    await page.evaluate(() => window.rustwarpHost.send(JSON.stringify({
-                        type: 'raw', method: 'tw.setInEditor', args_json: '[true]',
-                    })));
-                    await page.waitForFunction(() => location.pathname === '/10128407/editor',
-                        null, {timeout: 15_000});
-                    const editor = await measure(page);
-                    expect('editor mode', editor.playerOnly === false);
+                    const editor = await driveRoute(page,
+                        {type: 'raw', method: 'tw.setInEditor', args_json: '[true]'},
+                        state => state.pathname === '/10128407/editor');
+                    expect('editor mode', editor.playerOnly === false, JSON.stringify(editor));
 
-                    await page.evaluate(() => window.rustwarpHost.send(JSON.stringify({
-                        type: 'raw', method: 'tw.setInEditor', args_json: '[false]',
-                    })));
-                    await page.waitForFunction(() => location.pathname === '/10128407',
-                        null, {timeout: 15_000});
+                    const back = await driveRoute(page,
+                        {type: 'raw', method: 'tw.setInEditor', args_json: '[false]'},
+                        state => state.pathname === '/10128407');
+                    expect('player mode restored', back.playerOnly === true, JSON.stringify(back));
                     return {player: player.pathname, editor: editor.pathname};
                 } finally {
                     await page.close();
@@ -519,7 +553,7 @@ async function main() {
             });
 
         await add('Transitions', 'fullscreen_toggle',
-            'fullscreen button pushes `/<id>/fullscreen` and back', async () => {
+            'fullscreen transition pushes `/<id>/fullscreen` and back', async () => {
                 const page = await context.newPage();
                 page.setDefaultTimeout(TIMEOUT);
                 try {
@@ -527,20 +561,19 @@ async function main() {
                         waitUntil: 'domcontentloaded', timeout: TIMEOUT,
                     });
                     await waitForEditor(page);
-                    await page.evaluate(() => window.rustwarpHost.send(JSON.stringify({
-                        type: 'raw', method: 'tw.syncRoute', args_json: '[false,true]',
-                    })));
-                    await page.waitForFunction(() => location.pathname === '/10128407/fullscreen',
-                        null, {timeout: 15_000});
-                    const full = await measure(page);
-                    expect('search preserved', full.search === '');
+                    // The stage header dispatches `setFullScreen(true)` and the state
+                    // manager pushes `/<id>/fullscreen` (scratch-gui
+                    // containers/stage-header.jsx:101, tw-state-manager-hoc.jsx:384-399).
+                    const full = await driveRoute(page,
+                        {type: 'raw', method: 'tw.syncRoute', args_json: '[false,true]'},
+                        state => state.pathname === '/10128407/fullscreen');
+                    expect('search preserved', full.search === '', full.search);
 
-                    await page.evaluate(() => window.rustwarpHost.send(JSON.stringify({
-                        type: 'raw', method: 'tw.syncRoute', args_json: '[false,false]',
-                    })));
-                    await page.waitForFunction(() => location.pathname === '/10128407/editor',
-                        null, {timeout: 15_000});
-                    return {fullscreen: full.pathname};
+                    const restored = await driveRoute(page,
+                        {type: 'raw', method: 'tw.syncRoute', args_json: '[false,false]'},
+                        state => state.pathname === '/10128407/editor');
+                    expect('back to the editor', restored.playerOnly === false, JSON.stringify(restored));
+                    return {fullscreen: full.pathname, restored: restored.pathname};
                 } finally {
                     await page.close();
                 }
@@ -555,12 +588,9 @@ async function main() {
                         waitUntil: 'domcontentloaded', timeout: TIMEOUT,
                     });
                     await waitForEditor(page);
-                    await page.evaluate(() => window.rustwarpHost.send(JSON.stringify({
-                        type: 'raw', method: 'tw.setInEditor', args_json: '[false]',
-                    })));
-                    await page.waitForFunction(() => location.pathname === '/10128407',
-                        null, {timeout: 15_000});
-                    const state = await measure(page);
+                    const state = await driveRoute(page,
+                        {type: 'raw', method: 'tw.setInEditor', args_json: '[false]'},
+                        next => next.pathname === '/10128407');
                     const params = new URLSearchParams(state.search);
                     expect('fps kept', params.get('fps') === '60', state.search);
                     expect('turbo kept', params.has('turbo'), state.search);
@@ -607,11 +637,11 @@ async function main() {
                         waitUntil: 'domcontentloaded', timeout: TIMEOUT,
                     });
                     await waitForEditor(page);
-                    await page.evaluate(() => window.rustwarpHost.send(JSON.stringify({
-                        type: 'raw', method: 'tw.setInEditor', args_json: '[false]',
-                    })));
-                    await page.waitForFunction(() => location.pathname === '/10128407',
-                        null, {timeout: 15_000});
+                    // Enter player mode from the editor, so history has two entries:
+                    // `/10128407/editor` then `/10128407`.
+                    const player = await driveRoute(page,
+                        {type: 'raw', method: 'tw.setInEditor', args_json: '[false]'},
+                        state => state.pathname === '/10128407');
 
                     await page.goBack({waitUntil: 'domcontentloaded', timeout: TIMEOUT});
                     await page.waitForFunction(() => location.pathname === '/10128407/editor',
@@ -625,7 +655,7 @@ async function main() {
                         null, {timeout: TIMEOUT});
                     const forward = await measure(page);
                     expect('forward to player', forward.playerOnly === true, String(forward.playerOnly));
-                    return {back: back.pathname, forward: forward.pathname};
+                    return {player: player.pathname, back: back.pathname, forward: forward.pathname};
                 } finally {
                     await page.close();
                 }
