@@ -634,12 +634,17 @@ mod tests {
     /// rendered context.
     fn run_frame(ctx: &egui::Context, f: impl FnOnce(&egui::Context)) {
         let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
+        let mut f = Some(f);
         ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
                 ..Default::default()
             },
-            |ui| f(ui.ctx()),
+            |ui| {
+                if let Some(f) = f.take() {
+                    f(ui.ctx());
+                }
+            },
         )
         .drop_without_applying_deltas();
     }
