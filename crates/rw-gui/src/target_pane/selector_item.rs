@@ -125,7 +125,19 @@ fn paint_thumbnail(
             let scale = (rect.width() / texture.size.x)
                 .min(rect.height() / texture.size.y)
                 .min(1.0);
-            let dst = Rect::from_center_size(rect.center(), texture.size * scale);
+            // `.sprite-image` is a replaced `<img>` laid out by the browser, so its box lands on
+            // whole layout pixels and the 32px thumbnail is resampled from integer edges. Keeping
+            // the fractional centre here instead produced an extra antialiased row/column and
+            // shifted the ink by half a pixel against TurboWarp.
+            // reference/scratch-gui/src/components/sprite-selector-item/sprite-selector-item.css:60-64
+            let size = texture.size * scale;
+            let dst = Rect::from_min_size(
+                Pos2::new(
+                    (rect.center().x - size.x / 2.0).round(),
+                    (rect.center().y - size.y / 2.0).round(),
+                ),
+                size,
+            );
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             if let Some(tint) = shadow_tint {
                 for offset in [
