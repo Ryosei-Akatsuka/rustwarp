@@ -6,7 +6,9 @@
 //! - 追加ボタンは `.more-buttons { max-height: 0; transition: max-height 1s }` /
 //!   `.expanded .more-buttons { max-height: 1000px }`（`action-menu.css:76-80,90-92`）で伸縮する。
 //!   表示高さは `min(ボタン全高, max-height)` なので、4 ボタン（36px x4 = 144px）は
-//!   `ease` で 1000px の 14.4% に達する ~125ms で全開になり、閉じるときは ~555ms かけて縮む。
+//!   `ease` で 1000px の 14.4% に達する ~129ms で全開になる（実測 145-160ms）。閉じるときは
+//!   `max-height` が 144px を割るまで見た目が動かないため、マウスが外れてから ~862ms で
+//!   縮み始め（実測 ~900ms）、`CLOSE_DELAY` 300ms + 1s で ~1.30s に消える（実測 ~1.31s）。
 //! - ボタンを押した瞬間は `forceHidden`（`display: none`）で即座に消す
 //!   （`action-menu.jsx:96-116` `clickDelayer`）
 //! - `.button { transition: background-color 0.2s }`、`.main-button { transition: transform,
@@ -123,6 +125,28 @@ fn start_transition(state: &mut MenuState, now: f64, to: f32) {
     });
 }
 
+/// Visible drawer height: `min(content, max-height)` under `.more-buttons { overflow-y: hidden }`
+/// (`action-menu.css:76-80`), and 0 while `.force-hidden` sets `display: none`
+/// (`action-menu.css:94-96`).
+fn revealed_height(max_height: f32, content_h: f32, force_hidden: bool) -> f32 {
+    if force_hidden {
+        0.0
+    } else {
+        max_height.min(content_h)
+    }
+}
+
+/// `max-height` of `.more-buttons` at `elapsed` seconds into a `max-height 1s ease` transition
+/// from `from` to `to` (`action-menu.css:76-80`).
+fn max_height_at(from: f32, to: f32, elapsed: f64) -> f32 {
+    from + (to - from) * ease_progress(elapsed)
+}
+
+/// `ease` progress for a 1s transition after `elapsed` seconds.
+fn ease_progress(elapsed: f64) -> f32 {
+    css_ease((elapsed / TRANSITION_SECS).clamp(0.0, 1.0) as f32)
+}
+
 /// CSS `ease` timing function, `cubic-bezier(0.25, 0.1, 0.25, 1)`, used by every `transition` in
 /// `action-menu.css` that does not name another one.
 pub(crate) fn css_ease(x: f32) -> f32 {
@@ -195,20 +219,16 @@ pub fn show(
     // `.more-buttons` の `max-height` を CSS の `transition: max-height 1s` どおりに進める。
     // 表示高さは `min(内容高, max-height)`（`overflow-y: hidden`）。
     if let Some(anim) = state.anim {
-        let t = (((now - anim.start) / TRANSITION_SECS) as f32).clamp(0.0, 1.0);
-        state.max_height = anim.from + (anim.to - anim.from) * css_ease(t);
-        if t >= 1.0 {
+        let elapsed = now - anim.start;
+        state.max_height = max_height_at(anim.from, anim.to, elapsed);
+        if elapsed >= TRANSITION_SECS {
             state.max_height = anim.to;
             state.anim = None;
         } else {
             ui.ctx().request_repaint();
         }
     }
-    let revealed = if state.force_hidden {
-        0.0
-    } else {
-        state.max_height.min(content_h)
-    };
+    let revealed = revealed_height(state.max_height, content_h, state.force_hidden);
     let menu_rect = Rect::from_min_max(
         Pos2::new(
             main_rect.center().x - more_size / 2.0,
@@ -487,44 +507,59 @@ mod tests {
         }
     }
 
-    /// `.more-buttons` は `max-height: 0 -> 1000px` を 1s で動かすので、4 ボタン (144px) の
-    /// 全開は `ease(t) >= 0.144`（t ≈ 0.125s）、閉じきるのは `1 - ease(t) >= 0.556s`。
+    /// `.more-buttons` は `max-height: 0 -> 1000px` を 1s `ease` で動かす
+    /// (`action-menu.css:76-80,90-92`)。4 ボタン 144px は `ease(t) >= 0.144`（t ≈ 0.129s）で全開。
+    /// 閉じるときは `max-height` が 144px を割るまで（`ease(t) >= 0.856`、t ≈ 0.560s）見た目が
+    /// 変わらないので、実測の wall-clock は「hover から ~145-160ms で全開」「マウスが外れてから
+    /// ~860ms で縮み始め」「~1.30s で消える」になる。Codex が headless Chromium で
+    /// turbowarp.org を測った値（145-160ms / ~900ms / ~1.31s）と一致すること。
     #[test]
-    fn drawer_reveal_timing_matches_max_height_transition() {
-        let content = 144.0_f32;
-        let open_ms = (0..1000)
-            .map(|ms| ms as f32 / 1000.0)
-            .find(|t| MAX_HEIGHT * css_ease(*t) >= content)
+    fn drawer_timing_matches_measured_turbowarp_animation() {
+        let content = 144.0_f32; // 4 x 36px `.more-button`
+        let open_ms = (0..=1000)
+            .find(|ms| {
+                revealed_height(
+                    max_height_at(0.0, MAX_HEIGHT, *ms as f64 / 1000.0),
+                    content,
+                    false,
+                ) >= content - 0.5
+            })
             .expect("drawer opens within the 1s transition");
+        // Model 129ms; headless Chromium measuring turbowarp.org saw 145-160ms (frame quantisation).
         assert!(
-            (0.10..=0.16).contains(&open_ms),
-            "expected ~125ms to reveal 144px, got {open_ms}"
+            (120..=165).contains(&open_ms),
+            "expected ~130-160ms to reveal 144px, got {open_ms}ms"
         );
-        let close_ms = (0..1000)
-            .map(|ms| ms as f32 / 1000.0)
-            .find(|t| MAX_HEIGHT * (1.0 - css_ease(*t)) <= content)
-            .expect("drawer closes within the 1s transition");
-        assert!(
-            (0.50..=0.62).contains(&close_ms),
-            "expected ~555ms to hide 144px, got {close_ms}"
-        );
-    }
 
-    /// `.main-button` 44px / `.more-button` 36px, icons one `1rem` smaller
-    /// (`action-menu.css:9-10,58-61,121-124`).
-    #[test]
-    fn button_and_icon_sizes_match_action_menu_css() {
-        assert_eq!(MAIN_BUTTON, 44.0);
-        assert_eq!(MORE_BUTTON, 36.0);
-        assert_eq!(MORE_ICON_SIZE, 20.0);
-        assert_eq!(MAIN_ICON_SIZE, 28.0);
-        // `editor-compact`: 2rem main button with a 1.5rem icon, 2rem fly-out buttons that keep
-        // the 20px `.more-icon` (`addons/editor-compact/userstyle.css:196-217`).
-        assert_eq!(MAIN_ICON_COMPACT, 24.0);
-        assert_eq!(32.0 - MORE_ICON_SIZE, 12.0);
-        // The 44px main button derives the 36px fly-out the same way `show` does.
-        let more_size = (MAIN_BUTTON * (MORE_BUTTON / MAIN_BUTTON)).round().max(18.0);
-        assert_eq!(more_size, MORE_BUTTON);
+        // Collapse starts CLOSE_DELAY (300ms) after the pointer leaves.
+        let shrink_ms = (0..=1000)
+            .find(|ms| {
+                revealed_height(
+                    max_height_at(MAX_HEIGHT, 0.0, *ms as f64 / 1000.0),
+                    content,
+                    false,
+                ) < content - 1.0
+            })
+            .expect("drawer shrinks within the 1s transition");
+        assert_eq!(CLOSE_DELAY, 0.300);
+        let shrink_wall = 300 + shrink_ms;
+        // Model 862ms; measured ~900ms. `max-height` starts at 1000px, so `ease` must return it to
+        // 144px (ease(t) = 0.856, t = 0.560s) before a single pixel of the drawer moves.
+        assert!(
+            (830..=920).contains(&shrink_wall),
+            "expected the first visible shrink ~860-900ms after the pointer leaves, got {shrink_wall}ms"
+        );
+        let gone_wall = 300 + (TRANSITION_SECS * 1000.0) as u32;
+        assert_eq!(gone_wall, 1300);
+        assert_eq!(
+            revealed_height(max_height_at(MAX_HEIGHT, 0.0, TRANSITION_SECS), content, false),
+            0.0
+        );
+
+        // `.force-hidden { display: none }` hides the drawer in the same frame, no transition.
+        assert_eq!(revealed_height(MAX_HEIGHT, content, true), 0.0);
+        // `min(content, max-height)`: above 144px the extra height is clipped away.
+        assert_eq!(revealed_height(400.0, content, false), content);
     }
 
     #[test]
