@@ -106,7 +106,8 @@ pub(super) fn show_with_addons(
             PrimaryControl::GreenFlag => {
                 let response = ui
                     .interact(rect, ui.scope_id().with("green_flag"), Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(rw_i18n::t("gui.controls.go", "Go"));
                 if state.running {
                     ui.painter()
                         .rect_filled(rect, CornerRadius::same(4), theme.looks_transparent);
@@ -159,13 +160,16 @@ pub(super) fn show_with_addons(
             PrimaryControl::StopAll => {
                 let response = ui
                     .interact(rect, ui.scope_id().with("stop_all"), Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(rw_i18n::t("gui.controls.stop", "Stop"));
                 if response.hovered() {
-                    ui.painter().rect_filled(
-                        rect,
-                        CornerRadius::same(4),
-                        theme.looks_light_transparent,
-                    );
+                    let hover_bg = if state.running {
+                        theme.looks_light_transparent
+                    } else {
+                        theme.looks_light_transparent.gamma_multiply(0.5)
+                    };
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(4), hover_bg);
                 }
                 let opacity = if state.running { 255 } else { 128 };
                 icons::paint_tinted(
@@ -246,7 +250,7 @@ pub(super) fn show_with_addons(
         if remaining_w(cursor) >= total_w {
             let container = next_rect(&mut cursor, total_w, HEIGHT, 0.0);
             if !hide_siblings {
-                let icon = if rtl {
+                let icon = if flow_rtl {
                     Rect::from_min_size(
                         pos2(container.right() - 8.0 - 16.0, y + 8.0),
                         vec2(16.0, 16.0),
@@ -256,7 +260,7 @@ pub(super) fn show_with_addons(
                 };
                 icons::paint(&ind_ui, Icon::Turbo, Filter::None, theme.looks_secondary, icon);
                 if let Some(label) = label {
-                    let (pos, align) = if rtl {
+                    let (pos, align) = if flow_rtl {
                         (pos2(icon.left() - 4.0, y + HEIGHT / 2.0), Align2::RIGHT_CENTER)
                     } else {
                         (pos2(icon.right() + 4.0, y + HEIGHT / 2.0), Align2::LEFT_CENTER)
@@ -281,7 +285,15 @@ pub(super) fn show_with_addons(
         // 0 means "at monitor refresh rate" and 30 is default; neither is displayed.
         if (fps - 30.0).abs() > 0.001 && fps.abs() > 0.001 {
             let fps_str = format_framerate(fps);
-            let label = rw_i18n::t_args("tw.fps", "{framerate} FPS", &[("framerate", &fps_str)]);
+            let raw_label =
+                rw_i18n::t_args("tw.fps", "{framerate} FPS", &[("framerate", &fps_str)]);
+            // Isolate pure-LTR "{framerate} FPS" text in RTL locales so Canvas2D keeps
+            // the same visual order as HTML `<span dir="rtl">60 FPS</span>`.
+            let label = if rtl && raw_label.is_ascii() {
+                format!("\u{2066}{raw_label}\u{2069}")
+            } else {
+                raw_label
+            };
             let needed_w = text::measure(ui.ctx(), &label, indicator_style).x + 8.0;
             if remaining_w(cursor) >= needed_w {
                 let container = next_rect(&mut cursor, needed_w, HEIGHT, 0.0);

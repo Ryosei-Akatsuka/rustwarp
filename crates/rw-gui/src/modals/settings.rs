@@ -173,6 +173,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             0,
                             &t[0],
                             &pal,
+                            theme,
                             rt,
                             SettingKind::Framerate,
                         );
@@ -183,6 +184,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             1,
                             &t[1],
                             &pal,
+                            theme,
                             rt,
                             SettingKind::Interpolation,
                         );
@@ -193,6 +195,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             2,
                             &t[2],
                             &pal,
+                            theme,
                             rt,
                             SettingKind::HighQualityPen,
                         );
@@ -203,6 +206,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             3,
                             &t[3],
                             &pal,
+                            theme,
                             rt,
                             SettingKind::WarpTimer,
                         );
@@ -220,6 +224,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             4,
                             &t[4],
                             &pal,
+                            theme,
                             rt,
                             SettingKind::InfiniteClones,
                         );
@@ -230,6 +235,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             5,
                             &t[5],
                             &pal,
+                            theme,
                             rt,
                             SettingKind::RemoveFencing,
                         );
@@ -240,6 +246,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             6,
                             &t[6],
                             &pal,
+                            theme,
                             rt,
                             SettingKind::RemoveLimits,
                         );
@@ -251,7 +258,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             &rw_i18n::t("tw.settingsModal.dangerZone", "Danger Zone"),
                         );
 
-                        custom_stage_size(ui, content_width, settings, &t[7], &pal, rt);
+                        custom_stage_size(ui, content_width, settings, &t[7], &pal, theme, rt);
                         boolean_setting(
                             ui,
                             content_width,
@@ -259,6 +266,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             8,
                             &t[8],
                             &pal,
+                            theme,
                             rt,
                             SettingKind::DisableCompiler,
                         );
@@ -413,6 +421,27 @@ fn header(ui: &mut Ui, width: f32, pal: &Palette, text: &str) {
     }
 }
 
+fn help_icon_source(theme: &Theme) -> egui::ImageSource<'static> {
+    const HELP_SVG: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/gui/components/tw-settings-modal/help-icon.svg"
+    ));
+    let color = theme.apply_filter_icon_black(Color32::BLACK);
+    let hex = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
+    let svg = HELP_SVG.replacen("<svg ", &format!("<svg fill=\"{hex}\" "), 1);
+    egui::ImageSource::Bytes {
+        uri: format!(
+            "bytes://settings/help-icon-{:02x}{:02x}{:02x}.svg",
+            color.r(),
+            color.g(),
+            color.b()
+        )
+        .into(),
+        bytes: egui::load::Bytes::Shared(svg.into_bytes().into()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn boolean_setting(
     ui: &mut Ui,
     width: f32,
@@ -420,6 +449,7 @@ fn boolean_setting(
     index: usize,
     text: &SettingText,
     pal: &Palette,
+    theme: &Theme,
     rt: &mut dyn Runtime,
     kind: SettingKind,
 ) -> bool {
@@ -526,6 +556,7 @@ fn boolean_setting(
     };
     let mut clicked = ui
         .interact(hit_rect, ui.scope_id().with(("setting", index)), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();
     if frame::checkbox(ui, check, on, pal, &format!("setting-check-{index}")) {
         clicked = true;
@@ -535,17 +566,14 @@ fn boolean_setting(
         pos2(text_x, label_rect.center().y - label_galley.size.y / 2.0),
         pal.text_primary,
     );
-    egui::Image::new(rw_theme::gui_asset!(
-        "components/tw-settings-modal/help-icon.svg"
-    ))
-    .tint(pal.text_primary)
-    .paint_at(ui, help_rect);
+    egui::Image::new(help_icon_source(theme)).paint_at(ui, help_rect);
     let help_resp = ui
         .interact(
             help_rect,
             ui.scope_id().with(("setting-help", index)),
             Sense::click(),
         )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(rw_i18n::t("tw.settingsModal.help", "Click for help"));
     if help_resp.clicked() {
         settings.help_open[index] = !settings.help_open[index];
@@ -570,12 +598,23 @@ fn boolean_setting(
                 detail.left()
             };
             let link_rect = Rect::from_min_size(pos2(fx, y), vec2(fg.size.x.min(inner_w), fg.size.y.max(20.0)));
-            let resp = ui.interact(
-                link_rect,
-                ui.scope_id().with(("custom-fps-link", index)),
-                Sense::click(),
-            );
-            fg.paint(ui.painter(), pos2(fx, y), pal.text_primary);
+            let resp = ui
+                .interact(
+                    link_rect,
+                    ui.scope_id().with(("custom-fps-link", index)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            fg.paint(ui.painter(), pos2(fx, y), pal.link_color);
+            if resp.hovered() {
+                ui.painter().line_segment(
+                    [
+                        pos2(link_rect.left(), link_rect.bottom() - 2.0),
+                        pos2(link_rect.right(), link_rect.bottom() - 2.0),
+                    ],
+                    Stroke::new(1.0, pal.link_color),
+                );
+            }
             if resp.clicked() {
                 wants_framerate_prompt = true;
             }
@@ -588,19 +627,30 @@ fn boolean_setting(
             detail.left()
         };
         let link_rect = Rect::from_min_size(pos2(learn_x, y), vec2(learn_w, learn_size.y.max(20.0)));
-        let resp = ui.interact(
-            link_rect,
-            ui.scope_id().with(("learn-more", index)),
-            Sense::click(),
-        );
+        let resp = ui
+            .interact(
+                link_rect,
+                ui.scope_id().with(("learn-more", index)),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         text::paint_aligned(
             ui.painter(),
             if rtl { pos2(link_rect.right(), link_rect.top()) } else { link_rect.min },
             if rtl { Align2::RIGHT_TOP } else { Align2::LEFT_TOP },
             &learn_label,
             TextStyle::gui(16.0),
-            pal.text_primary,
+            pal.link_color,
         );
+        if resp.hovered() {
+            ui.painter().line_segment(
+                [
+                    pos2(link_rect.left(), link_rect.bottom() - 2.0),
+                    pos2(link_rect.right(), link_rect.bottom() - 2.0),
+                ],
+                Stroke::new(1.0, pal.link_color),
+            );
+        }
         if resp.clicked() {
             open_url(rt, &format!("https://docs.turbowarp.org/{}", text.slug));
         }
@@ -629,6 +679,7 @@ fn custom_stage_size(
     settings: &mut SettingsState,
     text: &SettingText,
     pal: &Palette,
+    theme: &Theme,
     rt: &mut dyn Runtime,
 ) {
     let rtl = rw_i18n::is_rtl();
@@ -777,17 +828,14 @@ fn custom_stage_size(
         send_stage_size(settings, rt);
     }
     let help_rect = Rect::from_center_size(pos2(x + 10.0, controls_cy), vec2(20.0, 20.0));
-    egui::Image::new(rw_theme::gui_asset!(
-        "components/tw-settings-modal/help-icon.svg"
-    ))
-    .tint(pal.text_primary)
-    .paint_at(ui, help_rect);
+    egui::Image::new(help_icon_source(theme)).paint_at(ui, help_rect);
     let help_resp = ui
         .interact(
             help_rect,
             ui.scope_id().with("stage-size-help"),
             Sense::click(),
         )
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(rw_i18n::t("tw.settingsModal.help", "Click for help"));
     if help_resp.clicked() {
         settings.help_open[7] = !settings.help_open[7];
@@ -813,19 +861,30 @@ fn custom_stage_size(
             detail.left()
         };
         let link_rect = Rect::from_min_size(pos2(learn_x, ly), vec2(learn_w, learn_size.y.max(20.0)));
-        let resp = ui.interact(
-            link_rect,
-            ui.scope_id().with("stage-learn-more"),
-            Sense::click(),
-        );
+        let resp = ui
+            .interact(
+                link_rect,
+                ui.scope_id().with("stage-learn-more"),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         text::paint_aligned(
             ui.painter(),
             if rtl { pos2(link_rect.right(), link_rect.top()) } else { link_rect.min },
             if rtl { Align2::RIGHT_TOP } else { Align2::LEFT_TOP },
             &learn_label,
             TextStyle::gui(16.0),
-            pal.text_primary,
+            pal.link_color,
         );
+        if resp.hovered() {
+            ui.painter().line_segment(
+                [
+                    pos2(link_rect.left(), link_rect.bottom() - 2.0),
+                    pos2(link_rect.right(), link_rect.bottom() - 2.0),
+                ],
+                Stroke::new(1.0, pal.link_color),
+            );
+        }
         if resp.clicked() {
             open_url(rt, &format!("https://docs.turbowarp.org/{}", text.slug));
         }
@@ -912,11 +971,13 @@ fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Ru
         row.left() + 16.0
     };
     let button = Rect::from_min_size(pos2(btn_x, row.top() + 8.0), vec2(btn_w, 34.0));
-    let resp = ui.interact(
-        button,
-        ui.scope_id().with("store-project-options"),
-        Sense::click(),
-    );
+    let resp = ui
+        .interact(
+            button,
+            ui.scope_id().with("store-project-options"),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.painter()
         .rect_filled(button, CornerRadius::same(4), pal.looks_secondary);
     text::paint_aligned(

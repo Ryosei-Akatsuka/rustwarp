@@ -61,7 +61,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     CornerRadius::same(5),
                     theme.input_background,
                     if focused {
-                        Stroke::new(2.0, Color32::from_rgb(0, 95, 204))
+                        Stroke::new(2.0, pal.looks_secondary)
                     } else {
                         Stroke::new(1.0, pal.ui_black_transparent)
                     },
@@ -90,7 +90,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 y += 48.0 + 24.0;
 
                 let rtl = rw_i18n::is_rtl();
-                let focus_ring = Stroke::new(2.0, Color32::from_rgb(0, 95, 204));
+                let focus_ring = Stroke::new(2.0, pal.looks_secondary);
                 match &mut request.kind {
                     PromptKind::Text => {}
                     PromptKind::Variable {
@@ -152,16 +152,22 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     )
                                 };
 
-                                let global_resp = ui.interact(
-                                    global_col.expand2(vec2(0.0, 4.0)),
-                                    ui.scope_id().with("prompt-global-hit"),
-                                    Sense::click(),
-                                );
-                                let local_resp = ui.interact(
+                                let global_resp = ui
+                                    .interact(
+                                        global_col.expand2(vec2(0.0, 4.0)),
+                                        ui.scope_id().with("prompt-global-hit"),
+                                        Sense::click(),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let mut local_resp = ui.interact(
                                     local_col.expand2(vec2(0.0, 4.0)),
                                     ui.scope_id().with("prompt-local-hit"),
                                     Sense::click(),
                                 );
+                                if !request.cloud_selected {
+                                    local_resp =
+                                        local_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                }
                                 let space_pressed = ui.input(|i| i.key_pressed(egui::Key::Space));
                                 if global_resp.clicked() || (global_resp.has_focus() && space_pressed) {
                                     request.global_selected = true;
@@ -177,7 +183,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 } else {
                                     pos2(global_col.left() + 9.5, global_col.top() + 9.5)
                                 };
-                                radio(ui, global_radio_center, request.global_selected, true);
+                                radio(ui, global_radio_center, request.global_selected, true, &pal);
                                 if global_resp.has_focus() {
                                     ui.painter().circle_stroke(global_radio_center, 9.0, focus_ring);
                                 }
@@ -193,7 +199,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 } else {
                                     pos2(local_col.left() + 9.5, local_col.top() + 9.5)
                                 };
-                                radio(ui, local_radio_center, !request.global_selected, !request.cloud_selected);
+                                radio(
+                                    ui,
+                                    local_radio_center,
+                                    !request.global_selected,
+                                    !request.cloud_selected,
+                                    &pal,
+                                );
                                 if local_resp.has_focus() {
                                     ui.painter().circle_stroke(local_radio_center, 9.0, focus_ring);
                                 }
@@ -237,7 +249,12 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 let tgt = Rect::from_min_size(pos2(content.left(), y + 17.0), vec2(width.min(content.width()), 20.0));
                                 (chk, pos2(content.left() + 19.0, y + 26.5), Align2::LEFT_CENTER, tgt)
                             };
-                            let cloud_resp = ui.interact(target, ui.scope_id().with("prompt-cloud"), Sense::click());
+                            let mut cloud_resp =
+                                ui.interact(target, ui.scope_id().with("prompt-cloud"), Sense::click());
+                            if can {
+                                cloud_resp =
+                                    cloud_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            }
                             if (cloud_resp.clicked() || (cloud_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Space)))) && can {
                                 request.cloud_selected = !request.cloud_selected;
                                 if request.cloud_selected {
@@ -247,11 +264,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             if cloud_resp.has_focus() {
                                 ui.painter().rect_stroke(check_rect.expand(2.0), CornerRadius::same(3), focus_ring, StrokeKind::Outside);
                             }
-                            let blue = Color32::from_rgb(0, 117, 255);
                             ui.painter().rect(
                                 check_rect, 2.0,
-                                if request.cloud_selected { blue } else { pal.input_background },
-                                Stroke::new(1.0, Color32::from_gray(if can { 118 } else { 180 })),
+                                if request.cloud_selected { pal.looks_secondary } else { pal.input_background },
+                                Stroke::new(1.0, if request.cloud_selected { pal.looks_secondary } else { pal.ui_black_transparent }),
                                 StrokeKind::Inside,
                             );
                             if request.cloud_selected {
@@ -310,7 +326,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     (cancel_r, ok_r)
                 };
 
-                let cancel_resp = ui.interact(cancel_rect, ui.scope_id().with("prompt-cancel"), Sense::click());
+                let cancel_resp = ui
+                    .interact(cancel_rect, ui.scope_id().with("prompt-cancel"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 ui.painter().rect(
                     cancel_rect,
                     CornerRadius::same(4),
@@ -329,7 +347,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     pal.text_primary,
                 );
 
-                let ok_resp = ui.interact(ok_rect, ui.scope_id().with("prompt-ok"), Sense::click());
+                let ok_resp = ui
+                    .interact(ok_rect, ui.scope_id().with("prompt-ok"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 ui.painter().rect_filled(ok_rect, CornerRadius::same(4), pal.looks_secondary);
                 if ok_resp.has_focus() {
                     ui.painter().rect_stroke(ok_rect, CornerRadius::same(4), focus_ring, StrokeKind::Outside);
@@ -411,16 +431,18 @@ fn info_message(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f3
 }
 
 /// CSS のラジオボタン風。選択状態なら中心に点を描く。
-fn radio(ui: &Ui, center: egui::Pos2, selected: bool, enabled: bool) {
-    let blue = Color32::from_rgb(0, 117, 255);
+fn radio(ui: &Ui, center: egui::Pos2, selected: bool, enabled: bool, pal: &Palette) {
+    let accent = pal.looks_secondary;
     let outline = if selected {
-        blue
+        accent
+    } else if enabled {
+        pal.ui_black_transparent
     } else {
-        Color32::from_gray(if enabled { 118 } else { 180 })
+        pal.ui_black_transparent.gamma_multiply(0.5)
     };
     ui.painter()
-        .circle(center, 6.5, Color32::WHITE, Stroke::new(1.0, outline));
+        .circle(center, 6.5, pal.input_background, Stroke::new(1.0, outline));
     if selected {
-        ui.painter().circle_filled(center, 3.5, blue);
+        ui.painter().circle_filled(center, 3.5, accent);
     }
 }

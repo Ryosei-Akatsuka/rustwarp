@@ -128,11 +128,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 };
                 for (tab, label) in tabs {
                     let rect = Rect::from_min_size(pos2(x, y), vec2(tab_width, 40.0));
-                    let resp = ui.interact(
-                        rect,
-                        ui.scope_id().with(("ext-tab", label.clone())),
-                        Sense::click(),
-                    );
+                    let resp = ui
+                        .interact(
+                            rect,
+                            ui.scope_id().with(("ext-tab", label.clone())),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     let active = ext.tab == tab;
                     let border = if active { pal.looks_secondary } else { pal.ui_tertiary };
                     ui.painter().rect_filled(rect, 0, pal.ui_white);
@@ -319,7 +321,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     vec2(load_w, 44.0),
                 );
                 let valid = has_valid_input(ext);
-                let resp = ui.interact(button, ui.scope_id().with("load-extension"), Sense::click());
+                let mut resp =
+                    ui.interact(button, ui.scope_id().with("load-extension"), Sense::click());
+                if valid {
+                    resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                }
                 if valid {
                     ui.painter().rect_filled(button, CornerRadius::same(4), pal.looks_secondary);
                 } else {

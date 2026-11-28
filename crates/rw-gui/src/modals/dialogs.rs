@@ -91,7 +91,9 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
                     );
                     (ok, cancel)
                 };
-                let ok_resp = ui.interact(ok, ui.scope_id().with("confirm-ok"), Sense::click());
+                let ok_resp = ui
+                    .interact(ok, ui.scope_id().with("confirm-ok"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
                 let fill = if request.danger {
                     pal.data_primary
                 } else {
@@ -106,8 +108,9 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
                     TextStyle::gui(13.6),
                     Color32::WHITE,
                 );
-                let cancel_resp =
-                    ui.interact(cancel, ui.scope_id().with("confirm-cancel"), Sense::click());
+                let cancel_resp = ui
+                    .interact(cancel, ui.scope_id().with("confirm-cancel"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
                 ui.painter().rect(
                     cancel,
                     CornerRadius::same(4),
@@ -251,7 +254,9 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
                     content.left()
                 };
                 let button = Rect::from_min_size(pos2(btn_x, y), vec2(btn_w, 44.0));
-                let resp = ui.interact(button, ui.scope_id().with("view-restore-points"), Sense::click());
+                let resp = ui
+                    .interact(button, ui.scope_id().with("view-restore-points"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
                 ui.painter().rect_filled(button, CornerRadius::same(4), pal.looks_secondary);
                 text::paint_aligned(ui.painter(),
                     button.center(),
@@ -694,9 +699,15 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                     ui,
                                     export_rect,
                                     ui.scope_id().with(("restore-export", point.id, index)),
-                                    rw_theme::gui_asset!(
-                                        "components/tw-restore-point-modal/export.svg"
+                                    restore_icon_source(
+                                        "export",
+                                        include_str!(concat!(
+                                            env!("CARGO_MANIFEST_DIR"),
+                                            "/../../assets/gui/components/tw-restore-point-modal/export.svg"
+                                        )),
+                                        theme,
                                     ),
+                                    &rw_i18n::t("tw.restorePoints.export", "Export"),
                                     is_exporting,
                                     &pal,
                                 );
@@ -704,9 +715,15 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                     ui,
                                     delete_rect,
                                     ui.scope_id().with(("restore-delete", point.id, index)),
-                                    rw_theme::gui_asset!(
-                                        "components/tw-restore-point-modal/delete.svg"
+                                    restore_icon_source(
+                                        "delete",
+                                        include_str!(concat!(
+                                            env!("CARGO_MANIFEST_DIR"),
+                                            "/../../assets/gui/components/tw-restore-point-modal/delete.svg"
+                                        )),
+                                        theme,
                                     ),
+                                    &rw_i18n::t("tw.restorePoints.delete", "Delete"),
                                     is_exporting,
                                     &pal,
                                 );
@@ -1090,11 +1107,28 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
     }
 }
 
+fn restore_icon_source(name: &str, raw_svg: &str, theme: &Theme) -> egui::ImageSource<'static> {
+    // `restore-point-modal.css:124` applies `filter: $filter-icon-gray` to `#575e75`.
+    let color = theme.apply_filter_icon_gray(Color32::from_rgb(0x57, 0x5e, 0x75));
+    let hex = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
+    let svg = raw_svg.replace("#575e75", &hex).replace("#575E75", &hex);
+    let mode_tag = if theme.mode == rw_theme::Mode::Dark {
+        "dark"
+    } else {
+        "light"
+    };
+    egui::ImageSource::Bytes {
+        uri: format!("bytes://restore-point/{name}-{mode_tag}.svg").into(),
+        bytes: egui::load::Bytes::Shared(svg.into_bytes().into()),
+    }
+}
+
 fn restore_icon_button(
     ui: &mut Ui,
     rect: Rect,
     id: egui::Id,
     source: egui::ImageSource<'static>,
+    tooltip: &str,
     disabled: bool,
     pal: &Palette,
 ) -> egui::Response {
@@ -1104,7 +1138,8 @@ fn restore_icon_button(
             CursorIcon::Default
         } else {
             CursorIcon::PointingHand
-        });
+        })
+        .on_hover_text(tooltip);
     if !disabled && resp.hovered() {
         ui.painter()
             .circle_filled(rect.center(), rect.width() / 2.0, pal.ui_black_transparent);
@@ -1232,27 +1267,47 @@ fn format_relative_seconds(delta_secs: i64) -> String {
         }
     }
     if secs < 45 {
-        "just now".into()
+        rw_i18n::t("rw.relativeTime.justNow", "just now")
     } else if secs < 90 {
-        "1 minute ago".into()
+        rw_i18n::t("rw.relativeTime.oneMinuteAgo", "1 minute ago")
     } else if secs < 45 * 60 {
-        format!("{} minutes ago", (secs + 30) / 60)
+        rw_i18n::t_args(
+            "rw.relativeTime.minutesAgo",
+            "{n} minutes ago",
+            &[("n", &((secs + 30) / 60).to_string())],
+        )
     } else if secs < 90 * 60 {
-        "1 hour ago".into()
+        rw_i18n::t("rw.relativeTime.oneHourAgo", "1 hour ago")
     } else if secs < 22 * 3600 {
-        format!("{} hours ago", (secs + 1800) / 3600)
+        rw_i18n::t_args(
+            "rw.relativeTime.hoursAgo",
+            "{n} hours ago",
+            &[("n", &((secs + 1800) / 3600).to_string())],
+        )
     } else if secs < 36 * 3600 {
-        "yesterday".into()
+        rw_i18n::t("rw.relativeTime.yesterday", "yesterday")
     } else if secs < 26 * 86400 {
-        format!("{} days ago", (secs + 43200) / 86400)
+        rw_i18n::t_args(
+            "rw.relativeTime.daysAgo",
+            "{n} days ago",
+            &[("n", &((secs + 43200) / 86400).to_string())],
+        )
     } else if secs < 45 * 86400 {
-        "1 month ago".into()
+        rw_i18n::t("rw.relativeTime.oneMonthAgo", "1 month ago")
     } else if secs < 320 * 86400 {
-        format!("{} months ago", (secs + 15 * 86400) / (30 * 86400))
+        rw_i18n::t_args(
+            "rw.relativeTime.monthsAgo",
+            "{n} months ago",
+            &[("n", &((secs + 15 * 86400) / (30 * 86400)).to_string())],
+        )
     } else if secs < 548 * 86400 {
-        "1 year ago".into()
+        rw_i18n::t("rw.relativeTime.oneYearAgo", "1 year ago")
     } else {
-        format!("{} years ago", (secs + 182 * 86400) / (365 * 86400))
+        rw_i18n::t_args(
+            "rw.relativeTime.yearsAgo",
+            "{n} years ago",
+            &[("n", &((secs + 182 * 86400) / (365 * 86400)).to_string())],
+        )
     }
 }
 
@@ -1323,6 +1378,7 @@ fn format_bytes(bytes: usize) -> String {
 
 fn about(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
     let pal = frame::palette(theme);
+    let rtl = rw_i18n::is_rtl();
     let spec = frame::ModalSpec::new(rw_i18n::t("gui.menuBar.about", "About")).width(600.0);
     let mut close = false;
     let mut open: Option<&'static str> = None;
@@ -1335,35 +1391,57 @@ fn about(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme:
             ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
                 ui.set_width(content.width());
                 let mut y = content.top();
-                y += paragraph(
+                y += paragraph_aligned(
                     ui,
                     content,
                     y,
-                    "RustWarp is a Rust rewrite of the TurboWarp editor. TurboWarp is a Scratch mod that compiles projects to JavaScript to make them run fast.",
+                    &rw_i18n::t(
+                        "rw.about.description",
+                        "RustWarp is a Rust rewrite of the TurboWarp editor. TurboWarp is a Scratch mod that compiles projects to JavaScript to make them run fast.",
+                    ),
                     &pal,
+                    rtl,
                 );
-                y += paragraph(
+                y += paragraph_aligned(
                     ui,
                     content,
                     y,
-                    "Scratch is a project of the Scratch Foundation, in collaboration with the Lifelong Kindergarten Group at the MIT Media Lab. It is available for free at scratch.mit.edu.",
+                    &rw_i18n::t(
+                        "rw.about.scratch",
+                        "Scratch is a project of the Scratch Foundation, in collaboration with the Lifelong Kindergarten Group at the MIT Media Lab. It is available for free at scratch.mit.edu.",
+                    ),
                     &pal,
+                    rtl,
                 );
-                y += paragraph(
+                y += paragraph_aligned(
                     ui,
                     content,
                     y,
-                    "RustWarp and TurboWarp are free software licensed under the GNU General Public License v3.0. This program comes with absolutely no warranty.",
+                    &rw_i18n::t(
+                        "rw.about.license",
+                        "RustWarp and TurboWarp are free software licensed under the GNU General Public License v3.0. This program comes with absolutely no warranty.",
+                    ),
                     &pal,
+                    rtl,
                 );
-                y += paragraph(ui, content, y, "Credits:", &pal);
+                y += paragraph_aligned(
+                    ui,
+                    content,
+                    y,
+                    &rw_i18n::t("tw.menuBar.credits", "Credits"),
+                    &pal,
+                    rtl,
+                );
                 for line in [
                     "TurboWarp — GarboMuffin and contributors (turbowarp.org)",
                     "Scratch — Scratch Foundation and MIT Media Lab",
                     "egui / eframe — Emil Ernerfeldt and contributors",
                 ] {
-                    let rect = Rect::from_min_size(pos2(content.left() + 16.0, y), vec2(content.width() - 16.0, 22.0));
-                    frame::text_left(ui, rect, line, 16.0, pal.text_primary);
+                    let rect = Rect::from_min_size(
+                        pos2(if rtl { content.left() } else { content.left() + 16.0 }, y),
+                        vec2(content.width() - 16.0, 22.0),
+                    );
+                    paint_text_line(ui, rect, line, TextStyle::gui(16.0), pal.text_primary, rtl);
                     y += 22.0;
                 }
                 y += 8.0;
@@ -1372,9 +1450,28 @@ fn about(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme:
                     ("github.com/TurboWarp/scratch-gui", "https://github.com/TurboWarp/scratch-gui"),
                     ("scratch.mit.edu", "https://scratch.mit.edu/"),
                 ] {
-                    let rect = Rect::from_min_size(pos2(content.left() + 16.0, y), vec2(content.width() - 16.0, 22.0));
-                    let resp = ui.interact(rect, ui.scope_id().with(("about-link", url)), Sense::click());
-                    frame::text_left(ui, rect, label, 16.0, Color32::from_rgb(0x22, 0x55, 0xDD));
+                    let link_w = text::measure(ui.ctx(), label, TextStyle::gui(16.0))
+                        .x
+                        .min(content.width() - 16.0);
+                    let link_x = if rtl {
+                        content.right() - 16.0 - link_w
+                    } else {
+                        content.left() + 16.0
+                    };
+                    let rect = Rect::from_min_size(pos2(link_x, y), vec2(link_w, 22.0));
+                    let resp = ui
+                        .interact(rect, ui.scope_id().with(("about-link", url)), Sense::click())
+                        .on_hover_cursor(CursorIcon::PointingHand);
+                    paint_text_line(ui, rect, label, TextStyle::gui(16.0), pal.link_color, rtl);
+                    if resp.hovered() {
+                        ui.painter().line_segment(
+                            [
+                                pos2(rect.left(), rect.bottom() - 2.0),
+                                pos2(rect.right(), rect.bottom() - 2.0),
+                            ],
+                            Stroke::new(1.0, pal.link_color),
+                        );
+                    }
                     if resp.clicked() {
                         open = Some(url);
                     }
@@ -1396,18 +1493,6 @@ fn about(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme:
     if close {
         state.modals.close();
     }
-}
-
-fn paragraph(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f32 {
-    let galley = text::layout(
-        ui.ctx(),
-        text,
-        TextStyle::gui(16.0),
-        Overflow::Wrap(content.width()),
-    );
-    let height = galley.size.y;
-    galley.paint(ui.painter(), pos2(content.left(), y), pal.text_primary);
-    height + 16.0
 }
 
 // ---------------------------------------------------------------------------

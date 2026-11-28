@@ -324,15 +324,18 @@ impl Backpack {
             let response = ui
                 .interact(header, Id::unique("rw-backpack-header"), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            ui.painter().rect(
+            let corners = CornerRadius {
+                nw: if rtl { 8 } else { 0 },
+                ne: if rtl { 0 } else { 8 },
+                sw: 0,
+                se: 0,
+            };
+            // Paint border-box fill first so the 1px translucent border composites over
+            // `$ui-white` rather than the underlying workspace background (`$ui-primary`).
+            ui.painter().rect_filled(header, corners, theme.ui_white);
+            ui.painter().rect_stroke(
                 header,
-                CornerRadius {
-                    nw: if rtl { 8 } else { 0 },
-                    ne: if rtl { 0 } else { 8 },
-                    sw: 0,
-                    se: 0,
-                },
-                theme.ui_white,
+                corners,
                 Stroke::new(1.0, theme.ui_black_transparent),
                 StrokeKind::Inside,
             );

@@ -493,7 +493,11 @@ fn alert_card(
     };
     let msg_w = (msg_right - msg_left).max(40.0);
     let msg_style = TextStyle::gui(13.0).bold().line_height(14.0);
-    let msg_color = Color32::from_rgb(0x55, 0x55, 0x55);
+    let msg_color = if alert.level == AlertLevel::Info {
+        pal.text_primary
+    } else {
+        Color32::from_rgb(0x55, 0x55, 0x55)
+    };
 
     let actual_msg_w = if let (Some(label), Some(url)) = (link_label, alert.link_url.as_deref()) {
         let combined = format!("{msg} {label}");
@@ -609,7 +613,7 @@ fn alert_card(
             .on_hover_cursor(CursorIcon::PointingHand);
         let color = match alert.level {
             AlertLevel::Warn => Color32::from_rgba_unmultiplied(255, 140, 26, 51),
-            AlertLevel::Success => Color32::from_rgba_unmultiplied(15, 189, 140, 51),
+            AlertLevel::Success => pal.extensions_transparent,
             AlertLevel::Info => pal.ui_black_transparent,
         };
         ui.painter().circle_filled(button.center(), 15.0, color);
@@ -622,7 +626,10 @@ fn alert_card(
                 rw_theme::gui_asset!("components/close-button/icon--close.svg")
             }
         };
-        frame::image_fit(ui, icon_rect, close_icon);
+        // `icon--close.svg` is a `+` rotated 45 deg into `×` per `close-button.css`.
+        egui::Image::new(close_icon)
+            .rotate(std::f32::consts::FRAC_PI_4, vec2(0.5, 0.5))
+            .paint_at(ui, icon_rect);
         if resp.clicked() {
             *close_index = Some(index);
         }
