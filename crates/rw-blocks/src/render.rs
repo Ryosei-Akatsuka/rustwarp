@@ -585,6 +585,55 @@ fn centered_text_offset(layout_advance: f32, raster_advance: f32) -> f32 {
     (layout_advance - raster_advance) * 0.5
 }
 
+/// Ask the browser for the position used by the SVG text layout engine. Canvas
+/// ink ascent need not equal the font x-height used by `dominant-baseline`.
+/// Scratch Blocks uses this baseline for both fields and labels
+/// (scratch-blocks/core/field.js:247-255 and field_label.js:87-94).
+#[cfg(target_arch = "wasm32")]
+fn svg_middle_baseline(style: TextStyle) -> Option<f32> {
+    use js_sys::{
+        Array, Function, Reflect,
+        wasm_bindgen::{JsCast, JsValue},
+    };
+
+    fn property(target: &JsValue, name: &str) -> Option<JsValue> {
+        Reflect::get(target, &JsValue::from_str(name)).ok()
+    }
+
+    fn call(target: &JsValue, name: &str, args: impl IntoIterator<Item = JsValue>) -> Option<JsValue> {
+        let method: Function = property(target, name)?.dyn_into().ok()?;
+        let args = Array::from_iter(args);
+        method.apply(target, &args).ok()
+    }
+
+    let document = property(&js_sys::global(), "document")?;
+    let body = property(&document, "body")?;
+    let create_svg = |tag: &str| {
+        call(
+            &document,
+            "createElementNS",
+            ["http://www.w3.org/2000/svg".into(), tag.into()],
+        )
+    };
+    let attribute = |element: &JsValue, name: &str, value: &str| {
+        call(element, "setAttribute", [name.into(), value.into()])
+    };
+    let svg = create_svg("svg")?;
+    let label = create_svg("text")?;
+    attribute(&svg, "style", "position:absolute;visibility:hidden;pointer-events:none")?;
+    attribute(&label, "style", &format!("font:{}", style.canvas_font()))?;
+    attribute(&label, "dominant-baseline", "middle")?;
+    Reflect::set(&label, &"textContent".into(), &"x".into()).ok()?;
+    call(&svg, "appendChild", [label.clone()])?;
+    call(&body, "appendChild", [svg.clone()])?;
+    let baseline = call(&label, "getStartPositionOfChar", [0.into()])
+        .and_then(|point| property(&point, "y")?.as_f64())
+        .filter(|value| value.is_finite() && *value > 0.0)
+        .map(|value| value as f32);
+    let _ = call(&svg, "remove", []);
+    baseline
+}
+
 #[allow(dead_code)]
 fn draw_text_fallback(
     painter: &Painter,
@@ -2037,7 +2086,7 @@ fn build_text_batch(
 
     let mut did_reset = false;
     let mut overflowed_after_reset = false;
-    let mut x_height_cache: FxHashMap<u32, Option<f64>> = FxHashMap::default();
+    let mut baseline_cache: FxHashMap<u32, Option<f32>> = FxHashMap::default();
     'pack: loop {
         for item in &to_pack {
             if atlas.entries.contains_key(&item.key) {
@@ -2098,21 +2147,21 @@ fn build_text_batch(
                 band_max_y = band_max_y.max(ay + h);
             }
 
-            let x_height_sample = *x_height_cache
+            let svg_baseline = *baseline_cache
                 .entry(item.style.size.to_bits())
-                .or_insert_with(|| {
-                    let sample_style = TextStyle {
-                        size: item.style.size * X_HEIGHT_SAMPLE_SCALE,
-                        ..item.style
-                    };
-                    text::measure_ink("x", sample_style).map(|m| m.ink_ascent)
-                });
-            let baseline_from_center = middle_baseline_offset(
-                x_height_sample,
-                X_HEIGHT_SAMPLE_SCALE,
-                item.ink.line_height,
-                item.ink.baseline,
-            );
+                .or_insert_with(|| svg_middle_baseline(item.style));
+            let baseline_from_center = svg_baseline.unwrap_or_else(|| {
+                let sample_style = TextStyle {
+                    size: item.style.size * X_HEIGHT_SAMPLE_SCALE,
+                    ..item.style
+                };
+                middle_baseline_offset(
+                    text::measure_ink("x", sample_style).map(|m| m.ink_ascent),
+                    X_HEIGHT_SAMPLE_SCALE,
+                    item.ink.line_height,
+                    item.ink.baseline,
+                )
+            });
             let inv_scale = 1.0 / (build_scale * item.raster_scale).max(0.001);
             let glyph = AtlasGlyph {
                 uv_min: [ax as f32 * inv_w, ay as f32 * inv_h],
