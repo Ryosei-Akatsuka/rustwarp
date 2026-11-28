@@ -30,15 +30,21 @@
     <canvas id="rustwarp-canvas" aria-label="RustWarp editor"></canvas>
     <div id="stage-overlays" hidden>
         <div id="monitors"></div>
-        <form id="question" hidden>
-            <label for="answer"></label>
-            <div class="question-input">
-                <input id="answer" type="text" aria-label="Answer" autocomplete="off">
-                <button type="submit" aria-label="Submit answer">
-                    <img alt="">
-                </button>
+        <div id="target-highlight" hidden></div>
+        <div id="stage-bottom">
+            <div id="mic-indicator" hidden>
+                <img alt="" draggable="false">
             </div>
-        </form>
+            <form id="question" hidden>
+                <label for="answer"></label>
+                <div class="question-input">
+                    <input id="answer" type="text" aria-label="Answer" autocomplete="off">
+                    <button type="submit" aria-label="Submit answer">
+                        <img alt="">
+                    </button>
+                </div>
+            </form>
+        </div>
     </div>
     <canvas id="drag-preview" hidden></canvas>
     <input id="project-file" type="file" accept=".sb,.sb2,.sb3" hidden>

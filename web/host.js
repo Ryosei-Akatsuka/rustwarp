@@ -811,6 +811,10 @@ export function createHost(editorCanvas) {
         setEditorDragStyle: enabled => {
             stage.setEditorDragStyle(Boolean(enabled));
         },
+        highlightTarget: id => stage.highlightTarget(id),
+        'peripheral.scan': extId => vm.scanForPeripheral(extId),
+        'peripheral.connect': (extId, peripheralId) => vm.connectPeripheral(extId, peripheralId),
+        'peripheral.disconnect': extId => vm.disconnectPeripheral(extId),
         getBlocksXML: id => updateToolbox(id == null ? vm.editingTarget : getTarget(vm, id)),
         getBlocksJSON: id => updateToolbox(id == null ? vm.editingTarget : getTarget(vm, id)),
         getCostumeThumbnail: request => emitCostumeThumbnail(vm, emitBinary, request),
@@ -1049,7 +1053,7 @@ export function createHost(editorCanvas) {
         'tw.setWindowFullscreen', 'tw.saveToHandle', 'tw.saveAsNew', 'tw.smartSave', 'saveProject',
         'tw.securityManagerResponse', 'tw.unknownPlatformResponse',
         'uploadSprite', 'uploadCostume', 'uploadBackdrop', 'uploadSound', 'playSoundPreview', 'stopSoundPreview',
-        'pickCustomFontFile', 'setPaintEyedropper',
+        'pickCustomFontFile', 'setPaintEyedropper', 'highlightTarget',
     ]);
 
     const commands = {

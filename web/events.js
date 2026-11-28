@@ -415,9 +415,40 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
         emit('compileError', {sprite: target?.getName?.() ?? 'Stage', error: msg});
     });
     runtime.on('RUNTIME_STARTED', () => emit('clearCompileErrors'));
-    for (const name of ['error', 'RUNTIME_ERROR', 'PERIPHERAL_REQUEST_ERROR']) {
+    for (const name of ['error', 'RUNTIME_ERROR']) {
         runtime.on(name, error => reportError(error, name));
     }
+    const HARDWARE_EXTENSIONS = ['microbit', 'ev3', 'boost', 'wedo2', 'gdxfor'];
+    const getConnectedHardwareExtensions = () =>
+        HARDWARE_EXTENSIONS.filter(id => {
+            try {
+                return Boolean(vm.getPeripheralIsConnected(id));
+            } catch {
+                return false;
+            }
+        });
+    vm.on('PERIPHERAL_LIST_UPDATE', list => {
+        const peripherals = Object.values(list || {}).map(p => ({
+            peripheral_id: String(p.peripheralId ?? ''),
+            name: String(p.name ?? ''),
+            rssi: Number.isFinite(p.rssi) ? Math.round(p.rssi) : -100,
+        }));
+        emit('peripheralListUpdate', {peripherals});
+    });
+    vm.on('PERIPHERAL_CONNECTED', () => {
+        emit('peripheralConnected', {
+            connected_extensions: getConnectedHardwareExtensions(),
+        });
+    });
+    vm.on('PERIPHERAL_DISCONNECTED', () => {
+        emit('peripheralDisconnected', {
+            connected_extensions: getConnectedHardwareExtensions(),
+        });
+    });
+    vm.on('PERIPHERAL_SCAN_TIMEOUT', () => emit('peripheralScanTimeout'));
+    vm.on('PERIPHERAL_REQUEST_ERROR', err => emit('peripheralRequestError', {
+        message: String(err?.message ?? err ?? ''),
+    }));
     runtime.on('PERIPHERAL_CONNECTION_LOST_ERROR', data => {
         const extensionId = data?.extensionId ?? '';
         if (extensionId) emit('peripheralConnectionLost', {extension_id: extensionId});

@@ -231,6 +231,23 @@ pub enum Event {
     RestorePointExported { id: u64 },
     RestorePointStatus { status: String },
     PeripheralConnectionLost { extension_id: String },
+    PeripheralListUpdate {
+        #[serde(default)]
+        peripherals: Vec<PeripheralInfo>,
+    },
+    PeripheralConnected {
+        #[serde(default)]
+        connected_extensions: Vec<String>,
+    },
+    PeripheralDisconnected {
+        #[serde(default)]
+        connected_extensions: Vec<String>,
+    },
+    PeripheralScanTimeout,
+    PeripheralRequestError {
+        #[serde(default)]
+        message: String,
+    },
     ShowAlert { alert_id: String },
     CloseAlert { alert_id: String },
     ProcedureReturnsEnabled,
@@ -423,6 +440,10 @@ pub struct AppState {
     pub block_drop_targets: Vec<(TargetId, [f32; 4])>,
     /// HTTP 404 (Unshared) / 451 (Legal) プロジェクト読込エラー状態。
     pub project_load_error: Option<(ProjectLoadErrorKind, Option<String>)>,
+    /// Currently connected hardware/BLE extension IDs (`microbit`, `ev3`, `boost`, `wedo2`, `gdxfor`).
+    pub connected_peripherals: std::collections::BTreeSet<String>,
+    /// Category ID to scroll to & select in `rw-blocks` once present in the toolbox (`"*"` = next added extension).
+    pub pending_select_category: Option<String>,
 }
 
 impl Default for AppState {
@@ -470,6 +491,8 @@ impl Default for AppState {
             dragging_block: false,
             block_drop_targets: Vec::new(),
             project_load_error: None,
+            connected_peripherals: std::collections::BTreeSet::new(),
+            pending_select_category: None,
         }
     }
 }
@@ -498,6 +521,8 @@ impl AppState {
                 self.compile_errors.clear();
                 self.modals.hide_loader();
                 self.procedure_returns_enabled = false;
+                self.deleted_asset_kind = None;
+                self.pending_select_category = None;
                 self.has_started = !self.player_only && !self.embedded;
                 self.project_load_error = None;
             }
@@ -582,6 +607,7 @@ impl AppState {
                 self.modals.hide_loader();
             }
             Event::ExtensionLoadError { message } => {
+                self.pending_select_category = None;
                 self.modals.alert(Alert::warn(format!("Could not load extension: {message}")));
             }
             Event::AssetProgress { loaded, total } => {
@@ -635,7 +661,10 @@ impl AppState {
             }
             Event::ProcedureReturnsEnabled => self.procedure_returns_enabled = true,
             Event::AudioSupportChanged { supported } => self.audio_supported = *supported,
-            Event::SoundPreviewEnded => self.modals.library.playing = None,
+            Event::SoundPreviewEnded => {
+                self.modals.library.playing = None;
+                self.modals.library.playing_started_at = None;
+            }
             Event::SoundRecorderOpened => {
                 self.modals.recorder = SoundRecorderState::default();
                 self.modals.open(ModalKind::SoundRecorder);
@@ -721,7 +750,66 @@ impl AppState {
                 _ => {}
             },
             Event::PeripheralConnectionLost { extension_id } => {
+                self.connected_peripherals.remove(extension_id);
                 self.modals.show_extension_alert(extension_id);
+            }
+            Event::PeripheralListUpdate { peripherals } => {
+                let conn = &mut self.modals.connection;
+                conn.peripherals.clone_from(peripherals);
+                if conn.phase == ConnectionPhase::AutoPressButton
+                    && conn.pending_auto_connect_id.is_none()
+                    && let Some(first) = peripherals.first()
+                {
+                    conn.pending_auto_connect_id = Some(first.peripheral_id.clone());
+                }
+            }
+            Event::PeripheralConnected {
+                connected_extensions,
+            } => {
+                self.connected_peripherals = connected_extensions.iter().cloned().collect();
+                if !self.modals.connection.extension_id.is_empty() {
+                    self.connected_peripherals
+                        .insert(self.modals.connection.extension_id.clone());
+                }
+                if self.modals.is_open(ModalKind::Connection) {
+                    self.modals.connection.phase = ConnectionPhase::Connected;
+                    self.modals.connection.scanning = false;
+                    self.modals.connection.pending_auto_connect_id = None;
+                }
+            }
+            Event::PeripheralDisconnected {
+                connected_extensions,
+            } => {
+                self.connected_peripherals = connected_extensions.iter().cloned().collect();
+            }
+            Event::PeripheralScanTimeout => {
+                let conn = &mut self.modals.connection;
+                conn.scanning = false;
+                if conn.use_auto_scan {
+                    conn.phase = ConnectionPhase::AutoNotFound;
+                } else {
+                    conn.peripherals.clear();
+                }
+            }
+            Event::PeripheralRequestError { message } => {
+                let conn = &mut self.modals.connection;
+                conn.last_error = (!message.is_empty()).then(|| message.clone());
+                conn.scanning = false;
+                conn.pending_auto_connect_id = None;
+                match conn.phase {
+                    ConnectionPhase::Scanning
+                    | ConnectionPhase::AutoPreScan
+                    | ConnectionPhase::AutoPressButton
+                    | ConnectionPhase::AutoNotFound
+                    | ConnectionPhase::Unavailable => {
+                        conn.phase = ConnectionPhase::Unavailable;
+                    }
+                    ConnectionPhase::Connecting
+                    | ConnectionPhase::Connected
+                    | ConnectionPhase::Error => {
+                        conn.phase = ConnectionPhase::Error;
+                    }
+                }
             }
             Event::ShowAlert { alert_id } => {
                 self.modals.show_standard_alert(alert_id);
@@ -791,5 +879,56 @@ impl AppState {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn project_loaded_clears_deleted_asset_kind_and_pending_category() {
+        let mut state = AppState::default();
+        state.apply(&Event::DeletionChanged {
+            kind: Some("sprite".into()),
+        });
+        state.pending_select_category = Some("pen".into());
+        assert_eq!(state.deleted_asset_kind.as_deref(), Some("sprite"));
+
+        state.apply(&Event::ProjectLoaded);
+        assert_eq!(state.deleted_asset_kind, None);
+        assert_eq!(state.pending_select_category, None);
+    }
+
+    #[test]
+    fn peripheral_events_update_connection_modal_and_connected_set() {
+        let mut state = AppState::default();
+        state.modals.open_connection("boost", false, true);
+        assert_eq!(state.modals.connection.phase, ConnectionPhase::AutoPreScan);
+
+        state.modals.connection.phase = ConnectionPhase::AutoPressButton;
+        state.apply(&Event::PeripheralListUpdate {
+            peripherals: vec![PeripheralInfo {
+                peripheral_id: "dev-1".into(),
+                name: "LEGO Move Hub".into(),
+                rssi: -45,
+            }],
+        });
+        assert_eq!(
+            state.modals.connection.pending_auto_connect_id.as_deref(),
+            Some("dev-1")
+        );
+
+        state.apply(&Event::PeripheralConnected {
+            connected_extensions: vec!["boost".into()],
+        });
+        assert!(state.connected_peripherals.contains("boost"));
+        assert_eq!(state.modals.connection.phase, ConnectionPhase::Connected);
+
+        state.apply(&Event::PeripheralConnectionLost {
+            extension_id: "boost".into(),
+        });
+        assert!(!state.connected_peripherals.contains("boost"));
+        assert!(state.modals.alerts.iter().any(|a| a.show_reconnect));
     }
 }

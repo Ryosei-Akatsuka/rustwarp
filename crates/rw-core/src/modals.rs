@@ -57,6 +57,39 @@ pub enum ModalKind {
     UnknownPlatform,
     /// Custom font manager (`tw-fonts-modal`).
     Fonts,
+    /// Hardware / BLE peripheral connection modal (`components/connection-modal/`).
+    Connection,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConnectionPhase {
+    #[default]
+    Scanning,
+    AutoPreScan,
+    AutoPressButton,
+    AutoNotFound,
+    Connecting,
+    Connected,
+    Error,
+    Unavailable,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PeripheralInfo {
+    pub peripheral_id: String,
+    pub name: String,
+    pub rssi: i32,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct ConnectionModalState {
+    pub extension_id: String,
+    pub phase: ConnectionPhase,
+    pub scanning: bool,
+    pub peripherals: Vec<PeripheralInfo>,
+    pub use_auto_scan: bool,
+    pub pending_auto_connect_id: Option<String>,
+    pub last_error: Option<String>,
 }
 
 /// `lib/tw-security-manager-constants.js` prompt kinds.
@@ -594,6 +627,8 @@ pub struct LibraryUiState {
     pub can_display: bool,
     pub hovered: Option<usize>,
     pub playing: Option<usize>,
+    /// Sound preview start timestamp (`ctx.input(|i| i.time)`) for the circular `ProgressRing`.
+    pub playing_started_at: Option<f64>,
     /// Sound Library card index hovered on the previous frame (edge-triggered preview).
     pub last_hovered_sound: Option<usize>,
     /// Last ready sprite thumbnail URL on the hovered card (prevents white flash while pending).
@@ -618,6 +653,7 @@ impl Default for LibraryUiState {
             can_display: false,
             hovered: None,
             playing: None,
+            playing_started_at: None,
             last_hovered_sound: None,
             last_sprite_tex_url: None,
             icon_index: 0,
@@ -869,6 +905,7 @@ pub struct Modals {
     pub username_modal: UsernameModalState,
     pub unknown_platform: Option<UnknownPlatformState>,
     pub fonts: FontsModalState,
+    pub connection: ConnectionModalState,
 }
 
 impl Modals {
@@ -920,6 +957,7 @@ impl Modals {
             ModalKind::SecurityManager => self.security_manager = None,
             ModalKind::UnknownPlatform => self.unknown_platform = None,
             ModalKind::Fonts => self.fonts = FontsModalState::default(),
+            ModalKind::Connection => self.connection = ConnectionModalState::default(),
             _ => {}
         }
     }
@@ -1111,6 +1149,31 @@ impl Modals {
             self.unknown_platform = None;
             self.stack.retain(|k| *k != ModalKind::UnknownPlatform);
         }
+    }
+
+    pub fn open_connection(
+        &mut self,
+        extension_id: &str,
+        already_connected: bool,
+        use_auto_scan: bool,
+    ) {
+        let phase = if already_connected {
+            ConnectionPhase::Connected
+        } else if use_auto_scan {
+            ConnectionPhase::AutoPreScan
+        } else {
+            ConnectionPhase::Scanning
+        };
+        self.connection = ConnectionModalState {
+            extension_id: extension_id.to_owned(),
+            phase,
+            scanning: !already_connected && !use_auto_scan,
+            peripherals: Vec::new(),
+            use_auto_scan,
+            pending_auto_connect_id: None,
+            last_error: None,
+        };
+        self.open(ModalKind::Connection);
     }
 }
 
