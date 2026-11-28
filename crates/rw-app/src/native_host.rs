@@ -29,6 +29,7 @@ use rw_stage_render::GpuStageRenderer;
 use serde_json::{Value, json};
 
 use crate::native_monitors::StageMonitors;
+use crate::native_media::DesktopMedia;
 
 const DEFAULT_FPS: u32 = 30;
 const MIN_FPS: u32 = 1;
@@ -85,6 +86,7 @@ pub struct SmokeReport {
 /// and the native window shell (via [`DesktopRuntimeHandle`]).
 pub struct DesktopRuntimeState {
     vm: NativeRuntime,
+    media: DesktopMedia,
     security: SecurityPolicy,
     restore_points: RestorePointManager,
     restore_archives: HashMap<u64, Vec<u8>>,
@@ -122,11 +124,12 @@ pub struct DesktopNativeRuntime {
 
 impl DesktopRuntimeState {
     fn new(interactive_dialogs: bool, realtime_audio: bool) -> Result<Self, NativeError> {
-        let vm = if realtime_audio {
+        let mut vm = if realtime_audio {
             NativeRuntime::new()?
         } else {
             NativeRuntime::new_headless(44_100)?
         };
+        let media = DesktopMedia::install(&mut vm, interactive_dialogs);
         let mut pending_events = Vec::new();
         if interactive_dialogs && !vm.audio_engine().is_hardware_active() {
             pending_events.push(Event::Error {
@@ -141,6 +144,7 @@ impl DesktopRuntimeState {
         }
         Ok(Self {
             vm,
+            media,
             security,
             restore_points: RestorePointManager::default(),
             restore_archives: HashMap::new(),
@@ -199,6 +203,7 @@ impl DesktopRuntimeState {
             );
         }
 
+        self.media.reset(&mut self.vm);
         self.vm
             .load_project_sync(bytes)
             .map_err(|err| err.to_string())?;
@@ -528,6 +533,10 @@ impl DesktopRuntimeState {
         }
 
         let args: Value = serde_json::from_str(args_json).unwrap_or(Value::Null);
+        let media_args = if args.is_array() { &args[0] } else { &args };
+        if self.media.command(&mut self.vm, &mut self.pending_events, method, media_args) {
+            return;
+        }
         match method {
             "step" => {
                 if let Err(err) = self.step_frame() {
@@ -699,6 +708,7 @@ impl DesktopRuntimeState {
     fn poll_events(&mut self) -> Vec<Event> {
         let mut out = std::mem::take(&mut self.pending_events);
         out.extend(self.vm.poll());
+        self.media.poll(&self.vm, &mut out);
         for ev in &out {
             match ev {
                 Event::FramerateChanged { fps } if *fps > 0.0 => {

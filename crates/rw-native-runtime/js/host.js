@@ -535,6 +535,18 @@
         loadProjectBytes(bytes) {
             loadProjectBytes(bytes);
         },
+        async addRecordedSound(target, name, rate, sampleCount, bytes) {
+            try {
+                // scratch-gui src/lib/audio/audio-util.js::encodeAndAddSoundToVM
+                const dataFormat = storage.DataFormat.WAV;
+                const asset = storage.createAsset(storage.AssetType.Sound, dataFormat, bytes, null, true);
+                await vm.addSound({name, format: '', dataFormat, rate, sampleCount, asset,
+                    assetId: asset.assetId, md5: `${asset.assetId}.${dataFormat}`}, target);
+                g.__rw_emit_recorded_sound(name, bytes);
+            } catch (error) {
+                emit('soundRecorderError', {message: String(error?.message ?? error)});
+            }
+        },
         isLoadPending() {
             return loadPending;
         },

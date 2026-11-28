@@ -28,6 +28,18 @@ pub(crate) fn register(
     bind_fn(scope, global, "__rw_emit_thumbnail", emit_thumbnail);
     bind_fn(scope, global, "__rw_emit_sound_data", emit_sound_data);
     bind_fn(scope, global, "__rw_emit_project_saved", emit_project_saved);
+    bind_fn(scope, global, "__rw_emit_recorded_sound", emit_recorded_sound);
+}
+
+fn emit_recorded_sound(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
+    let name = args.get(0).to_rust_string_lossy(scope);
+    if let Some(wav) = bytes(args.get(1)) {
+        emit_event(scope, Event::SoundRecorderEncoded { name, wav });
+    }
 }
 
 fn bytes(value: v8::Local<v8::Value>) -> Option<Vec<u8>> {
@@ -37,7 +49,7 @@ fn bytes(value: v8::Local<v8::Value>) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn byte_array<'s>(
+pub(crate) fn byte_array<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     bytes: Vec<u8>,
 ) -> Option<v8::Local<'s, v8::Uint8Array>> {

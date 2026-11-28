@@ -6,7 +6,9 @@
 //!
 //! 既存の variant があるもの:
 //! - File > Load from your computer → [`Command::LoadProject`]
-//! - File > Save to your computer → [`Command::SaveProject`]
+//! - File > Save to your computer / Save to separate file... → [`Command::SaveProject`]
+//! - File > Save as... / Save to {file} → `tw.saveAsNew` / `tw.saveToHandle` (File System Access)
+//! - Cmd/Ctrl+S → `tw.smartSave` (scratch-gui containers/menu-bar-hoc.jsx:42)
 //! - Edit > Turn on/off Turbo Mode → [`Command::SetTurboMode`]
 //! - Edit > Turn on/off 60 FPS Mode → [`Command::SetFramerate`]
 //!
@@ -106,7 +108,6 @@ pub(crate) enum SubMenuId {
 pub(crate) enum Action {
     NewProject,
     LoadFromComputer,
-    SmartSave,
     SaveToHandle,
     SaveAsNew,
     SaveProject,
@@ -1028,13 +1029,17 @@ fn file_entries(state: &AppState) -> Vec<Entry> {
         )
         .section(),
     ];
-    if state.fs_access_available
-        && let Some(name) = &state.fs_handle_name
-    {
-        entries.push(Entry::action(
-            rw_i18n::t_args("tw.saveTo", "Save to {file}", &[("file", name)]),
-            Action::SaveToHandle,
-        ));
+    // scratch-gui components/menu-bar/menu-bar.jsx:638-692 と containers/sb3-downloader.jsx:203-215:
+    // File System Access が使えるときは "Save as..." が常に出て、
+    // "Save to {file}" はハンドルがあるときだけ、"Save to separate file..." は常に出る。
+    // 使えないときは downloadProject の "Save to your computer" だけ（smartSave = downloadProject）。
+    if state.fs_access_available {
+        if let Some(name) = &state.fs_handle_name {
+            entries.push(Entry::action(
+                rw_i18n::t_args("tw.saveTo", "Save to {file}", &[("file", name)]),
+                Action::SaveToHandle,
+            ));
+        }
         entries.push(Entry::action(
             rw_i18n::t("tw.saveAs", "Save as..."),
             Action::SaveAsNew,
@@ -1044,9 +1049,10 @@ fn file_entries(state: &AppState) -> Vec<Entry> {
             Action::SaveProject,
         ));
     } else {
+        // menu-bar.jsx:670-688 はどちらの分岐でも downloadProject を呼ぶ。
         entries.push(Entry::action(
             rw_i18n::t("gui.menuBar.downloadToComputer", "Save to your computer"),
-            Action::SmartSave,
+            Action::SaveProject,
         ));
     }
     entries.push(
@@ -1174,10 +1180,6 @@ fn run_action(
         }
         Action::LoadFromComputer => {
             trigger_file_action(PendingFileAction::LoadFromComputer, ms, state, rt);
-        }
-        Action::SmartSave => {
-            state.modals.show_standard_alert("saving");
-            raw(rt, "tw.smartSave", "[]");
         }
         Action::SaveToHandle => {
             state.modals.show_standard_alert("saving");
@@ -2256,6 +2258,70 @@ mod tests {
             pb.height() >= 30.0 && pb.height() <= 34.0,
             "Expected ~31px padding-box height inside 33px title field, got {pb:?}"
         );
+    }
+
+    #[test]
+    fn file_menu_matches_turbowarp_when_picker_is_available_without_a_file() {
+        let _locale = crate::target_pane::locale_test_guard();
+        let mut state = AppState::default();
+        state.fs_access_available = true;
+        state.fs_handle_name = None;
+
+        // scratch-gui components/menu-bar/menu-bar.jsx:638-692: with a File System Access picker
+        // but no file handle, TurboWarp shows "Save as..." and "Save to separate file..." inside
+        // the same MenuSection as "Load from your computer" (no "Save to your computer" entry).
+        let entries = file_entries(&state);
+        let labels: Vec<&str> = entries.iter().map(|entry| entry.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "New",
+                "Load from your computer",
+                "Save as...",
+                "Save to separate file...",
+                "Package project",
+                "Restore points",
+            ]
+        );
+        assert_eq!(entries[2].action, Some(Action::SaveAsNew));
+        assert_eq!(entries[3].action, Some(Action::SaveProject));
+        assert!(!entries[2].section, "save items share the load item's MenuSection");
+        assert!(!entries[3].section);
+        assert!(entries[4].section, "Package project starts a new MenuSection");
+    }
+
+    #[test]
+    fn file_menu_prepends_save_to_file_when_a_handle_exists() {
+        let _locale = crate::target_pane::locale_test_guard();
+        let mut state = AppState::default();
+        state.fs_access_available = true;
+        state.fs_handle_name = Some("My Project.sb3".into());
+
+        // menu-bar.jsx:645-658 only shows "Save to {file}" when a file handle exists.
+        let entries = file_entries(&state);
+        assert_eq!(entries[2].label, "Save to My Project.sb3");
+        assert_eq!(entries[2].action, Some(Action::SaveToHandle));
+        assert_eq!(entries[3].action, Some(Action::SaveAsNew));
+        assert_eq!(entries[4].action, Some(Action::SaveProject));
+    }
+
+    #[test]
+    fn file_menu_without_picker_downloads_directly() {
+        let _locale = crate::target_pane::locale_test_guard();
+        let mut state = AppState::default();
+        state.fs_access_available = false;
+        state.fs_handle_name = None;
+
+        // sb3-downloader.jsx:208-215: without the picker `smartSave` is `downloadProject`, and
+        // menu-bar.jsx:670-688 labels that item "Save to your computer".
+        let entries = file_entries(&state);
+        assert_eq!(entries[2].label, "Save to your computer");
+        assert_eq!(
+            entries[2].action,
+            Some(Action::SaveProject),
+            "the fallback item must download instead of opening the unavailable picker"
+        );
+        assert!(!entries[2].section);
     }
 
     #[test]

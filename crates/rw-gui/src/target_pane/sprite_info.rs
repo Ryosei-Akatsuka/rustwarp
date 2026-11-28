@@ -970,13 +970,15 @@ fn popover(
         .fixed_pos(pos)
         .show(&ctx, |ui| {
             egui::Frame::NONE
-                .fill(theme.ui_white)
+                // scratch-gui lib/themes/global-styles.css:15-23 (.Popover-body).
+                .fill(theme.popover_background)
                 .corner_radius(4.0)
+                .stroke(Stroke::new(1.0, theme.ui_black_transparent))
                 .shadow(egui::epaint::Shadow {
                     offset: [0, 0],
-                    blur: 10,
-                    spread: 0,
-                    color: Color32::from_black_alpha(40),
+                    blur: 8,
+                    spread: 1,
+                    color: theme.shadow,
                 })
                 .show(ui, |ui| {
                     let (rect, _) = ui.allocate_exact_size(Vec2::new(body_w, body_h), Sense::hover());
@@ -1140,8 +1142,9 @@ fn draw_dial(
     if response.drag_stopped() {
         state.drag_offset = None;
     }
-    if response.hovered() || response.dragged() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    // scratch-gui components/direction-picker/dial.css:26-35.
+    if response.hovered() || (response.dragged() && response.container_contains_pointer()) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let source = widgets::recolored_svg(
         include_bytes!("../../../../assets/gui/components/direction-picker/icon--handle.svg"),

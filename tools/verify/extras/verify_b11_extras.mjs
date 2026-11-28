@@ -447,21 +447,23 @@ async function checkFindBarScrollHeight(baseUrl, browser) {
         const costumesRestoredDiff = diffRegion(pngCostumesBase, pngCostumesRestored, { x: 250, y: 88, w: 460, h: 360 });
         const costumesRestoredHeight = costumesRestoredDiff.bbox?.h ?? 0;
 
-        // Verify Code tab restored list did not stay clipped at ~84px (expect >= 180px and within 24px of fullHeight)
-        const codeShrunkOnNarrow = narrowHeight > 0 && narrowHeight <= 95;
+        // Verify Code tab restored list did not stay clipped at ~84px (expect >= 180px and within 24px of fullHeight).
+        // A narrow query keeps `.sa-find-dropdown`'s 128px `min-height` (find-bar/userstyle.css:78), so its
+        // diff box inside this 360px-tall region is ~130px while the full result list stays taller.
+        const narrowKeepsMinPanel = narrowHeight >= 115 && narrowHeight <= fullHeight - 24;
         const codeRestoredFull = fullHeight >= 180 && restoredHeight >= Math.max(180, fullHeight - 24);
         // On Costumes tab with 8 costumes + 2 sprites = 10 rows (10 * 25px = 250px + frame padding ~ 260px),
         // clipped ScrollArea stays around ~40-90px or clips bottom rows (< 190px).
         const costumesNotClipped = costumesRestoredHeight >= 190;
 
         const pass =
-            codeShrunkOnNarrow &&
+            narrowKeepsMinPanel &&
             codeRestoredFull &&
             costumesNotClipped &&
             diag.pageErrors.length === 0;
 
         const reasons = [];
-        if (!codeShrunkOnNarrow) reasons.push(`narrow query height unexpected (${narrowHeight}px)`);
+        if (!narrowKeepsMinPanel) reasons.push(`narrow query panel height unexpected (${narrowHeight}px vs full ${fullHeight}px)`);
         if (!codeRestoredFull) reasons.push(`1st Escape left Code list clipped (${restoredHeight}px vs full ${fullHeight}px)`);
         if (!costumesNotClipped) reasons.push(`Costumes tab Find Bar list clipped (${costumesRestoredHeight}px < 190px; narrow=${costumesNarrowHeight}px)`);
         if (diag.pageErrors.length) reasons.push(`pageErrors=${diag.pageErrors.length}`);
@@ -715,6 +717,7 @@ async function checkAddonsHtmlPolish(baseUrl, browser) {
             const importBtn = segments[2] ?? { cx: 300, cy: 105 };
             let fileChooserOpened = false;
             let importedSettingsApplied = false;
+            let importError = null;
             try {
                 const [chooser] = await Promise.all([
                     page.waitForEvent('filechooser', { timeout: 3500 }),
@@ -733,8 +736,8 @@ async function checkAddonsHtmlPolish(baseUrl, browser) {
                 await page.waitForTimeout(300);
                 const ls = JSON.parse(await page.evaluate(() => localStorage.getItem('tw:addons') || '{}'));
                 importedSettingsApplied = ls?.['cat-blocks']?.enabled === true;
-            } catch {
-                fileChooserOpened = false;
+            } catch (error) {
+                importError = error.message;
             }
 
             importFirstClickOk = fileChooserOpened && importedSettingsApplied && diag.pageErrors.length === 0;
@@ -743,6 +746,7 @@ async function checkAddonsHtmlPolish(baseUrl, browser) {
                 clickedImportAt: { x: importBtn.cx, y: importBtn.cy },
                 fileChooserOpenedFirstClick: fileChooserOpened,
                 importedSettingsApplied,
+                importError,
                 pageErrors: diag.pageErrors,
             };
             if (!importFirstClickOk) {
