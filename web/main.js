@@ -761,7 +761,7 @@ async function main() {
         }
     }, false);
     if (isAddonsPage) {
-        document.title = 'Addon Settings - TurboWarp';
+        document.title = 'Addon Settings - RustWarp';
         await wasmReady;
         await start_addons(canvas.id);
         return;
