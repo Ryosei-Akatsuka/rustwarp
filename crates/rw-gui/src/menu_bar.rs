@@ -1663,6 +1663,14 @@ fn draw_community(
     rt: &mut dyn Runtime,
     ms: &mut MenuBarState,
 ) {
+    // Playwright (`web/tests/project-page.mjs`) clicks this rect to toggle
+    // player <-> editor; the button is inside the canvas so it cannot be selected.
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique("rw_player_toggle_rect"),
+            [rect.min.x, rect.min.y, rect.width(), rect.height()],
+        );
+    });
     // `.community-button { box-shadow: 0 0 0 1px $ui-black-transparent }`
     ui.painter().rect_stroke(
         rect,

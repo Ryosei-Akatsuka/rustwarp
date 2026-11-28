@@ -1,0 +1,537 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Project page (player screen) parity checks.
+//
+// The Rust player page is drawn on the egui canvas, so Playwright cannot query DOM
+// nodes for it. Instead the app exposes the rects it just laid out through
+// `window.__rustwarpProjectPage()` (filled by `crates/rw-app/src/project_page.rs`)
+// and the test asserts geometry plus the *painted* text captured from Canvas2D
+// (`window.__rwVerify.fillTexts`, installed by `tools/verify/helpers.mjs`).
+//
+// Sources for every expectation:
+// - `reference/scratch-gui/src/playground/render-interface.jsx` (page order, `<title>`)
+// - `reference/scratch-gui/src/components/tw-description/description.jsx` (`decorate`)
+// - `reference/scratch-gui/src/components/tw-project-input/project-input.jsx`
+// - `reference/scratch-gui/src/components/tw-featured-projects/featured-projects.jsx`
+// - `reference/scratch-gui/src/components/tw-studioview/studioview.js`
+// - `reference/scratch-gui/src/lib/tw-project-meta-fetcher-hoc.jsx`
+//
+// Usage (CI: .github/workflows/ci.yml "Project page parity"):
+//   RUSTWARP_URL=http://127.0.0.1:5173/ node web/tests/project-page.mjs
+
+import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+
+const require = createRequire(import.meta.url);
+const {chromium} = require(process.env.PLAYWRIGHT_MODULE ?? '../../tools/pixeldiff/node_modules/playwright');
+
+const site = (process.env.RUSTWARP_URL ?? 'http://127.0.0.1:5173/').replace(/\/+$/, '') + '/';
+const TIMEOUT = Number(process.env.PROJECT_PAGE_TIMEOUT_MS ?? 120_000);
+const STUDIO_ID = '27205657';
+const FEATURED_TITLES = ['Parity one', 'Parity two', 'Parity three', 'Parity four'];
+const INSTRUCTIONS = 'Play me! Credit @griffpatch for the engine. See https://turbowarp.org #cool';
+const CREDITS = 'Music by @Ada. Notes at https://scratch.mit.edu/users/Ada/ #credits';
+const PROJECT_TITLE = 'Parity Playground';
+const META = {
+    id: '60917032',
+    title: PROJECT_TITLE,
+    project_token: 'parity-token',
+    author: {id: 424242, username: 'ParityAuthor'},
+    instructions: INSTRUCTIONS,
+    description: CREDITS,
+};
+const FEATURED = FEATURED_TITLES.map((title, index) => ({
+    id: String(7000 + index),
+    title,
+    username: `Featured${index}`,
+}));
+
+const GPU_ARGS = (process.env.PROJECT_PAGE_GPU_ARGS ?? process.env.SMOKE_GPU_ARGS ?? [
+    '--use-angle=swiftshader',
+    '--enable-unsafe-swiftshader',
+    '--enable-unsafe-webgpu',
+    '--enable-features=Vulkan',
+    '--use-vulkan=swiftshader',
+    '--use-webgpu-adapter=swiftshader',
+    '--ignore-gpu-blocklist',
+].join(' ')).split(/\s+/).filter(Boolean);
+
+/** Installs the Canvas2D text telemetry used by `tools/verify/helpers.mjs`. */
+function installTextTelemetry() {
+    const state = {fillTexts: [], measureTexts: []};
+    window.__rwVerify = state;
+    const origFill = CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
+        if (typeof text === 'string' && text.length > 0 && state.fillTexts.length < 6000) {
+            state.fillTexts.push({text, font: this.font});
+        }
+        return origFill.call(this, text, x, y, ...rest);
+    };
+    const origMeasure = CanvasRenderingContext2D.prototype.measureText;
+    CanvasRenderingContext2D.prototype.measureText = function (text) {
+        const metrics = origMeasure.call(this, text);
+        if (typeof text === 'string' && text.length > 0 && state.measureTexts.length < 6000) {
+            state.measureTexts.push({text, font: this.font, width: metrics.width});
+        }
+        return metrics;
+    };
+}
+
+const browser = await chromium.launch({
+    channel: 'chromium',
+    executablePath: process.env.CHROMIUM_PATH,
+    headless: process.env.PROJECT_PAGE_HEADLESS !== '0',
+    args: GPU_ARGS,
+});
+
+const checks = [];
+function check(name, pass, details = {}, reason = null) {
+    checks.push({name, pass: Boolean(pass), ...(reason ? {reason} : {}), details});
+    if (!pass) console.error(`FAIL ${name}: ${reason ?? JSON.stringify(details)}`);
+    return Boolean(pass);
+}
+
+try {
+    const context = await browser.newContext({
+        viewport: {width: 1280, height: 720},
+        deviceScaleFactor: 1,
+        locale: 'en-US',
+        serviceWorkers: 'block',
+    });
+    await context.addInitScript(installTextTelemetry);
+    const page = await context.newPage();
+    page.setDefaultTimeout(TIMEOUT);
+
+    const pageErrors = [];
+    page.on('pageerror', error => pageErrors.push(String(error?.stack ?? error?.message ?? error)));
+
+    // --- fixtures: keep the run independent of Scratch and of the trampoline -----------
+    // scratch-gui lib/tw-project-meta-fetcher-hoc.jsx: trampoline /api/projects/<id>
+    const metaRequests = [];
+    await page.route('https://trampoline.turbowarp.org/api/projects/**', async route => {
+        metaRequests.push(route.request().url());
+        await route.fulfill({
+            contentType: 'application/json',
+            headers: {'access-control-allow-origin': '*'},
+            body: JSON.stringify(META),
+        });
+    });
+    // studioview.js: STUDIO_API = https://trampoline.turbowarp.org/api/studios/$id/projects
+    const studioRequests = [];
+    await page.route('https://trampoline.turbowarp.org/api/studios/**', async route => {
+        studioRequests.push(route.request().url());
+        await route.fulfill({
+            contentType: 'application/json',
+            headers: {'access-control-allow-origin': '*'},
+            body: JSON.stringify(FEATURED),
+        });
+    });
+    await page.route('https://projects.scratch.mit.edu/**', route => route.fulfill({
+        contentType: 'application/json',
+        headers: {'access-control-allow-origin': '*'},
+        body: JSON.stringify({
+            targets: [{
+                isStage: true,
+                name: 'Stage',
+                variables: {},
+                lists: {},
+                broadcasts: {},
+                blocks: {},
+                comments: {},
+                currentCostume: 0,
+                costumes: [{
+                    name: 'backdrop1',
+                    dataFormat: 'svg',
+                    assetId: 'cd21514d0531fdffb22204e0ec5ed84a',
+                    md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg',
+                    rotationCenterX: 240,
+                    rotationCenterY: 180,
+                }],
+                sounds: [],
+                volume: 100,
+                layerOrder: 0,
+                tempo: 60,
+                videoTransparency: 50,
+                videoState: 'on',
+                textToSpeechLanguage: null,
+            }],
+            monitors: [],
+            extensions: [],
+            meta: {semver: '3.0.0', vm: '0.2.0', agent: 'parity-fixture'},
+        }),
+    }));
+    await page.route('https://assets.scratch.mit.edu/**', route => route.fulfill({
+        contentType: 'image/svg+xml',
+        headers: {'access-control-allow-origin': '*'},
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360"></svg>',
+    }));
+    // Avatars (`https://trampoline.turbowarp.org/avatars/<id>`) and thumbnails
+    // (`https://trampoline.turbowarp.org/thumbnails/<id>`) are tiny PNGs.
+    const PNG = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jMioAAAAASUVORK5CYII=',
+        'base64',
+    );
+    await page.route('https://trampoline.turbowarp.org/avatars/**', route => route.fulfill({
+        contentType: 'image/png',
+        headers: {'access-control-allow-origin': '*'},
+        body: PNG,
+    }));
+    await page.route('https://trampoline.turbowarp.org/thumbnails/**', route => route.fulfill({
+        contentType: 'image/png',
+        headers: {'access-control-allow-origin': '*'},
+        body: PNG,
+    }));
+    // Record every `window.open` so link targets can be asserted without new tabs.
+    await page.addInitScript(() => {
+        window.__openedUrls = [];
+        const open = window.open;
+        window.open = (url, ...rest) => {
+            window.__openedUrls.push(String(url));
+            if (String(url).startsWith('about:') || String(url).startsWith('blob:')) {
+                return open(url, ...rest);
+            }
+            return null;
+        };
+    });
+
+    const href = url => {
+        const target = new URL(url, site);
+        return target.href;
+    };
+    const waitForPage = async () => {
+        await page.waitForFunction(() => {
+            const probe = window.__rustwarpProjectPage?.();
+            if (!probe) return false;
+            const data = JSON.parse(probe);
+            return data.stageFrame && data.projectInput && data.featured && data.frames > 2;
+        }, null, {timeout: TIMEOUT});
+        return page.evaluate(() => JSON.parse(window.__rustwarpProjectPage()));
+    };
+    const texts = () => page.evaluate(() => window.__rwVerify.fillTexts.map(entry => entry.text));
+    const opened = () => page.evaluate(() => window.__openedUrls.slice());
+
+    // =================================================================================
+    // 1. Player page (`#<id>` opens the player, like render-interface.jsx isHomepage)
+    // =================================================================================
+    await page.goto(href(`#${META.id}`), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+    await page.waitForFunction(() => window.vm?.runtime?.targets?.length > 0, null, {timeout: TIMEOUT});
+    const probe = await waitForPage();
+    const painted = await texts();
+
+    check(
+        'title/author/avatar come from project metadata',
+        painted.includes(PROJECT_TITLE) &&
+            painted.some(text => text.includes('ParityAuthor')) &&
+            painted.some(text => text === 'by ' || text.includes('by ')) &&
+            (await page.title()) === `${PROJECT_TITLE} - RustWarp`,
+        {title: await page.title(), painted: painted.filter(t => /Parity|by /.test(t))},
+        'render-interface.jsx:186-197 + lib/tw-project-meta-fetcher-hoc.jsx:88',
+    );
+    check(
+        'metadata fetched from trampoline /api/projects/<id>',
+        metaRequests.some(url => url.includes(`/api/projects/${META.id}`)),
+        {metaRequests},
+        'lib/tw-project-meta-fetcher-hoc.jsx:15-18',
+    );
+
+    // Instructions / Notes and Credits are painted with their upstream headings.
+    check(
+        'Instructions and Notes and Credits headings',
+        painted.includes('Instructions') && painted.includes('Notes and Credits'),
+        {painted: painted.filter(t => /Instructions|Notes/.test(t))},
+        'description.jsx:50-97 (tw.home.instructions / tw.home.credit)',
+    );
+    check(
+        'View project on Scratch link',
+        painted.includes('View project on Scratch'),
+        {},
+        'description.jsx:44-59',
+    );
+
+    // `decorate` links: @user / #tag / https?:// (description.jsx:8-39).
+    const links = probe.links.map(entry => entry.url);
+    check(
+        'decorate() linkifies @user, #tag and URLs',
+        links.includes('https://scratch.mit.edu/users/griffpatch/') &&
+            links.includes('https://scratch.mit.edu/users/Ada/') &&
+            links.includes('https://turbowarp.org') &&
+            links.includes('https://scratch.mit.edu/search/projects?q=cool') &&
+            links.includes('https://scratch.mit.edu/search/projects?q=credits'),
+        {links},
+        'description.jsx:8-39',
+    );
+
+    // Project input geometry: under the stage, 480px column, `.input { font-size: 23px }`.
+    const {stageFrame, projectInput, intro, featured, footerTop, cards} = probe;
+    check(
+        'project input sits directly under the stage in the 480px column',
+        projectInput[0] === stageFrame[0] &&
+            Math.abs(projectInput[2] - stageFrame[2]) < 2 &&
+            projectInput[1] >= stageFrame[1] + stageFrame[3] &&
+            intro[1] > projectInput[1] &&
+            featured[1] > intro[1] &&
+            footerTop > featured[1] + featured[3],
+        {stageFrame, projectInput, intro, featured, footerTop},
+        'render-interface.jsx:210-260 (.center width = max(480, stage) + 2)',
+    );
+    const inputFonts = await page.evaluate(() => window.__rwVerify.measureTexts
+        .filter(entry => entry.text === 'https://scratch.mit.edu/projects/')
+        .map(entry => entry.font));
+    check(
+        'project input renders https://scratch.mit.edu/projects/<id> at 23px',
+        inputFonts.some(font => /23px/.test(font)),
+        {inputFonts},
+        'project-input.css:4-10 (.input { font-size: 23px; line-height: 32px })',
+    );
+
+    // =================================================================================
+    // 2. Featured projects (tw-featured-projects + tw-studioview)
+    // =================================================================================
+    check(
+        'featured projects request the TurboWarp studio 27205657',
+        studioRequests.some(url => url.includes(`/api/studios/${STUDIO_ID}/projects`)),
+        {studioRequests},
+        'render-interface.jsx:295-297 (studio="27205657") + studioview.js:300',
+    );
+    check(
+        'featured project cards use the studioview layout (144x108 thumb, 3px pad)',
+        cards.length === FEATURED.length &&
+            cards.every(({rect}) => Math.round(rect[2]) === 150 && Math.round(rect[3]) === 151),
+        {cards},
+        'studioview.css:65-73 (.studioview-project { width: 144px; padding: 3px }), :108-112',
+    );
+    check(
+        'featured card titles and authors are painted',
+        FEATURED_TITLES.every(title => painted.includes(title)) &&
+            FEATURED.some(_ => painted.some(text => text.startsWith('by Featured'))),
+        {painted: painted.filter(t => /Parity|Featured/.test(t))},
+        'studioview.js:167-172 + studioview.jsx:20-25',
+    );
+
+    // =================================================================================
+    // 3. Clicking a card loads that project (featured-projects.jsx:43-45 -> setProjectId)
+    // =================================================================================
+    const before = await page.evaluate(() => location.hash);
+    const card = cards[1].rect;
+    await page.mouse.click(card[0] + card[2] / 2, card[1] + card[3] / 2);
+    await page.waitForFunction(
+        previous => location.hash !== previous || window.vm?.runtime?.projectId === '7001',
+        before,
+        {timeout: TIMEOUT},
+    );
+    check(
+        'clicking a featured card loads its project',
+        (await page.evaluate(() => location.hash)).includes('7001') ||
+            (await page.evaluate(() => window.vm?.runtime?.projectId)) === '7001',
+        {hash: await page.evaluate(() => location.hash)},
+        'studioview.js:147-160 + featured-projects.jsx:43-45',
+    );
+
+    // =================================================================================
+    // 4. Project input: paste a URL and press Enter -> navigates
+    // =================================================================================
+    await page.mouse.move(stageFrame[0] + 20, stageFrame[1] + 20);
+    const inputRect = probe.projectInput;
+    await page.mouse.click(inputRect[0] + inputRect[2] / 2, inputRect[1] + inputRect[3] / 2);
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.type('https://scratch.mit.edu/projects/123456789/');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(
+        () => location.hash.includes('123456789') ||
+            window.vm?.runtime?.projectId === '123456789',
+        null,
+        {timeout: TIMEOUT},
+    );
+    check(
+        'typing a Scratch URL + Enter loads that project',
+        (await page.evaluate(() => location.hash)).includes('123456789'),
+        {hash: await page.evaluate(() => location.hash)},
+        'project-input.jsx:65-90 (extractProjectId + blur -> setProjectId)',
+    );
+
+    // =================================================================================
+    // 5. See Inside: player -> editor -> player (menu-bar tw-see-inside.jsx)
+    // =================================================================================
+    await page.goto(href(`#${META.id}`), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+    const playerProbe = await waitForPage();
+    check(
+        'player page exposes the See inside / See Project Page button',
+        Array.isArray(playerProbe.toggleButton),
+        {toggleButton: playerProbe.toggleButton},
+        'components/menu-bar/tw-see-inside.jsx:18-35',
+    );
+    const clickToggle = async () => {
+        const rect = (await waitForPage()).toggleButton;
+        await page.evaluate(value => { window.__lastToggleRect = value; }, rect);
+        await page.mouse.click(rect[0] + rect[2] / 2, rect[1] + rect[3] / 2);
+    };
+    await clickToggle();
+    await page.waitForFunction(() => {
+        const probe = window.__rustwarpProjectPage?.();
+        if (!probe) return true;
+        const data = JSON.parse(probe);
+        // The editor has no player page, so the probe stops being refreshed.
+        return data.featured === null || data.projectInput === null;
+    }, null, {timeout: TIMEOUT});
+    const editorState = await page.evaluate(() => ({
+        hash: location.hash,
+        canvasVisible: document.querySelector('#rustwarp-canvas')?.offsetWidth > 0,
+        stageVisible: document.querySelector('#stage')?.offsetWidth > 0,
+        // The editor keeps the same community button position, but the probe stops
+        // recording the player page there, so remember the last known rect.
+        toggleRect: window.__lastToggleRect ?? null,
+    }));
+    check(
+        'See Inside switches the player page into the editor',
+        editorState.canvasVisible && editorState.stageVisible,
+        editorState,
+        'components/menu-bar/tw-see-inside.jsx:18-35 -> mode.setIsPlayerOnly(false)',
+    );
+    // Back to the player page from the editor: the same button now reads
+    // "See Project Page" (components/menu-bar/community-button.jsx:18-35).
+    const [tx, ty, tw, th] = editorState.toggleRect ?? playerProbe.toggleButton;
+    await page.mouse.click(tx + tw / 2, ty + th / 2);
+    await page.waitForTimeout(1200);
+    const backToPlayer = await waitForPage();
+    check(
+        'the editor returns to the player page with input / description / featured drawn',
+        Array.isArray(backToPlayer.projectInput) && Array.isArray(backToPlayer.featured),
+        {backToPlayer},
+        'components/menu-bar/community-button.jsx:18-35 -> mode.setIsPlayerOnly(true)',
+    );
+
+    // =================================================================================
+    // 6. Unshared (404) and legal (451) project states
+    // =================================================================================
+    for (const [status, expectation] of [[404, 'This project is unshared.'], [451, null]]) {
+        const ctx = await browser.newContext({
+            viewport: {width: 1280, height: 720},
+            deviceScaleFactor: 1,
+            locale: 'en-US',
+            serviceWorkers: 'block',
+        });
+        await ctx.addInitScript(installTextTelemetry);
+        const errPage = await ctx.newPage();
+        errPage.setDefaultTimeout(TIMEOUT);
+        await errPage.route('https://trampoline.turbowarp.org/api/projects/**', route =>
+            route.fulfill({
+                status,
+                contentType: 'application/json',
+                headers: {'access-control-allow-origin': '*'},
+                body: status === 451 ? JSON.stringify({url: 'https://scratch.mit.edu/legal'}) : '{}',
+            }));
+        await errPage.route('https://trampoline.turbowarp.xyz/**', route =>
+            route.fulfill({
+                status,
+                contentType: 'application/json',
+                headers: {'access-control-allow-origin': '*'},
+                body: '{}',
+            }));
+        await errPage.goto(href(`#${META.id}`), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+        await errPage.waitForTimeout(2500);
+        const errTexts = await errPage.evaluate(() =>
+            window.__rwVerify.fillTexts.map(entry => entry.text));
+        if (status === 404) {
+            check(
+                'HTTP 404 shows the unshared project notice',
+                errTexts.some(text => text.includes('unshared')) &&
+                    errTexts.some(text => text.includes('Learn more about unshared projects')),
+                {errTexts},
+                'components/tw-project-load-error/project-load-error.jsx (tw.unshared3.1)',
+            );
+        } else {
+            check(
+                'HTTP 451 shows the legal/copyright notice',
+                errTexts.some(text => /copyright claim/i.test(text)),
+                {errTexts},
+                'components/tw-project-load-error/project-load-error.jsx (tw.legalReason.title)',
+            );
+        }
+        await ctx.close();
+    }
+
+    // =================================================================================
+    // 7. Embed mode: only the stage + controls (playground/embed.jsx)
+    // =================================================================================
+    const embedCtx = await browser.newContext({
+        viewport: {width: 640, height: 480},
+        deviceScaleFactor: 1,
+        locale: 'en-US',
+        serviceWorkers: 'block',
+    });
+    const embed = await embedCtx.newPage();
+    embed.setDefaultTimeout(TIMEOUT);
+    await embed.route('https://trampoline.turbowarp.org/api/projects/**', route => route.fulfill({
+        contentType: 'application/json',
+        headers: {'access-control-allow-origin': '*'},
+        body: JSON.stringify(META),
+    }));
+    await embed.route('https://projects.scratch.mit.edu/**', route => route.fulfill({
+        contentType: 'application/json',
+        headers: {'access-control-allow-origin': '*'},
+        body: JSON.stringify({targets: [], monitors: [], extensions: [], meta: {semver: '3.0.0'}}),
+    }));
+    await embed.addInitScript(installTextTelemetry);
+    await embed.goto(href(`#${META.id}/embed`), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+    await embed.waitForFunction(() => window.vm?.runtime?.targets?.length > 0, null, {timeout: TIMEOUT});
+    await embed.waitForTimeout(1200);
+    const embedTexts = await embed.evaluate(() => window.__rwVerify.fillTexts.map(entry => entry.text));
+    check(
+        'embed mode draws no project page sections (no input / description / footer)',
+        !embedTexts.some(text => text.includes('https://scratch.mit.edu/projects/')) &&
+            !embedTexts.some(text => text === 'Instructions') &&
+            !embedTexts.some(text => /not affiliated with Scratch/.test(text)),
+        {embedTexts},
+        'playground/embed.jsx:70-120 (embed renders only the stage)',
+    );
+    await embedCtx.close();
+
+    // =================================================================================
+    // 8. Fullscreen mode: stage fills the window, no page sections
+    // =================================================================================
+    const fsCtx = await browser.newContext({
+        viewport: {width: 1280, height: 720},
+        deviceScaleFactor: 1,
+        locale: 'en-US',
+        serviceWorkers: 'block',
+    });
+    await fsCtx.addInitScript(installTextTelemetry);
+    const fullscreen = await fsCtx.newPage();
+    fullscreen.setDefaultTimeout(TIMEOUT);
+    await fullscreen.route('https://trampoline.turbowarp.org/api/projects/**', route => route.fulfill({
+        contentType: 'application/json',
+        headers: {'access-control-allow-origin': '*'},
+        body: JSON.stringify(META),
+    }));
+    await fullscreen.route('https://projects.scratch.mit.edu/**', route => route.fulfill({
+        contentType: 'application/json',
+        headers: {'access-control-allow-origin': '*'},
+        body: JSON.stringify({targets: [], monitors: [], extensions: [], meta: {semver: '3.0.0'}}),
+    }));
+    await fullscreen.goto(href(`#${META.id}/fullscreen`), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+    await fullscreen.waitForFunction(() => window.vm?.runtime?.targets?.length > 0, null, {timeout: TIMEOUT});
+    await fullscreen.waitForTimeout(1500);
+    const fsTexts = await fullscreen.evaluate(() => window.__rwVerify.fillTexts.map(entry => entry.text));
+    check(
+        'fullscreen mode hides the project page sections',
+        !fsTexts.some(text => text === 'Instructions') &&
+            !fsTexts.some(text => /not affiliated with Scratch/.test(text)),
+        {fsTexts: fsTexts.slice(0, 40)},
+        'playground/fullscreen.jsx (fullscreen renders only the stage)',
+    );
+    await fsCtx.close();
+
+    check('no page errors', pageErrors.length === 0, {pageErrors});
+    await context.close();
+} finally {
+    await browser.close();
+}
+
+const failed = checks.filter(entry => !entry.pass);
+console.log(JSON.stringify({checks, failed: failed.length}, null, 2));
+if (failed.length > 0) {
+    console.error(`${failed.length}/${checks.length} project page checks failed`);
+    process.exit(1);
+}
+console.log(`${checks.length}/${checks.length} project page checks passed`);
