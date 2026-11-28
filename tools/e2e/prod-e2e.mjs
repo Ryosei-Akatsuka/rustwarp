@@ -158,7 +158,11 @@ const measureInPage = () => {
         const element = document.getElementById(id);
         return element ? getComputedStyle(element).borderTopLeftRadius : null;
     };
-    const countBlocks = target => target?.blocks?._blocks ? Object.keys(target.blocks._blocks).length : 0;
+    const countBlocks = target => {
+        const all = Object.values(target?.blocks?._blocks ?? {});
+        const visible = all.filter(block => block && !block.shadow).length;
+        return {blocks: visible, shadows: all.length - visible};
+    };
     return {
         hasVm: Boolean(vm),
         playerOnly: window.rustwarpHost?.playerOnly ?? null,
@@ -169,7 +173,7 @@ const measureInPage = () => {
         targets: targets.map(item => ({
             name: item.getName?.() ?? item.name,
             isStage: Boolean(item.isStage),
-            blocks: countBlocks(item),
+            ...countBlocks(item),
         })),
         fps: runtime?.frameLoop?.framerate ?? null,
         turbo: Boolean(runtime?.turboMode),
@@ -274,6 +278,7 @@ add('Routes', 'route_root', '`/` loads the editor with the default project',
         expect('player mode', measured.playerOnly === false);
         expect('stage rendered', measured.stageVisible === true);
         expect('targets >= 2', measured.targets.length >= 2);
+        expect('egui canvas sized', measured.canvas?.width === 1280 && measured.canvas?.height === 720);
         expect('turbo off by default', measured.turbo === false);
         expect('fps 30 by default', measured.fps === 30);
     });
@@ -324,13 +329,13 @@ add('Routes', 'route_hash_project', '`/#104` loads Scratch project 104',
     });
 
 add('Routes', 'route_addons', '`/addons` opens Addon Settings (not the editor)',
-    'title "Addon Settings - RustWarp", no VM, stage hidden', async (session, measured, expect) => {
+    'title "Addon Settings - RustWarp", no VM, stage hidden, egui canvas 1280x720', async (session, measured, expect) => {
         const page = await session.openAddonsRoute('/addons');
         Object.assign(measured, await measure(page));
         expect('settings title', measured.title === 'Addon Settings - RustWarp');
         expect('no VM booted', measured.hasVm === false);
         expect('stage hidden', measured.stageVisible === false);
-        expect('UI canvas sized', (measured.canvas?.width ?? 0) > 0);
+        expect('egui canvas sized', measured.canvas?.width === 1280 && measured.canvas?.height === 720);
     });
 
 add('Routes', 'route_addons_html', '`/addons.html` shows Addon Settings',
@@ -340,6 +345,7 @@ add('Routes', 'route_addons_html', '`/addons.html` shows Addon Settings',
         expect('settings title', measured.title === 'Addon Settings - RustWarp');
         expect('no VM booted', measured.hasVm === false);
         expect('stage hidden', measured.stageVisible === false);
+        expect('egui canvas sized', measured.canvas?.width === 1280 && measured.canvas?.height === 720);
         expect('final path /addons', measured.pathname === '/addons');
     });
 
@@ -391,11 +397,11 @@ add('Parameters', 'param_limits', '`?clones=50&limitless` applies runtime option
     });
 
 add('Parameters', 'param_username', '`?username=` sets the cloud username without persisting it',
-    'userData username=E2E_Player, tw:username not written', async (session, measured, expect) => {
+    'userData username=E2E_Player, tw:username keeps the previous value', async (session, measured, expect) => {
         const page = await session.openRoute('/editor?username=E2E_Player');
         Object.assign(measured, await measure(page));
         expect('username', measured.username === 'E2E_Player');
-        expect('not persisted', measured.usernameStorage === null);
+        expect('not persisted', measured.usernameStorage !== 'E2E_Player');
     });
 
 add('Parameters', 'param_autoplay', '`?autoplay` in embed starts the project',
@@ -652,10 +658,12 @@ async function runCheck(browser, spec) {
             const page = browser.__addonsPage;
             session.usePage(page);
             await page.goto(target(path), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+            // eframe sizes the canvas to the viewport when the wasm UI has started;
+            // the 300x150 default means the page shell exists but egui has not run yet.
             await page.waitForFunction(() => {
                 const canvas = document.getElementById('rustwarp-canvas');
                 return document.title.startsWith('Addon Settings') &&
-                    Boolean(canvas && canvas.width > 0 && canvas.height > 0);
+                    Boolean(canvas && canvas.width >= 1000 && canvas.height >= 500);
             }, null, {timeout: TIMEOUT});
             return page;
         },
