@@ -18,7 +18,7 @@ base64 = "0.22"
 epaint_default_fonts = "0.37"
 fontdb = { version = "0.23", default-features = false, features = ["fs"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
-resvg = { version = "0.45.1", default-features = false, features = ["text"] }
+resvg = { version = "0.45.1", default-features = false, features = ["text", "raster-images"] }
 rw-native-audio = { path = "../rw-native-audio" }
 rw-native-extensions = { path = "../rw-native-extensions" }
 rw-host-core = { path = "../rw-host-core" }
