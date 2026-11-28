@@ -13,7 +13,12 @@ const browserOptions = {
     viewport: {width: 1280, height: 720},
     deviceScaleFactor: 1,
     locale: 'en-US',
-    args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+    // Match Web smoke so Chromium can exercise the normal WebGPU path on a CPU runner.
+    args: [
+        '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--enable-unsafe-webgpu',
+        '--enable-features=Vulkan', '--use-vulkan=swiftshader', '--use-webgpu-adapter=swiftshader',
+        '--ignore-gpu-blocklist',
+    ],
 };
 
 function trackTransfer(cdp) {
