@@ -28,6 +28,9 @@ gh workflow run e2e-prod.yml --ref <branch>
 gh run view --log
 ```
 
+`workflow_dispatch` (and the schedule / deploy triggers) only exist once the workflow file is
+on the default branch; before that, use a temporary `push` trigger or wait for the PR to land.
+
 The script needs `playwright` from `tools/e2e/node_modules` (installed by the workflow).
 
 Environment variables:
