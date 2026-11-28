@@ -6,26 +6,20 @@
 //! WebView, Electron, or CEF dependency.
 
 #[cfg(not(target_arch = "wasm32"))]
-mod native_host;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_media;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_monitors;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_smoke_fixture;
-
-#[cfg(not(target_arch = "wasm32"))]
 mod desktop {
     use std::path::PathBuf;
     use std::time::Instant;
 
-    use crate::native_host::{
+    use rw_app::native_host::{
         DesktopNativeRuntime, DesktopRuntimeHandle, DesktopStagePresenter, run_smoke_sb3,
     };
+    use rw_app::native_projects;
+    use rw_core::PromptRequest;
 
     #[derive(Clone, Debug, Default)]
     struct CliArgs {
-        project_path: Option<PathBuf>,
+        /// Local `.sb3`, Scratch project id/`#id`, or project URL.
+        project: Option<String>,
         smoke_sb3: Option<Option<PathBuf>>,
         null_runtime: bool,
         smoke_audio_output: bool,
@@ -63,7 +57,7 @@ mod desktop {
                     return Err(format!("Unknown CLI option: {other}"));
                 }
                 path => {
-                    parsed.project_path = Some(PathBuf::from(path));
+                    parsed.project = Some(path.to_owned());
                 }
             }
         }
@@ -78,7 +72,7 @@ mod desktop {
             "RustWarp Native Desktop Editor\n\
              \n\
              USAGE:\n\
-               rustwarp [OPTIONS] [project.sb3]\n\
+               rustwarp [OPTIONS] [project.sb3 | project-id | project-url]\n\
              \n\
              OPTIONS:\n\
                --smoke-sb3 [path|--builtin]  Run headless V8 + StageRenderer + .sb3 round-trip smoke test\n\
@@ -99,15 +93,23 @@ mod desktop {
             let mut runtime_handle = None;
             let mut stage_presenter = None;
 
+            // Library thumbnails are served from the same disk cache as the runtime assets, so
+            // the grid also works offline after a first view (the Web build relies on the
+            // browser HTTP cache here).
+            cc.egui_ctx.add_bytes_loader(std::sync::Arc::new(
+                rw_app::native_library::CachedAssetLoader::new(),
+            ));
+
             if !cli.null_runtime {
                 match DesktopNativeRuntime::new_shared(true) {
                     Ok((rt, handle)) => {
-                        if let Some(path) = &cli.project_path {
-                            if let Err(err) = handle.load_sb3_file(path) {
-                                log::error!(
-                                    "[rustwarp] failed to load CLI project '{}': {err}",
-                                    path.display()
-                                );
+                        if let Some(input) = &cli.project {
+                            if native_projects::is_remote_project_input(input) {
+                                handle.begin_remote_load(input);
+                            } else if let Err(err) =
+                                handle.load_sb3_file(std::path::Path::new(input))
+                            {
+                                log::error!("[rustwarp] failed to load CLI project '{input}': {err}");
                                 handle.report_project_load_error(err);
                             }
                         } else if let Err(err) = handle.load_default_project() {
@@ -163,6 +165,52 @@ mod desktop {
             }
 
             self.inner.ui(ui, frame);
+
+            // List monitor import asks which CSV column to use (`containers/monitor.jsx`
+            // `handleImport`). The prompt belongs to the egui modal stack, so the shell opens it
+            // here and answers the pending import once the user picks a column.
+            if let Some(handle) = &self.runtime {
+                if let Some(columns) = handle.list_import_needs_prompt()
+                    && !self.inner.state_mut().modals.any_modal_open()
+                {
+                    let prompt_id = self.inner.state_mut().modals.request_prompt(
+                        PromptRequest::text(
+                            0,
+                            rw_i18n::t("gui.monitors.importListColumnPrompt", "Import list"),
+                            rw_i18n::t_args(
+                                "gui.monitors.importListColumnPrompt",
+                                "Which column should be used (1-{numberOfColumns})?",
+                                &[("numberOfColumns", &columns.to_string())],
+                            ),
+                            "1",
+                        ),
+                    );
+                    handle.set_list_import_prompt(prompt_id);
+                }
+                if let Some((prompt_id, columns)) = handle.list_import_prompt() {
+                    if let Some(outcome) = self
+                        .inner
+                        .state_mut()
+                        .modals
+                        .take_prompt_result_matching(prompt_id)
+                    {
+                        let column = outcome
+                            .value
+                            .trim()
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|column| *column >= 1 && *column <= columns);
+                        handle.apply_pending_list_import(column);
+                        handle.clear_list_import_prompt();
+                    } else if !self.inner.state_mut().modals.is_open(rw_core::ModalKind::Prompt) {
+                        // The user dismissed the column question: keep the text as one column
+                        // instead of leaving the import pending forever (monitor.jsx treats an
+                        // unparsable answer the same way).
+                        handle.apply_pending_list_import(None);
+                        handle.clear_list_import_prompt();
+                    }
+                }
+            }
 
             if let (Some(handle), Some(presenter)) = (&self.runtime, &mut self.stage_presenter)
                 && let Some([x, y, w, h]) = handle.stage_rect()

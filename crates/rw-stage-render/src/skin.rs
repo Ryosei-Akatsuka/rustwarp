@@ -785,7 +785,7 @@ impl SvgSkin {
         rotation_center: Option<[f64; 2]>,
         options: &SvgRasterizeOptions,
     ) -> Result<(), String> {
-        let usvg_opts = resvg::usvg::Options::default();
+        let usvg_opts = crate::svg::svg_options();
         let tree = resvg::usvg::Tree::from_data(svg_bytes, &usvg_opts)
             .map_err(|e| format!("failed to parse SVG: {e}"))?;
         self.tree = Some(tree);
@@ -1083,6 +1083,19 @@ impl Skin {
             Self::Bitmap(s) => s.private,
             Self::Pen(s) => s.private,
             Self::Svg(s) => s.private,
+        }
+    }
+
+    /// Whether this skin contains no visible pixel (fully transparent silhouette).
+    ///
+    /// A costume that rasterizes to nothing — a broken SVG, an `<image>` the rasterizer cannot
+    /// decode, a text costume whose font is missing — is a real rendering bug that otherwise only
+    /// shows up as an invisible sprite, so the verification harness asserts on this.
+    pub fn is_blank(&self) -> bool {
+        match self {
+            Self::Pen(_) => false,
+            Self::Bitmap(s) => !s.silhouette().data().chunks_exact(4).any(|px| px[3] != 0),
+            Self::Svg(s) => !s.silhouette().data().chunks_exact(4).any(|px| px[3] != 0),
         }
     }
 

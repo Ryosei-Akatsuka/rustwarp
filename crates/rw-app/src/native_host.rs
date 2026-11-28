@@ -11,25 +11,32 @@
 //! - [`rfd::FileDialog`] (native macOS / Linux / Windows `.sb3` open & save dialogs)
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rw_bridge::Runtime;
 use rw_core::{Command, Event, ProjectLoadErrorKind};
 use rw_host_core::sb3::{Sb3Project, plan_initial_asset_priority};
 use rw_host_core::{
-    MonitorLayout, RestorePointInput, RestorePointKind, RestorePointManager, SecurityCapability,
+    MonitorLayout, RestorePointInput, RestorePointKind, RestoreStore, SecurityCapability,
     SecurityDecision, SecurityPolicy,
 };
 use rw_native_extensions::BuiltinExtensionId;
+use rw_native_audio::AudioBackend as _;
 use rw_native_runtime::{NativeError, NativeRuntime};
 use rw_stage_render::GpuStageRenderer;
 use serde_json::{Value, json};
 
-use crate::native_monitors::StageMonitors;
+use crate::native_cloud::{self, CloudEvent, CloudSession};
 use crate::native_media::DesktopMedia;
+use crate::native_monitors::StageMonitors;
+use crate::native_projects::{self, RemoteProject, RemoteProjectEndpoints, RemoteProjectError,
+    RemoteProjectMetadata};
+use crate::native_restore::RestoreRepository;
+use crate::native_settings::{self, NativeSettings};
 
 const DEFAULT_FPS: u32 = 30;
 const MIN_FPS: u32 = 1;
@@ -40,6 +47,10 @@ const V8_RAW_METHODS: &[&str] = &[
     "renameSprite",
     "postSpriteInfo",
     "setTargetPosition",
+    "goToFront",
+    "startDrag",
+    "stopDrag",
+    "clearDragTarget",
     "keyDown",
     "keyUp",
     "postIOData",
@@ -62,6 +73,44 @@ const V8_RAW_METHODS: &[&str] = &[
     "setStageMonitorValue",
     "editStageMonitorList",
 ];
+
+/// What a native upload dialog is for, mirroring `web/asset-actions.js` `picker` handlers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadKind {
+    Sprite,
+    Costume,
+    Backdrop,
+    Sound,
+}
+
+/// A pending file-picker request (opened on the next tick so the click frame can finish).
+#[derive(Clone, Debug)]
+pub struct UploadRequest {
+    pub kind: UploadKind,
+    /// HD upload fitting (`better-img-uploads` addon): `None` for a normal upload.
+    pub hd_fitting: Option<String>,
+    /// Explicit target; `None` uses the editing target.
+    pub target: Option<String>,
+}
+
+/// A list monitor import waiting for the column prompt answer.
+#[derive(Clone, Debug)]
+pub struct ListImportRequest {
+    pub monitor_id: String,
+    pub text: String,
+    pub columns: usize,
+    /// Egui prompt id once the window shell opens the column question.
+    pub prompt_id: Option<u64>,
+}
+
+/// Result of converting an OS drop into project changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DropSummary {
+    pub costumes: usize,
+    pub sounds: usize,
+    pub sprites: usize,
+    pub failed: usize,
+}
 
 /// Summary returned by [`run_smoke_sb3`] for headless verification & CI smoke tests.
 #[derive(Clone, Debug)]
@@ -88,8 +137,15 @@ pub struct DesktopRuntimeState {
     vm: NativeRuntime,
     media: DesktopMedia,
     security: SecurityPolicy,
-    restore_points: RestorePointManager,
-    restore_archives: HashMap<u64, Vec<u8>>,
+    restore: RestoreRepository,
+    settings: NativeSettings,
+    data_dir: Option<PathBuf>,
+    cloud: CloudController,
+    remote_load: Option<RemoteLoadJob>,
+    project_id: Option<String>,
+    project_meta: Option<RemoteProjectMetadata>,
+    project_changed_since_restore: bool,
+    has_cloud_variables: bool,
     monitor_layout: MonitorLayout,
     monitors: StageMonitors,
     monitor_editor_controls: bool,
@@ -109,6 +165,45 @@ pub struct DesktopRuntimeState {
     open_dialog_pending: bool,
     save_dialog_pending: bool,
     save_target_override: Option<PathBuf>,
+    /// Libraries: CDN downloads with a disk cache.
+    library_assets: crate::native_library::LibraryAssets,
+    /// Stage drag state for the editor (`containers/stage.jsx`).
+    stage_drag: crate::native_stage_input::StageDrag,
+    /// A pending native file picker for an upload action.
+    upload_pending: Option<UploadRequest>,
+    /// List monitor import waiting for the column prompt.
+    list_import_pending: Option<ListImportRequest>,
+    /// VM commands waiting for their library assets to download.
+    library_pending: Vec<PendingLibraryCommand>,
+    /// Voice id of a library sound preview (native mixer).
+    sound_preview: Option<rw_native_audio::VoiceId>,
+    /// Library sound whose bytes are still downloading for a preview.
+    sound_preview_pending: Option<String>,
+}
+
+/// A `scratch-vm` command that needs library assets cached in storage first.
+#[derive(Clone, Debug)]
+pub struct PendingLibraryCommand {
+    pub method: String,
+    pub args_json: String,
+    pub assets: Vec<String>,
+    frames_waited: u32,
+}
+
+struct RemoteLoadJob {
+    handle: JoinHandle<Result<RemoteProject, RemoteProjectError>>,
+}
+
+/// Cloud variables state that is not visible to the VM.
+pub struct CloudController {
+    session: Option<CloudSession>,
+    connected_key: Option<(String, String)>,
+    configured_host: Option<String>,
+    username: String,
+    enabled: bool,
+    invalid_username: bool,
+    /// Last state reported to the UI (`enabled`, `available`, host).
+    last_state: (bool, bool, Option<String>),
 }
 
 /// Cloneable UI-thread handle sharing [`DesktopRuntimeState`] with `NativeDesktopApp`.
@@ -123,7 +218,11 @@ pub struct DesktopNativeRuntime {
 }
 
 impl DesktopRuntimeState {
-    fn new(interactive_dialogs: bool, realtime_audio: bool) -> Result<Self, NativeError> {
+    fn new(
+        interactive_dialogs: bool,
+        realtime_audio: bool,
+        data_dir: Option<PathBuf>,
+    ) -> Result<Self, NativeError> {
         let mut vm = if realtime_audio {
             NativeRuntime::new()?
         } else {
@@ -142,12 +241,63 @@ impl DesktopRuntimeState {
             security.register_builtin_extension(ext.as_scratch_id());
             security.register_builtin_extension(format!("builtin:{}", ext.as_scratch_id()));
         }
+
+        let mut settings = NativeSettings::load(data_dir.as_deref());
+        let username = settings
+            .username()
+            .filter(|name| !name.is_empty() && native_cloud::is_valid_username(name))
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                let generated = native_cloud::random_username();
+                settings.username = Some(generated.clone());
+                generated
+            });
+        settings.save(data_dir.as_deref());
+
+        let interval_ms = settings.restore_interval_ms(rw_host_core::DEFAULT_INTERVAL_MS);
+        let store = data_dir
+            .as_deref()
+            .map(|dir| RestoreStore::new(native_settings::restore_store_dir(dir)));
+        let mut restore = RestoreRepository::load(store);
+        restore.set_interval_ms(interval_ms);
+
+        let cloud = CloudController {
+            session: None,
+            connected_key: None,
+            configured_host: settings
+                .cloud_host
+                .as_deref()
+                .map(str::trim)
+                .filter(|host| !host.is_empty())
+                .map(str::to_owned),
+            username: username.clone(),
+            enabled: settings.cloud_enabled(),
+            invalid_username: false,
+            last_state: (settings.cloud_enabled(), false, None),
+        };
+        pending_events.push(Event::UsernameChanged {
+            username: username.clone(),
+        });
+        pending_events.push(Event::CloudVariablesChanged {
+            enabled: cloud.enabled,
+            available: Some(false),
+            cloud_host: None,
+        });
+        vm_send_username(&mut vm, &username);
+
         Ok(Self {
             vm,
             media,
             security,
-            restore_points: RestorePointManager::default(),
-            restore_archives: HashMap::new(),
+            restore,
+            settings,
+            data_dir,
+            cloud,
+            remote_load: None,
+            project_id: None,
+            project_meta: None,
+            project_changed_since_restore: false,
+            has_cloud_variables: false,
             monitor_layout: MonitorLayout::new(),
             monitors: StageMonitors::default(),
             monitor_editor_controls: true,
@@ -167,6 +317,13 @@ impl DesktopRuntimeState {
             open_dialog_pending: false,
             save_dialog_pending: false,
             save_target_override: None,
+            library_assets: crate::native_library::LibraryAssets::default(),
+            stage_drag: crate::native_stage_input::StageDrag::default(),
+            upload_pending: None,
+            list_import_pending: None,
+            library_pending: Vec::new(),
+            sound_preview: None,
+            sound_preview_pending: None,
         })
     }
 
@@ -214,10 +371,15 @@ impl DesktopRuntimeState {
         self.last_step_at = None;
         self.project_title = "Project".to_owned();
         self.current_file_path = None;
+        self.project_id = None;
+        self.project_meta = None;
+        self.has_cloud_variables = false;
+        self.project_changed_since_restore = false;
+        self.disconnect_cloud();
         self.publish_file_metadata(true, None);
         let _ = self.vm.flush_stage_commands();
-        self.restore_points
-            .set_auto_save_baseline(Self::now_unix_ms());
+        self.restore.set_auto_save_baseline(Self::now_unix_ms());
+        self.sync_cloud();
         Ok(())
     }
 
@@ -245,15 +407,16 @@ impl DesktopRuntimeState {
     }
 
     fn publish_file_metadata(&mut self, is_default: bool, file_name: Option<String>) {
+        let meta = self.project_meta.clone().unwrap_or_default();
         self.pending_events.push(Event::ProjectMetadata {
             title: self.project_title.clone(),
-            project_id: None,
+            project_id: self.project_id.clone(),
             is_default: Some(is_default),
-            author_username: None,
-            author_id: None,
-            author_thumbnail: None,
-            instructions: String::new(),
-            credits: String::new(),
+            author_username: meta.author_username,
+            author_id: meta.author_id,
+            author_thumbnail: meta.author_thumbnail,
+            instructions: meta.instructions,
+            credits: meta.credits,
         });
         self.pending_events.push(Event::FileSystemAccessChanged {
             available: true,
@@ -408,6 +571,9 @@ impl DesktopRuntimeState {
     /// Scratch runs monitor reporters and edge-activated hats even when the
     /// green flag is idle. Keep stepping on the VM's frame cadence.
     pub fn tick_frame(&mut self, now: Instant) -> Duration {
+        self.poll_remote_load();
+        self.tick_cloud();
+        self.maybe_auto_restore();
         if std::mem::take(&mut self.open_dialog_pending) {
             self.pick_and_load_file();
         }
@@ -415,6 +581,8 @@ impl DesktopRuntimeState {
             let override_path = self.save_target_override.take();
             self.save_with_dialog(override_path);
         }
+        self.pump_library_assets();
+        self.pump_upload_queue();
 
         let interval = self.frame_interval();
         if let Some(prev) = self.last_step_at {
@@ -428,6 +596,58 @@ impl DesktopRuntimeState {
         }
         self.last_step_at = Some(Instant::now());
         interval
+    }
+
+    /// Immutable access to the embedded V8 `scratch-vm` for harness diagnostics.
+    pub fn vm(&self) -> &NativeRuntime {
+        &self.vm
+    }
+
+    /// Mutable access to the embedded V8 `scratch-vm` (used by the verification harness to
+    /// inspect variables and thread counts).
+    pub fn vm_mut(&mut self) -> &mut NativeRuntime {
+        &mut self.vm
+    }
+
+    /// Advance `frames` VM ticks without the wall-clock frame limiter, polling events after each
+    /// one so queued `Event`s (and monitor/target updates) are drained the way `tick_frame` does.
+    /// Returns every event produced, in order.
+    pub fn step_frames(&mut self, frames: u32) -> Result<Vec<Event>, String> {
+        let mut events = Vec::new();
+        for _ in 0..frames {
+            self.step_frame().map_err(|err| err.to_string())?;
+            events.extend(self.poll_events());
+        }
+        Ok(events)
+    }
+
+    /// Block until an in-flight remote project download has been applied (or failed), stepping the
+    /// VM so `poll_remote_load` runs. Returns the events observed while waiting.
+    ///
+    /// Mirrors the editor's frame loop: the desktop shell polls the loader thread once per frame.
+    pub fn wait_for_remote_load(&mut self, timeout: Duration) -> Result<Vec<Event>, String> {
+        let deadline = Instant::now() + timeout;
+        let mut events = Vec::new();
+        while self.remote_load.is_some() {
+            self.poll_remote_load();
+            events.append(&mut self.pending_events);
+            if self.remote_load.is_none() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("Timed out waiting for the remote project download".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Surface the load result: `poll_remote_load` pushes ProjectLoadEnd / ProjectLoadError.
+        if let Some(Event::ProjectLoadError { message, .. }) = events
+            .iter()
+            .rev()
+            .find(|event| matches!(event, Event::ProjectLoadError { .. }))
+        {
+            return Err(message.clone());
+        }
+        Ok(events)
     }
 
     /// Render the current stage frame to an RGBA8 pixel buffer `(width, height, pixels)`.
@@ -455,6 +675,19 @@ impl DesktopRuntimeState {
         canvas_w: f64,
         canvas_h: f64,
     ) {
+        self.post_pointer_with(x, y, is_down, canvas_w, canvas_h, false);
+    }
+
+    /// `scratch-vm/src/io/mouse.js:95`: `wasDragged` suppresses click hats at the end of a drag.
+    fn post_pointer_with(
+        &mut self,
+        x: f64,
+        y: f64,
+        is_down: Option<bool>,
+        canvas_w: f64,
+        canvas_h: f64,
+        was_dragged: bool,
+    ) {
         let mut payload = serde_json::Map::new();
         payload.insert("x".into(), json!(x));
         payload.insert("y".into(), json!(y));
@@ -463,8 +696,163 @@ impl DesktopRuntimeState {
         if let Some(down) = is_down {
             payload.insert("isDown".into(), json!(down));
         }
+        if was_dragged {
+            payload.insert("wasDragged".into(), json!(true));
+        }
         self.vm
             .send_raw("postIOData", json!(["mouse", Value::Object(payload)]));
+    }
+
+    // -----------------------------------------------------------------------
+    // Sprite dragging (containers/stage.jsx)
+    // -----------------------------------------------------------------------
+
+    /// Advance the press/drag state machine. Returns whether a sprite drag is active, so the
+    /// caller does not start a second press.
+    #[allow(clippy::too_many_arguments)]
+    fn update_stage_drag(
+        &mut self,
+        local_x: f32,
+        local_y: f32,
+        stage: [f32; 2],
+        dt: f64,
+        primary_down: bool,
+        primary_pressed: bool,
+        inside: bool,
+        ctx: &egui::Context,
+    ) -> bool {
+        if self.input_blocked || egui::Popup::is_any_open(ctx) {
+            self.cancel_stage_drag();
+            return false;
+        }
+        if primary_pressed || !primary_down {
+            return self.stage_drag.is_dragging();
+        }
+        let Some(press) = self.stage_drag.press().cloned() else {
+            return self.stage_drag.is_dragging();
+        };
+        if self.stage_drag.is_dragging() {
+            let native = self.native_stage_size();
+            let scratch = crate::native_stage_input::scratch_coords(
+                [local_x, local_y],
+                stage,
+                native,
+            );
+            if let Some([x, y]) = self.stage_drag.update_drag(scratch) {
+                // The native stage has no separate drag-preview canvas, so the sprite follows
+                // the pointer live (the `useEditorDragStyle: false` path of stage.jsx).
+                self.vm.send_raw(
+                    "postSpriteInfo",
+                    json!([crate::native_stage_input::post_sprite_info(x, y, true)]),
+                );
+            }
+            return true;
+        }
+        // Start on the 3px threshold or the 400ms hold.
+        let crossed = self.stage_drag.update_pointer([local_x, local_y], dt);
+        if !(crossed || press.timed_out()) {
+            return false;
+        }
+        let Some(picked) = self.pick_stage_target(press.origin) else {
+            self.stage_drag.cancel_press();
+            return false;
+        };
+        let draggable = self
+            .vm
+            .eval_json(&format!(
+                "vm.runtime.getTargetById({})?.draggable ?? false",
+                serde_json::to_string(&picked.target).unwrap_or_default()
+            ))
+            .ok()
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        let editor_drag_style = self.monitor_editor_controls;
+        if !crate::native_stage_input::StageDrag::should_start(
+            Some(&picked),
+            draggable,
+            editor_drag_style,
+        ) {
+            self.stage_drag.cancel_press();
+            return false;
+        }
+        let native = self.native_stage_size();
+        let scratch = crate::native_stage_input::scratch_coords(press.origin, stage, native);
+        let sprite = self
+            .vm
+            .eval_json(&format!(
+                "(() => {{ const t = vm.runtime.getTargetById({}); return t ? [t.x, t.y] : null; }})()",
+                serde_json::to_string(&picked.target).unwrap_or_default()
+            ))
+            .ok()
+            .and_then(|value| {
+                let values = value.as_array()?;
+                Some([values.first()?.as_f64()?, values.get(1)?.as_f64()?])
+            })
+            .unwrap_or([0.0, 0.0]);
+        // Dragging brings the target to the front (`containers/stage.jsx:390`)
+        // and stops blocks from moving it while the pointer owns its position.
+        self.vm
+            .send_raw("goToFront", json!([picked.target.as_str()]));
+        self.vm
+            .send_raw("startDrag", json!([picked.target.as_str()]));
+        let _ = inside;
+        let _ = editor_drag_style;
+        self.stage_drag.start(picked, sprite, scratch, false);
+        true
+    }
+
+    /// Finish the drag, returning whether it moved the sprite (for `wasDragged`).
+    fn finish_stage_drag(&mut self, released: bool, inside: bool) -> bool {
+        let was_dragging = self.stage_drag.is_dragging();
+        self.stage_drag.cancel_press();
+        let Some(drag) = self.stage_drag.finish() else {
+            return false;
+        };
+        let still_exists = self
+            .vm
+            .eval_json(&format!(
+                "Boolean(vm.runtime.getTargetById({}))",
+                serde_json::to_string(&drag.target).unwrap_or_default()
+            ))
+            .ok()
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        if still_exists {
+            if drag.preview {
+                // Editor drag style: put the sprite back at the final pointer position.
+                self.vm
+                    .send_raw("postSpriteInfo", json!([{"visible": true}]));
+            }
+            self.vm
+                .send_raw("stopDrag", json!([drag.target.as_str()]));
+        } else {
+            // The VM keeps `_dragTarget` when a sprite is deleted mid-drag (`web/stage.js`).
+            self.vm.send_raw("clearDragTarget", json!([]));
+        }
+        let _ = (released, inside);
+        let _ = was_dragging;
+        true
+    }
+
+    fn cancel_stage_drag(&mut self) {
+        if self.stage_drag.is_dragging() {
+            self.finish_stage_drag(false, false);
+        } else {
+            self.stage_drag.cancel_press();
+        }
+    }
+
+    fn native_stage_size(&self) -> [f64; 2] {
+        let [w, h] = self.vm.stage_renderer().native_size();
+        [f64::from(w), f64::from(h)]
+    }
+
+    fn pick_stage_target(&mut self, position: [f32; 2]) -> Option<crate::native_stage_input::PickedTarget> {
+        let target = self.vm.pick_target(f64::from(position[0]), f64::from(position[1])).ok()??;
+        Some(crate::native_stage_input::PickedTarget {
+            target,
+            drawable_id: -1,
+        })
     }
 
     /// Evaluate a TurboWarp security capability against the host [`SecurityPolicy`].
@@ -476,51 +864,373 @@ impl DesktopRuntimeState {
     }
 
     fn emit_restore_points_updated(&mut self) {
-        let interval_minutes = (self.restore_points.config().interval_ms / 60_000) as u32;
         self.pending_events.push(Event::RestorePointsUpdated {
-            points: self.restore_points.to_core_restore_points(),
-            interval_minutes,
-            total_size: self.restore_points.total_bytes(),
+            points: self.restore.to_core_restore_points(),
+            interval_minutes: self.restore.interval_minutes(),
+            total_size: self.restore.total_bytes(),
         });
     }
 
     fn create_restore_point(&mut self, kind: RestorePointKind) {
-        match self.save_sb3_bytes() {
-            Ok(bytes) => {
-                let Ok(parsed) = Sb3Project::from_zip_bytes(&bytes) else {
-                    return;
-                };
-                let assets: BTreeMap<String, usize> = parsed
-                    .assets
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.len()))
-                    .collect();
-                let project_size = serde_json::to_vec(&parsed.project_json)
-                    .map_or(bytes.len(), |v| v.len());
-                let [w, h] = self.vm.stage_renderer().native_size();
-                let (id, evicted) = self.restore_points.add_snapshot(
-                    RestorePointInput {
-                        title: self.project_title.clone(),
-                        kind,
-                        project_size,
-                        thumbnail_size: 0,
-                        thumbnail_width: w,
-                        thumbnail_height: h,
-                        assets,
-                    },
-                    Self::now_unix_ms(),
+        if kind == RestorePointKind::Manual {
+            self.pending_events.push(Event::RestorePointStatus {
+                status: "creating".into(),
+            });
+        }
+        let thumbnail = self.capture_stage_png();
+        let result = self.save_sb3_bytes().and_then(|bytes| {
+            let parsed = Sb3Project::from_zip_bytes(&bytes).map_err(|err| err.to_string())?;
+            let assets: BTreeMap<String, usize> = parsed
+                .assets
+                .iter()
+                .map(|(k, v)| (k.clone(), v.len()))
+                .collect();
+            let project_size =
+                serde_json::to_vec(&parsed.project_json).map_or(bytes.len(), |v| v.len());
+            let [w, h] = self.vm.stage_renderer().native_size();
+            let thumbnail_size = thumbnail.as_ref().map_or(0, Vec::len);
+            let (_, evicted) = self.restore.add(
+                RestorePointInput {
+                    title: self.project_title.clone(),
+                    kind,
+                    project_size,
+                    thumbnail_size,
+                    thumbnail_width: w,
+                    thumbnail_height: h,
+                    assets,
+                },
+                bytes,
+                thumbnail,
+                Self::now_unix_ms(),
+            );
+            if !evicted.is_empty() {
+                log::info!(
+                    "[native-restore] removed {} restore point(s) by TurboWarp retention",
+                    evicted.len()
                 );
-                for old_id in evicted {
-                    self.restore_archives.remove(&old_id);
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                self.project_changed_since_restore = false;
+                if kind == RestorePointKind::Manual {
+                    self.pending_events.push(Event::RestorePointStatus {
+                        status: "success".into(),
+                    });
                 }
-                self.restore_archives.insert(id, bytes);
                 self.emit_restore_points_updated();
             }
             Err(message) => {
+                if kind == RestorePointKind::Manual {
+                    self.pending_events.push(Event::RestorePointStatus {
+                        status: "error".into(),
+                    });
+                }
                 self.pending_events
                     .push(Event::RestorePointsError { message });
             }
         }
+    }
+
+    fn capture_stage_png(&mut self) -> Option<Vec<u8>> {
+        let (width, height, rgba) = self.render_stage_rgba();
+        if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 {
+            return None;
+        }
+        let image = image::RgbaImage::from_raw(width, height, rgba)?;
+        let mut png = Vec::new();
+        image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut png),
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ColorType::Rgba8.into(),
+        )
+        .ok()?;
+        Some(png)
+    }
+
+    fn maybe_auto_restore(&mut self) {
+        let now = Self::now_unix_ms();
+        if !self.restore.should_auto_save(now) {
+            return;
+        }
+        if self.project_changed_since_restore {
+            self.create_restore_point(RestorePointKind::Automatic);
+        } else {
+            // The interval elapsed without edits; move the window forward like
+            // `scheduleRestore`'s recurring `setTimeout` (web/editor-actions.js:196-207).
+            self.restore.set_auto_save_baseline(now);
+        }
+    }
+
+    fn begin_remote_load(&mut self, input: &str) {
+        if self.remote_load.is_some() {
+            log::warn!("[native-projects] a remote project is already loading");
+            return;
+        }
+        let input = input.trim().to_owned();
+        self.pending_events.push(Event::ProjectLoadStart { creating: false });
+        let spawn = std::thread::Builder::new()
+            .name("rustwarp-project-fetch".into())
+            .spawn(move || {
+                native_projects::fetch_remote_project(&input, &RemoteProjectEndpoints::default())
+            });
+        match spawn {
+            Ok(handle) => self.remote_load = Some(RemoteLoadJob { handle }),
+            Err(err) => {
+                self.pending_events.push(Event::ProjectLoadEnd);
+                self.pending_events.push(Event::ProjectLoadError {
+                    kind: ProjectLoadErrorKind::Invalid,
+                    message: format!("Could not start the project loader: {err}"),
+                    more_url: None,
+                });
+            }
+        }
+    }
+
+    fn poll_remote_load(&mut self) {
+        let Some(job) = self.remote_load.as_ref() else {
+            return;
+        };
+        if !job.handle.is_finished() {
+            return;
+        }
+        let job = self.remote_load.take().unwrap();
+        match job.handle.join() {
+            Ok(Ok(project)) => self.apply_remote_project(project),
+            Ok(Err(err)) => {
+                self.pending_events.push(Event::ProjectLoadEnd);
+                self.pending_events.push(Event::ProjectLoadError {
+                    kind: err.kind,
+                    message: err.message,
+                    more_url: err.more_url,
+                });
+            }
+            Err(_) => {
+                self.pending_events.push(Event::ProjectLoadEnd);
+                self.pending_events.push(Event::ProjectLoadError {
+                    kind: ProjectLoadErrorKind::Invalid,
+                    message: "The remote project loader stopped unexpectedly".into(),
+                    more_url: None,
+                });
+            }
+        }
+    }
+
+    fn apply_remote_project(&mut self, project: RemoteProject) {
+        if let Err(message) = self.load_sb3_bytes(&project.bytes) {
+            self.pending_events.push(Event::ProjectLoadEnd);
+            self.pending_events.push(Event::ProjectLoadError {
+                kind: ProjectLoadErrorKind::Invalid,
+                message,
+                more_url: None,
+            });
+            return;
+        }
+        let metadata = project.metadata;
+        self.project_title = metadata
+            .title
+            .clone()
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| format!("Project {}", metadata.project_id));
+        self.project_id = Some(metadata.project_id.clone()).filter(|id| !id.is_empty());
+        self.project_meta = Some(metadata);
+        self.current_file_path = None;
+        self.publish_file_metadata(false, None);
+        self.sync_cloud();
+    }
+
+    fn set_username(&mut self, username: &str, persist: bool) {
+        if !native_cloud::is_valid_username(username) {
+            self.pending_events.push(Event::Error {
+                message: "Invalid username".into(),
+                operation: Some("cloud".into()),
+            });
+            return;
+        }
+        self.cloud.username = username.to_owned();
+        self.cloud.invalid_username = false;
+        vm_send_username(&mut self.vm, username);
+        if persist {
+            self.settings.username = Some(username.to_owned());
+            self.settings.save(self.data_dir.as_deref());
+        }
+        self.pending_events.push(Event::UsernameChanged {
+            username: username.to_owned(),
+        });
+        self.disconnect_cloud();
+        self.sync_cloud();
+    }
+
+    fn set_cloud_enabled(&mut self, enabled: bool, persist: bool) {
+        self.cloud.enabled = enabled;
+        if persist {
+            self.settings.cloud_enabled = Some(enabled);
+            self.settings.save(self.data_dir.as_deref());
+        }
+        self.sync_cloud();
+    }
+
+    fn cloud_host(&self) -> Option<String> {
+        let project_id = self.project_id.as_deref()?;
+        if project_id.is_empty() {
+            return None;
+        }
+        Some(
+            self.cloud
+                .configured_host
+                .clone()
+                .unwrap_or_else(|| native_cloud::DEFAULT_CLOUD_HOST.to_owned()),
+        )
+    }
+
+    fn cloud_state(&self) -> (bool, bool, Option<String>) {
+        (self.cloud.enabled, self.cloud_host().is_some(), self.cloud_host())
+    }
+
+    fn disconnect_cloud(&mut self) {
+        if self.cloud.session.take().is_some() {
+            self.vm.send_raw("setCloudProvider", json!([false]));
+        }
+        self.cloud.connected_key = None;
+    }
+
+    fn sync_cloud(&mut self) {
+        let before = self.cloud.last_state.clone();
+        let host = self.cloud_host();
+        let project_id = self.project_id.clone();
+        let should_connect = self.cloud.enabled
+            && !self.cloud.invalid_username
+            && self.has_cloud_variables
+            && host.is_some()
+            && project_id.is_some();
+        if should_connect {
+            let host = host.unwrap();
+            let project_id = project_id.unwrap();
+            let key = (host.clone(), project_id.clone());
+            if self.cloud.connected_key.as_ref() != Some(&key) || self.cloud.session.is_none() {
+                self.disconnect_cloud();
+                let session =
+                    CloudSession::start(&host, &self.cloud.username, &project_id);
+                self.vm.send_raw("setCloudProvider", json!([true]));
+                self.cloud.session = Some(session);
+                self.cloud.connected_key = Some(key);
+                log::info!("[native-cloud] connecting to {host} for project {project_id}");
+            }
+        } else if self.cloud.session.is_some() {
+            self.disconnect_cloud();
+        }
+        let after = self.cloud_state();
+        if before != after {
+            self.cloud.last_state = after.clone();
+            self.pending_events.push(Event::CloudVariablesChanged {
+                enabled: after.0,
+                available: Some(after.1),
+                cloud_host: after.2,
+            });
+        }
+    }
+
+    fn tick_cloud(&mut self) {
+        let events = self
+            .cloud
+            .session
+            .as_ref()
+            .map(CloudSession::poll)
+            .unwrap_or_default();
+        for event in events {
+            match event {
+                CloudEvent::Connected => {
+                    log::info!("[native-cloud] connected to cloud data server");
+                }
+                CloudEvent::VarUpdate { name, value } => {
+                    self.vm.send_raw(
+                        "postIOData",
+                        json!(["cloud", {"varUpdate": {"name": name, "value": value}}]),
+                    );
+                }
+                CloudEvent::InvalidUsername => {
+                    log::warn!("[native-cloud] server rejected the username");
+                    self.disconnect_cloud();
+                    self.cloud.invalid_username = true;
+                    self.pending_events
+                        .push(Event::OpenUsernameModal { must_change: true });
+                }
+                CloudEvent::Stopped { code } => {
+                    log::warn!("[native-cloud] server closed the connection with code {code}");
+                    self.disconnect_cloud();
+                }
+            }
+        }
+    }
+
+    fn handle_cloud_send(
+        &mut self,
+        method: String,
+        name: Option<String>,
+        value: Option<Value>,
+        new_name: Option<String>,
+    ) {
+        let Some(project_id) = self.project_id.as_deref() else {
+            return;
+        };
+        let Some(session) = self.cloud.session.as_ref() else {
+            return;
+        };
+        // TurboWarp only queues create/rename/delete while the socket is closed; `set`
+        // messages are dropped (cloud-provider.js:172-178).
+        if method == "set" && !session.is_connected() {
+            return;
+        }
+        let message = native_cloud::cloud_message(
+            &method,
+            &native_cloud::anonymize_username(&self.cloud.username),
+            project_id,
+            name.as_deref(),
+            value,
+            new_name.as_deref(),
+        );
+        session.send(message);
+    }
+
+    fn export_restore_point(&mut self, id: u64) {
+        let title = self
+            .restore
+            .get(id)
+            .map(|entry| entry.title.clone())
+            .unwrap_or_else(|| "Project".to_owned());
+        let Some(bytes) = self.restore.archive(id) else {
+            self.pending_events.push(Event::RestorePointsError {
+                message: format!("Restore point {id} is unavailable"),
+            });
+            self.pending_events.push(Event::RestorePointExported { id });
+            return;
+        };
+        if self.interactive_dialogs {
+            let suggested = format!("{}.sb3", sanitize_filename(&title));
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Scratch 3 Project", &["sb3"])
+                .set_file_name(&suggested)
+                .save_file()
+            {
+                let path = if path.extension().is_none() {
+                    path.with_extension("sb3")
+                } else {
+                    path
+                };
+                if let Err(err) = std::fs::write(&path, &bytes) {
+                    self.pending_events.push(Event::RestorePointsError {
+                        message: format!(
+                            "Error exporting restore point: could not write '{}': {err}",
+                            path.display()
+                        ),
+                    });
+                }
+            }
+        }
+        self.pending_events.push(Event::RestorePointExported { id });
     }
 
     fn handle_raw_command(&mut self, method: &str, args_json: &str) {
@@ -594,36 +1304,264 @@ impl DesktopRuntimeState {
                     self.send_command(Command::SetFramerate { fps: fps as u32 });
                 }
             }
+            // Asset uploads (web/asset-actions.js `picker`). The native dialog opens on the next
+            // tick so the click frame can finish first, like rfd's blocking pickers upstream.
+            "uploadSprite" | "uploadHdSprite" => {
+                let hd = method == "uploadHdSprite";
+                self.queue_upload(UploadRequest {
+                    kind: UploadKind::Sprite,
+                    hd_fitting: hd.then(|| {
+                        args.get(0)
+                            .and_then(Value::as_str)
+                            .unwrap_or("fit")
+                            .to_owned()
+                    }),
+                    target: None,
+                });
+            }
+            "uploadCostume" | "uploadHdCostume" => {
+                let hd = method == "uploadHdCostume";
+                self.queue_upload(UploadRequest {
+                    kind: UploadKind::Costume,
+                    hd_fitting: hd.then(|| {
+                        args.get(0)
+                            .and_then(Value::as_str)
+                            .unwrap_or("fit")
+                            .to_owned()
+                    }),
+                    target: None,
+                });
+            }
+            "uploadBackdrop" | "uploadHdBackdrop" => {
+                let hd = method == "uploadHdBackdrop";
+                let stage = self
+                    .vm
+                    .eval_json("vm.runtime.getTargetForStage()?.id ?? null")
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_owned));
+                self.queue_upload(UploadRequest {
+                    kind: UploadKind::Backdrop,
+                    hd_fitting: hd.then(|| {
+                        args.get(0)
+                            .and_then(Value::as_str)
+                            .unwrap_or("fit")
+                            .to_owned()
+                    }),
+                    target: stage,
+                });
+            }
+            "uploadSound" => self.queue_upload(UploadRequest {
+                kind: UploadKind::Sound,
+                hd_fitting: None,
+                target: None,
+            }),
+            // Library selections: the modal only knows the descriptor, so the asset bytes come
+            // from the CDN (with the disk cache) before `addCostumeFromLibrary`/`addSprite` run.
+            "addCostumeFromLibrary" | "addBackdrop" | "addSound" => {
+                let md5ext = args
+                    .get(0)
+                    .and_then(|value| value.as_str().or_else(|| value.get("md5").and_then(Value::as_str)))
+                    .map(str::to_owned);
+                match md5ext {
+                    Some(md5ext) => {
+                        self.library_assets.request(&md5ext);
+                        self.library_pending.push(PendingLibraryCommand {
+                            method: method.to_owned(),
+                            args_json: args_json.to_owned(),
+                            assets: vec![md5ext],
+                            frames_waited: 0,
+                        });
+                    }
+                    None => {
+                        log::warn!("[rw-native-host] {method} without an asset id: {args_json}");
+                    }
+                }
+            }
+            "addSprite" => {
+                let Some(sprite_json) = args.get(0).and_then(Value::as_str) else {
+                    log::warn!("[rw-native-host] addSprite without a sprite object");
+                    return;
+                };
+                let Ok(sprite) = serde_json::from_str::<Value>(sprite_json) else {
+                    log::warn!("[rw-native-host] addSprite received invalid JSON");
+                    return;
+                };
+                let assets = sprite_asset_ids(&sprite);
+                if assets.is_empty() {
+                    self.vm.send(Command::Raw {
+                        method: method.to_owned(),
+                        args_json: args_json.to_owned(),
+                    });
+                    return;
+                }
+                self.library_assets.request_many(assets.iter().cloned());
+                self.library_pending.push(PendingLibraryCommand {
+                    method: method.to_owned(),
+                    args_json: args_json.to_owned(),
+                    assets,
+                    frames_waited: 0,
+                });
+            }
+            "listImport" => {
+                if let Some(id) = args.get(0).and_then(Value::as_str) {
+                    self.begin_list_import(id);
+                }
+            }
+            "listExport" => {
+                let name = args
+                    .get(1)
+                    .and_then(Value::as_str)
+                    .unwrap_or("list")
+                    .to_owned();
+                if let Some(values) = args.get(2) {
+                    self.export_list(&name, values);
+                }
+            }
+            // OS drag-and-drop (`web/asset-actions.js` dropFiles). Files arrive base64-encoded
+            // because `rw-gui`/`rw-app/drop_zones.rs` names the zone before the runtime sees them.
+            "dropFiles" => {
+                let zone = args.get(0).and_then(Value::as_str).unwrap_or("");
+                let hd = args.get(2).and_then(Value::as_bool).unwrap_or(false);
+                let fitting = args.get(3).and_then(Value::as_str).unwrap_or("fit");
+                let kind = match zone {
+                    "sprite" => Some(UploadKind::Sprite),
+                    "stage" => Some(UploadKind::Backdrop),
+                    "sound" => Some(UploadKind::Sound),
+                    "costume" => Some(UploadKind::Costume),
+                    _ => None,
+                };
+                if let (Some(kind), Some(files)) =
+                    (kind, args.get(1).and_then(Value::as_array))
+                {
+                    let fitting = hd.then_some(fitting);
+                    let target = if kind == UploadKind::Backdrop {
+                        self.vm
+                            .eval_json("vm.runtime.getTargetForStage()?.id ?? null")
+                            .ok()
+                            .and_then(|value| value.as_str().map(str::to_owned))
+                    } else {
+                        self.resolve_target(None)
+                    };
+                    for file in files {
+                        let Some(name) = file.get("name").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let Some(bytes) = file
+                            .get("bytes")
+                            .and_then(Value::as_str)
+                            .and_then(|b64| {
+                                use base64::Engine;
+                                base64::engine::general_purpose::STANDARD.decode(b64).ok()
+                            })
+                        else {
+                            continue;
+                        };
+                        let (stem, format) = crate::native_assets::split_filename(name);
+                        if let Err(message) = self.import_bytes(
+                            kind,
+                            &stem,
+                            &format,
+                            &bytes,
+                            fitting,
+                            target.as_deref(),
+                        ) {
+                            log::warn!("[rw-native-host] drop '{name}' failed: {message}");
+                            self.pending_events.push(Event::Error {
+                                message,
+                                operation: Some("Drop".into()),
+                            });
+                        }
+                    }
+                }
+            }
             "restorePoints.list" => self.emit_restore_points_updated(),
             "restorePoints.create" => self.create_restore_point(RestorePointKind::Manual),
             "restorePoints.delete" => {
                 if let Some(id) = args.get(0).and_then(Value::as_u64) {
-                    self.restore_points.delete(id);
-                    self.restore_archives.remove(&id);
+                    self.restore.delete(id);
                     self.emit_restore_points_updated();
                 }
             }
             "restorePoints.deleteAll" => {
-                self.restore_points.delete_all();
-                self.restore_archives.clear();
+                self.restore.delete_all();
                 self.emit_restore_points_updated();
             }
             "restorePoints.setInterval" => {
                 if let Some(minutes) = args.get(0).and_then(Value::as_u64) {
-                    self.restore_points
-                        .set_interval_ms(minutes.saturating_mul(60_000));
+                    let interval_ms = minutes.saturating_mul(60_000);
+                    self.restore.set_interval_ms(interval_ms);
+                    self.restore.set_auto_save_baseline(Self::now_unix_ms());
+                    self.settings.set_restore_interval_ms(interval_ms);
+                    self.settings.save(self.data_dir.as_deref());
                     self.emit_restore_points_updated();
                 }
             }
+            "restorePoints.getThumbnail" => {
+                if let Some(id) = args.get(0).and_then(Value::as_u64) {
+                    let png = self.restore.thumbnail(id);
+                    self.pending_events
+                        .push(Event::RestorePointThumbnail { id, png });
+                }
+            }
+            "restorePoints.export" => {
+                if let Some(id) = args.get(0).and_then(Value::as_u64) {
+                    self.export_restore_point(id);
+                }
+            }
             "restorePoints.load" => {
-                if let Some(id) = args.get(0).and_then(Value::as_u64)
-                    && let Some(bytes) = self.restore_archives.get(&id).cloned()
-                    && let Err(message) = self.load_sb3_bytes(&bytes)
-                {
-                    self.pending_events.push(Event::Error {
-                        message,
-                        operation: Some("restorePoints.load".into()),
-                    });
+                if let Some(id) = args.get(0).and_then(Value::as_u64) {
+                    let title = self
+                        .restore
+                        .get(id)
+                        .map(|entry| entry.title.clone())
+                        .unwrap_or_else(|| "Project".to_owned());
+                    match self.restore.archive(id) {
+                        Some(bytes) => match self.load_sb3_bytes(&bytes) {
+                            Ok(()) => {
+                                self.project_title = title;
+                                self.publish_file_metadata(false, None);
+                            }
+                            Err(message) => {
+                                self.pending_events.push(Event::Error {
+                                    message,
+                                    operation: Some("restorePoints.load".into()),
+                                });
+                            }
+                        },
+                        None => {
+                            self.pending_events.push(Event::RestorePointsError {
+                                message: format!("Restore point {id} is unavailable"),
+                            });
+                        }
+                    }
+                }
+            }
+            "tw.setUsername" | "tw.changeUsername" => {
+                if let Some(username) = args.get(0).and_then(Value::as_str) {
+                    self.set_username(username, true);
+                }
+            }
+            "tw.resetUsername" => {
+                let username = native_cloud::random_username();
+                self.set_username(&username, true);
+            }
+            "tw.toggleCloudVariables" => {
+                let enabled = !self.cloud.enabled;
+                self.set_cloud_enabled(enabled, true);
+            }
+            "tw.loadProjectURL" | "loadProjectURL" => {
+                if let Some(input) = args.get(0).and_then(Value::as_str) {
+                    self.begin_remote_load(input);
+                }
+            }
+            "tw.loadProjectId" | "loadProjectId" => {
+                if let Some(id) = args.get(0).and_then(Value::as_str) {
+                    let token = args.get(1).and_then(Value::as_str);
+                    let input = match token {
+                        Some(token) => format!("#{id}?token={token}"),
+                        None => format!("#{id}"),
+                    };
+                    self.begin_remote_load(&input);
                 }
             }
             "extensionManager.loadExtensionURL" | "loadExtensionURL" => {
@@ -642,11 +1580,16 @@ impl DesktopRuntimeState {
             | "tw.syncRoute"
             | "setPaintEyedropper"
             | "tw.setWindowFullscreen"
-            | "tw.fetchFeaturedProjects"
-            | "stopSoundPreview"
-            | "playSoundPreview" => {
+            | "tw.fetchFeaturedProjects" => {
                 log::debug!("[rw-native-host] ignoring web-only raw command: {method}");
             }
+            // Library sound hover/play preview (`components/library/library.jsx` play button).
+            "playSoundPreview" => {
+                if let Some(md5ext) = args.get(0).and_then(Value::as_str) {
+                    self.start_sound_preview(md5ext);
+                }
+            }
+            "stopSoundPreview" => self.stop_sound_preview(),
             other => {
                 log::debug!("[rw-native-host] unhandled native raw command: {other} ({args_json})");
             }
@@ -688,6 +1631,8 @@ impl DesktopRuntimeState {
                     });
                 }
             }
+            Command::LoadProjectUrl { url } => self.begin_remote_load(&url),
+            Command::LoadProjectId { id } => self.begin_remote_load(&format!("#{id}")),
             Command::SaveProject => {
                 if self.interactive_dialogs {
                     self.save_target_override = None;
@@ -707,25 +1652,59 @@ impl DesktopRuntimeState {
 
     fn poll_events(&mut self) -> Vec<Event> {
         let mut out = std::mem::take(&mut self.pending_events);
-        out.extend(self.vm.poll());
-        self.media.poll(&self.vm, &mut out);
-        for ev in &out {
-            match ev {
-                Event::FramerateChanged { fps } if *fps > 0.0 => {
+        let mut cloud_state_changed = false;
+        for event in self.vm.poll() {
+            match event {
+                Event::CloudSend {
+                    method,
+                    name,
+                    value,
+                    new_name,
+                } => self.handle_cloud_send(method, name, value, new_name),
+                Event::HasCloudVariablesChanged {
+                    has_cloud_variables,
+                } => {
+                    self.has_cloud_variables = has_cloud_variables;
+                    cloud_state_changed = true;
+                    out.push(Event::HasCloudVariablesChanged {
+                        has_cloud_variables,
+                    });
+                }
+                Event::ProjectChanged => {
+                    self.project_changed_since_restore = true;
+                    out.push(Event::ProjectChanged);
+                }
+                Event::ProjectLoaded => {
+                    // `virtual-machine.js:913` emits PROJECT_CHANGED while loading; re-loading a
+                    // project is not a user edit, matching `projectLoaded()` in
+                    // `web/editor-actions.js:246-251`.
+                    self.project_changed_since_restore = false;
+                    out.push(Event::ProjectLoaded);
+                }
+                Event::FramerateChanged { fps } if fps > 0.0 => {
                     self.fps = (fps.round() as u32).clamp(MIN_FPS, MAX_FPS);
+                    out.push(Event::FramerateChanged { fps });
                 }
                 Event::StageSizeChanged { width, height } => {
                     self.monitor_layout
-                        .set_stage_size(*width as f64, *height as f64);
+                        .set_stage_size(width as f64, height as f64);
+                    out.push(Event::StageSizeChanged { width, height });
                 }
                 Event::MonitorsUpdate { monitors_json } => {
-                    self.monitors.update(monitors_json);
+                    self.monitors.update(&monitors_json);
+                    out.push(Event::MonitorsUpdate { monitors_json });
                 }
                 Event::TurboModeChanged { enabled } => {
-                    self.turbo = *enabled;
+                    self.turbo = enabled;
+                    out.push(Event::TurboModeChanged { enabled });
                 }
-                _ => {}
+                other => out.push(other),
             }
+        }
+        self.media.poll(&self.vm, &mut out);
+        if cloud_state_changed {
+            self.sync_cloud();
+            out.append(&mut self.pending_events);
         }
         out
     }
@@ -757,6 +1736,426 @@ impl DesktopRuntimeState {
             .iter()
             .any(|&[px, py, pw, ph]| x >= px && x <= px + pw && y >= py && y <= py + ph)
     }
+
+    // -----------------------------------------------------------------------
+    // Libraries: CDN downloads with the disk cache (native_library)
+    // -----------------------------------------------------------------------
+
+    /// Collect finished library downloads and hand the bytes to the VM's storage.
+    fn pump_library_assets(&mut self) {
+        let update = self.library_assets.pump();
+        for (md5ext, bytes) in update.loaded {
+            if self.sound_preview_pending.as_deref() == Some(md5ext.as_str()) {
+                self.sound_preview_pending = None;
+                self.play_sound_preview_bytes(&md5ext, &bytes);
+            }
+            if let Err(err) = self.vm.cache_asset(&md5ext, &bytes) {
+                log::warn!("[rw-native-host] could not cache library asset {md5ext}: {err}");
+            }
+        }
+        let failed = update.failed;
+        if self.library_pending.is_empty() {
+            return;
+        }
+        let mut still_pending = Vec::with_capacity(self.library_pending.len());
+        for pending in std::mem::take(&mut self.library_pending) {
+            let missing: Vec<String> = pending
+                .assets
+                .iter()
+                .filter(|asset| self.library_assets.get(asset).is_none())
+                .cloned()
+                .collect();
+            if missing.is_empty() {
+                self.vm.send(Command::Raw {
+                    method: pending.method,
+                    args_json: pending.args_json,
+                });
+                continue;
+            }
+            let failed_asset = missing
+                .iter()
+                .find(|asset| failed.iter().any(|failed| **failed == **asset));
+            let mut pending = pending;
+            if let Some(asset) = failed_asset {
+                self.pending_events.push(Event::Error {
+                    message: format!("Could not download library asset {asset}"),
+                    operation: Some(pending.method),
+                });
+            } else {
+                // Give up after ~15 s of frames so a stalled download cannot wedge the UI.
+                pending.frames_waited = pending.frames_waited.saturating_add(1);
+                if pending.frames_waited > 900 {
+                    self.pending_events.push(Event::Error {
+                        message: "Timed out downloading library assets".into(),
+                        operation: Some(pending.method),
+                    });
+                } else {
+                    still_pending.push(pending);
+                }
+            }
+        }
+        self.library_pending = still_pending;
+    }
+
+    /// Ask the library prefetcher for an asset needed by a selection.
+    pub fn prefetch_library_asset(&mut self, md5ext: &str) {
+        self.library_assets.request(md5ext);
+    }
+
+    // -----------------------------------------------------------------------
+    // Library sound preview (web/editor-audio.js playSoundPreview)
+    // -----------------------------------------------------------------------
+
+    /// Decode a library sound and play it through the native mixer.
+    ///
+    /// Mirrors `web/editor-audio.js` `playSoundPreview`: the preview is independent of sprite
+    /// volumes and is stopped by the next hover or by closing the library.
+    fn start_sound_preview(&mut self, md5ext: &str) {
+        self.stop_sound_preview();
+        let Some(bytes) = self.library_assets.get(md5ext).map(<[u8]>::to_vec) else {
+            // Not downloaded yet: fetch it and play once the bytes land (`pump_library_assets`).
+            self.library_assets.request(md5ext);
+            self.sound_preview_pending = Some(md5ext.to_owned());
+            return;
+        };
+        self.play_sound_preview_bytes(md5ext, &bytes);
+    }
+
+    fn play_sound_preview_bytes(&mut self, md5ext: &str, bytes: &[u8]) {
+        let format = md5ext.rsplit_once('.').map(|(_, ext)| ext);
+        let sample_rate = self.vm.audio_engine().sample_rate();
+        let sound = rw_native_audio::decode::decode_audio_or_empty(bytes, format, sample_rate);
+        if sound.frame_count() == 0 {
+            return;
+        }
+        const PREVIEW_ID: &str = "\0library-preview";
+        let audio = self.vm.audio_engine_mut();
+        audio.register_decoded_sound(PREVIEW_ID, sound);
+        let voice = audio.play_sound(PREVIEW_ID, PREVIEW_ID).ok();
+        audio.unload_sound(PREVIEW_ID);
+        self.sound_preview = voice;
+    }
+
+    fn stop_sound_preview(&mut self) {
+        self.sound_preview_pending = None;
+        if let Some(voice) = self.sound_preview.take() {
+            self.vm.audio_engine_mut().stop_voice(voice);
+            self.pending_events.push(Event::SoundPreviewEnded);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Uploads: picker dialogs, OS drops (web/asset-actions.js)
+    // -----------------------------------------------------------------------
+
+    fn pump_upload_queue(&mut self) {
+        let Some(request) = self.upload_pending.take() else {
+            return;
+        };
+        self.run_upload_picker(request);
+    }
+
+    /// Queue an upload picker for the next tick (`picker` in `web/asset-actions.js`).
+    fn queue_upload(&mut self, request: UploadRequest) {
+        self.upload_pending = Some(request);
+    }
+
+    fn run_upload_picker(&mut self, request: UploadRequest) {
+        if !self.interactive_dialogs {
+            return;
+        }
+        // Accept filters from `web/asset-actions.js` picker calls.
+        let filters: &[&str] = match request.kind {
+            UploadKind::Sprite => &[
+                "svg", "png", "bmp", "jpg", "jpeg", "jfif", "webp", "gif", "sprite", "sprite2",
+                "sprite3",
+            ],
+            UploadKind::Costume | UploadKind::Backdrop => &[
+                "svg", "png", "bmp", "jpg", "jpeg", "jfif", "webp", "gif",
+            ],
+            UploadKind::Sound => &["wav", "mp3", "ogg", "flac", "aac", "m4a"],
+        };
+        let picked = rfd::FileDialog::new()
+            .add_filter("Supported files", filters)
+            .add_filter("All Files", &["*"])
+            .pick_files();
+        let Some(paths) = picked else {
+            return;
+        };
+        for path in paths {
+            if let Err(message) = self.upload_file(&request, &path) {
+                log::error!("[rw-native-host] upload '{}' failed: {message}", path.display());
+                self.pending_events.push(Event::Error {
+                    message,
+                    operation: Some("upload".into()),
+                });
+            }
+        }
+    }
+
+    /// Convert and add one file exactly like `loadImage` / `importSoundFile` /
+    /// `importSpriteFile` do on the Web.
+    fn upload_file(&mut self, request: &UploadRequest, path: &Path) -> Result<(), String> {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| format!("Invalid file name: {}", path.display()))?;
+        let bytes = std::fs::read(path)
+            .map_err(|error| format!("Failed to read '{}': {error}", path.display()))?;
+        let (stem, format) = crate::native_assets::split_filename(name);
+        let target = self.resolve_target(request.target.as_deref());
+        self.import_bytes(request.kind, &stem, &format, &bytes, request.hd_fitting.as_deref(), target.as_deref())
+    }
+
+    fn resolve_target(&mut self, requested: Option<&str>) -> Option<String> {
+        if let Some(id) = requested {
+            return Some(id.to_owned());
+        }
+        self.vm
+            .eval_json("vm.editingTarget?.id ?? null")
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+    }
+
+    /// Shared import path for pickers and OS drops.
+    ///
+    /// Mirrors `web/asset-actions.js`:
+    /// - `sprite`: `.sprite3` archives go to `vm.addSprite`, images become a new sprite,
+    /// - `stage`: images become backdrops,
+    /// - `costume`/`backdrop`: images become costumes on `target` (or the stage),
+    /// - `sound`: sounds are added to `target`.
+    pub fn import_bytes(
+        &mut self,
+        kind: UploadKind,
+        stem: &str,
+        format: &str,
+        bytes: &[u8],
+        hd_fitting: Option<&str>,
+        target: Option<&str>,
+    ) -> Result<(), String> {
+        use crate::native_assets as assets;
+        match kind {
+            UploadKind::Sound => {
+                let sound = assets::prepare_sound(stem, bytes, format)?;
+                self.add_sound_asset(&sound, target)?;
+            }
+            UploadKind::Sprite => {
+                if assets::looks_like_zip(bytes) || (!is_image(format) && assets::has_sprite_magic(bytes))
+                {
+                    let args = json!({ "bytes": base64_strict(bytes) });
+                    self.vm.send(Command::Raw {
+                        method: "nativeAddSpriteFile".into(),
+                        args_json: args.to_string(),
+                    });
+                } else {
+                    let costumes = assets::prepare_image_costumes(stem, bytes, format, hd_fitting)?;
+                    let sprite = json!({
+                        "name": stem,
+                        "isStage": false,
+                        "visible": true,
+                        "size": 100,
+                        "direction": 90,
+                        "draggable": false,
+                        "rotationStyle": "all around",
+                        "currentCostume": 0,
+                        "blocks": {},
+                        "variables": {},
+                        "lists": {},
+                        "broadcasts": {},
+                        "comments": {},
+                        "sounds": [],
+                    });
+                    let costumes: Vec<_> = costumes
+                        .iter()
+                        .map(|costume| {
+                            json!({
+                                "name": costume.name,
+                                "dataFormat": costume.data_format,
+                                "bitmapResolution": costume.bitmap_resolution.unwrap_or(1),
+                                "rotationCenterX": costume.rotation_center.map(|center| center[0]),
+                                "rotationCenterY": costume.rotation_center.map(|center| center[1]),
+                                "bytes": base64_strict(&costume.bytes),
+                            })
+                        })
+                        .collect();
+                    self.vm.send(Command::Raw {
+                        method: "nativeAddSprite".into(),
+                        args_json: json!({ "sprite": sprite, "costumes": costumes }).to_string(),
+                    });
+                }
+            }
+            UploadKind::Costume | UploadKind::Backdrop => {
+                let costumes = assets::prepare_image_costumes(stem, bytes, format, hd_fitting)?;
+                // `web/asset-actions.js` `dropFiles('costume')` switches to backdrop when the
+                // editing target is the stage; `uploadBackdrop` always targets the stage.
+                let is_stage = kind == UploadKind::Backdrop
+                    || target
+                        .map(|target| {
+                            self.vm
+                                .eval_json(&format!(
+                                    "vm.runtime.getTargetById({})?.isStage ?? false",
+                                    serde_json::to_string(target).unwrap_or_default()
+                                ))
+                                .ok()
+                                .and_then(|value| value.as_bool())
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false);
+                for costume in &costumes {
+                    let args = json!({
+                        "name": costume.name,
+                        "dataFormat": costume.data_format,
+                        "bytes": base64_strict(&costume.bytes),
+                        "rotationCenterX": costume.rotation_center.map(|center| center[0]),
+                        "rotationCenterY": costume.rotation_center.map(|center| center[1]),
+                        "bitmapResolution": costume.bitmap_resolution.unwrap_or(1),
+                        "target": target,
+                        "isStage": is_stage,
+                    });
+                    self.vm.send(Command::Raw {
+                        method: "nativeAddCostume".into(),
+                        args_json: args.to_string(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn add_sound_asset(
+        &mut self,
+        sound: &crate::native_assets::PreparedSound,
+        target: Option<&str>,
+    ) -> Result<(), String> {
+        let args = json!({
+            "name": sound.name,
+            "dataFormat": sound.data_format,
+            "bytes": base64_strict(&sound.bytes),
+            "target": target,
+        });
+        self.vm.send(Command::Raw {
+            method: "nativeAddSound".into(),
+            args_json: args.to_string(),
+        });
+        // scratch-vm loads the sound asynchronously through the audio engine.
+        let _ = self.vm.pump();
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // List monitor import / export (containers/monitor.jsx)
+    // -----------------------------------------------------------------------
+
+    /// Open the CSV/TXT picker for a list monitor (`handleImport`).
+    fn begin_list_import(&mut self, monitor_id: &str) {
+        if !self.interactive_dialogs {
+            return;
+        }
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("List text", &["csv", "tsv", "txt"])
+            .add_filter("All Files", &["*"])
+            .pick_file()
+        else {
+            return;
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                self.pending_events.push(Event::Error {
+                    message: format!("Cannot read file: {error}"),
+                    operation: Some("Import list".into()),
+                });
+                return;
+            }
+        };
+        let columns = crate::native_assets::list_column_count(&text);
+        let request = ListImportRequest {
+            monitor_id: monitor_id.to_owned(),
+            text,
+            columns,
+            prompt_id: None,
+        };
+        if columns > 1 {
+            // `containers/monitor.jsx` asks which column to use. The window shell owns the
+            // egui prompt modal, so hold the import until it answers (`ColumnPromptRequest`).
+            self.list_import_pending = Some(request);
+        } else {
+            self.apply_list_import(&request, None);
+        }
+    }
+
+    fn apply_list_import(&mut self, request: &ListImportRequest, column: Option<usize>) {
+        let values = crate::native_assets::import_list_values(&request.text, column);
+        let owner = self
+            .vm
+            .eval_json(&format!(
+                "vm.runtime.getMonitorState().get({})?.targetId ?? null",
+                serde_json::to_string(&request.monitor_id).unwrap_or_default()
+            ))
+            .ok()
+            .filter(|value| !value.is_null());
+        self.vm.send(Command::Raw {
+            method: "setListMonitorValue".into(),
+            args_json: json!([owner, request.monitor_id, values]).to_string(),
+        });
+        let _ = self.vm.pump();
+    }
+
+    fn export_list(&mut self, list_name: &str, values: &Value) {
+        if !self.interactive_dialogs {
+            return;
+        }
+        let items: Vec<String> = crate::native_assets::monitor_list_values(&json!({
+            "value": values
+        }));
+        let text = crate::native_assets::export_list_text(&items);
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Text", &["txt"])
+            .set_file_name(format!("{list_name}.txt"))
+            .save_file()
+        else {
+            return;
+        };
+        if let Err(error) = std::fs::write(&path, text) {
+            self.pending_events.push(Event::Error {
+                message: format!("Failed to write '{}': {error}", path.display()),
+                operation: Some("Export list".into()),
+            });
+        }
+    }
+
+    /// Answer a pending list import column prompt (called by the window shell after its prompt).
+    pub fn apply_pending_list_import(&mut self, column: Option<usize>) {
+        let Some(request) = self.list_import_pending.take() else {
+            return;
+        };
+        self.apply_list_import(&request, column);
+    }
+
+    /// Whether a pending list import still needs the column prompt shown.
+    pub fn list_import_needs_prompt(&self) -> Option<usize> {
+        self.list_import_pending
+            .as_ref()
+            .filter(|request| request.columns > 1 && request.prompt_id.is_none())
+            .map(|request| request.columns)
+    }
+
+    /// The egui prompt id created for the pending column question.
+    pub fn list_import_prompt(&self) -> Option<(u64, usize)> {
+        self.list_import_pending
+            .as_ref()
+            .and_then(|request| Some((request.prompt_id?, request.columns)))
+    }
+
+    pub fn set_list_import_prompt(&mut self, prompt_id: u64) {
+        if let Some(request) = self.list_import_pending.as_mut() {
+            request.prompt_id = Some(prompt_id);
+        }
+    }
+
+    pub fn clear_list_import_prompt(&mut self) {
+        self.list_import_pending = None;
+    }
 }
 
 impl DesktopNativeRuntime {
@@ -764,7 +2163,7 @@ impl DesktopNativeRuntime {
     /// Suitable for unit tests and CLI `--smoke-sb3` verification in headless CI environments.
     #[allow(dead_code)]
     pub fn new_headless() -> Result<Self, NativeError> {
-        let state = DesktopRuntimeState::new(false, false)?;
+        let state = DesktopRuntimeState::new(false, false, None)?;
         Ok(Self {
             inner: Rc::new(RefCell::new(state)),
         })
@@ -774,9 +2173,15 @@ impl DesktopNativeRuntime {
     pub fn new_shared(
         interactive_dialogs: bool,
     ) -> Result<(Self, DesktopRuntimeHandle), NativeError> {
+        let data_dir = if interactive_dialogs {
+            native_settings::app_data_dir()
+        } else {
+            None
+        };
         let inner = Rc::new(RefCell::new(DesktopRuntimeState::new(
             interactive_dialogs,
             interactive_dialogs,
+            data_dir,
         )?));
         Ok((
             Self {
@@ -797,6 +2202,11 @@ impl DesktopNativeRuntime {
     }
 
     #[allow(dead_code)]
+    pub fn begin_remote_load(&mut self, input: &str) {
+        self.inner.borrow_mut().begin_remote_load(input);
+    }
+
+    #[allow(dead_code)]
     pub fn save_sb3_bytes(&mut self) -> Result<Vec<u8>, String> {
         self.inner.borrow_mut().save_sb3_bytes()
     }
@@ -804,6 +2214,63 @@ impl DesktopNativeRuntime {
     #[allow(dead_code)]
     pub fn step_frame(&mut self) -> Result<usize, NativeError> {
         self.inner.borrow_mut().step_frame()
+    }
+
+    /// Advance `frames` ticks and return every event observed (polled after each tick).
+    #[allow(dead_code)]
+    pub fn step_frames(&mut self, frames: u32) -> Result<Vec<rw_core::Event>, String> {
+        self.inner.borrow_mut().step_frames(frames)
+    }
+
+    /// Poll the background remote-project loader until it settles.
+    #[allow(dead_code)]
+    pub fn wait_for_remote_load(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> Result<Vec<rw_core::Event>, String> {
+        self.inner.borrow_mut().wait_for_remote_load(timeout)
+    }
+
+    /// Access the embedded runtime for harness inspection (variables, thread counts, eval).
+    #[allow(dead_code)]
+    pub fn vm_mut<R>(&mut self, f: impl FnOnce(&mut NativeRuntime) -> R) -> R {
+        let mut state = self.inner.borrow_mut();
+        f(&mut state.vm)
+    }
+
+    /// Evaluate a JS expression with `(vm, runtime)` in scope and return its JSON value.
+    #[allow(dead_code)]
+    pub fn eval_json(&mut self, expr: &str) -> Result<serde_json::Value, NativeError> {
+        self.with_state_mut(|state| state.vm.eval_json(expr))
+    }
+
+    /// Read a Stage variable (or list) by name.
+    #[allow(dead_code)]
+    pub fn stage_variable(&mut self, name: &str) -> Result<serde_json::Value, NativeError> {
+        self.with_state_mut(|state| state.vm.get_variable(None, name))
+    }
+
+    /// Number of live `scratch-vm` threads.
+    #[allow(dead_code)]
+    pub fn active_threads(&mut self) -> Result<usize, NativeError> {
+        self.with_state_mut(|state| state.vm.active_thread_count())
+    }
+
+    /// Whether TurboWarp's JS compiler is active.
+    #[allow(dead_code)]
+    pub fn compiler_enabled(&mut self) -> Result<bool, NativeError> {
+        self.with_state_mut(|state| state.vm.compiler_enabled())
+    }
+
+    /// `(drawable count, skin count)` in the Rust stage renderer.
+    #[allow(dead_code)]
+    pub fn renderer_counts(&mut self) -> (usize, usize) {
+        self.with_state_mut(|state| {
+            (
+                state.vm.stage_renderer().drawable_count(),
+                state.vm.stage_renderer().skin_count(),
+            )
+        })
     }
 
     #[allow(dead_code)]
@@ -891,6 +2358,32 @@ impl DesktopRuntimeHandle {
         self.inner.borrow_mut().load_sb3_file(path)
     }
 
+    /// List monitor column prompt plumbing for the window shell (`containers/monitor.jsx`
+    /// `handleImport` asks which column to use).
+    pub fn list_import_needs_prompt(&self) -> Option<usize> {
+        self.inner.borrow().list_import_needs_prompt()
+    }
+
+    pub fn list_import_prompt(&self) -> Option<(u64, usize)> {
+        self.inner.borrow().list_import_prompt()
+    }
+
+    pub fn set_list_import_prompt(&self, prompt_id: u64) {
+        self.inner.borrow_mut().set_list_import_prompt(prompt_id);
+    }
+
+    pub fn apply_pending_list_import(&self, column: Option<usize>) {
+        self.inner.borrow_mut().apply_pending_list_import(column);
+    }
+
+    pub fn clear_list_import_prompt(&self) {
+        self.inner.borrow_mut().clear_list_import_prompt();
+    }
+
+    pub fn begin_remote_load(&self, input: &str) {
+        self.inner.borrow_mut().begin_remote_load(input);
+    }
+
     pub fn report_project_load_error(&self, message: String) {
         self.inner
             .borrow_mut()
@@ -927,13 +2420,86 @@ impl DesktopRuntimeHandle {
         } = &mut *state;
         let (shapes, commands) = monitors.show(ui, stage_rect, monitor_layout, blocked, editor);
         for command in commands {
-            state.vm.send_raw(command.method, command.args);
+            match command.method {
+                // containers/monitor.jsx handleImport/handleExport run host-side: they need the
+                // native picker and the list values rather than a scratch-vm method.
+                "listImport" => {
+                    if let Some(id) = command.args.get(0).and_then(Value::as_str) {
+                        state.begin_list_import(id);
+                    }
+                }
+                "listExport" => {
+                    let name = command
+                        .args
+                        .get(1)
+                        .and_then(Value::as_str)
+                        .unwrap_or("list");
+                    if let Some(values) = command.args.get(2) {
+                        state.export_list(name, values);
+                    }
+                }
+                method => state.vm.send_raw(method, command.args),
+            }
         }
         shapes
     }
 
     pub fn stage_rect(&self) -> Option<[f32; 4]> {
         self.inner.borrow().stage_rect
+    }
+
+    /// Handle OS file drops onto the window (`web/asset-actions.js` `dropFiles`).
+    ///
+    /// `zone` is one of `"sprite"`, `"stage"`, `"costume"` or `"sound"`; `hd` mirrors the
+    /// `better-img-uploads` drag-drop setting.
+    pub fn drop_files(
+        &self,
+        zone: &str,
+        files: &[(String, Vec<u8>)],
+        hd: bool,
+        hd_fitting: &str,
+    ) -> crate::native_host::DropSummary {
+        let mut state = self.inner.borrow_mut();
+        let mut summary = DropSummary::default();
+        let kind = match zone {
+            "sprite" => UploadKind::Sprite,
+            "stage" => UploadKind::Backdrop,
+            "sound" => UploadKind::Sound,
+            _ => UploadKind::Costume,
+        };
+        let hd_fitting = hd.then_some(hd_fitting);
+        let target = match kind {
+            UploadKind::Backdrop => state
+                .vm
+                .eval_json("vm.runtime.getTargetForStage()?.id ?? null")
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned)),
+            _ => state.resolve_target(None),
+        };
+        for (name, bytes) in files {
+            let (stem, format) = crate::native_assets::split_filename(name);
+            match state.import_bytes(kind, &stem, &format, bytes, hd_fitting, target.as_deref()) {
+                Ok(()) => match kind {
+                    UploadKind::Sound => summary.sounds += 1,
+                    UploadKind::Sprite => summary.sprites += 1,
+                    _ => summary.costumes += 1,
+                },
+                Err(message) => {
+                    log::warn!("[rw-native-host] drop '{name}' failed: {message}");
+                    state.pending_events.push(Event::Error {
+                        message,
+                        operation: Some("Drop".into()),
+                    });
+                    summary.failed += 1;
+                }
+            }
+        }
+        summary
+    }
+
+    /// Pick the topmost sprite under stage CSS coordinates (used by double-click to edit a sprite).
+    pub fn pick_target_at(&self, x: f64, y: f64) -> Option<String> {
+        self.inner.borrow_mut().vm.pick_target(x, y).ok().flatten()
     }
 
     pub fn forward_egui_input(&self, ctx: &egui::Context) {
@@ -985,6 +2551,7 @@ impl DesktopRuntimeHandle {
             && sw > 0.0
             && sh > 0.0
         {
+            let dt = ctx.input(|input| input.stable_dt) as f64;
             if let Some(pos) = pointer_pos {
                 let over_monitor = st.monitors.contains(pos);
                 if primary_pressed {
@@ -1003,16 +2570,39 @@ impl DesktopRuntimeHandle {
                 if inside || st.pointer_down_on_stage {
                     let local_x = (pos.x - sx).clamp(0.0, sw) as f64;
                     let local_y = (pos.y - sy).clamp(0.0, sh) as f64;
+                    // `containers/stage.jsx`: the press starts a drag timer and moving past
+                    // the 3px threshold starts the drag immediately.
+                    let drag_active = st.update_stage_drag(
+                        local_x as f32,
+                        local_y as f32,
+                        [sw, sh],
+                        dt,
+                        primary_down,
+                        primary_pressed,
+                        inside,
+                        ctx,
+                    );
                     let is_down = if primary_pressed && inside {
                         st.pointer_down_on_stage = true;
+                        if !drag_active {
+                            st.stage_drag.begin_press([local_x as f32, local_y as f32]);
+                        }
                         Some(true)
                     } else if primary_released || !primary_down {
                         if st.pointer_down_on_stage {
                             st.pointer_down_on_stage = false;
-                            Some(false)
-                        } else {
-                            None
+                            let was_dragged = st.finish_stage_drag(primary_released, inside);
+                            st.post_pointer_with(
+                                local_x,
+                                local_y,
+                                Some(false),
+                                sw as f64,
+                                sh as f64,
+                                was_dragged,
+                            );
+                            return;
                         }
+                        None
                     } else {
                         None
                     };
@@ -1020,10 +2610,12 @@ impl DesktopRuntimeHandle {
                 }
             } else if st.pointer_down_on_stage && !primary_down {
                 st.pointer_down_on_stage = false;
+                st.finish_stage_drag(false, false);
                 st.post_pointer(0.0, 0.0, Some(false), sw as f64, sh as f64);
             }
         } else if st.pointer_down_on_stage {
             st.pointer_down_on_stage = false;
+            st.finish_stage_drag(false, false);
             st.post_pointer(0.0, 0.0, Some(false), 1.0, 1.0);
         }
     }
@@ -1183,7 +2775,7 @@ impl DesktopStagePresenter {
 pub fn run_smoke_sb3(path: Option<&Path>, realtime_audio: bool) -> Result<SmokeReport, String> {
     let mut rt = DesktopNativeRuntime {
         inner: Rc::new(RefCell::new(
-            DesktopRuntimeState::new(false, realtime_audio).map_err(|err| err.to_string())?,
+            DesktopRuntimeState::new(false, realtime_audio, None).map_err(|err| err.to_string())?,
         )),
     };
     match path {
@@ -1343,6 +2935,51 @@ pub fn run_smoke_sb3(path: Option<&Path>, realtime_audio: bool) -> Result<SmokeR
         audio_mode,
         stopped,
     })
+}
+
+/// Base64 for the Rust -> V8 asset transport (`host.js` `base64Bytes`).
+fn base64_strict(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// `md5ext` ids referenced by a sprite JSON object from the library (`vm.addSprite` input).
+fn sprite_asset_ids(sprite: &Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(costumes) = sprite.get("costumes").and_then(Value::as_array) {
+        ids.extend(
+            costumes
+                .iter()
+                .filter_map(|costume| costume.get("md5ext").and_then(Value::as_str))
+                .map(str::to_owned),
+        );
+    }
+    if let Some(sounds) = sprite.get("sounds").and_then(Value::as_array) {
+        ids.extend(
+            sounds
+                .iter()
+                .filter_map(|sound| {
+                    sound
+                        .get("md5ext")
+                        .or_else(|| sound.get("md5"))
+                        .and_then(Value::as_str)
+                })
+                .map(str::to_owned),
+        );
+    }
+    ids
+}
+
+/// The image formats `web/asset-actions.js` treats as costumes.
+fn is_image(format: &str) -> bool {
+    matches!(
+        format,
+        "svg" | "png" | "bmp" | "jpg" | "jpeg" | "jfif" | "webp" | "gif"
+    )
+}
+
+fn vm_send_username(vm: &mut NativeRuntime, username: &str) {
+    vm.send_raw("postIOData", json!(["userData", {"username": username}]));
 }
 
 fn sanitize_filename(title: &str) -> String {
@@ -1990,5 +3627,222 @@ mod tests {
             ),
             "expected RestorePointsUpdated with 1 point, got {rp_events:?}"
         );
+    }
+
+    fn temp_data_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "rustwarp_native_host_{label}_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn runtime_with_data_dir(label: &str) -> (DesktopNativeRuntime, PathBuf) {
+        let dir = temp_data_dir(label);
+        let state = DesktopRuntimeState::new(false, false, Some(dir.clone())).unwrap();
+        (
+            DesktopNativeRuntime {
+                inner: Rc::new(RefCell::new(state)),
+            },
+            dir,
+        )
+    }
+
+    #[test]
+    fn restore_points_persist_across_runtime_restarts() {
+        let (mut rt, dir) = runtime_with_data_dir("persist");
+        rt.load_sb3_bytes(&build_svg_sprite_sb3()).unwrap();
+        let _ = rt.poll();
+
+        rt.send(Command::Raw {
+            method: "restorePoints.create".into(),
+            args_json: "[]".into(),
+        });
+        let events = rt.poll();
+        let point_id = events
+            .iter()
+            .find_map(|event| match event {
+                Event::RestorePointsUpdated { points, interval_minutes, .. } => {
+                    assert_eq!(*interval_minutes, 5);
+                    points.first().map(|point| point.id)
+                }
+                _ => None,
+            })
+            .expect("manual restore point created");
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::RestorePointStatus { status } if status == "success"))
+        );
+
+        // Thumbnail was captured from the live stage and persisted next to the archive.
+        rt.send(Command::Raw {
+            method: "restorePoints.getThumbnail".into(),
+            args_json: serde_json::json!([point_id]).to_string(),
+        });
+        let thumb_events = rt.poll();
+        assert!(
+            thumb_events.iter().any(|event| matches!(event, Event::RestorePointThumbnail { png: Some(png), .. } if !png.is_empty())),
+            "expected PNG thumbnail, got {thumb_events:?}"
+        );
+        drop(rt);
+
+        // Simulate a fresh launch: metadata, archive and thumbnail are read from app data.
+        let state = DesktopRuntimeState::new(false, false, Some(dir.clone())).unwrap();
+        let mut restarted = DesktopNativeRuntime {
+            inner: Rc::new(RefCell::new(state)),
+        };
+        restarted.send(Command::Raw {
+            method: "restorePoints.list".into(),
+            args_json: "[]".into(),
+        });
+        let list_events = restarted.poll();
+        assert!(
+            list_events.iter().any(
+                |event| matches!(event, Event::RestorePointsUpdated { points, .. } if points.len() == 1 && points[0].id == point_id)
+            ),
+            "restore point must survive a restart: {list_events:?}"
+        );
+        restarted.send(Command::Raw {
+            method: "restorePoints.load".into(),
+            args_json: serde_json::json!([point_id]).to_string(),
+        });
+        let load_events = restarted.poll();
+        assert!(
+            load_events.iter().any(|event| matches!(event, Event::ProjectLoaded)),
+            "loading a persisted restore point must reload the project: {load_events:?}"
+        );
+
+        restarted.send(Command::Raw {
+            method: "restorePoints.deleteAll".into(),
+            args_json: "[]".into(),
+        });
+        let _ = restarted.poll();
+        assert!(!native_settings::restore_store_dir(&dir).join("archives").exists()
+            || std::fs::read_dir(native_settings::restore_store_dir(&dir).join("archives"))
+                .unwrap()
+                .count()
+                == 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn automatic_restore_points_follow_the_interval_and_edit_flag() {
+        let mut state = DesktopRuntimeState::new(false, false, None).unwrap();
+        state.load_sb3_bytes(&build_svg_sprite_sb3()).unwrap();
+        let _ = state.poll_events();
+
+        state.restore.set_interval_ms(1);
+        state
+            .restore
+            .set_auto_save_baseline(DesktopRuntimeState::now_unix_ms().saturating_sub(10));
+
+        // No edits since the last restore: the interval advances without a snapshot.
+        state.maybe_auto_restore();
+        assert!(state.restore.is_empty());
+
+        state.project_changed_since_restore = true;
+        state
+            .restore
+            .set_auto_save_baseline(DesktopRuntimeState::now_unix_ms().saturating_sub(10));
+        state.maybe_auto_restore();
+        assert_eq!(state.restore.len(), 1);
+        assert_eq!(
+            state.restore.manager().list_newest_first()[0].kind,
+            RestorePointKind::Automatic
+        );
+
+        // Creating an automatic point clears the changed flag, so a second interval without an
+        // edit stays quiet.
+        state
+            .restore
+            .set_auto_save_baseline(DesktopRuntimeState::now_unix_ms().saturating_sub(10));
+        state.maybe_auto_restore();
+        assert_eq!(state.restore.len(), 1);
+    }
+
+    #[test]
+    fn remote_project_metadata_and_id_feed_the_cloud_badge_and_window_title() {
+        let mut state = DesktopRuntimeState::new(false, false, None).unwrap();
+        let project = RemoteProject {
+            bytes: build_svg_sprite_sb3(),
+            metadata: RemoteProjectMetadata {
+                title: Some("Remote Game".into()),
+                project_id: "123".into(),
+                author_username: Some("Scratcher".into()),
+                author_id: Some("42".into()),
+                author_thumbnail: Some("https://trampoline.turbowarp.org/avatars/42".into()),
+                instructions: "Instructions".into(),
+                credits: "Credits".into(),
+                project_token: Some("token".into()),
+            },
+        };
+        state.apply_remote_project(project);
+        assert_eq!(state.project_title, "Remote Game");
+        assert_eq!(state.project_id.as_deref(), Some("123"));
+        assert_eq!(
+            state.cloud_host().as_deref(),
+            Some(native_cloud::DEFAULT_CLOUD_HOST)
+        );
+
+        let events = state.poll_events();
+        let metadata = events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::ProjectMetadata {
+                    title,
+                    project_id,
+                    author_username,
+                    instructions,
+                    credits,
+                    ..
+                } => Some((
+                    title.clone(),
+                    project_id.clone(),
+                    author_username.clone(),
+                    instructions.clone(),
+                    credits.clone(),
+                )),
+                _ => None,
+            })
+            .expect("project metadata event");
+        assert_eq!(metadata.0, "Remote Game");
+        assert_eq!(metadata.1.as_deref(), Some("123"));
+        assert_eq!(metadata.2.as_deref(), Some("Scratcher"));
+        assert_eq!(metadata.3, "Instructions");
+        assert_eq!(metadata.4, "Credits");
+        assert!(
+            events.iter().any(|event| matches!(event, Event::CloudVariablesChanged { available: Some(true), cloud_host: Some(host), .. } if host == native_cloud::DEFAULT_CLOUD_HOST)),
+            "cloud availability must update for a project with an id: {events:?}"
+        );
+    }
+
+    #[test]
+    fn username_rules_and_cloud_toggle_persist_in_settings() {
+        let (mut rt, dir) = runtime_with_data_dir("settings");
+        rt.with_state_mut(|state| {
+            state.set_username("bad name", true);
+        });
+        let events = rt.poll();
+        assert!(events.iter().any(|event| matches!(event, Event::Error { message, .. } if message == "Invalid username")));
+
+        rt.with_state_mut(|state| {
+            state.set_username("player1234", true);
+            assert!(state.cloud.enabled);
+            state.set_cloud_enabled(true, true);
+        });
+        let events = rt.poll();
+        assert!(events.iter().any(|event| matches!(event, Event::UsernameChanged { username } if username == "player1234")));
+
+        let settings = NativeSettings::load(Some(&dir));
+        assert_eq!(settings.username(), Some("player1234"));
+        assert_eq!(settings.cloud_enabled, Some(true));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

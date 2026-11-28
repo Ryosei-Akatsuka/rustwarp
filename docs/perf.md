@@ -274,3 +274,110 @@ warm reloads, with `fromDiskCache: true` and `fromServiceWorker: false`.
 Use `RUSTWARP_PERF_PERSISTENT=1 RUSTWARP_PERF_TRACE=1` to reproduce the cache
 diagnostic. The trace changes timing, so the timing comparison uses runs
 without tracing.
+
+## 7. Recurring CI startup benchmark
+
+The [Editor Startup Benchmark workflow](../.github/workflows/perf-prod.yml)
+runs daily at 06:23 UTC, after a successful Deploy Cloudflare Pages run on
+`integration`, and on manual dispatch. It measures
+`https://rustwarp.1zworks.com/editor?perf=1` and
+`https://turbowarp.org/editor`. The query enables RustWarp's startup marks
+with its default Wasm loading path.
+
+Both sites use the same pinned Playwright Chromium in unified headless mode
+with the Web smoke software GPU flags, at 1280×720 CSS pixels, DPR 1 and
+`en-US`. Those flags make WebGPU available to RustWarp on a CPU runner.
+Each of eight iterations runs one cold/warm pair per site and reverses the site order on
+alternating iterations. The cold visit launches a new Chromium process
+with an empty on-disk profile, so it starts with empty browser HTTP,
+generated-code and service worker caches. The warm visit reloads the same
+page in that profile 2 seconds after Editor Ready. CDN caches can already be
+warm.
+
+After DOMContentLoaded, CI checks the same Editor Ready predicates as the
+live audit and takes the timestamp two animation frames after the predicate
+passes.
+
+- RustWarp requires positive backing dimensions on `#rustwarp-canvas` and
+  `#stage-canvas`, a positive layout width on the stage canvas,
+  `window.rustwarpHost`, and at least one scratch-vm runtime target.
+- TurboWarp requires a positive layout width on the first `canvas` and
+  the absence of an element whose class contains `loader_background`.
+
+Editor Ready and FCP are measured from the navigation time origin. FCP comes
+from Chromium's Paint Timing entries. CDP reports encoded transfer for
+completed HTTP requests observed on the page through 2 seconds after Editor
+Ready, excluding responses served by browser caches or a service worker.
+Requests a service worker makes independently may be outside that tally.
+The JSONL artifact includes the RustWarp marks, phase durations, and Wasm request
+headers and cache sources. The job summary and Markdown artifact show the
+median and linearly interpolated p25/p75. A measurement failure such as a
+navigation error or missing Ready timestamp fails the job. Timings have no
+pass threshold.
+
+Changes to the benchmark or startup paths also trigger a pull request run.
+It builds `web/dist` with the production build command and runs a second
+comparison with RustWarp served on loopback and TurboWarp still live. The
+server reads the built `_headers`, serves Brotli quality 3, and supports
+ETag revalidation. The deploy workflow always publishes to production, so
+the branch runs use the loopback build. It omits WAN and CDN delivery for
+RustWarp. Compare live RustWarp and TurboWarp in the production section of
+the report. Manual dispatch also accepts `proxy: true` to build and measure
+the selected revision this way.
+
+### Measured startup experiments
+
+The trials used Chromium 159.0.8154.6. Rows marked unified headless use
+the full Chromium browser. Earlier rows use Chromium headless shell.
+Editor Ready medians are in ms. Each row compares the two editors
+measured on the same runner.
+
+| Trial | RustWarp cold | RustWarp warm | TurboWarp cold | TurboWarp warm | Run |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Live baseline, both sites | 1733.1 | 747.7 | 822.2 | 533.3 | [Baseline](https://github.com/rbstxt/rustwarp/actions/runs/46149160860) |
+| Loopback baseline | 1325.1 | 703.4 | 769.9 | 513.0 | [Baseline](https://github.com/rbstxt/rustwarp/actions/runs/46149160860) |
+| Binaryen `-Oz` | 1330.0 | 739.9 | 759.4 | 474.1 | [Size trial](https://github.com/rbstxt/rustwarp/actions/runs/46149241574) |
+| `-Oz` and Wasm fetch from the HTML | 1224.2 | 751.6 | 764.4 | 508.6 | [Early fetch trial](https://github.com/rbstxt/rustwarp/actions/runs/46149309029) |
+| Early fetch, `-Oz`, and font preload after two frames | 1329.3 | 856.6 | 775.4 | 495.0 | [Font trial](https://github.com/rbstxt/rustwarp/actions/runs/46149359732) |
+| Same build with the Web smoke Vulkan and WebGPU flags | 1679.4 | 1429.5 | 1129.4 | 784.0 | [Software WebGPU trial](https://github.com/rbstxt/rustwarp/actions/runs/46149783859) |
+| Same flags with Rust `opt-level=s` and Binaryen `-O3` | 1251.3 | 861.1 | 1009.9 | 743.2 | [Rust size trial](https://github.com/rbstxt/rustwarp/actions/runs/46149927076) |
+| Early fetch and Rust `opt-level=s`, original font schedule, unified headless with Web smoke flags | 1259.1 | 718.5 | 1335.0 | 742.9 | [Unified headless trial](https://github.com/rbstxt/rustwarp/actions/runs/46150216165) |
+| Early fetch and Rust `opt-level=s`, unified headless and Web smoke flags, repeated after integrating #59 | 1739.2 | 977.0 | 1865.8 | 1023.7 | [Repeat trial](https://github.com/rbstxt/rustwarp/actions/runs/46150279660) |
+| Same loading path, unified headless and Web smoke flags, repeated after integrating #65 | 1783.9 | 1402.4 | 1830.5 | 1048.8 | [Third trial](https://github.com/rbstxt/rustwarp/actions/runs/46151444846) |
+| Stream compilation from the HTML with `opt-level=s`, unified headless with only ANGLE SwiftShader flags | 1731.6 | 1005.7 | 1593.7 | 842.6 | [Early compilation trial](https://github.com/rbstxt/rustwarp/actions/runs/46150616612) |
+| Early fetch and `opt-level=s`, repaint only when Costumes is visible | 1378.1 | 794.7 | 1434.0 | 831.7 | [Repaint trial](https://github.com/rbstxt/rustwarp/actions/runs/46152684790) |
+| Live editors in the repaint trial | 1868.3 | 1006.6 | 1506.8 | 863.9 | [Repaint trial](https://github.com/rbstxt/rustwarp/actions/runs/46152684790) |
+
+The live baseline transferred 8260.6 KiB cold and 0.5 KiB warm for
+RustWarp. TurboWarp transferred 2097.1 KiB cold and 2.2 KiB warm. All
+eight warm RustWarp samples reused the Wasm HTTP response from disk.
+The cold RustWarp Wasm fetch took 537.9 ms and the first egui frame took
+510.5 ms after `start()` returned. Those spans include browser scheduling
+and overlap with other startup phases.
+
+With the loopback build, Binaryen `-Oz` increased the Brotli Wasm body
+from 6,659,485 to 6,662,508 bytes. Starting the request from the HTML
+reduced the cold median by about 106 ms versus the preceding trial.
+Starting the costume font work after two frames reduced the median
+cold first-frame span from 660.2 to 420.5 ms, while the cold and warm
+Editor Ready medians increased. The branch restored the original font
+schedule. The `opt-level=s` Rust build reduced the Brotli Wasm body to
+6,093,238 bytes and cold loopback transfer by 555.8 KiB in the software
+WebGPU trial. The final web build starts the Wasm fetch in the HTML and
+lets wasm-bindgen instantiate the original HTTP response. It uses Rust
+`opt-level=s` and keeps Binaryen `-O3`. Separate runs have runner and
+network variation.
+
+The loopback build's cold Editor Ready median was lower than live
+TurboWarp's in all three unified headless runs with this loading path.
+Its warm median was lower in two runs. In the third run, all eight warm
+samples reused the Wasm HTTP response from disk, and six took over 1.3 s
+to reach Editor Ready. The same run measured both deployed editors at
+2103.8 ms cold and 1331.0 ms warm for RustWarp, and 1885.4 ms cold and
+1060.0 ms warm for TurboWarp. A production run after merge is needed to
+measure the branch's improvements with Cloudflare delivery.
+
+The branch still loads costume fonts in the background. Installing a font
+now requests a repaint only when the costume editor is visible. In the
+repaint trial the loopback build reached Editor Ready 55.9 ms sooner
+cold and 37.0 ms sooner warm than live TurboWarp on the same runner.

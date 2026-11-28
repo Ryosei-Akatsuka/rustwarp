@@ -122,8 +122,7 @@ impl MonitorUi {
         bounds: MonitorRect,
         rect: Rect,
         commands: &mut Vec<MonitorCommand>,
-    ) {
-        if surface.blocked || !surface.editor {
+    ) {        if surface.blocked || !surface.editor {
             self.drag = None;
             if let Some(edit) = self.edit.take() {
                 commit_edit(commands, &monitor.id, &edit);
@@ -171,6 +170,30 @@ impl MonitorUi {
             }
             if monitor.mode == "slider" {
                 self.slider_range(ui, monitor, commands);
+            }
+            // containers/monitor.jsx passes onImport/onExport only for list monitors
+            // (components/monitor/monitor.jsx:113-131).
+            if monitor.mode == "list" {
+                if ui
+                    .button(rw_i18n::t("gui.monitor.contextMenu.import", "import"))
+                    .clicked()
+                {
+                    commands.push(MonitorCommand {
+                        method: "listImport",
+                        args: json!([monitor.id]),
+                    });
+                    ui.close();
+                }
+                if ui
+                    .button(rw_i18n::t("gui.monitor.contextMenu.export", "export"))
+                    .clicked()
+                {
+                    commands.push(MonitorCommand {
+                        method: "listExport",
+                        args: json!([monitor.id, monitor.list_name(), monitor.value]),
+                    });
+                    ui.close();
+                }
             }
             if ui
                 .button(rw_i18n::t("gui.monitor.contextMenu.hide", "hide"))
@@ -509,7 +532,7 @@ impl ListUi<'_, '_> {
                         }
                     }
                 });
-        view.scroll_offset = Some(output.state.offset().y);
+        view.scroll_offset = Some(output.state.clamped_offset().y);
     }
 
     fn edit_row(

@@ -440,6 +440,27 @@ pub fn draw_label(
 ) {
     // scratch-gui components/forms/label.css:20-38 & components/sprite-info/sprite-info.css:9
     // `.input-label` and `.input-label-secondary` both render in opaque `$text-primary`.
+    let style = TextStyle::gui(10.0);
+    let style = if secondary { style } else { style.bold() };
+    // The label sits on the opaque `.sprite-info` panel, so paint it through Chromium's LCD
+    // rasterizer like the reference HTML label does (`sprite-info.css:6` `$ui-white`).
+    #[cfg(target_arch = "wasm32")]
+    {
+        let layout = text::layout(painter.ctx(), text, style, text::Overflow::Visible);
+        let position = Pos2::new(right_x - layout.size.x, center_y - layout.size.y / 2.0);
+        if text::paint_opaque(
+            painter.ctx(),
+            painter,
+            Rect::from_min_size(position, layout.size),
+            &layout,
+            theme.text_primary,
+            theme.ui_white,
+        )
+        .is_some()
+        {
+            return;
+        }
+    }
     draw_text(
         painter,
         Pos2::new(right_x, center_y),
