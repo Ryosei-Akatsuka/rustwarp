@@ -168,15 +168,30 @@ impl Editor {
                         );
                     }
                     if response.clicked() {
-                        procedure.parts.push(match i {
+                        let new_part = match i {
                             0 | 1 => Part::Input {
                                 kind: if i == 0 { 's' } else { 'b' },
                                 name: rw_i18n::t(detail_id, detail),
                                 id: self.new_id(),
                             },
                             _ => Part::Label("label text".into()),
-                        });
-                        procedure.focus_part = Some(procedure.parts.len() - 1);
+                        };
+                        let insert_after = self
+                            .addon_settings
+                            .as_deref()
+                            .is_some_and(rw_addons::SettingsStore::insert_custom_inputs_after);
+                        let insert_at = if insert_after {
+                            procedure
+                                .selected_part
+                                .map_or(procedure.parts.len(), |sel| {
+                                    (sel + 1).min(procedure.parts.len())
+                                })
+                        } else {
+                            procedure.parts.len()
+                        };
+                        procedure.parts.insert(insert_at, new_part);
+                        procedure.focus_part = Some(insert_at);
+                        procedure.selected_part = Some(insert_at);
                     }
                 }
 
@@ -257,16 +272,16 @@ impl Editor {
                 );
                 dialog_text(ui, ok_rect.center(), &ok, style, Color32::WHITE);
                 dialog_text(ui, cancel_rect.center(), &cancel, style, Color32::BLACK);
-                (
-                    enter
-                        || ui
-                            .interact(ok_rect, id.with("ok"), Sense::click())
-                            .clicked(),
-                    close.clicked()
-                        || ui
-                            .interact(cancel_rect, id.with("cancel"), Sense::click())
-                            .clicked(),
-                )
+                // Tab order: Cancel before OK (matching scratch-gui custom-procedures.jsx).
+                let cancel_clicked = ui
+                    .interact(cancel_rect, id.with("cancel"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked();
+                let ok_clicked = ui
+                    .interact(ok_rect, id.with("ok"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked();
+                (enter || ok_clicked, close.clicked() || cancel_clicked)
             });
         (
             response.inner.0,
@@ -341,18 +356,34 @@ impl Editor {
         );
         painter.add(egui::Shape::mesh(mesh));
 
+        let reorder_enabled = self
+            .addon_settings
+            .as_deref()
+            .is_some_and(rw_addons::SettingsStore::reorder_custom_inputs);
         let hover = ui.ctx().pointer_hover_pos();
         let mut left = 48.0;
         let mut remove = None;
+        let mut shift: Option<(usize, usize)> = None;
         let mut enter = false;
         let part_count = procedure.parts.len();
         let focus_part = procedure.focus_part.take();
+        if procedure
+            .selected_part
+            .is_some_and(|sel| sel >= part_count)
+        {
+            procedure.selected_part = part_count.checked_sub(1);
+        }
         for (index, (part, width)) in procedure.parts.iter_mut().zip(fields).enumerate() {
             let field = view.rect(Rect::from_min_size(pos2(left, 8.0), vec2(width, 32.0)));
             left += width + 6.0;
             let part_id = id.with(("part", index));
-            let focused =
+            let has_edit_focus =
                 focus_part == Some(index) || ui.memory(|memory| memory.has_focus(part_id));
+            if has_edit_focus {
+                procedure.selected_part = Some(index);
+            }
+            let active = has_edit_focus || procedure.selected_part == Some(index);
+            let focused = has_edit_focus;
             let (name, shape) = match part {
                 Part::Label(name) => (name, None),
                 Part::Input {
@@ -404,9 +435,9 @@ impl Editor {
                     field.shrink2(vec2(4.0, 0.0)),
                     style,
                     if focused {
-                        theme.text_primary
+                        Color32::from_rgb(0x57, 0x5E, 0x75)
                     } else {
-                        palette.get("text")
+                        palette.get("text").gamma_multiply(0.95)
                     },
                 )
                 .id(part_id)
@@ -431,24 +462,114 @@ impl Editor {
                         egui::TextEdit::store_state(ui.ctx(), response.id, edit_state);
                     }
                 }
+                if response.has_focus() || response.gained_focus() {
+                    procedure.selected_part = Some(index);
+                }
                 enter |= response.lost_focus() && ui.input(|input| input.key_pressed(Key::Enter));
             }
+            let controls_y = field.top() - 28.0;
             let delete = Rect::from_center_size(
-                field.center_top() - vec2(0.0, 24.75),
+                pos2(field.center().x, controls_y),
                 Vec2::splat(24.0 * scale),
             );
-            if part_count > 1 || focused {
-                let button = ui.interact(delete, id.with(("remove", index)), Sense::click());
-                if focused || button.hovered() || hover.is_some_and(|point| field.contains(point)) {
+            if part_count > 1 {
+                let button = ui
+                    .interact(delete, id.with(("remove", index)), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if active || button.hovered() || hover.is_some_and(|point| field.contains(point)) {
                     render::paint_media(&painter, "icons/remove.svg", delete);
                 }
-                if button.clicked() && part_count > 1 {
+                if button.clicked() {
                     remove = Some(index);
+                }
+            }
+            if reorder_enabled && part_count > 1 && active {
+                let arrow_dx = 24.0;
+                let arrow_size = vec2(24.0, 28.0);
+                let orange = Color32::from_rgb(0xFF, 0x66, 0x1A);
+
+                let left_rect = Rect::from_center_size(
+                    pos2(field.center().x - arrow_dx, controls_y),
+                    arrow_size,
+                );
+                let can_left = index > 0;
+                let left_btn = ui.interact(
+                    left_rect,
+                    id.with(("shift-left", index)),
+                    if can_left {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                );
+                if can_left && left_btn.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let left_color = if can_left {
+                    orange
+                } else {
+                    orange.gamma_multiply(0.35)
+                };
+                let lc = left_rect.center();
+                painter.add(egui::Shape::line(
+                    vec![
+                        lc + vec2(4.0, -8.5),
+                        lc + vec2(-4.0, -0.5),
+                        lc + vec2(4.0, 8.5),
+                    ],
+                    Stroke::new(2.0, left_color),
+                ));
+                if can_left && left_btn.clicked() {
+                    shift = Some((index, index - 1));
+                }
+
+                let right_rect = Rect::from_center_size(
+                    pos2(field.center().x + arrow_dx, controls_y),
+                    arrow_size,
+                );
+                let can_right = index + 1 < part_count;
+                let right_btn = ui.interact(
+                    right_rect,
+                    id.with(("shift-right", index)),
+                    if can_right {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                );
+                if can_right && right_btn.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
+                let right_color = if can_right {
+                    orange
+                } else {
+                    orange.gamma_multiply(0.35)
+                };
+                let rc = right_rect.center();
+                painter.add(egui::Shape::line(
+                    vec![
+                        rc + vec2(-4.0, -8.5),
+                        rc + vec2(4.0, -0.5),
+                        rc + vec2(-4.0, 8.5),
+                    ],
+                    Stroke::new(2.0, right_color),
+                ));
+                if can_right && right_btn.clicked() {
+                    shift = Some((index, index + 1));
                 }
             }
         }
         if let Some(index) = remove {
             procedure.parts.remove(index);
+            procedure.selected_part = None;
+            procedure.focus_part = None;
+        } else if let Some((from, to)) = shift
+            && let Some(settings) = self.addon_settings.as_deref()
+            && settings.update_procedure_order(&mut procedure.parts, from, to)
+        {
+            procedure.focus_part = Some(to);
+            procedure.selected_part = Some(to);
+            ui.ctx().request_repaint();
         }
         enter
     }

@@ -40,6 +40,8 @@ pub(super) struct Procedure {
     pub(super) editing: Option<String>,
     return_kind: Option<String>,
     focus_part: Option<usize>,
+    /// Persists the focused/selected part across mousedown -> mouseup on `<`/`>` arrows and Add cards.
+    selected_part: Option<usize>,
     pan: Vec2,
 }
 
@@ -51,6 +53,7 @@ impl Default for Procedure {
             editing: None,
             return_kind: None,
             focus_part: Some(0),
+            selected_part: Some(0),
             pan: Vec2::ZERO,
         }
     }
@@ -92,6 +95,7 @@ impl Procedure {
         Self {
             parts,
             focus_part,
+            selected_part: focus_part,
             pan: Vec2::ZERO,
             warp: mutation.attr("warp") == Some("true"),
             editing: Some(code.to_owned()),

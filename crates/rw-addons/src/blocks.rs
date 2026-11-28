@@ -302,6 +302,15 @@ impl SettingsStore {
             .map(|def| def.block_id)
     }
 
+    pub fn reorder_custom_inputs(&self) -> bool {
+        self.enabled("reorder-custom-inputs")
+    }
+
+    pub fn insert_custom_inputs_after(&self) -> bool {
+        self.enabled("reorder-custom-inputs")
+            && self.bool_setting("reorder-custom-inputs", "InsertInputsAfter")
+    }
+
     pub fn update_procedure_order<T>(&self, inputs: &mut Vec<T>, from: usize, to: usize) -> bool {
         if !self.enabled("reorder-custom-inputs")
             || from == to
@@ -520,6 +529,16 @@ impl BlockAddons {
         settings: &SettingsStore,
         items: &[FindItem],
     ) -> Option<Location> {
+        self.show_find_gated(ui, settings, items, true)
+    }
+
+    pub fn show_find_gated(
+        &mut self,
+        ui: &mut Ui,
+        settings: &SettingsStore,
+        items: &[FindItem],
+        allow_shortcuts: bool,
+    ) -> Option<Location> {
         if !settings.enabled("find-bar") {
             self.show_find_results = false;
             self.carousel = None;
@@ -531,7 +550,8 @@ impl BlockAddons {
         let had_focus = ui.memory(|m| m.has_focus(id)) || self.find_was_focused;
         // Stage 1: non-empty query -> clear query, keep focus & dropdown open (shows full list).
         // Stage 2: empty query -> close dropdown & surrender focus.
-        let escape_stage = if (had_focus || self.show_find_results)
+        let escape_stage = if allow_shortcuts
+            && (had_focus || self.show_find_results)
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {
             if !self.find_query.is_empty() {
@@ -552,9 +572,30 @@ impl BlockAddons {
             0
         };
 
-        // Ctrl/Cmd+F (strictly without Shift!) focuses find bar and selects all existing text.
-        let shortcut_find = (!ui.ctx().text_edit_focused() || had_focus)
-            && ui.input_mut(|input| input.consume_key(Modifiers::COMMAND, Key::F));
+        // Ctrl/Cmd+F (strictly without Shift/Alt!) focuses find bar and selects all existing text.
+        // Ignored while a modal blocks editor input so Find Bar never steals focus over a modal.
+        let shortcut_find = allow_shortcuts
+            && (!ui.ctx().text_edit_focused() || had_focus)
+            && ui.input_mut(|input| {
+                let mut matched = false;
+                input.events.retain(|event| {
+                    if !matched
+                        && let egui::Event::Key {
+                            key: Key::F,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } = event
+                        && modifiers.matches_exact(Modifiers::COMMAND)
+                    {
+                        matched = true;
+                        false
+                    } else {
+                        true
+                    }
+                });
+                matched
+            });
         if shortcut_find {
             self.focus_find = true;
             self.select_all_find = true;
