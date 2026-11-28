@@ -8,17 +8,18 @@ RustWarp runs the TurboWarp-compatible Scratch editor and project runtime as a s
 
 ---
 
-## Stage 1–5 Roadmap & Status
+## Stage 1–6 Roadmap & Status
 
 | Stage | Scope | Crate / Deliverable | Status |
 |---|---|---|---|
 | **Stage 1** | Embedded V8 JIT + TurboWarp `scratch-vm` + browser shims + `rw_bridge::Runtime` + real `.sb3` execution & benchmarks (6 tests, 18.89 ms `compute-1M` median) | `crates/rw-native-runtime` | **Complete** |
 | **Stage 2A** | Unified dual-target (`wasm32` + Native) `wgpu 30` port of `scratch-render` (skins, drawables, all 7 Scratch graphic effect WGSL shaders, pen layer, convex hull bounds, fencing, touching/color queries; 17 tests) | `crates/rw-stage-render` | **Complete** |
-| **Stage 2B** | Wire `rw-stage-render` into V8 `HeadlessRenderer` bindings & `rw-app`'s `egui_wgpu` viewport texture, plus `?renderer=rust` Web rollout | `crates/rw-native-runtime`, `crates/rw-app`, `web/` | Planned |
+| **Stage 2B** | Wire `rw-stage-render` into V8 `HeadlessRenderer` bindings & `rw-app`'s `egui_wgpu` viewport texture, plus `?renderer=rust` Web rollout | `crates/rw-native-runtime`, `crates/rw-app`, `web/` | **Complete** |
 | **Stage 3A** | Native audio engine (`cpal` + `symphonia` + Blink-compatible DSP/resampling/panning) | `crates/rw-native-audio` | **In Progress** |
-| **Stage 3B** | Unified host core (`rw-host-core`): project lifecycle, native file dialogs, restore points, WebSocket cloud variables, security manager, native text/speech-bubble rasterization | `crates/rw-host-core`, `crates/rw-app` | Planned |
-| **Stage 4** | Native Scratch built-in extensions (`pen`, `music`, `videoSensing`, `text2speech`, `translate`, `makeymakey`) | `crates/rw-native-runtime`, `crates/rw-app` | Planned |
+| **Stage 3B** | Unified host core (`rw-host-core`): pure-Rust `.sb3` ZIP reader/writer, restore points, monitor auto-placement, security manager, platform I/O traits | `crates/rw-host-core` | **Complete** |
+| **Stage 4** | Native Scratch built-in extensions (`pen`, `music`, `videoSensing`, `text2speech`, `translate`, `makeymakey`) | `crates/rw-native-extensions` | **Complete** |
 | **Stage 5** | 3-OS native CI build matrix (macOS arm64, Linux x86_64, Windows x86_64), ad-hoc signed `RustWarp.app`, `SHA256SUMS.txt`, and tag-triggered GitHub Releases | `.github/workflows/native-release.yml` | **Complete** |
+| **Stage 6** | Real native desktop `rustwarp` binary wired to embedded V8 (`rw-native-runtime`), live `wgpu`/RGBA stage presentation (`rw-stage-render`), `rw-host-core` (`.sb3` / `SecurityPolicy` / `RestorePointManager` / `MonitorLayout`), `rw-native-extensions`, `rfd` native file dialogs, CLI `[project.sb3]` & headless `--smoke-sb3` | `crates/rw-app` (`main.rs`, `native_host.rs`) | **Complete** |
 
 ---
 
@@ -89,6 +90,11 @@ Measured on macOS (Apple Silicon) running the identical bundled TurboWarp `scrat
   - `rustwarp-linux-x86_64.tar.gz` — `rustwarp` binary + `LICENSE` + `README.md`
   - `rustwarp-windows-x86_64.zip` — `rustwarp.exe` + `LICENSE` + `README.md`
   - `SHA256SUMS.txt` — SHA-256 checksums for all archives
+
+### Stage 6 — Real Native Desktop `rustwarp` Binary (`crates/rw-app`)
+
+- **Real Desktop Host (`crates/rw-app/src/native_host.rs` + `src/main.rs`)**: Replaces the `NullRuntime` stub in the `rustwarp` binary with `DesktopNativeRuntime`, combining embedded V8 JIT (`rw-native-runtime`), live GPU/RGBA stage rendering (`rw-stage-render`), unified `.sb3` / `SecurityPolicy` / `RestorePointManager` / `MonitorLayout` (`rw-host-core`), built-in extensions (`rw-native-extensions`), and native `rfd` open/save file dialogs — strictly gated behind `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` with zero `wasm32` impact.
+- **CLI & Headless Smoke Check**: Launch with `rustwarp [project.sb3]` (or `--null-runtime`), or run headless CI verification without a display/GPU via `rustwarp --smoke-sb3 [path|--builtin]`.
 
 ---
 
