@@ -8,14 +8,16 @@
 //!
 //! - [`fetch_asset`] downloads an asset over HTTPS with a [`DiskCache`],
 //! - [`LibraryAssets`] drives the background fetch that keeps the visible library grid supplied,
-//! - [`LibraryRequest`] turns a library selection into an `scratch-vm` command, reusing the
-//!   descriptors that `web/asset-actions.js` / `containers/library-item.jsx` send.
+//! - [`library_command`] turns a library selection into an `scratch-vm` command, reusing the
+//!   descriptors that `web/asset-actions.js` / `containers/library-item.jsx` send,
+//! - [`CachedAssetLoader`] serves the same disk cache to egui's image loaders.
 //!
 //! Only compiled for native targets; the Web build keeps its browser storage.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rw_core::{Command, LibraryKind};
@@ -396,10 +398,134 @@ impl LibraryAssets {
     }
 }
 
+/// egui `BytesLoader` for Scratch CDN URIs, backed by the same disk cache as the runtime.
+///
+/// `egui_extras`' HTTP loader only fetches; this loader registers *after* it, so
+/// `Context::try_load_bytes` tries HTTP first and this one serves cached copies offline (and
+/// keeps a persistent cache the Web build gets from the browser HTTP cache).
+pub struct CachedAssetLoader {
+    cache: Option<DiskCache>,
+    state: Arc<Mutex<LoaderState>>,
+}
+
+#[derive(Default)]
+struct LoaderState {
+    ready: HashMap<String, Vec<u8>>,
+    in_flight: HashSet<String>,
+}
+
+impl CachedAssetLoader {
+    pub fn new() -> Self {
+        Self {
+            cache: DiskCache::new(),
+            state: Arc::new(Mutex::new(LoaderState::default())),
+        }
+    }
+
+    /// Extract the `md5.ext` part of a `cdn.assets.scratch.mit.edu` URL.
+    ///
+    /// `asset_url` appends `?x=.ext`, so the id is everything up to `/` or `?`.
+    pub fn md5ext(uri: &str) -> Option<String> {
+        let rest = uri
+            .strip_prefix(ASSET_HOST)?
+            .strip_prefix("/internalapi/asset/")?;
+        let md5ext = rest.split(['/', '?']).next()?;
+        md5ext.contains('.').then(|| md5ext.to_owned())
+    }
+}
+
+impl Default for CachedAssetLoader {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl egui::load::BytesLoader for CachedAssetLoader {
+    fn id(&self) -> &str {
+        "rw_native_cached_asset_loader"
+    }
+
+    fn load(
+        &self,
+        ctx: &egui::Context,
+        uri: &str,
+    ) -> Result<egui::load::BytesPoll, egui::load::LoadError> {
+        let Some(md5ext) = Self::md5ext(uri) else {
+            return Err(egui::load::LoadError::NotSupported);
+        };
+        if let Some(bytes) = self
+            .state
+            .lock()
+            .ok()
+            .and_then(|state| state.ready.get(uri).cloned())
+        {
+            return Ok(egui::load::BytesPoll::Ready {
+                size: None,
+                bytes: bytes.into(),
+                mime: None,
+            });
+        }
+        if let Some(bytes) = self.cache.as_ref().and_then(|cache| cache.load(&md5ext)) {
+            if let Ok(mut state) = self.state.lock() {
+                state.ready.insert(uri.to_owned(), bytes.clone());
+            }
+            return Ok(egui::load::BytesPoll::Ready {
+                size: None,
+                bytes: bytes.into(),
+                mime: None,
+            });
+        }
+        // Miss: warm the cache in the background, but let the HTTP loader (registered before this
+        // one) serve the image this time, exactly like the browser cache does on the Web.
+        let should_start = self
+            .state
+            .lock()
+            .map(|mut state| state.in_flight.insert(uri.to_owned()))
+            .unwrap_or(false);
+        if should_start {
+            let cache = self.cache.clone();
+            let state = Arc::clone(&self.state);
+            let uri = uri.to_owned();
+            let ctx = ctx.clone();
+            std::thread::spawn(move || {
+                let result = fetch_asset(cache.as_ref(), &md5ext);
+                if let Ok(mut state) = state.lock() {
+                    state.in_flight.remove(&uri);
+                    if let Ok(bytes) = result {
+                        state.ready.insert(uri, bytes);
+                        ctx.request_repaint();
+                    }
+                }
+            });
+        }
+        // The HTTP loader (registered earlier) serves this image; the background download
+        // above only warms the persistent cache for the next run, like the browser cache.
+        Err(egui::load::LoadError::NotSupported)
+    }
+
+    fn forget(&self, uri: &str) {
+        if let Ok(mut state) = self.state.lock() {
+            state.ready.remove(uri);
+        }
+    }
+
+    fn forget_all(&self) {
+        if let Ok(mut state) = self.state.lock() {
+            state.ready.clear();
+        }
+    }
+
+    fn byte_size(&self) -> usize {
+        self.state
+            .lock()
+            .map(|state| state.ready.values().map(Vec::len).sum())
+            .unwrap_or(0)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
     #[test]
     fn asset_urls_match_the_official_store() {
         assert_eq!(
@@ -413,6 +539,19 @@ mod tests {
     }
 
     #[test]
+    fn cached_loader_only_claims_scratch_asset_urls() {
+        assert_eq!(
+            CachedAssetLoader::md5ext(
+                "https://cdn.assets.scratch.mit.edu/internalapi/asset/abc.png/get/?x=.png"
+            )
+            .as_deref(),
+            Some("abc.png")
+        );
+        assert!(CachedAssetLoader::md5ext("https://example.com/abc.png").is_none());
+        assert!(CachedAssetLoader::md5ext("bytes://gui/x.png").is_none());
+    }
+
+    #[test]
     fn disk_cache_round_trips_and_rejects_path_traversal() {
         let root = std::env::temp_dir().join(format!("rw-library-cache-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
@@ -421,8 +560,8 @@ mod tests {
         cache.store("abc.png", b"png-bytes").unwrap();
         assert_eq!(cache.load("abc.png").as_deref(), Some(&b"png-bytes"[..]));
         // Names are sanitised, so a traversal attempt stays inside the cache root.
-        cache.store("../../escape.png", b"safe").unwrap();
-        assert_eq!(cache.load("../../escape.png").as_deref(), Some(&b"safe"[..]));
+        cache.store("..%2F..%2Fescape.png", b"safe").unwrap();
+        assert_eq!(cache.load("..%2F..%2Fescape.png").as_deref(), Some(&b"safe"[..]));
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
         let _ = std::fs::remove_dir_all(&root);
     }

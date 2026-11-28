@@ -103,6 +103,13 @@ mod desktop {
             let mut runtime_handle = None;
             let mut stage_presenter = None;
 
+            // Library thumbnails are served from the same disk cache as the runtime assets, so
+            // the grid also works offline after a first view (the Web build relies on the
+            // browser HTTP cache here).
+            cc.egui_ctx.add_bytes_loader(std::sync::Arc::new(
+                crate::native_library::CachedAssetLoader::new(),
+            ));
+
             if !cli.null_runtime {
                 match DesktopNativeRuntime::new_shared(true) {
                     Ok((rt, handle)) => {
