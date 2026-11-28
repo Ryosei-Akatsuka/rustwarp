@@ -141,9 +141,15 @@ function observeEditorReady() {
             if (ui?.width > 0 && ui.height > 0 &&
                 window.rustwarpHost && window.vm?.runtime?.targets?.length >= 1 &&
                 stage?.width > 0 && stage.height > 0 && stage.offsetWidth > 0) {
+                mark('editor-condition');
+                measure('editor-condition', 0, 'editor-condition');
+                if (profileStartup && performance.getEntriesByName('rustwarp:first-egui-frame').length) {
+                    measure('first-frame-to-condition', 'first-egui-frame', 'editor-condition');
+                }
                 requestAnimationFrame(() => requestAnimationFrame(() => {
                     mark('editor-ready');
                     measure('editor-ready', 0, 'editor-ready');
+                    measure('editor-condition-to-ready', 'editor-condition', 'editor-ready');
                     resolve();
                 }));
             } else if (performance.now() < 60_000) {
