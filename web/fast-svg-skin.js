@@ -12,6 +12,9 @@ const DATA_HREF_RE = /\b(?:xlink:)?href\s*=\s*["'](data:image\/(?:png|jpeg|jpg|w
 const COMPLEX_SVG_RE = /<(?:text|tspan|textPath|use|style|script|foreignObject|path|rect|circle|ellipse|polygon|polyline|line|filter|clipPath|mask|pattern)\b/i;
 const TRANSFORM_RE = /\btransform\s*=/i;
 const VISUAL_ATTR_RE = /\b(?:opacity|style|preserveAspectRatio|visibility|filter|clip-path|mask)\s*=/i;
+// Identity attributes emitted by Paper.js / Scratch Paint on wrapper <g>/<image> nodes.
+const NOOP_STYLE_RE = /\bstyle\s*=\s*["']\s*mix-blend-mode\s*:\s*normal\s*;?\s*["']/gi;
+const NOOP_SCALE_ONE_RE = /\btransform\s*=\s*["']\s*scale\(\s*1(?:\.0+)?\s*[,\s]\s*1(?:\.0+)?\s*\)\s*["']/gi;
 const ATTR_NUM = (tag, name) => {
     const m = new RegExp(`\\b${name}\\s*=\\s*["']\\s*([+-]?(?:\\d+\\.?\\d*|\\.\\d+)(?:[eE][+-]?\\d+)?)(?:px)?\\s*["']`, 'i').exec(tag);
     return m ? Number(m[1]) : null;
@@ -100,8 +103,13 @@ function detectSingleImageWrapper(svgData, vb) {
     const hrefMatch = DATA_HREF_RE.exec(imageTag);
     if (!hrefMatch) return null;
 
-    // Direct raster data-URI decode when there are no transforms/visual modifiers and <image> matches the viewBox.
-    if (!TRANSFORM_RE.test(svgData) && !VISUAL_ATTR_RE.test(svgData)) {
+    // Direct raster data-URI decode when there are no non-identity transforms/visual modifiers
+    // and <image> matches the viewBox. Strip only the data URI body before checking attributes
+    // so scanning stays O(markup) instead of O(base64 payload).
+    const markupOnly = `${svgData.slice(0, first.index)}${imageTag.replace(hrefMatch[1], '')}${svgData.slice(first.index + imageTag.length)}`
+        .replace(NOOP_STYLE_RE, '')
+        .replace(NOOP_SCALE_ONE_RE, '');
+    if (!TRANSFORM_RE.test(markupOnly) && !VISUAL_ATTR_RE.test(markupOnly)) {
         const ix = ATTR_NUM(imageTag, 'x') ?? 0;
         const iy = ATTR_NUM(imageTag, 'y') ?? 0;
         const iw = ATTR_NUM(imageTag, 'width');
@@ -130,10 +138,12 @@ export function installFastSvgSkin(renderer) {
     let bgCursor = 0;
     let bgGen = 0;
     let prioritizingRun = false;
-    const IDLE_MAX_IN_FLIGHT = 24;
-    const IDLE_BATCH_SIZE = 12;
+    const IDLE_MAX_IN_FLIGHT = 32;
+    const IDLE_BATCH_SIZE = 20;
     const RUN_MAX_SKINS = 64;
     const RUN_WAVE_SIZE = 16;
+    const RUN_FAST_RASTER_MAX_SKINS = 320;
+    const RUN_FAST_RASTER_WAVE_SIZE = 32;
 
     const isVmRunning = () => Boolean(attachedVm?.runtime?.threads?.length > 0);
     const isBgPaused = () => prioritizingRun || isVmRunning();
@@ -198,16 +208,56 @@ export function installFastSvgSkin(renderer) {
         }
     };
 
+    const isFastDirectRasterPending = skin => {
+        const pending = skin?._rwPendingSvg;
+        if (!pending) return false;
+        if (skin._renderer?.customFonts && Object.keys(skin._renderer.customFonts).length > 0) return false;
+        const vb = fastParseViewBox(pending.svgData);
+        return detectSingleImageWrapper(pending.svgData, vb)?.mode === 'direct-data-uri';
+    };
+
     const hydrateNeighbors = skin => {
-        if (skin._rwNeighborsQueued) return;
         const meta = skin._rwCostumeMeta;
         if (!meta) return;
         const costumes = meta.target?.sprite?.costumes;
         if (!costumes || costumes.length <= 1) return;
-        skin._rwNeighborsQueued = true;
-        if (isBgPaused()) return;
+        if (prioritizingRun) return;
         const len = costumes.length;
         const base = meta.index;
+        if (isVmRunning()) {
+            // Sliding lookahead (+1..+16, -1) during live playback ONLY for fast direct-data-uri
+            // single-<image> pen_stamp frames (e.g. CharFX's 299 sequential raster frames):
+            // zero DOMParser, zero SVG Blobs, zero main-thread stalls, and ~0% blank stamps.
+            // Complex vector SVGs (e.g. Somato Labyrinth) are never eagerly prefetched mid-playback.
+            if (!meta.isPen || skin._rwLiveNeighborsDone) return;
+            const LIVE_PREFETCH_CAP = 24;
+            let anyPendingRemaining = false;
+            for (let offset = 1; offset <= 32; offset++) {
+                const idx = (base + offset) % len;
+                const neighborId = costumes[idx]?.skinId;
+                if (neighborId == null) continue;
+                const neighbor = renderer._allSkins[neighborId];
+                if (!neighbor || !neighbor._rwPendingSvg) continue;
+                if (!isFastDirectRasterPending(neighbor)) continue;
+                if (hydrating.size >= LIVE_PREFETCH_CAP) {
+                    anyPendingRemaining = true;
+                    break;
+                }
+                hydrateSkin(neighbor);
+            }
+            if (!anyPendingRemaining) {
+                const prevIdx = (base - 1 + len) % len;
+                const prevSkin = renderer._allSkins[costumes[prevIdx]?.skinId];
+                if (prevSkin && prevSkin._rwPendingSvg && isFastDirectRasterPending(prevSkin)
+                    && hydrating.size < LIVE_PREFETCH_CAP) {
+                    hydrateSkin(prevSkin);
+                }
+                skin._rwLiveNeighborsDone = true;
+            }
+            return;
+        }
+        if (skin._rwNeighborsGen === bgGen) return;
+        skin._rwNeighborsGen = bgGen;
         const toFront = [];
         for (const offset of [1, 2, 3, 4, -1]) {
             const idx = ((base + offset) % len + len) % len;
@@ -451,7 +501,8 @@ export function installFastSvgSkin(renderer) {
         proto.setSVG = function (svgData, rotationCenter) {
             cancelPendingLoad(this);
             this._rwPendingSvg = null;
-            this._rwNeighborsQueued = false;
+            this._rwNeighborsGen = -1;
+            this._rwLiveNeighborsDone = false;
             this._renderer?._rwPendingSkins?.delete(this);
             this._svgImageLoaded = false;
 
@@ -490,7 +541,8 @@ export function installFastSvgSkin(renderer) {
             cancelPendingLoad(this);
             this._rwPendingSvg = null;
             this._rwCostumeMeta = null;
-            this._rwNeighborsQueued = false;
+            this._rwNeighborsGen = -1;
+            this._rwLiveNeighborsDone = false;
             this._renderer?._rwPendingSkins?.delete(this);
             return origDispose.call(this);
         };
@@ -608,9 +660,21 @@ export function installFastSvgSkin(renderer) {
                 startupQueue.push(skin);
             };
             for (let i = 0; i < currentSkins.length; i++) pushUnique(currentSkins[i]);
-            for (let i = 0; i < penOrdered.length && startupQueue.length < RUN_MAX_SKINS; i++) {
-                pushUnique(penOrdered[i]);
+            let fastRasterCount = 0;
+            for (let i = 0; i < penOrdered.length; i++) {
+                const skin = penOrdered[i];
+                const isFast = isFastDirectRasterPending(skin);
+                if (isFast) {
+                    if (fastRasterCount < RUN_FAST_RASTER_MAX_SKINS) {
+                        pushUnique(skin);
+                        fastRasterCount++;
+                    }
+                } else if (startupQueue.length - fastRasterCount < RUN_MAX_SKINS) {
+                    pushUnique(skin);
+                }
             }
+            const mostlyFastRaster = fastRasterCount > 0 && fastRasterCount * 2 >= startupQueue.length;
+            const waveSize = mostlyFastRaster ? RUN_FAST_RASTER_WAVE_SIZE : RUN_WAVE_SIZE;
 
             // Park remaining skins in bgQueue for idle / PROJECT_RUN_STOP drain — never stall gameplay.
             const remainingPen = penOrdered.filter(skin => skin._rwPendingSvg && !queued.has(skin));
@@ -651,8 +715,8 @@ export function installFastSvgSkin(renderer) {
             while (cursor < startupQueue.length) {
                 if (waveNum > 0 && performance.now() >= deadline - 25) break;
                 const slots = waveNum === 0
-                    ? RUN_WAVE_SIZE
-                    : Math.max(0, RUN_WAVE_SIZE - hydrating.size);
+                    ? waveSize
+                    : Math.max(0, waveSize - hydrating.size);
                 if (slots === 0) {
                     const ok = await waitWithBudget([...hydrating]);
                     if (!ok) break;
