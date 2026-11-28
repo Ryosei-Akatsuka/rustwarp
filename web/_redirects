@@ -1,30 +1,25 @@
 # Cloudflare Pages redirects / rewrites for RustWarp.
 #
-# RustWarp boots the editor, the player, fullscreen and every `/<id>/…` route
-# from the same document shell, so the router needs the shell back at any depth.
+# RustWarp serves the editor, the player, fullscreen and every `/<id>/…` route
+# from the same document shell, so the router needs that shell back at any depth.
 # Proxying with `200` serves the destination at the original URL and keeps
 # `location.pathname` intact, which is what `web/routing.js` parses; a redirect
-# would rewrite the URL and drop the project id.
+# would rewrite the URL and lose the project id.
 #
-# Cloudflare Pages already falls back to the root `index.html` for unmatched
-# paths (developers.cloudflare.com/pages/configuration/serving-pages/), so no
-# catch-all `/*` rule is needed here — and none is wanted: a catch-all would
-# proxy real asset requests (`/main.<hash>.js`, `/static/**`) to the HTML shell
-# and turn a broken asset URL into a confusing 200 text/html response instead of
-# a 404. These explicit rules only name the page-type entry points, which is
-# also what `wrangler pages dev` and the CI Pages mirror honour.
+# Two notes on what is deliberately absent:
+#
+# - No `/*` catch-all. Pages already falls back to the root `index.html` for
+#   unmatched paths (developers.cloudflare.com/pages/configuration/serving-pages/),
+#   and a catch-all would proxy real asset requests (`/main.<hash>.js`,
+#   `/static/**`) to the HTML shell, turning a broken asset URL into a confusing
+#   200 `text/html` instead of a 404.
+# - No `X.html` rules. Pages already 308-redirects `/editor.html` to `/editor`
+#   and `/addons.html` to `/addons`, and the production E2E relies on that.
+#
+# These rules make the page types explicit and keep working if a top-level
+# `404.html` is ever added (which would otherwise disable the SPA fallback).
 
-# App shell page types: turbowarp.org `/`, `/<id>`, `/<id>/editor`, `/<id>/…`.
 /editor /index.html 200
 /fullscreen /index.html 200
 /embed /index.html 200
 /addons /index.html 200
-
-# Legacy file-style entry points. Pages redirects `X.html` to `X` on its own;
-# these rewrites cover builds served without that redirect (previews, local
-# static servers, and the `file://` export).
-/editor.html /index.html 200
-/fullscreen.html /index.html 200
-/embed.html /index.html 200
-/addons.html /index.html 200
-/player.html /index.html 200

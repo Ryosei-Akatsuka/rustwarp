@@ -135,22 +135,23 @@ export function resolveRoute({
     const hashRoute = readHashRoute(hash);
     const {projectId, hasId, segment} = splitWildcardPath(pathname);
 
-    // A HashRouter-style URL only exists off the wildcard routes; when it does
-    // the hash wins over the path so `#104` keeps loading project 104.
-    let pathMode = modeForSegment(segment);
-    let pathId = projectId;
+    // A HashRouter-style URL sets the project id; when `hashRoute` carries a mode
+    // (`#embed/104`, `#104/editor`) that mode applies unless the pathname already
+    // names one, so `#104` on `/editor` stays in the editor while `/#104` — the
+    // upstream player document — becomes the project page.
+    const pathMode = modeForSegment(segment);
+    const hashMode = hashRoute?.mode ? modeForSegment(hashRoute.mode) : null;
+    const pathId = hashRoute?.projectId ?? projectId;
 
-    if (hashRoute) {
-        pathId = hashRoute.projectId;
-        if (!pathMode && hashRoute.mode) pathMode = modeForSegment(hashRoute.mode);
-    }
-
-    let mode = pathMode;
+    let mode = pathMode ?? hashMode;
     if (!mode) {
         if (truthyParam(params, 'fullscreen')) mode = MODE.fullscreen;
         else if (truthyParam(params, 'embed')) mode = MODE.embed;
         else if (truthyParam(params, 'player')) mode = MODE.player;
         else if (hasId) mode = MODE.player; // turbowarp.org/<id> is the project page
+        // A legacy `#<id>` inherits the page type of the document it is on. Upstream
+        // serves the player from `index.html`, so `/#104` is the project page.
+        else if (hashRoute?.projectId) mode = MODE.player;
         else mode = homeMode;
     }
 
@@ -176,12 +177,18 @@ export function resolveRoute({
  * `WildcardRouter.generateURL`: `<root><id?>/<mode?>`. The default project
  * omits the id, fullscreen wins over editor, and only editor needs a suffix
  * (the bare `/<id>` is already the player page).
+ *
+ * `embedded` is not part of upstream's `generateURL` (the embed document uses
+ * `routingStyle="none"`), but `/embed` and `/<id>/embed` are real documents
+ * here, so a legacy `#embed/<id>` keeps its mode instead of degrading to the
+ * project page.
  */
-export function generateRoutePath({projectId, playerOnly, fullscreen}) {
+export function generateRoutePath({projectId, playerOnly, fullscreen, embedded}) {
     const parts = [];
     const id = projectId == null ? '' : String(projectId);
     if (id && id !== DEFAULT_PROJECT_ID) parts.push(id);
-    if (fullscreen) parts.push('fullscreen');
+    if (embedded) parts.push('embed');
+    else if (fullscreen) parts.push('fullscreen');
     else if (!playerOnly) parts.push('editor');
     return `${ROUTE_ROOT}${parts.join('/')}`;
 }
@@ -197,12 +204,15 @@ export function canonicalizeHashRoute({pathname = '/', search = '', hash = '', p
     if (protocol !== 'http:' && protocol !== 'https:') return null;
     const hashRoute = readHashRoute(hash);
     if (!hashRoute) return null;
-    const {projectId, hasId, segment} = splitWildcardPath(pathname);
+    const {projectId, segment} = splitWildcardPath(pathname);
     const pathMode = modeForSegment(segment);
-    // `/#104` on `/<other>/…` keeps the path project id: the hash only sets the
-    // project on the routes that do not already carry one.
-    const nextId = hasId ? projectId : hashRoute.projectId;
-    const mode = pathMode ?? modeForSegment(hashRoute.mode) ?? null;
+    // The hash id is the project the document is switching to, exactly like
+    // `WildcardRouter.onhashchange` (`onSetProjectId(readHashProjectId())`); the
+    // pathname id is only kept when the hash carries none.
+    const nextId = hashRoute.projectId ?? projectId;
+    // The path's own mode wins; otherwise the hash mode (`#embed/104`) applies, and
+    // a bare `#104` keeps the player document it came from.
+    const mode = pathMode ?? modeForSegment(hashRoute.mode) ?? MODE.player;
     const params = new URLSearchParams(search);
     if (hashRoute.query) {
         for (const [key, value] of new URLSearchParams(hashRoute.query)) params.set(key, value);
@@ -213,7 +223,8 @@ export function canonicalizeHashRoute({pathname = '/', search = '', hash = '', p
     })();
     const nextPath = generateRoutePath({
         projectId: nextId,
-        playerOnly: mode === MODE.player || mode === MODE.home || mode === MODE.embed,
+        embedded: mode === MODE.embed,
+        playerOnly: mode !== MODE.editor,
         fullscreen: mode === MODE.fullscreen,
     });
     return `${nextPath}${nextSearch}`;
