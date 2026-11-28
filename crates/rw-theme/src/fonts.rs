@@ -124,6 +124,9 @@ macro_rules! costume_fonts {
                 }
             }
 
+            // Only egui's native text engine consumes the decoded tables; the web
+            // build rasterizes with Canvas2D from the WOFF2 faces above.
+            #[cfg(not(target_arch = "wasm32"))]
             pub const fn sfnt(self) -> &'static [u8] {
                 match self {
                     $(Self::$variant => include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".sfnt"))),+
@@ -193,14 +196,25 @@ pub fn install(ctx: &Context) {
 
     for font in CostumeFont::ALL {
         let name = font.name();
-        definitions
-            .font_data
-            .insert(name.into(), Arc::new(FontData::from_static(font.sfnt())));
-        let mut fallback = vec![name.to_owned()];
-        fallback.extend(regular.iter().cloned());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            definitions
+                .font_data
+                .insert(name.into(), Arc::new(FontData::from_static(font.sfnt())));
+            let mut fallback = vec![name.to_owned()];
+            fallback.extend(regular.iter().cloned());
+            definitions
+                .families
+                .insert(FontFamily::Name(name.into()), fallback);
+        }
+        // The web build rasterizes GUI and block text with Canvas2D, which uses the
+        // WOFF2 `FontFace`s registered by `text::register_web_fonts`. egui's decoded
+        // SFNT copies are only used by the native text engine, and linking them cost
+        // about 1 MiB of the Wasm payload (fonts.rs `sfnt`).
+        #[cfg(target_arch = "wasm32")]
         definitions
             .families
-            .insert(FontFamily::Name(name.into()), fallback);
+            .insert(FontFamily::Name(name.into()), regular.clone());
     }
 
     ctx.set_fonts(definitions);

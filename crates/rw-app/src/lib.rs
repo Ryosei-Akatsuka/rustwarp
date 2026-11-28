@@ -68,6 +68,23 @@ use rw_gui::backpack::{self, Backpack, Kind as BackpackKind};
 use rw_gui::stage_header::icons::{self, Filter, Icon};
 use rw_gui::stage_header::{HEADER_HEIGHT, StageHeaderLayout};
 
+/// Startup timing only exists in the browser build (`?perf=1`).
+#[cfg(target_arch = "wasm32")]
+fn perf_now() -> f64 {
+    web_assets::perf_now()
+}
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
+fn perf_now() -> f64 {
+    0.0
+}
+#[cfg(target_arch = "wasm32")]
+fn perf_measure(name: &str, start: f64, end: f64) {
+    web_assets::perf_measure(name, start, end);
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn perf_measure(_name: &str, _start: f64, _end: f64) {}
+
 /// `STAGE_DISPLAY_SCALE_METADATA[constrained].scale`
 const CONSTRAINED_SCALE: f32 = 0.85;
 /// `UNCONSTRAINED_NON_STAGE_WIDTH + FIXED_WIDTH`。ウィンドウがこれ以上なら full をそのまま表示する。
@@ -211,6 +228,43 @@ impl RustWarpApp {
             has_started: !url_config.player_only && !url_config.embedded,
             ..Default::default()
         };
+
+        // Lay the stage out as soon as the editor starts so the stage renderer can
+        // composite its first frame while the Wasm is still loading. The first UI
+        // pass replaces this provisional rect with the exact one. Dark mode skips
+        // it: a light stage on the dark page would flash before the chrome paints.
+        #[cfg(target_arch = "wasm32")]
+        if theme.mode == rw_theme::Mode::Light
+            && !state.player_only
+            && !state.embedded
+            && !state.fullscreen
+            && let Some(window) = web_sys::window()
+        {
+            let width = window
+                .inner_width()
+                .ok()
+                .and_then(|value| value.as_f64())
+                .unwrap_or(0.0) as f32;
+            let height = window
+                .inner_height()
+                .ok()
+                .and_then(|value| value.as_f64())
+                .unwrap_or(0.0) as f32;
+            if width > 0.0 && height > 0.0 {
+                let provisional = Layout::new_with_compact(
+                    Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height)),
+                    state.custom_stage_size,
+                    state.stage_size,
+                    rw_i18n::is_rtl(),
+                    false,
+                    rw_addons::theme::CompactMetrics::NORMAL,
+                );
+                let rect = provisional.stage_rect;
+                if rect.width() > 0.0 && rect.height() > 0.0 {
+                    rt.set_stage_rect(Some([rect.min.x, rect.min.y, rect.width(), rect.height()]));
+                }
+            }
+        }
 
         #[cfg(target_arch = "wasm32")]
         let (pending_system_prefs, system_pref_listener, last_doc_title_key) = {
@@ -751,6 +805,14 @@ impl eframe::App for RustWarpApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_arch = "wasm32")]
+        let perf_start = web_assets::take_startup_first_pass().then(perf_now);
+        #[cfg(not(target_arch = "wasm32"))]
+        let perf_start: Option<f64> = None;
+        #[cfg(target_arch = "wasm32")]
+        if perf_start.is_some() {
+            startup_mark("first-egui-begin");
+        }
         self.pump_events();
         rw_theme::text::set_rtl(rw_i18n::is_rtl());
         let viewport_size = ctx.content_rect().size();
@@ -905,9 +967,13 @@ impl eframe::App for RustWarpApp {
                 }
 
                 // メニューバー
+                let menu_start = perf_start.map(|_| perf_now());
                 component_ui(ui, layout.menu_bar, |ui| {
                     changed_theme = rw_gui::menu_bar::show(ui, state, rt, &theme);
                 });
+                if let Some(start) = menu_start {
+                    perf_measure("first-pass-menu-bar", start, perf_now());
+                }
 
                 // `.body-wrapper { background-color: $ui-primary }`。
                 // ステージの矩形は透明のまま残し、下の scratch-render canvas を見せる。
@@ -938,11 +1004,15 @@ impl eframe::App for RustWarpApp {
                 let tab_panel = Rect::from_min_max(layout.tab_panel.min, strip.right_top());
                 component_ui(ui, tab_panel, |ui| match state.tab {
                     EditorTab::Code => {
+                        let blocks_start = perf_start.map(|_| perf_now());
                         self.blocks.set_script_drop_zone(self.backpack.script_drop_zone(&ctx));
                         self.blocks.set_executing_blocks(&self.addons.runtime().executing_blocks);
                         self.blocks.show(ui, state, rt, &theme);
                         let (settings, tools) = self.addons.blocks();
                         self.blocks.show_insert(&ctx, settings, tools, rt);
+                        if let Some(start) = blocks_start {
+                            perf_measure("first-pass-blocks", start, perf_now());
+                        }
                         *location = tools.find_history(&ctx, settings);
                         if let Some((target, block)) = self.pending_block.as_ref()
                             && self.blocks.current_target() == Some(target)
@@ -1039,8 +1109,12 @@ impl eframe::App for RustWarpApp {
                 }
 
                 // タブ（パネルの上に 1px 重なる）
+                let tabs_start = perf_start.map(|_| perf_now());
                 let tabs_end =
                     tabs_bar::show(ui, state, &theme, layout.tab_list, variable_manager, compact);
+                if let Some(start) = tabs_start {
+                    perf_measure("first-pass-tabs", start, perf_now());
+                }
                 let (settings, tools) = self.addons.blocks();
                 if settings.enabled("find-bar")
                     && matches!(
@@ -1070,9 +1144,13 @@ impl eframe::App for RustWarpApp {
                     layout.display.is_small(),
                     layout.show_fixed_large(),
                 );
+                let header_start = perf_start.map(|_| perf_now());
                 component_ui(ui, layout.stage_header, |ui| {
                     rw_gui::stage_header::show_with_addons(ui, state, rt, &theme, header_layout, &mut self.addons);
                 });
+                if let Some(start) = header_start {
+                    perf_measure("first-pass-stage-header", start, perf_now());
+                }
 
                 // ステージ枠（透明な stage_rect の周りだけを塗る）
                 if !stage_hidden {
@@ -1097,7 +1175,11 @@ impl eframe::App for RustWarpApp {
                             .layout(egui::Layout::top_down(Align::Min)),
                     );
                     child.set_clip_rect(target_wrapper.expand2(vec2(4.0, 4.0)).intersect(ui.clip_rect()));
+                    let targets_start = perf_start.map(|_| perf_now());
                     rw_gui::target_pane::show(&mut child, state, rt, &theme, info_size);
+                    if let Some(start) = targets_start {
+                        perf_measure("first-pass-target-pane", start, perf_now());
+                    }
                 } else {
                     state.block_drop_targets.clear();
                 }
@@ -1105,6 +1187,9 @@ impl eframe::App for RustWarpApp {
 
                 state.stage_rect = (!stage_hidden && layout.stage_rect.intersects(viewport))
                     .then(|| rect_to_array(layout.stage_rect));
+                if let Some(start) = perf_start {
+                    perf_measure("first-pass-editor", start, perf_now());
+                }
             };
 
             if needs_scroll {
@@ -1251,6 +1336,9 @@ impl eframe::App for RustWarpApp {
                 preferences.persist();
             }
             self.apply_theme(&ctx, preferences);
+        }
+        if let Some(start) = perf_start {
+            perf_measure("first-pass-total", start, perf_now());
         }
         #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
         pixel_test::finish_frame(self, &ctx);
@@ -2223,6 +2311,9 @@ fn install_project_page_probe() {
 fn web_options() -> eframe::WebOptions {
     use eframe::{egui_wgpu, wgpu};
     let mut options = eframe::WebOptions::default();
+    // egui's default queues two frames. One frame of latency keeps the first
+    // paint and the frames after it responsive on software GPU runners.
+    options.wgpu_options.surface = egui_wgpu::SurfaceConfig::LOW_LATENCY;
     if let egui_wgpu::WgpuSetup::CreateNew(ref mut create_new) = options.wgpu_options.wgpu_setup {
         create_new.device_descriptor = std::sync::Arc::new(|adapter| {
             let base_limits = if adapter.get_info().backend == wgpu::Backend::Gl {
@@ -2336,6 +2427,10 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
                 let context = cc.egui_ctx.clone();
                 rw_bridge::web::wake_on_events(move || context.request_repaint());
                 let mut app = RustWarpApp::new(cc);
+                // The browser schedules the first animation frame from the resize
+                // observer. Without a pending repaint that frame only reschedules
+                // itself, so request the first editor frame up front.
+                cc.egui_ctx.request_repaint();
                 app.canvas = Some(canvas);
                 Ok(Box::new(app))
             }),
