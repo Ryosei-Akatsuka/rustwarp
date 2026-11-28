@@ -55,8 +55,10 @@ const COLLAPSE_LABELS_MAX_WIDTH: f32 = 1124.0;
 /// `.divider { height: 34px }` (scratch-gui components/menu-bar/menu-bar.css:114-116).
 const DIVIDER_HEIGHT: f32 = 34.0;
 const DIVIDER_WIDTH: f32 = 1.0; // scratch-gui components/divider/divider.css:4
-/// Blink's dashed border uses a dash and gap of three border widths.
+/// Blink's styled_stroke_data.cc:40-74 fits seven 3px dashes on a 34px edge.
+/// Six adjusted gaps are closer to the preferred 2px gap than seven would be.
 const DIVIDER_DASH_LEN: f32 = 3.0 * DIVIDER_WIDTH;
+const DIVIDER_DASH_GAP: f32 = (DIVIDER_HEIGHT - 7.0 * DIVIDER_DASH_LEN) / 6.0;
 /// `.outlined-button { padding-left: .75rem; padding-right: .75rem }` (scratch-gui components/button/button.css:10-11).
 const BUTTON_PAD_X: f32 = 0.75 * REM;
 /// `[dir="ltr"] .icon { margin-right: .5rem }` (scratch-gui components/button/button.css:19-25).
@@ -422,7 +424,7 @@ fn show_mode(
         &[divider_rect.center_top(), divider_rect.center_bottom()],
         Stroke::new(DIVIDER_WIDTH, theme.ui_black_transparent),
         DIVIDER_DASH_LEN,
-        DIVIDER_DASH_LEN,
+        DIVIDER_DASH_GAP,
     ) {
         ui.painter().add(shape);
     }
