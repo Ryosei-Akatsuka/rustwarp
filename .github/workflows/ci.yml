@@ -106,6 +106,24 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
+      - name: URL routing + asset resolution (Cloudflare Pages rules)
+        env:
+          ROUTING_TIMEOUT_MS: "120000"
+          ROUTING_GPU_ARGS: >-
+            --use-angle=swiftshader --enable-unsafe-swiftshader --enable-unsafe-webgpu
+            --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
+            --ignore-gpu-blocklist
+        run: node web/tests/routing.mjs --build web/dist --out web/tests/out/routing.json
+      - name: Upload routing report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: routing-report
+          path: |
+            web/tests/out/routing.json
+            web/tests/out/routing.md
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Host smoke test
         env:
           SMOKE_TIMEOUT_MS: "120000"

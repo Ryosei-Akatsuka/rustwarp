@@ -13,6 +13,7 @@ import wasmUrl from './pkg/rw_app_bg.wasm';
 import {createHost} from './host.js';
 import Renderer from 'scratch-render';
 import {parseRouteFromLocation} from './projects.js';
+import {resolveRoute} from './routing.js';
 import {
     checkInvalidEmbed,
     probeEnvironment,
@@ -840,7 +841,14 @@ async function main() {
     });
 
     // Cloudflare Pages serves addons.html at the pretty URL /addons (308 from /addons.html).
-    const isAddonsPage = /\/addons(\.html)?\/?$/i.test(location.pathname);
+    // `routing.js` owns both spellings, so the standalone settings page is detected the same
+    // way as everywhere else.
+    const isAddonsPage = resolveRoute({
+        pathname: location.pathname,
+        search: location.search,
+        hash: location.hash,
+        protocol: location.protocol,
+    }).addons;
     if (!isAddonsPage && checkInvalidEmbed()) {
         return;
     }
