@@ -20,7 +20,16 @@ const PADDING: f32 = 10.0;
 const RADIUS: f32 = 16.0;
 const STROKE: f32 = 4.0;
 const TAIL_HEIGHT: f32 = 12.0;
-const FONT: &str = "Helvetica, Arial, Liberation Sans, DejaVu Sans, Ubuntu, sans-serif";
+// Bubble text must resolve to the same faces the reference uses. Latin glyphs come from the
+// embedded Ubuntu face (TurboWarp asks for `Helvetica, sans-serif`, TextBubbleSkin.js:24-31).
+//
+// CJK has no Latin fallback, so the name has to be explicit: leaving it to the per-character
+// fallback made resvg take the first covering face in fontdb order, which is not the face Chromium
+// resolves for the same text. Naming the CJK families first keeps the choice deterministic and
+// lines it up with fontconfig's `sans-serif` preference on the CI image.
+const FONT: &str = "Helvetica, Arial, Liberation Sans, DejaVu Sans, Ubuntu, \
+Noto Sans CJK JP, Noto Sans CJK SC, Noto Sans CJK TC, Noto Sans CJK KR, Noto Sans JP, \
+Noto Sans SC, Source Han Sans, sans-serif";
 
 // The embedded font is the same fallback shipped with egui. It also serves CI
 // systems where the OS has no sans-serif font installed.
