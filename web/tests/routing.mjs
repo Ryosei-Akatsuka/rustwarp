@@ -459,6 +459,50 @@ async function main() {
         return {next, withQuery};
     });
 
+    // `WildcardRouter.onhashchange` replaces the hash away (same entry), then the
+    // project-id change pushes the wildcard URL (new entry): `[/, /10128407]`.
+    await add('Model', 'hash_two_step_history',
+        'a hash URL replaces the hash away, then pushes the wildcard path', async () => {
+            const {hashRouteHistory} = await import('../routing.js');
+            const home = hashRouteHistory({pathname: '/', search: '', hash: '#10128407'});
+            expect('replace step', home.replacedUrl === '/', String(home.replacedUrl));
+            expect('push step', home.pushedUrl === '/10128407', String(home.pushedUrl));
+            const editor = hashRouteHistory({pathname: '/editor', search: '', hash: '#10128407'});
+            expect('editor replace', editor.replacedUrl === '/editor', String(editor.replacedUrl));
+            expect('editor push', editor.pushedUrl === '/10128407/editor', String(editor.pushedUrl));
+            const player = hashRouteHistory({pathname: '/10128407', search: '', hash: '#999'});
+            expect('player replace keeps the path', player.replacedUrl === '/10128407',
+                String(player.replacedUrl));
+            expect('player push', player.pushedUrl === '/999', String(player.pushedUrl));
+            // No id change on `/` (`#0` is the default project): nothing to push.
+            const defaultId = hashRouteHistory({pathname: '/', search: '', hash: '#0'});
+            expect('default id does not push',
+                defaultId.pushedUrl === defaultId.replacedUrl,
+                `${defaultId.replacedUrl} != ${defaultId.pushedUrl}`);
+            return {home, editor, player};
+        });
+
+    await add('Model', 'document_titles',
+        'document titles follow `web/index.html` and scratch-gui webpack titles', async () => {
+            // scratch-gui webpack.config.js:188-222 and playground/render-interface.jsx:186-197.
+            const html = await readFile(join(ROOT, 'web', 'index.html'), 'utf8');
+            expect('shell title is the templated default', html.includes('<title><%= title %></title>'),
+                html.slice(html.indexOf('<title>'), html.indexOf('<title>') + 40));
+            const config = await readFile(join(ROOT, 'web', 'webpack.config.cjs'), 'utf8');
+            const expected = {
+                'index.html': 'RustWarp - Run Scratch projects faster',
+                'editor.html': 'RustWarp - Run Scratch projects faster',
+                'fullscreen.html': 'RustWarp - Run Scratch projects faster',
+                'embed.html': 'Embedded Project - RustWarp',
+                'addons.html': 'Addon Settings - RustWarp',
+            };
+            const missing = Object.entries(expected)
+                .filter(([, title]) => !config.includes(`'${title}'`))
+                .map(([page]) => page);
+            expect('every page title declared', missing.length === 0, missing.join(', '));
+            return {titles: expected};
+        });
+
     await add('Model', 'routing_exports', 'every routing helper host.js imports exists', async () => {
         // A missing named export is `undefined` at runtime in the bundle (webpack
         // only warns), which silently disabled the URL push once already.
@@ -1220,6 +1264,94 @@ async function main() {
                 } finally {
                     await page.close();
                 }
+            });
+
+        // Two-step history like `WildcardRouter.onhashchange` + the generated URL:
+        // replace the hash away (same entry), then push the wildcard URL.
+        for (const {hashPath, pushed, replaced} of [
+            {hashPath: '/#10128407', pushed: '/10128407', replaced: '/'},
+            {hashPath: '/editor#10128407', pushed: '/10128407/editor', replaced: '/editor'},
+        ]) {
+            await add('History', `hash_two_step_${pushed.replace(/\//g, '_')}`,
+                '`' + hashPath + '` replaces to `' + replaced + '` then pushes `' + pushed + '`',
+                async () => {
+                    const page = await context.newPage();
+                    page.setDefaultTimeout(TIMEOUT);
+                    try {
+                        await page.goto(`${site.origin}${hashPath}`, {
+                            waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                        });
+                        await waitForEditor(page);
+                        await page.waitForFunction(path => location.pathname === path,
+                            pushed, {timeout: 30_000});
+                        const state = await measure(page);
+
+                        // The earlier entry is the hash-free document URL.
+                        await page.goBack({waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+                        await page.waitForFunction(path => location.pathname === path,
+                            replaced, {timeout: TIMEOUT});
+                        const back = await measure(page);
+                        expect('back has no hash', back.hash === '', back.hash);
+
+                        await page.goForward({waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+                        await page.waitForFunction(path => location.pathname === path,
+                            pushed, {timeout: TIMEOUT});
+                        return {pathname: state.pathname, back: back.pathname, hash: state.hash};
+                    } finally {
+                        await page.close();
+                    }
+                });
+        }
+
+        await add('Titles', 'shell_titles',
+            'every document starts with the TurboWarp-shaped `<title>`', async () => {
+                const expected = {
+                    '/': 'RustWarp - Run Scratch projects faster',
+                    '/editor': 'RustWarp - Run Scratch projects faster',
+                    '/fullscreen': 'RustWarp - Run Scratch projects faster',
+                    '/embed': 'Embedded Project - RustWarp',
+                    '/addons': 'Addon Settings - RustWarp',
+                };
+                const titles = {};
+                for (const [pathname, title] of Object.entries(expected)) {
+                    // The static document title, before any script runs: exactly the
+                    // `htmlWebpackPlugin.options.title` scratch-gui passes.
+                    const response = await request(pathname);
+                    const match = /<title>([^<]*)<\/title>/.exec(response.body);
+                    titles[pathname] = match?.[1] ?? null;
+                    expect(`${pathname} document title`, titles[pathname] === title,
+                        `${titles[pathname]} != ${title}`);
+                }
+                // `/<id>/embed` reaches the shell through the SPA fallback, so its title
+                // comes from `web/main.js`; a project page keeps the default title until
+                // its metadata lands.
+                const embed = await context.newPage();
+                embed.setDefaultTimeout(TIMEOUT);
+                try {
+                    await embed.goto(`${site.origin}/10128407/embed`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    await waitForEditor(embed);
+                    const embedTitle = await embed.title();
+                    expect('/10128407/embed title', embedTitle === 'Embedded Project - RustWarp',
+                        embedTitle);
+                    titles['/10128407/embed'] = embedTitle;
+                } finally {
+                    await embed.close();
+                }
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                try {
+                    await page.goto(`${site.origin}/10128407`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    const initial = await page.title();
+                    expect('project page starts on the default title',
+                        initial === 'RustWarp - Run Scratch projects faster', initial);
+                } finally {
+                    await page.close();
+                }
+                return {titles};
             });
 
         await add('History', 'project_url_param',

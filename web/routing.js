@@ -222,6 +222,24 @@ export function generateRoutePath({projectId, playerOnly, fullscreen, embedded})
  * upstream would otherwise silently drop them.
  */
 export function canonicalizeHashRoute({pathname = '/', search = '', hash = '', protocol = 'http:'} = {}) {
+    return hashRouteHistory({pathname, search, hash, protocol})?.pushedUrl ?? null;
+}
+
+/**
+ * The **two** history steps a legacy hash URL takes upstream:
+ *
+ * 1. `WildcardRouter.onhashchange` (`tw-state-manager-hoc.jsx:160-172`) reads the
+ *    id and calls `history.replaceState(null, null, pathname + search)`, which
+ *    drops the hash from the current entry.
+ * 2. The resulting project-id change runs `componentDidUpdate`'s
+ *    `history.pushState(null, null, router.generateURL(...))`, which adds a new
+ *    entry for `/<id>` (`/editor#104` → `/104/editor`).
+ *
+ * So `/#104` ends with `[/, /104]` and `back` returns to the hash-free `/`.
+ * `pushedUrl` equals `replacedUrl` when the id did not change (e.g. `/#0` on
+ * `/`), and upstream pushes nothing in that case.
+ */
+export function hashRouteHistory({pathname = '/', search = '', hash = '', protocol = 'http:'} = {}) {
     if (protocol !== 'http:' && protocol !== 'https:') return null;
     const hashRoute = readHashRoute(hash);
     if (!hashRoute) return null;
@@ -246,13 +264,21 @@ export function canonicalizeHashRoute({pathname = '/', search = '', hash = '', p
         const text = params.toString();
         return text ? `?${text}` : '';
     })();
-    const nextPath = generateRoutePath({
+    const path = pathname || ROUTE_ROOT;
+    const pushedPath = generateRoutePath({
         projectId: nextId,
         embedded: mode === MODE.embed,
         playerOnly: mode !== MODE.editor,
         fullscreen: mode === MODE.fullscreen,
     });
-    return `${nextPath}${nextSearch}`;
+    return {
+        projectId: nextId,
+        mode,
+        // Step 1: `history.replaceState` — same entry, hash gone.
+        replacedUrl: `${path}${nextSearch}`,
+        // Step 2: `history.pushState` — new entry for the wildcard path.
+        pushedUrl: `${pushedPath}${nextSearch}`,
+    };
 }
 
 /**
