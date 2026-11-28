@@ -25,6 +25,7 @@ pub fn show(
         ModalKind::InvalidProject => invalid_project(ctx, state, rt, theme),
         ModalKind::RestorePoints => restore_points(ctx, state, rt, theme),
         ModalKind::About => about(ctx, state, rt, theme),
+        ModalKind::Username => username_modal(ctx, state, rt, theme),
         _ => {}
     }
 }
@@ -49,6 +50,7 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
                 ui.set_width(content.width());
+                let rtl = rw_i18n::is_rtl();
                 let galley = text::layout(
                     ui.ctx(),
                     &request.message,
@@ -56,12 +58,21 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
                     Overflow::Wrap(content.width()),
                 );
                 let height = galley.size.y;
-                galley.paint(ui.painter(), content.min, pal.text_primary);
+                let msg_x = if rtl {
+                    content.right() - galley.size.x
+                } else {
+                    content.left()
+                };
+                galley.paint(ui.painter(), pos2(msg_x, content.top()), pal.text_primary);
                 let y = content.top() + height + 24.0;
 
-                let rtl = rw_i18n::is_rtl();
-                let ok_width = 80.0;
-                let cancel_width = 80.0;
+                let cancel_label = rw_i18n::t("gui.prompt.cancel", "Cancel");
+                let ok_width = (text::measure(ui.ctx(), &request.confirm_label, TextStyle::gui(13.6)).x + 32.0)
+                    .max(80.0)
+                    .min(content.width() * 0.5 - 4.0);
+                let cancel_width = (text::measure(ui.ctx(), &cancel_label, TextStyle::gui(13.6)).x + 32.0)
+                    .max(80.0)
+                    .min(content.width() * 0.5 - 4.0);
                 let (ok, cancel) = if rtl {
                     let ok = Rect::from_min_size(pos2(content.left(), y), vec2(ok_width, 44.0));
                     let cancel = Rect::from_min_size(
@@ -93,14 +104,14 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
                     Align2::CENTER_CENTER,
                     &request.confirm_label,
                     TextStyle::gui(13.6),
-                    pal.ui_white,
+                    Color32::WHITE,
                 );
                 let cancel_resp =
                     ui.interact(cancel, ui.scope_id().with("confirm-cancel"), Sense::click());
                 ui.painter().rect(
                     cancel,
                     CornerRadius::same(4),
-                    pal.ui_white,
+                    pal.input_background,
                     Stroke::new(1.0, pal.ui_black_transparent),
                     StrokeKind::Inside,
                 );
@@ -108,11 +119,11 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
                     ui.painter(),
                     cancel.center(),
                     Align2::CENTER_CENTER,
-                    rw_i18n::t("gui.prompt.cancel", "Cancel"),
+                    &cancel_label,
                     TextStyle::gui(13.6),
                     pal.text_primary,
                 );
-                if ok_resp.clicked() {
+                if ok_resp.clicked() || ui.ctx().input(|i| i.key_pressed(egui::Key::Enter)) {
                     confirmed = Some(true);
                 }
                 if cancel_resp.clicked() {
@@ -161,14 +172,22 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
                 ui.set_width(content.width());
+                let rtl = rw_i18n::is_rtl();
                 let mut y = content.top();
-                y += paragraph(ui, content, y, &rw_i18n::t("tw.invalidProject.error", "Could not load project:"), &pal);
+                y += paragraph_aligned(
+                    ui,
+                    content,
+                    y,
+                    &rw_i18n::t("tw.invalidProject.error", "Could not load project:"),
+                    &pal,
+                    rtl,
+                );
 
                 let error_rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), 125.0));
                 ui.painter().rect(
                     error_rect,
                     CornerRadius::same(8),
-                    pal.ui_white,
+                    pal.input_background,
                     Stroke::new(1.0, pal.ui_black_transparent),
                     StrokeKind::Inside,
                 );
@@ -181,30 +200,36 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
                 y += 125.0 + 16.0;
 
                 if message.contains("Corrupted zip") || message.contains("uncompressed data size mismatch") {
-                    y += paragraph(
+                    let sb3fix_label = rw_i18n::t("tw.invalidProject.usingSb3fix", "using sb3fix");
+                    y += paragraph_aligned(
                         ui,
                         content,
                         y,
-                        &rw_i18n::t(
+                        &rw_i18n::t_args(
                             "tw.invalidProject.zipCorruption",
-                            "This error often means that the file was corrupted, possibly due to a faulty storage device, power outage, or unplugging a USB drive without ejecting. Try using sb3fix to recover your project as it can fix this type of error.",
+                            "This error often means that the file was corrupted, possibly due to a faulty storage device, power outage, or unplugging a USB drive without ejecting. Try {usingSb3fix} to recover your project as it can fix this type of error.",
+                            &[("usingSb3fix", &sb3fix_label)],
                         ),
                         &pal,
+                        rtl,
                     );
                 } else if message.contains("validationError") {
-                    y += paragraph(
+                    let report_label = rw_i18n::t("tw.invalidProject.reportIt", "report it");
+                    y += paragraph_aligned(
                         ui,
                         content,
                         y,
-                        &rw_i18n::t(
+                        &rw_i18n::t_args(
                             "tw.invalidProject.validationError",
-                            "This error often means that a small part of the project has been corrupted, but that it is otherwise valid. This can be easy to fix, so please report it.",
+                            "This error often means that a small part of the project has been corrupted, but that it is otherwise valid. This can be easy to fix, so please {reportIt}.",
+                            &[("reportIt", &report_label)],
                         ),
                         &pal,
+                        rtl,
                     );
                 }
 
-                y += paragraph(
+                y += paragraph_aligned(
                     ui,
                     content,
                     y,
@@ -213,17 +238,27 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
                         "You may be able to recover an older version of the project from automatic restore points or other backups.",
                     ),
                     &pal,
+                    rtl,
                 );
 
-                let button = Rect::from_min_size(pos2(content.left(), y), vec2(190.0, 44.0));
+                let btn_label = rw_i18n::t("tw.invalidProject.restorePoints", "View Restore Points");
+                let btn_w = (text::measure(ui.ctx(), &btn_label, TextStyle::gui(13.6)).x + 32.0)
+                    .max(140.0)
+                    .min(content.width());
+                let btn_x = if rtl {
+                    content.right() - btn_w
+                } else {
+                    content.left()
+                };
+                let button = Rect::from_min_size(pos2(btn_x, y), vec2(btn_w, 44.0));
                 let resp = ui.interact(button, ui.scope_id().with("view-restore-points"), Sense::click());
                 ui.painter().rect_filled(button, CornerRadius::same(4), pal.looks_secondary);
                 text::paint_aligned(ui.painter(),
                     button.center(),
                     Align2::CENTER_CENTER,
-                    rw_i18n::t("tw.invalidProject.restorePoints", "View Restore Points"),
+                    &btn_label,
                     TextStyle::gui(13.6),
-                    pal.ui_white,
+                    Color32::WHITE,
                 );
                 if resp.clicked() {
                     restore = true;
@@ -255,29 +290,59 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
 
 const RESTORE_INTERVAL_POPUP_ID: &str = "rw_restore_point_interval_open";
 
+fn forget_all_restore_thumbs(ctx: &egui::Context, state: &mut AppState) {
+    for uri in state.modals.restore_points.loaded_thumb_uris.drain(..) {
+        ctx.forget_image(&uri);
+    }
+}
+
+fn forget_stale_restore_thumbs(ctx: &egui::Context, state: &mut AppState) {
+    let rp = &mut state.modals.restore_points;
+    let mut i = 0;
+    while i < rp.loaded_thumb_uris.len() {
+        let keep = rp.points.iter().any(|p| {
+            rp.loaded_thumb_uris[i] == format!("bytes://restore-point-thumb/{}.png", p.id)
+        });
+        if keep {
+            i += 1;
+        } else {
+            let uri = rp.loaded_thumb_uris.swap_remove(i);
+            ctx.forget_image(&uri);
+        }
+    }
+}
+
 fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
+    forget_stale_restore_thumbs(ctx, state);
     // Handle pending confirmation outcome first (Load / Delete / DeleteAll).
     if let Some((confirm_id, pending)) = state.modals.restore_points.pending_confirm {
-        if let Some(outcome) = state.modals.take_confirm_result() {
-            if outcome.id == confirm_id {
-                state.modals.restore_points.pending_confirm = None;
-                if outcome.confirmed {
-                    match pending {
-                        RestorePointPendingAction::Load(id) => {
-                            send(rt, "restorePoints.load", serde_json::json!([id]));
-                            state.modals.close();
-                            return;
-                        }
-                        RestorePointPendingAction::Delete(id) => {
-                            state.modals.restore_points.loading = true;
-                            state.modals.restore_points.error = None;
-                            send(rt, "restorePoints.delete", serde_json::json!([id]));
-                        }
-                        RestorePointPendingAction::DeleteAll => {
-                            state.modals.restore_points.loading = true;
-                            state.modals.restore_points.error = None;
-                            send(rt, "restorePoints.deleteAll", serde_json::json!([]));
-                        }
+        if let Some(outcome) = state.modals.take_confirm_result_matching(confirm_id) {
+            state.modals.restore_points.pending_confirm = None;
+            if outcome.confirmed {
+                match pending {
+                    RestorePointPendingAction::Load(id) => {
+                        send(rt, "restorePoints.load", serde_json::json!([id]));
+                        forget_all_restore_thumbs(ctx, state);
+                        state.modals.close();
+                        return;
+                    }
+                    RestorePointPendingAction::Delete(id) => {
+                        let uri = format!("bytes://restore-point-thumb/{id}.png");
+                        ctx.forget_image(&uri);
+                        state
+                            .modals
+                            .restore_points
+                            .loaded_thumb_uris
+                            .retain(|u| u != &uri);
+                        state.modals.restore_points.loading = true;
+                        state.modals.restore_points.error = None;
+                        send(rt, "restorePoints.delete", serde_json::json!([id]));
+                    }
+                    RestorePointPendingAction::DeleteAll => {
+                        forget_all_restore_thumbs(ctx, state);
+                        state.modals.restore_points.loading = true;
+                        state.modals.restore_points.error = None;
+                        send(rt, "restorePoints.deleteAll", serde_json::json!([]));
                     }
                 }
             }
@@ -303,9 +368,19 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
 
     let pal = frame::palette(theme);
     let rtl = rw_i18n::is_rtl();
+    let popup_id = egui::Id::unique(RESTORE_INTERVAL_POPUP_ID);
+    let mut dropdown_open = ctx.data(|d| d.get_temp::<bool>(popup_id)).unwrap_or(false);
+    let was_dropdown_open = dropdown_open;
+    let escape_closed_dropdown =
+        was_dropdown_open && ctx.input(|i| i.key_pressed(egui::Key::Escape));
+    if escape_closed_dropdown {
+        dropdown_open = false;
+    }
+
     let spec = frame::ModalSpec::new(rw_i18n::t("tw.restorePoints.title", "Restore Points"))
         .width(600.0)
-        .top(50.0);
+        .top(50.0)
+        .close_on_escape(!was_dropdown_open);
     let mut close = false;
     let mut new_interval = state.modals.restore_points.interval_minutes;
     let mut delete_all = false;
@@ -313,10 +388,7 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
     let mut delete_target: Option<(u64, String)> = None;
     let mut export_id: Option<u64> = None;
     let mut dropdown_anchor: Option<Rect> = None;
-
-    let popup_id = egui::Id::unique(RESTORE_INTERVAL_POPUP_ID);
-    let mut dropdown_open = ctx.data(|d| d.get_temp::<bool>(popup_id)).unwrap_or(false);
-    let was_dropdown_open = dropdown_open;
+    let mut painted_uris: Vec<String> = Vec::new();
 
     {
         let rp = state.modals.restore_points.clone();
@@ -371,34 +443,64 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                         let suffix_w = text::measure(ui.ctx(), suffix, text_style).x;
                         let select_w =
                             (text::measure(ui.ctx(), &selected_label, select_style).x + 30.0)
-                                .max(96.0);
+                                .max(96.0)
+                                .min(area.width());
                         let row_h = 26.0;
-                        let row_cy = y + row_h / 2.0;
-
-                        let (prefix_x, select_x, suffix_x) = if rtl {
-                            let px = area.right() - prefix_w;
-                            let sx = px - select_w - 4.0;
-                            let sfx = sx - suffix_w - 4.0;
-                            (px, sx, sfx)
+                        let wrap_interval = prefix_w + select_w + suffix_w + 8.0 > area.width();
+                        let (select_y, select_x, suffix_x, suffix_cy) = if wrap_interval {
+                            if !prefix.is_empty() {
+                                let pg = text::layout(
+                                    ui.ctx(),
+                                    prefix.trim_end(),
+                                    text_style,
+                                    Overflow::Wrap(area.width()),
+                                );
+                                let px = if rtl {
+                                    area.right() - pg.size.x
+                                } else {
+                                    area.left()
+                                };
+                                pg.paint(ui.painter(), pos2(px, y), pal.text_primary);
+                                y += pg.size.y + 6.0;
+                            }
+                            let sx = if rtl {
+                                area.right() - select_w
+                            } else {
+                                area.left()
+                            };
+                            let sfx = if rtl {
+                                sx - suffix_w - 4.0
+                            } else {
+                                sx + select_w + 4.0
+                            };
+                            (y, sx, sfx, y + row_h / 2.0)
                         } else {
-                            let px = area.left();
-                            let sx = px + prefix_w + 4.0;
-                            let sfx = sx + select_w + 4.0;
-                            (px, sx, sfx)
+                            let row_cy = y + row_h / 2.0;
+                            let (px, sx, sfx) = if rtl {
+                                let px = area.right() - prefix_w;
+                                let sx = px - select_w - 4.0;
+                                let sfx = sx - suffix_w - 4.0;
+                                (px, sx, sfx)
+                            } else {
+                                let px = area.left();
+                                let sx = px + prefix_w + 4.0;
+                                let sfx = sx + select_w + 4.0;
+                                (px, sx, sfx)
+                            };
+                            if !prefix.is_empty() {
+                                text::paint_aligned(
+                                    ui.painter(),
+                                    pos2(px, row_cy),
+                                    Align2::LEFT_CENTER,
+                                    prefix,
+                                    text_style,
+                                    pal.text_primary,
+                                );
+                            }
+                            (y, sx, sfx, row_cy)
                         };
-
-                        if !prefix.is_empty() {
-                            text::paint_aligned(
-                                ui.painter(),
-                                pos2(prefix_x, row_cy),
-                                Align2::LEFT_CENTER,
-                                prefix,
-                                text_style,
-                                pal.text_primary,
-                            );
-                        }
                         let select_rect =
-                            Rect::from_min_size(pos2(select_x, y), vec2(select_w, row_h));
+                            Rect::from_min_size(pos2(select_x, select_y), vec2(select_w, row_h));
                         let select_resp = ui
                             .interact(
                                 select_rect,
@@ -463,14 +565,14 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                         if !suffix.is_empty() {
                             text::paint_aligned(
                                 ui.painter(),
-                                pos2(suffix_x, row_cy),
+                                pos2(suffix_x, suffix_cy),
                                 Align2::LEFT_CENTER,
                                 suffix,
                                 text_style,
                                 pal.text_primary,
                             );
                         }
-                        y += row_h + 16.0;
+                        y = select_y + row_h + 16.0;
 
                         // Warning banner when disabled (`interval < 0` / `0` minutes).
                         if new_interval == 0 {
@@ -506,18 +608,10 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                         if let Some(error_msg) = &rp.error {
                             let heading = rw_i18n::t_args(
                                 "tw.restorePoints.error",
-                                "Restore points are not available due to an error:",
+                                "Restore points are not available due to an error: {error}",
                                 &[("error", error_msg)],
                             );
                             y += paragraph_aligned(ui, area, y, &heading, &pal, rtl);
-                            let err_galley = text::layout(
-                                ui.ctx(),
-                                error_msg,
-                                TextStyle::new(text::Font::Monospace, 14.0),
-                                Overflow::Wrap(area.width()),
-                            );
-                            err_galley.paint(ui.painter(), pos2(area.left(), y), pal.text_primary);
-                            y += err_galley.size.y + 16.0;
                         } else if rp.loading {
                             y += paragraph_aligned(
                                 ui,
@@ -642,12 +736,13 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                 };
                                 match rp.thumbnails.get(&point.id) {
                                     Some(RestorePointThumbnail::Ready(bytes)) => {
+                                        let uri = format!(
+                                            "bytes://restore-point-thumb/{}.png",
+                                            point.id
+                                        );
+                                        painted_uris.push(uri.clone());
                                         let source = egui::ImageSource::Bytes {
-                                            uri: format!(
-                                                "bytes://restore-point-thumb/{}.png",
-                                                point.id
-                                            )
-                                            .into(),
+                                            uri: uri.into(),
                                             bytes: egui::load::Bytes::Shared(
                                                 bytes.clone().into(),
                                             ),
@@ -829,8 +924,13 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                 ctx.request_repaint();
             }
         });
-        if frame_res.close && !was_dropdown_open {
+        if frame_res.close && !was_dropdown_open && !escape_closed_dropdown {
             close = true;
+        }
+    }
+    for uri in painted_uris {
+        if !state.modals.restore_points.loaded_thumb_uris.contains(&uri) {
+            state.modals.restore_points.loaded_thumb_uris.push(uri);
         }
     }
 
@@ -985,6 +1085,7 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
             Some((confirm_id, RestorePointPendingAction::DeleteAll));
     }
     if close {
+        forget_all_restore_thumbs(ctx, state);
         state.modals.close();
     }
 }
@@ -1086,8 +1187,50 @@ fn current_unix_seconds() -> i64 {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn intl_relative_time(value: f64, unit: &str) -> Option<String> {
+    use wasm_bindgen::{JsCast, JsValue};
+    let global = js_sys::global();
+    let intl = js_sys::Reflect::get(&global, &JsValue::from_str("Intl")).ok()?;
+    let ctor = js_sys::Reflect::get(&intl, &JsValue::from_str("RelativeTimeFormat"))
+        .ok()?
+        .dyn_into::<js_sys::Function>()
+        .ok()?;
+    let opts = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&opts, &JsValue::from_str("numeric"), &JsValue::from_str("auto"));
+    let args = js_sys::Array::of2(&JsValue::from_str(rw_i18n::locale_code()), &opts);
+    let formatter = js_sys::Reflect::construct(&ctor, &args).ok()?;
+    let format_fn = js_sys::Reflect::get(&formatter, &JsValue::from_str("format"))
+        .ok()?
+        .dyn_into::<js_sys::Function>()
+        .ok()?;
+    format_fn
+        .call2(&formatter, &JsValue::from_f64(value), &JsValue::from_str(unit))
+        .ok()
+        .and_then(|v| v.as_string())
+}
+
 fn format_relative_seconds(delta_secs: i64) -> String {
     let secs = delta_secs.max(0);
+    #[cfg(target_arch = "wasm32")]
+    {
+        let (val, unit) = if secs < 60 {
+            (-(secs as f64), "second")
+        } else if secs < 3600 {
+            (-((secs as f64 / 60.0).round()), "minute")
+        } else if secs < 86400 {
+            (-((secs as f64 / 3600.0).round()), "hour")
+        } else if secs < 26 * 86400 {
+            (-((secs as f64 / 86400.0).round()), "day")
+        } else if secs < 320 * 86400 {
+            (-((secs as f64 / (30.0 * 86400.0)).round()), "month")
+        } else {
+            (-((secs as f64 / (365.0 * 86400.0)).round()), "year")
+        };
+        if let Some(formatted) = intl_relative_time(val, unit) {
+            return formatted;
+        }
+    }
     if secs < 45 {
         "just now".into()
     } else if secs < 90 {
@@ -1265,6 +1408,191 @@ fn paragraph(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f32 {
     let height = galley.size.y;
     galley.paint(ui.painter(), pos2(content.left(), y), pal.text_primary);
     height + 16.0
+}
+
+// ---------------------------------------------------------------------------
+// Username modal (`components/tw-username-modal/`)
+// ---------------------------------------------------------------------------
+
+fn is_valid_username(value: &str) -> bool {
+    value.len() <= 20
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
+    let pal = frame::palette(theme);
+    let rtl = rw_i18n::is_rtl();
+    let spec = frame::ModalSpec::new(rw_i18n::t("tw.usernameModal.title", "Change Username"))
+        .width(450.0);
+
+    let mut submit = false;
+    let mut reset = false;
+    let mut cancel = false;
+    {
+        let um = &mut state.modals.username_modal;
+        let frame_res = frame::modal(ctx, theme, "username-modal", &spec, |ui, body| {
+            let content = Rect::from_min_size(
+                pos2(body.left() + 36.0, body.top() + 24.0),
+                vec2((body.width() - 72.0).max(120.0), body.height() - 24.0),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
+                ui.set_width(content.width());
+                let mut y = content.top();
+
+                if um.must_change {
+                    let reset_it = rw_i18n::t(
+                        "tw.usernameModal.mustChange.resetIt",
+                        "reset it (recommended)",
+                    );
+                    let msg = rw_i18n::t_args(
+                        "tw.usernameModal.mustChange",
+                        "Sorry, the cloud variable server thinks your username may be unsafe. Please change it to something else or {resetIt}.",
+                        &[("resetIt", &reset_it)],
+                    );
+                    y += paragraph_aligned(ui, content, y, &msg, &pal, rtl);
+                }
+
+                let valid = is_valid_username(&um.value);
+                let input_rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), 44.0));
+                let input_id = ui.scope_id().with("tw-username-input");
+                let focused = !um.initialized || ui.memory(|m| m.has_focus(input_id));
+                let border_color = if !valid {
+                    pal.error_primary
+                } else if focused {
+                    Color32::from_rgb(0, 95, 204)
+                } else {
+                    pal.ui_black_transparent
+                };
+                ui.painter().rect(
+                    input_rect,
+                    CornerRadius::same(5),
+                    pal.input_background,
+                    Stroke::new(if focused || !valid { 2.0 } else { 1.0 }, border_color),
+                    StrokeKind::Inside,
+                );
+                let resp = ui.add(
+                    TextInput::unframed(
+                        &mut um.value,
+                        input_rect.shrink2(vec2(12.0, 0.0)),
+                        TextStyle::gui(14.0),
+                        pal.text_primary,
+                    )
+                    .id(input_id)
+                    .char_limit(20),
+                );
+                if !um.initialized {
+                    um.initialized = true;
+                    resp.request_focus();
+                }
+                if (resp.has_focus() || resp.lost_focus())
+                    && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                    && is_valid_username(&um.value)
+                {
+                    submit = true;
+                }
+                y += 44.0 + 16.0;
+
+                let help1 = rw_i18n::t(
+                    "tw.usernameModal.help",
+                    "This value will be stored in your browser's storage. It may be logged when you interact with projects that contain cloud variables.",
+                );
+                let help2 = rw_i18n::t(
+                    "tw.usernameModal.help2",
+                    "Values that do not correspond to a valid Scratch account will typically be rejected by the cloud variable server. We recommend leaving it as-is or changing it to your Scratch username.",
+                );
+                for text_str in [&help1, &help2] {
+                    let g = text::layout(ui.ctx(), text_str, TextStyle::gui(13.0), Overflow::Wrap(content.width()));
+                    let tx = if rtl { content.right() - g.size.x } else { content.left() };
+                    g.paint(ui.painter(), pos2(tx, y), pal.text_primary);
+                    y += g.size.y + 12.0;
+                }
+
+                let valid = is_valid_username(&um.value);
+                let reset_label = rw_i18n::t("tw.usernameModal.reset", "Reset");
+                let cancel_label = rw_i18n::t("gui.prompt.cancel", "Cancel");
+                let ok_label = rw_i18n::t("gui.prompt.ok", "OK");
+                let btn_style = TextStyle::gui(13.6).bold();
+                let reset_w = (text::measure(ui.ctx(), &reset_label, btn_style).x + 32.0).max(76.0);
+                let cancel_w = (text::measure(ui.ctx(), &cancel_label, btn_style).x + 32.0).max(76.0);
+                let ok_w = (text::measure(ui.ctx(), &ok_label, btn_style).x + 32.0).max(76.0);
+                let btn_h = 40.0;
+                let btn_y = y + 4.0;
+
+                let (reset_rect, cancel_rect, ok_rect) = if rtl {
+                    let ok_r = Rect::from_min_size(pos2(content.left(), btn_y), vec2(ok_w, btn_h));
+                    let cancel_r = Rect::from_min_size(pos2(ok_r.right() + 8.0, btn_y), vec2(cancel_w, btn_h));
+                    let reset_r = Rect::from_min_size(pos2(content.right() - reset_w, btn_y), vec2(reset_w, btn_h));
+                    (reset_r, cancel_r, ok_r)
+                } else {
+                    let ok_r = Rect::from_min_size(pos2(content.right() - ok_w, btn_y), vec2(ok_w, btn_h));
+                    let cancel_r = Rect::from_min_size(pos2(ok_r.left() - 8.0 - cancel_w, btn_y), vec2(cancel_w, btn_h));
+                    let reset_r = Rect::from_min_size(pos2(content.left(), btn_y), vec2(reset_w, btn_h));
+                    (reset_r, cancel_r, ok_r)
+                };
+
+                let reset_resp = ui
+                    .interact(reset_rect, ui.scope_id().with("username-reset"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                ui.painter().rect(
+                    reset_rect,
+                    CornerRadius::same(4),
+                    pal.input_background,
+                    Stroke::new(1.0, pal.ui_black_transparent),
+                    StrokeKind::Inside,
+                );
+                text::paint_aligned(ui.painter(), reset_rect.center(), Align2::CENTER_CENTER, &reset_label, btn_style, pal.text_primary);
+
+                let cancel_resp = ui
+                    .interact(cancel_rect, ui.scope_id().with("username-cancel"), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                ui.painter().rect(
+                    cancel_rect,
+                    CornerRadius::same(4),
+                    pal.input_background,
+                    Stroke::new(1.0, pal.ui_black_transparent),
+                    StrokeKind::Inside,
+                );
+                text::paint_aligned(ui.painter(), cancel_rect.center(), Align2::CENTER_CENTER, &cancel_label, btn_style, pal.text_primary);
+
+                let ok_resp = ui
+                    .interact(ok_rect, ui.scope_id().with("username-ok"), if valid { Sense::click() } else { Sense::hover() })
+                    .on_hover_cursor(if valid { CursorIcon::PointingHand } else { CursorIcon::Default });
+                let ok_alpha = if valid { 1.0 } else { 0.5 };
+                ui.painter().rect_filled(ok_rect, CornerRadius::same(4), pal.looks_secondary.gamma_multiply(ok_alpha));
+                text::paint_aligned(ui.painter(), ok_rect.center(), Align2::CENTER_CENTER, &ok_label, btn_style, Color32::WHITE.gamma_multiply(ok_alpha));
+
+                if reset_resp.clicked() {
+                    reset = true;
+                } else if cancel_resp.clicked() {
+                    cancel = true;
+                } else if valid && ok_resp.clicked() {
+                    submit = true;
+                }
+
+                ui.allocate_rect(
+                    Rect::from_min_size(content.min, vec2(content.width(), btn_y + btn_h + 24.0 - content.top())),
+                    Sense::hover(),
+                );
+            });
+        });
+        if frame_res.close {
+            cancel = true;
+        }
+    }
+
+    if reset {
+        send(rt, "tw.resetUsername", serde_json::json!([]));
+        state.modals.close();
+    } else if submit {
+        let value = state.modals.username_modal.value.clone();
+        state.username.clone_from(&value);
+        send(rt, "tw.setUsername", serde_json::json!([value]));
+        state.modals.close();
+    } else if cancel {
+        state.modals.close();
+    }
 }
 
 /// About モーダルを開く。

@@ -19,56 +19,92 @@ const SIDE_PADDING: f32 = 36.0;
 const TOP_PADDING: f32 = 24.0;
 
 struct SettingText {
-    label: &'static str,
-    help: &'static str,
+    label: String,
+    help: String,
     slug: &'static str,
 }
 
 fn texts() -> [SettingText; 9] {
+    let fps_help_raw = rw_i18n::t_args(
+        "tw.settingsModal.fpsHelp",
+        "Runs scripts 60 times per second instead of 30. Most projects will not work properly with this enabled. You should try Interpolation with 60 FPS mode disabled if that is the case. {customFramerate}.",
+        &[("customFramerate", "")],
+    );
+    let fps_help = fps_help_raw
+        .trim_end()
+        .trim_end_matches(" .")
+        .trim_end_matches('.')
+        .trim_end()
+        .to_owned()
+        + ".";
     [
         SettingText {
-            label: "60 FPS (Custom FPS)",
-            help: "Runs scripts 60 times per second instead of 30. Most projects will not work properly with this enabled. You should try Interpolation with 60 FPS mode disabled if that is the case. {customFramerate}.",
+            label: rw_i18n::t("tw.settingsModal.fps", "60 FPS (Custom FPS)"),
+            help: fps_help,
             slug: "custom-fps",
         },
         SettingText {
-            label: "Interpolation",
-            help: "Makes projects appear smoother by interpolating sprite motion. Interpolation should not be used on 3D projects, raytracers, pen projects, and laggy projects as interpolation will make them run slower without making them appear smoother.",
+            label: rw_i18n::t("tw.settingsModal.interpolation", "Interpolation"),
+            help: rw_i18n::t(
+                "tw.settingsModal.interpolationHelp",
+                "Makes projects appear smoother by interpolating sprite motion. Interpolation should not be used on 3D projects, raytracers, pen projects, and laggy projects as interpolation will make them run slower without making them appear smoother.",
+            ),
             slug: "interpolation",
         },
         SettingText {
-            label: "High Quality Pen",
-            help: "Allows pen projects to render at higher resolutions and disables some coordinate rounding in the editor. Not all projects benefit from this setting and it may impact performance.",
+            label: rw_i18n::t("tw.settingsModal.highQualityPen", "High Quality Pen"),
+            help: rw_i18n::t(
+                "tw.settingsModal.highQualityPenHelp",
+                "Allows pen projects to render at higher resolutions and disables some coordinate rounding in the editor. Not all projects benefit from this setting and it may impact performance.",
+            ),
             slug: "high-quality-pen",
         },
         SettingText {
-            label: "Warp Timer",
-            help: "Makes scripts check if they are stuck in a long or infinite loop and run at a low framerate instead of getting stuck until the loop finishes. This fixes most crashes but has a significant performance impact, so it's only enabled by default in the editor.",
+            label: rw_i18n::t("tw.settingsModal.warpTimer", "Warp Timer"),
+            help: rw_i18n::t(
+                "tw.settingsModal.warpTimerHelp",
+                "Makes scripts check if they are stuck in a long or infinite loop and run at a low framerate instead of getting stuck until the loop finishes. This fixes most crashes but has a significant performance impact, so it's only enabled by default in the editor.",
+            ),
             slug: "warp-timer",
         },
         SettingText {
-            label: "Infinite Clones",
-            help: "Disables Scratch's 300 clone limit.",
+            label: rw_i18n::t("tw.settingsModal.infiniteClones", "Infinite Clones"),
+            help: rw_i18n::t(
+                "tw.settingsModal.infiniteClonesHelp",
+                "Disables Scratch's 300 clone limit.",
+            ),
             slug: "infinite-clones",
         },
         SettingText {
-            label: "Remove Fencing",
-            help: "Allows sprites to move offscreen, become as large or as small as they want, and makes touching blocks work offscreen.",
+            label: rw_i18n::t("tw.settingsModal.removeFencing", "Remove Fencing"),
+            help: rw_i18n::t(
+                "tw.settingsModal.removeFencingHelp",
+                "Allows sprites to move offscreen, become as large or as small as they want, and makes touching blocks work offscreen.",
+            ),
             slug: "remove-fencing",
         },
         SettingText {
-            label: "Remove Miscellaneous Limits",
-            help: "Removes sound effect limits and pen size limits.",
+            label: rw_i18n::t("tw.settingsModal.removeMiscLimits", "Remove Miscellaneous Limits"),
+            help: rw_i18n::t(
+                "tw.settingsModal.removeMiscLimitsHelp",
+                "Removes sound effect limits and pen size limits.",
+            ),
             slug: "remove-misc-limits",
         },
         SettingText {
-            label: "Custom Stage Size:",
-            help: "Changes the size of the Scratch stage from 480x360 to something else. Try 640x360 to make the stage widescreen. Very few projects will handle this properly.",
+            label: rw_i18n::t("tw.settingsModal.customStageSize", "Custom Stage Size:"),
+            help: rw_i18n::t(
+                "tw.settingsModal.customStageSizeHelp",
+                "Changes the size of the Scratch stage from 480x360 to something else. Try 640x360 to make the stage widescreen. Very few projects will handle this properly.",
+            ),
             slug: "custom-stage-size",
         },
         SettingText {
-            label: "Disable Compiler",
-            help: "Disables the TurboWarp compiler. You may want to enable this while editing projects so that scripts update immediately. Otherwise, you should never enable this.",
+            label: rw_i18n::t("tw.settingsModal.disableCompiler", "Disable Compiler"),
+            help: rw_i18n::t(
+                "tw.settingsModal.disableCompilerHelp",
+                "Disables the TurboWarp compiler. You may want to enable this while editing projects so that scripts update immediately. Otherwise, you should never enable this.",
+            ),
             slug: "disable-compiler",
         },
     ]
@@ -80,7 +116,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     if let Some(pending) = state.modals.settings.pending_framerate_prompt {
         if let Some(outcome) = state.modals.take_prompt_result_matching(pending) {
             if let Ok(fps) = outcome.value.trim().parse::<f32>() {
-                if fps.is_finite() && fps > 0.0 {
+                if fps.is_finite() && fps >= 0.0 {
                     state.modals.settings.framerate = fps;
                     rt.send(Command::Raw {
                         method: "setFramerate".into(),
@@ -98,7 +134,12 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     let pal = frame::palette(theme);
     let spec = frame::ModalSpec::new(rw_i18n::t("tw.settingsModal.title", "Advanced Settings"))
         .width(WIDTH);
-    let max_body_height = (ctx.content_rect().height() - 250.0).max(150.0);
+    let screen_h = ctx.content_rect().height();
+    let max_body_height = if screen_h <= 600.0 {
+        (screen_h - 150.0).max(120.0)
+    } else {
+        (screen_h - 250.0).max(150.0)
+    };
 
     let close;
     let mut needs_framerate_prompt = false;
@@ -336,6 +377,7 @@ fn raw(rt: &mut dyn Runtime, method: &str, args: serde_json::Value) {
 }
 
 fn header(ui: &mut Ui, width: f32, pal: &Palette, text: &str) {
+    let rtl = rw_i18n::is_rtl();
     let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
     let label_rect = Rect::from_min_size(
         pos2(rect.left(), rect.top() + 4.0),
@@ -348,14 +390,23 @@ fn header(ui: &mut Ui, width: f32, pal: &Palette, text: &str) {
         Overflow::Visible,
     );
     let width_used = heading.size.x;
-    heading.paint(ui.painter(), label_rect.min, pal.text_primary);
+    let heading_x = if rtl {
+        label_rect.right() - width_used
+    } else {
+        label_rect.left()
+    };
+    heading.paint(ui.painter(), pos2(heading_x, label_rect.top()), pal.text_primary);
     let y = label_rect.center().y;
-    let start = label_rect.left() + width_used + 16.0;
+    let (start, end_x) = if rtl {
+        (rect.left(), (heading_x - 16.0).max(rect.left()))
+    } else {
+        (label_rect.left() + width_used + 16.0, rect.right())
+    };
     let mut x = start;
-    while x < rect.right() {
-        let end = (x + 3.0).min(rect.right());
+    while x < end_x {
+        let seg_end = (x + 3.0).min(end_x);
         ui.painter().line_segment(
-            [pos2(x, y), pos2(end, y)],
+            [pos2(x, y), pos2(seg_end, y)],
             Stroke::new(1.0, pal.ui_tertiary),
         );
         x += 6.0;
@@ -372,15 +423,57 @@ fn boolean_setting(
     rt: &mut dyn Runtime,
     kind: SettingKind,
 ) -> bool {
+    let rtl = rw_i18n::is_rtl();
     let mut wants_framerate_prompt = false;
     let on = value(settings, kind);
     let help_open = settings.help_open[index];
-    let detail_height = if help_open {
-        help_height(ui, width - 32.0, text.help) + if index == 0 { 22.0 } else { 0.0 }
+    let inner_w = (width - 32.0).max(80.0);
+    let max_label_w = (inner_w - 18.0 - 8.0 - 8.0 - 20.0).max(60.0);
+    let label_galley = text::layout(
+        ui.ctx(),
+        &text.label,
+        TextStyle::gui(16.0).bold(),
+        Overflow::Wrap(max_label_w),
+    );
+    let header_h = label_galley.size.y.max(32.0);
+    let fps_link_label = if index == 0 {
+        Some(rw_i18n::t(
+            "tw.settingsModal.fpsHelp.customFramerate",
+            "Click to use a framerate other than 30 or 60",
+        ))
+    } else {
+        None
+    };
+    let fps_link_galley = fps_link_label.as_ref().map(|label| {
+        text::layout(
+            ui.ctx(),
+            label,
+            TextStyle::gui(16.0),
+            Overflow::Wrap(inner_w),
+        )
+    });
+    let learn_label = rw_i18n::t("gui.alerts.cloudInfoLearnMore", "Learn more.");
+    let learn_size = text::measure(ui.ctx(), &learn_label, TextStyle::gui(16.0));
+    let help_text_galley = if help_open {
+        Some(text::layout(
+            ui.ctx(),
+            &text.help,
+            TextStyle::gui(16.0),
+            Overflow::Wrap(inner_w),
+        ))
+    } else {
+        None
+    };
+    let detail_height = if let Some(ref g) = help_text_galley {
+        g.size.y
+            + 4.0
+            + fps_link_galley.as_ref().map_or(0.0, |fg| fg.size.y + 4.0)
+            + learn_size.y.max(20.0)
+            + 4.0
     } else {
         0.0
     };
-    let row_height = 48.0 + detail_height + if help_open { 8.0 } else { 0.0 };
+    let row_height = 16.0 + header_h + detail_height + if help_open { 8.0 } else { 0.0 };
     ui.add_space(4.0);
     let (row, _) = ui.allocate_exact_size(vec2(width, row_height), Sense::hover());
     let hovered = ui.rect_contains_pointer(row);
@@ -395,83 +488,106 @@ fn boolean_setting(
 
     let label_rect = Rect::from_min_size(
         pos2(row.left() + 16.0, row.top() + 8.0),
-        vec2(row.width() - 32.0, 32.0),
+        vec2(inner_w, header_h),
     );
-    let check = Rect::from_center_size(
-        pos2(label_rect.left() + 9.0, label_rect.center().y),
-        vec2(18.0, 18.0),
-    );
-    let galley = text::layout(
-        ui.ctx(),
-        text.label,
-        TextStyle::gui(16.0).bold(),
-        Overflow::Visible,
-    );
-    let text_x = check.right() + 8.0;
-    let mut clicked = ui
-        .interact(
-            Rect::from_min_size(
-                pos2(check.left(), label_rect.top()),
-                vec2(text_x + galley.size.x - check.left(), 32.0),
+    let (check, text_x, hit_rect, help_rect) = if rtl {
+        let check = Rect::from_center_size(
+            pos2(label_rect.right() - 9.0, label_rect.center().y),
+            vec2(18.0, 18.0),
+        );
+        let text_x = check.left() - 8.0 - label_galley.size.x;
+        let hit = Rect::from_min_size(
+            pos2(text_x, label_rect.top()),
+            vec2(check.right() - text_x, header_h),
+        );
+        let help = Rect::from_center_size(
+            pos2((text_x - 8.0 - 10.0).max(label_rect.left() + 10.0), label_rect.center().y),
+            vec2(20.0, 20.0),
+        );
+        (check, text_x, hit, help)
+    } else {
+        let check = Rect::from_center_size(
+            pos2(label_rect.left() + 9.0, label_rect.center().y),
+            vec2(18.0, 18.0),
+        );
+        let text_x = check.right() + 8.0;
+        let hit = Rect::from_min_size(
+            pos2(check.left(), label_rect.top()),
+            vec2(text_x + label_galley.size.x - check.left(), header_h),
+        );
+        let help = Rect::from_center_size(
+            pos2(
+                (text_x + label_galley.size.x + 8.0 + 10.0).min(label_rect.right() - 10.0),
+                label_rect.center().y,
             ),
-            ui.scope_id().with(("setting", index)),
-            Sense::click(),
-        )
+            vec2(20.0, 20.0),
+        );
+        (check, text_x, hit, help)
+    };
+    let mut clicked = ui
+        .interact(hit_rect, ui.scope_id().with(("setting", index)), Sense::click())
         .clicked();
     if frame::checkbox(ui, check, on, pal, &format!("setting-check-{index}")) {
         clicked = true;
     }
-    galley.paint(
+    label_galley.paint(
         ui.painter(),
-        pos2(text_x, label_rect.center().y - galley.size.y / 2.0),
+        pos2(text_x, label_rect.center().y - label_galley.size.y / 2.0),
         pal.text_primary,
     );
-    let help_rect = Rect::from_center_size(
-        pos2(text_x + galley.size.x + 8.0 + 10.0, label_rect.center().y),
-        vec2(20.0, 20.0),
-    );
-    frame::image_fit(
-        ui,
-        help_rect,
-        rw_theme::gui_asset!("components/tw-settings-modal/help-icon.svg"),
-    );
-    let help_resp = ui.interact(
-        help_rect,
-        ui.scope_id().with(("setting-help", index)),
-        Sense::click(),
-    );
+    egui::Image::new(rw_theme::gui_asset!(
+        "components/tw-settings-modal/help-icon.svg"
+    ))
+    .tint(pal.text_primary)
+    .paint_at(ui, help_rect);
+    let help_resp = ui
+        .interact(
+            help_rect,
+            ui.scope_id().with(("setting-help", index)),
+            Sense::click(),
+        )
+        .on_hover_text(rw_i18n::t("tw.settingsModal.help", "Click for help"));
     if help_resp.clicked() {
         settings.help_open[index] = !settings.help_open[index];
     }
 
-    // `onHelp` の title 属性は egui のツールチップで代用（実装は省略）。
-
-    if help_open {
+    if let Some(ref help_galley) = help_text_galley {
         let detail = Rect::from_min_size(
-            pos2(row.left() + 16.0, label_rect.bottom()),
-            vec2(row.width() - 32.0, detail_height),
+            pos2(row.left() + 16.0, label_rect.bottom() + 2.0),
+            vec2(inner_w, detail_height),
         );
-        let detail_height = frame::text_wrapped(ui, detail, text.help, 16.0, pal.text_primary);
-        let mut y = detail.top() + detail_height + 2.0;
-        if index == 0 {
-            let label = rw_i18n::t(
-                "tw.settingsModal.fpsHelp.customFramerate",
-                "Click to use a framerate other than 30 or 60",
-            );
-            let link_rect = Rect::from_min_size(pos2(detail.left(), y), vec2(detail.width(), 20.0));
+        let help_x = if rtl {
+            detail.right() - help_galley.size.x
+        } else {
+            detail.left()
+        };
+        help_galley.paint(ui.painter(), pos2(help_x, detail.top()), pal.text_primary);
+        let mut y = detail.top() + help_galley.size.y + 4.0;
+        if let Some(ref fg) = fps_link_galley {
+            let fx = if rtl {
+                detail.right() - fg.size.x
+            } else {
+                detail.left()
+            };
+            let link_rect = Rect::from_min_size(pos2(fx, y), vec2(fg.size.x.min(inner_w), fg.size.y.max(20.0)));
             let resp = ui.interact(
                 link_rect,
                 ui.scope_id().with(("custom-fps-link", index)),
                 Sense::click(),
             );
-            frame::text_left(ui, link_rect, &label, 16.0, pal.text_primary);
+            fg.paint(ui.painter(), pos2(fx, y), pal.text_primary);
             if resp.clicked() {
                 wants_framerate_prompt = true;
             }
-            y += 22.0;
+            y += fg.size.y + 4.0;
         }
-        let learn = rw_i18n::t("gui.alerts.cloudInfoLearnMore", "Learn more.");
-        let link_rect = Rect::from_min_size(pos2(detail.left(), y), vec2(100.0, 20.0));
+        let learn_w = learn_size.x.min(inner_w);
+        let learn_x = if rtl {
+            detail.right() - learn_w
+        } else {
+            detail.left()
+        };
+        let link_rect = Rect::from_min_size(pos2(learn_x, y), vec2(learn_w, learn_size.y.max(20.0)));
         let resp = ui.interact(
             link_rect,
             ui.scope_id().with(("learn-more", index)),
@@ -479,9 +595,9 @@ fn boolean_setting(
         );
         text::paint_aligned(
             ui.painter(),
-            link_rect.min,
-            Align2::LEFT_TOP,
-            &learn,
+            if rtl { pos2(link_rect.right(), link_rect.top()) } else { link_rect.min },
+            if rtl { Align2::RIGHT_TOP } else { Align2::LEFT_TOP },
+            &learn_label,
             TextStyle::gui(16.0),
             pal.text_primary,
         );
@@ -491,14 +607,13 @@ fn boolean_setting(
     }
 
     if clicked {
-        set_value(settings, kind, !on, rt);
+        let next = !on;
+        if next {
+            settings.help_open[index] = true;
+        }
+        set_value(settings, kind, next, rt);
     }
     wants_framerate_prompt
-}
-
-fn help_height(ui: &Ui, width: f32, text: &str) -> f32 {
-    let galley = text::layout(ui.ctx(), &text, TextStyle::gui(16.0), Overflow::Wrap(width));
-    galley.size.y + 24.0
 }
 
 fn open_url(rt: &mut dyn Runtime, url: &str) {
@@ -516,20 +631,62 @@ fn custom_stage_size(
     pal: &Palette,
     rt: &mut dyn Runtime,
 ) {
+    let rtl = rw_i18n::is_rtl();
     let on = settings.custom_stage_size_enabled();
     let help_open = settings.help_open[7];
+    let inner_w = (width - 32.0).max(80.0);
+    let label_galley = text::layout(
+        ui.ctx(),
+        &text.label,
+        TextStyle::gui(16.0).bold(),
+        Overflow::Wrap(inner_w),
+    );
+    const CONTROLS_W: f32 = 80.0 + 8.0 + 16.0 + 80.0 + 8.0 + 20.0;
+    let wrap_controls = label_galley.size.x + 8.0 + CONTROLS_W > inner_w;
+    let header_h = if wrap_controls {
+        label_galley.size.y.max(24.0) + 8.0 + 32.0
+    } else {
+        label_galley.size.y.max(32.0)
+    };
     let warning = settings.stage_width >= 1000 || settings.stage_height >= 1000;
-    let detail_height = if help_open {
-        help_height(ui, width - 32.0, text.help)
+    let warning_msg = rw_i18n::t(
+        "tw.settingsModal.largeStageWarning",
+        "Using a custom stage size this large is not recommended! Instead, use a lower size with the same aspect ratio and let fullscreen mode upscale it to match the user's display.",
+    );
+    let learn_label = rw_i18n::t("gui.alerts.cloudInfoLearnMore", "Learn more.");
+    let learn_size = text::measure(ui.ctx(), &learn_label, TextStyle::gui(16.0));
+    let help_text_galley = if help_open {
+        Some(text::layout(
+            ui.ctx(),
+            &text.help,
+            TextStyle::gui(16.0),
+            Overflow::Wrap(inner_w),
+        ))
+    } else {
+        None
+    };
+    let detail_height = if let Some(ref g) = help_text_galley {
+        g.size.y + 4.0 + learn_size.y.max(20.0) + 4.0
     } else {
         0.0
     };
     let warning_height = if warning {
-        help_height(ui, width - 32.0, "warning") + 8.0
+        let g = text::layout(
+            ui.ctx(),
+            &warning_msg,
+            TextStyle::gui(16.0),
+            Overflow::Wrap((width - 64.0).max(60.0)),
+        );
+        g.size.y + 16.0
     } else {
         0.0
     };
-    let row_height = 48.0 + detail_height + warning_height + if help_open { 8.0 } else { 0.0 };
+    let row_height = 16.0
+        + header_h
+        + detail_height
+        + warning_height
+        + if warning { 8.0 } else { 0.0 }
+        + if help_open { 8.0 } else { 0.0 };
     ui.add_space(4.0);
     let (row, _) = ui.allocate_exact_size(vec2(width, row_height), Sense::hover());
     let hovered = ui.rect_contains_pointer(row);
@@ -544,25 +701,37 @@ fn custom_stage_size(
 
     let label_rect = Rect::from_min_size(
         pos2(row.left() + 16.0, row.top() + 8.0),
-        vec2(row.width() - 32.0, 32.0),
+        vec2(inner_w, header_h),
     );
-    let galley = text::layout(
-        ui.ctx(),
-        text.label,
-        TextStyle::gui(16.0).bold(),
-        Overflow::Visible,
-    );
-    galley.paint(
-        ui.painter(),
-        pos2(
-            label_rect.left(),
-            label_rect.center().y - galley.size.y / 2.0,
-        ),
-        pal.text_primary,
-    );
-    let mut x = label_rect.left() + galley.size.x + 8.0;
+    let label_y = if wrap_controls {
+        label_rect.top()
+    } else {
+        label_rect.center().y - label_galley.size.y / 2.0
+    };
+    let label_x = if rtl {
+        label_rect.right() - label_galley.size.x
+    } else {
+        label_rect.left()
+    };
+    label_galley.paint(ui.painter(), pos2(label_x, label_y), pal.text_primary);
+    let controls_cy = if wrap_controls {
+        label_rect.bottom() - 16.0
+    } else {
+        label_rect.center().y
+    };
+    let mut x = if wrap_controls {
+        if rtl {
+            (label_rect.right() - CONTROLS_W).max(label_rect.left())
+        } else {
+            label_rect.left()
+        }
+    } else if rtl {
+        (label_x - 8.0 - CONTROLS_W).max(label_rect.left())
+    } else {
+        label_rect.left() + label_galley.size.x + 8.0
+    };
     let input =
-        |x: f32| Rect::from_center_size(pos2(x + 40.0, label_rect.center().y), vec2(80.0, 32.0));
+        |x: f32| Rect::from_center_size(pos2(x + 40.0, controls_cy), vec2(80.0, 32.0));
 
     let width_rect = input(x);
     let width_commit = stage_size_input(
@@ -575,7 +744,7 @@ fn custom_stage_size(
     x += 80.0 + 8.0;
     text::paint_aligned(
         ui.painter(),
-        pos2(x, label_rect.center().y),
+        pos2(x, controls_cy),
         Align2::LEFT_CENTER,
         "×",
         TextStyle::gui(16.0),
@@ -593,6 +762,7 @@ fn custom_stage_size(
     x += 80.0 + 8.0;
 
     if width_commit || height_commit {
+        let was_custom = settings.custom_stage_size_enabled();
         if let Ok(value) = settings.stage_width_text.trim().parse::<i32>() {
             settings.stage_width = value.clamp(0, 1024);
         }
@@ -601,33 +771,48 @@ fn custom_stage_size(
         }
         settings.stage_width_text = settings.stage_width.to_string();
         settings.stage_height_text = settings.stage_height.to_string();
+        if !was_custom && settings.custom_stage_size_enabled() {
+            settings.help_open[7] = true;
+        }
         send_stage_size(settings, rt);
     }
-    let help_rect = Rect::from_center_size(pos2(x + 10.0, label_rect.center().y), vec2(20.0, 20.0));
-    frame::image_fit(
-        ui,
-        help_rect,
-        rw_theme::gui_asset!("components/tw-settings-modal/help-icon.svg"),
-    );
-    let help_resp = ui.interact(
-        help_rect,
-        ui.scope_id().with("stage-size-help"),
-        Sense::click(),
-    );
+    let help_rect = Rect::from_center_size(pos2(x + 10.0, controls_cy), vec2(20.0, 20.0));
+    egui::Image::new(rw_theme::gui_asset!(
+        "components/tw-settings-modal/help-icon.svg"
+    ))
+    .tint(pal.text_primary)
+    .paint_at(ui, help_rect);
+    let help_resp = ui
+        .interact(
+            help_rect,
+            ui.scope_id().with("stage-size-help"),
+            Sense::click(),
+        )
+        .on_hover_text(rw_i18n::t("tw.settingsModal.help", "Click for help"));
     if help_resp.clicked() {
         settings.help_open[7] = !settings.help_open[7];
     }
 
     let mut bottom = label_rect.bottom();
-    if help_open {
+    if let Some(ref help_galley) = help_text_galley {
         let detail = Rect::from_min_size(
-            pos2(row.left() + 16.0, bottom),
-            vec2(row.width() - 32.0, detail_height),
+            pos2(row.left() + 16.0, bottom + 2.0),
+            vec2(inner_w, detail_height),
         );
-        let h = frame::text_wrapped(ui, detail, text.help, 16.0, pal.text_primary);
-        bottom += h + 2.0;
-        let learn = rw_i18n::t("gui.alerts.cloudInfoLearnMore", "Learn more.");
-        let link_rect = Rect::from_min_size(pos2(detail.left(), bottom), vec2(100.0, 20.0));
+        let hx = if rtl {
+            detail.right() - help_galley.size.x
+        } else {
+            detail.left()
+        };
+        help_galley.paint(ui.painter(), pos2(hx, detail.top()), pal.text_primary);
+        let ly = detail.top() + help_galley.size.y + 4.0;
+        let learn_w = learn_size.x.min(inner_w);
+        let learn_x = if rtl {
+            detail.right() - learn_w
+        } else {
+            detail.left()
+        };
+        let link_rect = Rect::from_min_size(pos2(learn_x, ly), vec2(learn_w, learn_size.y.max(20.0)));
         let resp = ui.interact(
             link_rect,
             ui.scope_id().with("stage-learn-more"),
@@ -635,16 +820,16 @@ fn custom_stage_size(
         );
         text::paint_aligned(
             ui.painter(),
-            link_rect.min,
-            Align2::LEFT_TOP,
-            &learn,
+            if rtl { pos2(link_rect.right(), link_rect.top()) } else { link_rect.min },
+            if rtl { Align2::RIGHT_TOP } else { Align2::LEFT_TOP },
+            &learn_label,
             TextStyle::gui(16.0),
             pal.text_primary,
         );
         if resp.clicked() {
             open_url(rt, &format!("https://docs.turbowarp.org/{}", text.slug));
         }
-        bottom += 22.0;
+        bottom = ly + learn_size.y.max(20.0) + 4.0;
     }
 
     if warning {
@@ -660,9 +845,9 @@ fn custom_stage_size(
         frame::text_wrapped(
             ui,
             warning_rect.shrink2(vec2(16.0, 8.0)),
-            "Using a custom stage size this large is not recommended! Instead, use a lower size with the same aspect ratio and let fullscreen mode upscale it to match the user's display.",
+            &warning_msg,
             16.0,
-            pal.text_primary,
+            Color32::from_rgb(87, 94, 117),
         );
     }
 }
@@ -679,7 +864,7 @@ fn stage_size_input(ui: &mut Ui, rect: Rect, text: &mut String, pal: &Palette, i
     ui.painter().rect(
         rect,
         CornerRadius::same(16),
-        pal.ui_white,
+        pal.input_background,
         Stroke::new(1.0, pal.ui_black_transparent),
         StrokeKind::Inside,
     );
@@ -697,11 +882,36 @@ fn stage_size_input(ui: &mut Ui, rect: Rect, text: &mut String, pal: &Palette, i
 }
 
 fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Runtime) {
+    let rtl = rw_i18n::is_rtl();
+    let inner_w = (width - 32.0).max(80.0);
+    let label = rw_i18n::t(
+        "tw.settingsModal.storeProjectOptions",
+        "Store settings in project",
+    );
+    let help_text = rw_i18n::t(
+        "tw.settingsModal.storeProjectOptionsHelp",
+        "Stores the selected settings in the project so they will be automatically applied when TurboWarp loads this project. Warp timer and disable compiler will not be saved.",
+    );
+    let help_galley = text::layout(
+        ui.ctx(),
+        &help_text,
+        TextStyle::gui(16.0),
+        Overflow::Wrap(inner_w),
+    );
+    let row_h = 8.0 + 34.0 + 12.0 + help_galley.size.y + 8.0;
     ui.add_space(4.0);
-    let (row, _) = ui.allocate_exact_size(vec2(width, 118.0), Sense::hover());
+    let (row, _) = ui.allocate_exact_size(vec2(width, row_h), Sense::hover());
     ui.painter()
         .rect_filled(row, CornerRadius::same(4), Color32::TRANSPARENT);
-    let button = Rect::from_min_size(pos2(row.left() + 16.0, row.top() + 8.0), vec2(205.0, 34.0));
+    let btn_w = (text::measure(ui.ctx(), &label, TextStyle::gui(14.0)).x + 32.0)
+        .max(120.0)
+        .min(inner_w);
+    let btn_x = if rtl {
+        row.right() - 16.0 - btn_w
+    } else {
+        row.left() + 16.0
+    };
+    let button = Rect::from_min_size(pos2(btn_x, row.top() + 8.0), vec2(btn_w, 34.0));
     let resp = ui.interact(
         button,
         ui.scope_id().with("store-project-options"),
@@ -713,30 +923,19 @@ fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Ru
         ui.painter(),
         button.center(),
         Align2::CENTER_CENTER,
-        rw_i18n::t(
-            "tw.settingsModal.storeProjectOptions",
-            "Store settings in project",
-        ),
+        &label,
         TextStyle::gui(14.0),
-        pal.ui_white,
+        Color32::WHITE,
     );
     if resp.clicked() {
         raw(rt, "storeProjectOptions", serde_json::json!([]));
     }
-    let paragraph = Rect::from_min_size(
-        pos2(row.left() + 16.0, button.bottom() + 12.0),
-        vec2(row.width() - 32.0, 64.0),
-    );
-    frame::text_wrapped(
-        ui,
-        paragraph,
-        &rw_i18n::t(
-            "tw.settingsModal.storeProjectOptionsHelp",
-            "Stores the selected settings in the project so they will be automatically applied when TurboWarp loads this project. Warp timer and disable compiler will not be saved.",
-        ),
-        16.0,
-        pal.text_primary,
-    );
+    let help_x = if rtl {
+        row.right() - 16.0 - help_galley.size.x
+    } else {
+        row.left() + 16.0
+    };
+    help_galley.paint(ui.painter(), pos2(help_x, button.bottom() + 12.0), pal.text_primary);
 }
 
 /// 「カスタム FPS」リンクから呼ぶ。プロンプトを開く。

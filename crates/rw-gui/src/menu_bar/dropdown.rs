@@ -27,8 +27,6 @@ const SHADOW: egui::epaint::Shadow = egui::epaint::Shadow {
     spread: 0,
     color: Color32::from_rgba_premultiplied(0, 0, 0, 38),
 };
-/// `$ui-black-transparent` = hsla(0,0%,0%,0.15)。
-const BLACK_15: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 38);
 /// メニュー項目のフォントサイズ `.75rem`。
 pub(crate) fn menu_font() -> TextStyle {
     TextStyle::gui(12.0).bold()
@@ -224,11 +222,13 @@ pub(crate) fn show(
     let bg = theme.menu_bar_background;
     let fg = theme.menu_bar_foreground;
     let hover_bg = theme.ui_black_transparent;
+    let border_color = theme.ui_black_transparent;
 
     egui::Area::new(id)
         .order(egui::Order::Foreground)
         .fixed_pos(layout.rect.min)
         .constrain(false)
+        .fade_in(false)
         .show(ctx, |ui| {
             let (rect, response) = ui.allocate_exact_size(layout.rect.size(), Sense::click());
             let painter = ui.painter();
@@ -248,15 +248,29 @@ pub(crate) fn show(
             painter.rect_stroke(
                 rect,
                 corner,
-                Stroke::new(BORDER, BLACK_15),
+                Stroke::new(BORDER, border_color),
                 StrokeKind::Inside,
             );
 
             let inner = layout.inner;
+            let rtl = rw_i18n::is_rtl();
+            let scrollbar_track = if layout.scrollable {
+                let track = if rtl {
+                    Rect::from_min_max(inner.min, Pos2::new(inner.left() + 10.0, inner.bottom()))
+                } else {
+                    Rect::from_min_max(Pos2::new(inner.right() - 10.0, inner.top()), inner.max)
+                };
+                Some(track)
+            } else {
+                None
+            };
+
             let painter = painter.with_clip_rect(inner);
 
             let pointer = ctx.input(|i| i.pointer.hover_pos());
             let pointer_inside = pointer.is_some_and(|p| inner.contains(p));
+            let pointer_on_scrollbar =
+                scrollbar_track.is_some_and(|track| pointer.is_some_and(|p| track.contains(p)));
             if layout.scrollable {
                 if pointer_inside {
                     let delta = ctx.input(|i| i.smooth_scroll_delta.y);
@@ -278,14 +292,16 @@ pub(crate) fn show(
                     if y >= inner.top() - 1.0 && y <= inner.bottom() {
                         painter.line_segment(
                             [Pos2::new(inner.left(), y), Pos2::new(inner.right(), y)],
-                            Stroke::new(1.0, BLACK_15),
+                            Stroke::new(1.0, border_color),
                         );
                     }
                 }
                 if !item.intersects(inner) {
                     continue;
                 }
-                let hovered = pointer_inside && pointer.is_some_and(|p| item.contains(p));
+                let hovered = pointer_inside
+                    && !pointer_on_scrollbar
+                    && pointer.is_some_and(|p| item.contains(p));
                 if hovered {
                     hovered_item = Some(index);
                 }
@@ -303,10 +319,51 @@ pub(crate) fn show(
                 paint_entry(ui, &painter, item, entry, style, color, tint, center_y);
             }
 
+            let mut scrollbar_interacted = false;
+            if let Some(track) = scrollbar_track {
+                let sb_resp = ui.interact(
+                    track,
+                    id.with("scrollbar"),
+                    Sense::click_and_drag(),
+                );
+                let total_h = inner.height() + layout.max_scroll;
+                let thumb_h = (inner.height() * (inner.height() / total_h.max(1.0)))
+                    .clamp(24.0, inner.height());
+                let travel = (inner.height() - thumb_h).max(1.0);
+                if sb_resp.dragged() || sb_resp.clicked() {
+                    scrollbar_interacted = true;
+                    if let Some(pos) = ctx.input(|i| i.pointer.interact_pos()) {
+                        let ratio = ((pos.y - inner.top() - thumb_h * 0.5) / travel).clamp(0.0, 1.0);
+                        *scroll = ratio * layout.max_scroll;
+                    }
+                }
+                let ratio = (*scroll / layout.max_scroll.max(1.0)).clamp(0.0, 1.0);
+                let thumb_y = inner.top() + ratio * travel;
+                let thumb = Rect::from_min_size(
+                    Pos2::new(track.left() + 2.0, thumb_y),
+                    Vec2::new(6.0, thumb_h),
+                );
+                let thumb_alpha = if sb_resp.dragged() || sb_resp.hovered() {
+                    180
+                } else {
+                    120
+                };
+                painter.rect_filled(
+                    thumb,
+                    CornerRadius::same(3),
+                    Color32::from_white_alpha(thumb_alpha),
+                );
+            }
+
             if response.clicked()
-                && ctx.input(|i| i.pointer.interact_pos().is_some_and(|p| inner.contains(p)))
+                && !scrollbar_interacted
+                && ctx.input(|i| {
+                    i.pointer.interact_pos().is_some_and(|p| {
+                        inner.contains(p) && !scrollbar_track.is_some_and(|t| t.contains(p))
+                    })
+                })
             {
-                clicked_item = hovered_item;
+                clicked_item = hovered_item.filter(|&i| !entries[i].disabled);
             }
             let clicked_sub = clicked_item.and_then(|i| entries[i].submenu.as_ref().map(|_| i));
 
@@ -400,7 +457,7 @@ fn paint_entry(
         MenuStyle::Language => {
             if rtl {
                 let check_rect = Rect::from_min_size(
-                    Pos2::new(item.right() - 10.0 - 15.0, item.top() + 9.0),
+                    Pos2::new(item.right() - 10.0 - 15.0, center_y - 6.0),
                     Vec2::new(15.0, 12.0),
                 );
                 if entry.checked {
@@ -417,7 +474,7 @@ fn paint_entry(
                 );
             } else {
                 let check_rect = Rect::from_min_size(
-                    Pos2::new(item.left() + 10.0, item.top() + 9.0),
+                    Pos2::new(item.left() + 10.0, center_y - 6.0),
                     Vec2::new(15.0, 12.0),
                 );
                 if entry.checked {
