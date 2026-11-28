@@ -517,11 +517,19 @@ mod tests {
             "square should stay square, got {square:?}"
         );
 
-        // Without a costume ratio the texture ratio is used; a degenerate one keeps the full box.
-        let from_texture = fitted_thumbnail_rect(content, Vec2::new(31.0, 46.0), None);
+        // Without a costume ratio the texture ratio is used: a 62x46 texture already fills the box.
+        let from_texture = fitted_thumbnail_rect(content, Vec2::new(62.0, 46.0), None);
         assert!(
-            (from_texture.width() - 62.0).abs() < 1e-3 && (from_texture.height() - 46.0).abs() < 1e-3,
+            (from_texture.width() - 62.0).abs() < 1e-3
+                && (from_texture.height() - 46.0).abs() < 1e-3,
             "texture ratio fallback should fill the 62x46 box, got {from_texture:?}"
+        );
+        // A taller texture fallback is height-limited, like the costume ratio path.
+        let tall_texture = fitted_thumbnail_rect(content, Vec2::new(31.0, 46.0), None);
+        assert!(
+            (tall_texture.height() - 46.0).abs() < 1e-3
+                && (tall_texture.width() - 31.0).abs() < 1e-3,
+            "31x46 texture fallback should keep its ratio, got {tall_texture:?}"
         );
         let fallback = fitted_thumbnail_rect(content, Vec2::ZERO, None);
         assert_eq!(fallback, content, "degenerate size should return the content box");
