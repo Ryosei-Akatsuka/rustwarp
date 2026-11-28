@@ -1330,31 +1330,24 @@ mod tests {
             "buffered_input must commit on click-outside blur"
         );
 
-        // 2. Focus again, type "-33", press Shift+Tab -> must submit "-33".
-        let mut focus_in2 = egui::RawInput::default();
-        focus_in2.events.push(egui::Event::PointerMoved(rect.center()));
-        focus_in2.events.push(egui::Event::PointerButton {
-            pos: rect.center(),
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::NONE,
-        });
-        run(focus_in2, "0");
-        let mut type_neg = egui::RawInput::default();
-        type_neg.events.push(egui::Event::Key {
-            key: Key::Backspace,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        });
-        type_neg.events.push(egui::Event::Text("-33".into()));
-        run(type_neg, "0");
-
-        let submit = |key, modifiers| {
+        // 2. Each keyboard submission flushes once. Tab's direction comes from the key event.
+        for (key, modifiers) in [
+            (Key::Tab, egui::Modifiers::SHIFT),
+            (Key::Tab, egui::Modifiers::NONE),
+            (Key::Enter, egui::Modifiers::NONE),
+        ] {
+            ctx.memory_mut(|mem| mem.surrender_focus(id));
+            run(egui::RawInput::default(), "");
+            ctx.memory_mut(|mem| mem.request_focus(id));
             run(
                 egui::RawInput {
-                    modifiers,
+                    events: vec![egui::Event::Text("-33".into())],
+                    ..Default::default()
+                },
+                "",
+            );
+            let submitted = run(
+                egui::RawInput {
                     events: vec![egui::Event::Key {
                         key,
                         physical_key: None,
@@ -1364,30 +1357,10 @@ mod tests {
                     }],
                     ..Default::default()
                 },
-                "0",
-            )
-        };
-        for (key, modifiers) in [
-            (Key::Tab, egui::Modifiers::SHIFT),
-            (Key::Tab, egui::Modifiers::NONE),
-            (Key::Enter, egui::Modifiers::NONE),
-        ] {
-            assert_eq!(submit(key, modifiers).submitted.as_deref(), Some("-33"));
-            assert_eq!(run(egui::RawInput::default(), "0").submitted, None);
-            ctx.memory_mut(|mem| mem.request_focus(id));
-            run(
-                egui::RawInput {
-                    events: vec![egui::Event::Key {
-                        key: Key::Backspace,
-                        physical_key: None,
-                        pressed: true,
-                        repeat: false,
-                        modifiers: egui::Modifiers::NONE,
-                    }, egui::Event::Text("-33".into())],
-                    ..Default::default()
-                },
-                "0",
+                "",
             );
+            assert_eq!(submitted.submitted.as_deref(), Some("-33"), "{key:?} {modifiers:?}");
+            assert_eq!(run(egui::RawInput::default(), "-33").submitted, None);
         }
     }
 
