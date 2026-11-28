@@ -623,6 +623,13 @@ mod tests {
             !disabled_selected,
             "disabled cloud variables must force cloud_selected = false"
         );
+        assert!(
+            on_dashes >= disabled_dashes + 30,
+            "cloud section must be omitted when cloud variables are disabled \
+             (on={on_dashes}, off={disabled_dashes})"
+        );
+    }
+
     #[test]
     fn scope_options_keep_both_labels_on_one_line() {
         let _locale = crate::target_pane::locale_test_guard();
