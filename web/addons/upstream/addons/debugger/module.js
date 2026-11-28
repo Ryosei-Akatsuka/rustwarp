@@ -111,7 +111,7 @@ export const setPaused = (_paused) => {
   // Don't check didChange as new threads could've started that we need to pause.
   if (paused) {
     audioContextStateChange = audioContextStateChange.then(() => {
-      return vm.runtime.audioEngine.audioContext.suspend();
+      return vm.runtime.audioEngine?.audioContext?.suspend?.();
     });
     if (!vm.runtime.ioDevices.clock._paused) {
       vm.runtime.ioDevices.clock.pause();
@@ -128,7 +128,7 @@ export const setPaused = (_paused) => {
   // Only run unpausing logic when pause state changed to avoid unnecessary work
   if (!paused && didChange) {
     audioContextStateChange = audioContextStateChange.then(() => {
-      return vm.runtime.audioEngine.audioContext.resume();
+      return vm.runtime.audioEngine?.audioContext?.resume?.();
     });
     vm.runtime.ioDevices.clock.resume();
     for (const thread of vm.runtime.threads) {
@@ -333,18 +333,20 @@ export const singleStep = () => {
     vm.runtime.ioDevices.clock._pausedTime += vm.runtime.currentStepTime;
     // Skip all sounds forward by vm.runtime.currentStepTime milliseconds so it's as
     //  if they where playing for one frame.
-    const audioContext = vm.runtime.audioEngine.audioContext;
-    for (const target of vm.runtime.targets) {
-      for (const soundId of Object.keys(target.sprite.soundBank.soundPlayers)) {
-        const soundPlayer = target.sprite.soundBank.soundPlayers[soundId];
-        if (soundPlayer.outputNode) {
-          soundPlayer.outputNode.stop(audioContext.currentTime);
-          soundPlayer._createSource();
-          soundPlayer.outputNode.start(
-            audioContext.currentTime,
-            audioContext.currentTime - soundPlayer.startingUntil + vm.runtime.currentStepTime / 1000
-          );
-          soundPlayer.startingUntil -= vm.runtime.currentStepTime / 1000;
+    const audioContext = vm.runtime.audioEngine?.audioContext;
+    if (audioContext) {
+      for (const target of vm.runtime.targets) {
+        for (const soundId of Object.keys(target.sprite.soundBank.soundPlayers)) {
+          const soundPlayer = target.sprite.soundBank.soundPlayers[soundId];
+          if (soundPlayer.outputNode) {
+            soundPlayer.outputNode.stop(audioContext.currentTime);
+            soundPlayer._createSource();
+            soundPlayer.outputNode.start(
+              audioContext.currentTime,
+              audioContext.currentTime - soundPlayer.startingUntil + vm.runtime.currentStepTime / 1000
+            );
+            soundPlayer.startingUntil -= vm.runtime.currentStepTime / 1000;
+          }
         }
       }
     }
@@ -436,12 +438,14 @@ export const setup = (addon) => {
   const newResume = function () {
     return paused ? Promise.resolve() : AudioContext.prototype.resume.call(this);
   };
-  if (vm.runtime.audioEngine) {
+  if (vm.runtime.audioEngine?.audioContext) {
     vm.runtime.audioEngine.audioContext.resume = newResume;
   } else {
     const originalAttachAudioEngine = vm.runtime.attachAudioEngine;
     vm.runtime.attachAudioEngine = function (audioEngine) {
-      audioEngine.audioContext.resume = newResume;
+      if (audioEngine?.audioContext) {
+        audioEngine.audioContext.resume = newResume;
+      }
       return originalAttachAudioEngine.call(this, audioEngine);
     };
   }

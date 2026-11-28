@@ -88,8 +88,42 @@ export function installAddons(vm, host) {
         };
     });
     scripts.set("tw-disable-cloud-variables", () => {
-        if (host.setCloudEnabled) host.setCloudEnabled(false);
+        if (host.setCloudEnabled) host.setCloudEnabled(false, { forceDisable: true });
         else vm.setCloudProvider(null);
+    });
+    scripts.set("disable-stage-drag-select", ({ addon }) => {
+        let shiftPressed = false;
+        globalThis.document?.addEventListener("pointerdown", event => {
+            shiftPressed = event.shiftKey;
+        }, true);
+        let vmRunning = false;
+        vm.on("PROJECT_RUN_START", () => { vmRunning = true; });
+        vm.on("PROJECT_RUN_STOP", () => { vmRunning = false; });
+        vm.runtime?.on("PROJECT_LOADED", () => { vmRunning = false; });
+        const allowDrag = () => addon.self.disabled
+            || shiftPressed
+            || (addon.settings.get("drag_while_stopped") && !vmRunning);
+
+        const oldStopDrag = vm.stopDrag;
+        vm.stopDrag = function (...args) {
+            if (allowDrag()) return oldStopDrag.call(this, ...args);
+            const setEditingTarget = this.setEditingTarget;
+            this.setEditingTarget = () => {};
+            try {
+                return oldStopDrag.call(this, ...args);
+            } finally {
+                this.setEditingTarget = setEditingTarget;
+            }
+        };
+
+        const oldGetTargetId = vm.getTargetIdForDrawableId;
+        vm.getTargetIdForDrawableId = function (...args) {
+            const targetId = oldGetTargetId.call(this, ...args);
+            if (allowDrag() || !targetId) return targetId;
+            const target = this.runtime.getTargetById(targetId);
+            if (target && !target.draggable) return null;
+            return targetId;
+        };
     });
 
     for (const manifest of catalog.addons) {
@@ -160,8 +194,11 @@ export function installAddons(vm, host) {
         }
         for (const notify of notifications) notify();
         for (const record of records.values()) run(record, late);
+        const radius = records.get("remove-curved-stage-border").enabled ? "0" : "";
         const stage = page.document?.getElementById("stage");
-        if (stage) stage.style.borderRadius = records.get("remove-curved-stage-border").enabled ? "0" : "";
+        if (stage) stage.style.borderRadius = radius;
+        const overlays = page.document?.getElementById("stage-overlays");
+        if (overlays) overlays.style.borderRadius = radius;
     }
 
     function listen(name, handle) {
