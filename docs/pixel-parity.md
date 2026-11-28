@@ -1,5 +1,89 @@
 # Pixel parity
 
+## Region-by-Region Root Cause Analysis & Remediation Plan (Baseline `e455314`)
+
+This section records the canonical region-by-region pixel parity audit captured on commit `e455314` (`Verify 46125940078`) and defines the structural vs. fixable residual budget and parallel remediation tracks.
+
+### Measurement Methodology
+
+- **Viewport & profile:** `1280×720` CSS px at `devicePixelRatio = 1`, default block workspace zoom `0.675`, TurboWarp default red accent (`light` + `blocks: three` and `dark` + `blocks: dark`), English (`en`) and Japanese (`ja`) locales, default-enabled addons disabled.
+- **Capture & diff harness:** `tools/verify/verify_zoom_pixeldiff.mjs` captures paired Reference TurboWarp (`ref.png`) and RustWarp (`rw.png`) screenshots across `theme × locale × zoom` with CSS animations/transitions paused and carets hidden.
+- **Per-region breakdown helper:** `tools/verify/region_diff.mjs` partitions any `ref.png`/`rw.png` pair (or a full `--shots=<dir>` directory) into the 11 canonical UI regions below and outputs `>16/255`%, `>64/255`%, exact%, diff share%, MAE, and RMSE:
+
+```sh
+node tools/verify/region_diff.mjs ref.png rw.png
+node tools/verify/region_diff.mjs --shots=tools/verify/out/zoom-pixeldiff/shots --filter=zdefault
+```
+
+- **Metric definition:** A pixel counts toward `>16/255` if `max(|ΔR|, |ΔG|, |ΔB|, |ΔA|) > 16`, matching `tools/pixeldiff/diff.mjs` and `tools/verify/verify_zoom_pixeldiff.mjs`. Pixels with `>64/255` isolate geometry/alignment shifts and missing elements from subpixel anti-aliasing.
+
+### Full-Screen Baseline (`e455314`, `Verify 46125940078`, Default Zoom `0.675`)
+
+| Case | Theme | Locale | Full-Screen `>16/255` |
+| --- | --- | --- | ---: |
+| `light_en_zdefault` | Light | `en` | **4.040%** |
+| `dark_en_zdefault` | Dark | `en` | **4.122%** |
+| `light_ja_zdefault` | Light | `ja` | **5.020%** |
+| `dark_ja_zdefault` | Dark | `ja` | **5.014%** |
+
+### Per-Region Baseline Breakdown (Sorted by Diff Pixel Share)
+
+| # | Region | CSS Rect `[x0,y0,x1,y1]` | `light_en` `>16` (Share) | `dark_en` `>16` | `light_ja` `>16` (Share) | `dark_ja` `>16` | Structural Floor (`>16`) | Fixable Residual | Track |
+| ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |
+| 1 | `workspace` | `[310,92,782,686]` | `4.85%` (36.6%) | `4.88%` | `6.24%` (37.8%) | `6.01%` | `1.2–1.8%` (`en`) / `1.8–2.5%` (`ja`) | Dot-grid origin/spacing/color delta, 1px block label baseline Y offset, dark-mode sprite watermark opacity/visibility | Wave B (`rw-blocks`) |
+| 2 | `flyout` | `[60,92,310,686]` | `5.23%` (20.8%) | `4.76%` | `6.21%` | `6.33%` | `1.5–2.2%` | 1–2px cumulative vertical gap drift across flyout blocks, 1px text baseline Y offset | Wave B (`rw-blocks`) |
+| 3 | `category_rail` | `[0,92,60,686]` | **`14.21%`** (13.6%, `>64=10.22%`, MAE `11.08`) | **`14.80%`** | **`19.60%`** (15.1%, `>64=15.68%`, MAE `15.33`) | **`18.64%`** | `0.5–1.0%` | **PRIMARY NUMERIC BUG:** +3px/row height overshoot in `toolbox.rs` `category_row_height` causing 24–30px cumulative downward drift by `My Blocks` / `ブロック定義` | Wave B (`rw-blocks`) |
+| 4 | `menu_bar` | `[0,0,1280,48]` | `6.03%` (9.9%) | `6.98%` (11.3% share) | `6.47%` | `7.52%` | `1.0–1.5%` (+ ~3.1% intentional `RustWarp GitHub` branding) | `Project` title input width (`190` vs `192px`), `background-clip: padding-box`, `(3,3)` dashed stroke & dark focused fill; `TWSaveStatus` 8px right-edge alignment & dirty state on `vm.loadProject` | Wave A (`rw-gui`) |
+| 5 | `backpack_bar` | `[0,686,782,720]` | **`9.97%`** (7.1%) | **`10.07%`** | `1.03%` | `1.20%` | `0.3–0.6%` | **1px vertical shift in `en`:** hardcoded `.max(26.0)` macOS floor overrode Linux Liberation Sans DOM height (`15 + 10 = 25px`), shifting top border & workspace bottom border up 1px across all 782px | Wave A (`rw-gui`) |
+| 6 | `sprite_info` | `[782,464,1280,560]` | `4.76%` | `5.57%` | **`6.82%`** | **`7.46%`** | `1.0–1.5%` | **+6px `ja` height overshoot:** hardcoded `measured.max(15.0)` CJK label height (+3px/row vs Linux DOM `12px`); secondary label alpha `204` vs opaque `$text-primary`; `18px` vs `16px` show/hide icons; missing `$filter-icon-gray` on `x`/`y` & dark-mode toggle icons; toggle divider +0.5px alignment | Wave A (`rw-gui`) |
+| 7 | `sprite_list` | `[782,560,1208,720]` | `1.29%` | `1.36%` | **`6.27%`** (9.2%) | **`5.81%`** (8.6%) | `0.3–0.6%` | Directly caused by `sprite_info` being +6px taller in `ja`, shifting `Sprite1` card & red delete badge down 6px | Wave A (`rw-gui`) |
+| 8 | `stage_selector` | `[1208,464,1280,720]` | `5.13%` | `6.17%` | `3.65%` | `4.80%` | `0.5–1.0%` | Overly dark backdrop inset shadow (`alpha=38/20/10` vs Gaussian `15/9/4`), unclipped backdrop corners bleeding past 4px radius, hardcoded `12px` `Backdrops` label height (`11px` in `en`, dynamic in `ja`), header content box vertical centering & spurious bottom border | Wave A (`rw-gui`) |
+| 9 | `tabs_bar` | `[0,48,782,92]` | `0.77%–2.02%` | — | — | — | `0.5–1.2%` | Minor text/icon AA | Monitor |
+| 10 | `stage_header` | `[782,48,1280,92]` | `0.98%–0.99%` | — | — | — | `0.5–1.0%` | Minor icon/border AA | Monitor |
+| 11 | `stage` | `[782,92,1280,464]` | **`0.02%–0.03%`** | — | — | — | `<0.05%` | Virtually pixel-identical (shared `scratch-render` stage canvas) | Done |
+
+### Root-Cause Taxonomy
+
+Every pixel difference in the baseline captures falls into one of five classes:
+
+1. **Numeric / Geometry Drift (Fixable — highest leverage):**
+   - `category_rail`: `+3px/row` overshoot in `toolbox.rs` (`category_row_height`) accumulates to `24–30px` by the bottom category (`My Blocks` / `ブロック定義`), producing `>64/255 = 10.22%` (`light_en`) and `15.68%` (`light_ja`).
+   - `sprite_info` & `sprite_list` (`ja`): hardcoded `measured.max(15.0)` in `sprite_info.rs` added `+3px/row = +6px` on Linux where Chromium's DOM CJK line-height at `10px` is `12px`, pushing the entire `sprite_list` (`Sprite1` card + red delete badge) down `6px`.
+   - `backpack_bar` (`en`): hardcoded `.max(26.0)` in `backpack.rs` forced `26px` height when Linux `Liberation Sans` DOM line-height is `15px` (`15 + 10 = 25px`), shifting the full 782px top border and workspace bottom border up `1px` (`3 × 782 px = 8.82%` + text shift = `9.97%`).
+   - `menu_bar`: `Project` title input was shrunk to `190px` instead of `192px` (`menu-bar.css:78,83`), and `TWSaveStatus` had a double `8px` right inset (`16px` instead of `8px` per `save-status.css:5`).
+   - `stage_selector`: hardcoded `12px` `Backdrops` line height (`11px` in `en`, dynamic in `ja`) and `18px` vs `16px` toggle-button icons in `sprite_info`.
+   - `flyout` & `workspace`: `1–2px` cumulative flyout block gap drift, workspace dot-grid origin/spacing, and `1px` block label baseline Y offset.
+2. **Color & Filter Mismatch (Fixable):**
+   - `sprite_info`: `secondary` labels (`Show`, `Size`, `Direction`) used `alpha = 204` (`0.8`) instead of opaque `$text-primary` (`forms/label.css:20-38`); `x`/`y` icons omitted `$filter-icon-gray`; unselected toggle icons used Rec.601 grayscale without dark-mode `brightness(1.7)` (`theme.apply_filter_icon_gray`).
+   - `stage_selector`: backdrop inset shadow used `alpha = 38/20/10` instead of Gaussian `15/9/4` for `inset 0 0 4px rgba(0,0,0,0.15)` and did not clip backdrop corners inside the 4px rounded border.
+   - `menu_bar`: `Project` title input filled under its 1px dashed border instead of `background-clip: padding-box` (`project-title-input.css:17`) and used `input_background` instead of `ui_white` when focused (`project-title-input.css:47`).
+   - `workspace`: dark-mode sprite watermark opacity/visibility and grid dot color.
+3. **Missing / Divergent Elements (Partly Fixable, Partly Intentional):**
+   - **Intentional branding divergence (`menu_bar`):** RustWarp renders `"RustWarp GitHub"` (`menu_bar.rs`) instead of `"TurboWarp Feedback"`, accounting for ~`3.1%` of `menu_bar` (`~0.20%` of the full viewport).
+   - **Harness / host state (`menu_bar` `TWSaveStatus`):** Reference TurboWarp displays `"Save to your computer"` on the right after `verify_zoom_pixeldiff.mjs` calls `vm.loadProject(...)` directly (leaving Redux `projectChanged = true`), whereas `rustwarpHost.send({ type: 'loadProject' })` clears `projectChanged = false`. `menu_bar.rs` renders `TWSaveStatus` whenever `state.project_changed` is true and now aligns it flush to the right edge (`8px` text inset per `save-status.css:5`).
+4. **Font / Text Rasterization (Structural — Irreducible Cross-Engine Floor):**
+   - RustWarp rasterizes GUI and block text via `CanvasRenderingContext2D` into premultiplied RGBA textures uploaded to WebGPU/egui, whereas Reference TurboWarp renders HTML/SVG text directly through Chromium's Skia pipeline with LCD/subpixel hinting. Even at exact pixel coordinates, glyph edges differ along 1px strokes (`~1.2–1.8%` in `workspace` for `en`, `~1.8–2.5%` for `ja` CJK glyphs).
+5. **Vector / Bezier & Rounded-Corner Anti-Aliasing (Structural — Irreducible Floor):**
+   - Tessellated egui/WGSL geometry (`rw-blocks` SDF/mesh paths, rounded pills, circular buttons) vs Chromium Skia SVG Bezier rasterization contributes `~0.3–1.0%` across chrome panels and `~1.5–2.2%` across dense flyout blocks.
+
+### Structural vs. Fixable Budget Summary
+
+- **Combined irreducible structural floor (full 1280×720 viewport):**
+  - `en` (Light / Dark): **~1.1–1.6%** (plus ~`0.20%` from intentional `RustWarp GitHub` branding in `menu_bar`).
+  - `ja` (Light / Dark): **~1.5–2.2%** (higher CJK glyph edge density in `workspace` and `flyout`).
+- **Fixable delta on `e455314`:** ~**2.3–2.8 percentage points** in `en` and ~**2.8–3.3 percentage points** in `ja`.
+
+### Parallel Remediation Tracks
+
+- **Wave A — GUI & Chrome (`rw-gui`, `docs/pixel-parity.md`, `tools/verify/region_diff.mjs`, `web/_headers`):**
+  - Fixes `backpack_bar` (`9.97%` → `<1.5%`), `sprite_info` + `sprite_list` `ja` `+6px` shift (`6.82%`/`6.27%` → `<2.0%`/`<1.5%`), `sprite_info` icons/labels/toggles (`en` light & dark), `stage_selector` backdrop/shadow/label alignment (`5.13%–6.17%` → `<1.5%`), and `menu_bar` title input + `TWSaveStatus` alignment.
+- **Wave B — Block Workspace (`rw-blocks`, tracked in separate PR):**
+  - Fixes `category_rail` `+3px/row` overshoot (`14.21%–19.60%` → `<1.5%`), `flyout` cumulative gap drift + text baseline, and `workspace` dot-grid / label baseline / dark watermark.
+
+---
+
+## Reference capture suite (`tools/pixeldiff/`)
+
 Run these commands in `tools/pixeldiff/`. The runner requires Node.js 22 or newer, Playwright Chromium, and the fonts listed below.
 
 ```sh

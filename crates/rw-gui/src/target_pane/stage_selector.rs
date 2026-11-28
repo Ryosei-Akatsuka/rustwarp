@@ -89,15 +89,18 @@ pub fn show(
         theme.ui_white
     };
     let painter = ui.painter().with_clip_rect(rect);
+    // scratch-gui components/stage-selector/stage-selector.css:19-21 (border-width: 1px; border-bottom: 0)
+    let border_rect = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() + 1.0));
     painter.rect(
-        rect,
+        border_rect,
         top_corners,
         card_bg,
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
 
-    // ヘッダー（$stage-menu-height - 2px、外枠 1px ボーダーの内側）
+    // ヘッダー（$stage-menu-height - 2px = 42px、外枠 1px ボーダーの内側）
+    // scratch-gui components/stage-selector/stage-selector.css:4,42,47
     let header_h = 42.0;
     let header = Rect::from_min_size(
         Pos2::new(rect.left() + 1.0, rect.top() + 1.0),
@@ -128,9 +131,14 @@ pub fn show(
         ],
         Stroke::new(1.0, theme.ui_black_transparent),
     );
+    // Center title inside the 41px content box above the 1px `border-bottom` (`stage-selector.css:42,47`).
+    let header_content = Rect::from_min_max(
+        Pos2::new(header.left() + 2.0, header.top()),
+        Pos2::new(header.right() - 2.0, header.bottom() - 1.0),
+    );
     widgets::draw_text_truncated(
         &painter,
-        header.shrink2(Vec2::new(2.0, 0.0)),
+        header_content,
         &rw_i18n::t("gui.stageSelector.stage", "Stage"),
         10.0,
         if selected {
@@ -142,15 +150,30 @@ pub fn show(
     );
 
     // 背景サムネイル（最大 64x48、上に 4px のマージン）
+    // scratch-gui components/stage-selector/stage-selector.css:85-95
     let mut y = header.bottom() + 4.0;
     let thumb_box =
         Rect::from_min_size(Pos2::new(rect.center().x - 32.0, y), Vec2::new(64.0, 48.0));
+    let thumb_inner = thumb_box.shrink(1.0);
     let count = stage.map(|s| s.costumes.len()).unwrap_or(0);
     let source = stage.and_then(|s| thumbnails::source(state, &s.id, s.current_costume));
     if let Some(source) = source {
-        widgets::paint_image_contained(ui, thumb_box, source);
+        // Clip backdrop inside the 1px border & 4px radius so white corners never bleed in dark mode.
+        egui::Image::new(source)
+            .corner_radius(CornerRadius::same(3))
+            .paint_at(ui, thumb_inner);
     } else {
-        painter.rect_filled(thumb_box, 4.0, theme.ui_tertiary);
+        painter.rect_filled(thumb_inner, CornerRadius::same(3), theme.ui_tertiary);
+    }
+    // `box-shadow: inset 0 0 4px $shadow` (`stage-selector.css:92`, `$shadow` = `rgba(0,0,0,0.15)`).
+    // Gaussian blur (blur=4px -> sigma=2px) integrates to alpha ~15, 9, 4 at 1, 2, 3px inset.
+    for (inset, alpha) in [(1.0_f32, 15_u8), (2.0, 9), (3.0, 4)] {
+        painter.rect_stroke(
+            thumb_box.shrink(inset),
+            (4.0 - inset).max(1.0),
+            Stroke::new(1.0, Color32::from_black_alpha(alpha)),
+            StrokeKind::Inside,
+        );
     }
     painter.rect(
         thumb_box,
@@ -159,30 +182,31 @@ pub fn show(
         Stroke::new(1.0, theme.ui_black_transparent),
         StrokeKind::Inside,
     );
-    // `inset 0 0 4px rgba(0, 0, 0, 0.15)` (`stage-selector.css:92`)
-    for (inset, alpha) in [(1.0_f32, 38_u8), (2.0, 20), (3.0, 10)] {
-        painter.rect_stroke(
-            thumb_box.shrink(inset),
-            (4.0 - inset).max(1.0),
-            Stroke::new(1.0, Color32::from_black_alpha(alpha)),
-            StrokeKind::Inside,
-        );
-    }
+    // scratch-gui components/stage-selector/stage-selector.css:77-83 (margin: 0.75rem 0 0.25rem; font-size: 0.6rem = 9.6px)
     y = thumb_box.bottom() + 12.0;
-
+    let backdrops_label = rw_i18n::t("gui.stageSelector.backdrops", "Backdrops");
+    let label_h = rw_theme::text::measure(
+        ui.ctx(),
+        &backdrops_label,
+        rw_theme::text::TextStyle::gui(9.6),
+    )
+    .y
+    .round()
+    .max(1.0);
     let backdrops_rect = Rect::from_min_size(
         Pos2::new(rect.left() + 2.0, y),
-        Vec2::new((rect.width() - 4.0).max(1.0), 12.0),
+        Vec2::new((rect.width() - 4.0).max(1.0), label_h),
     );
     widgets::draw_text_truncated(
         &painter,
         backdrops_rect,
-        &rw_i18n::t("gui.stageSelector.backdrops", "Backdrops"),
+        &backdrops_label,
         9.6,
         theme.text_primary,
         false,
     );
-    y += 12.0 + 4.0;
+    // scratch-gui components/stage-selector/stage-selector.css:70-74,78 (label margin-bottom: 4px; count padding-top: 0.3rem = 4.8px; font-size: 0.625rem = 10px)
+    y += label_h + 4.0;
     draw_text(
         &painter,
         Pos2::new(rect.center().x, y + 4.8),
@@ -313,5 +337,73 @@ pub fn show(
         && let Some(id) = stage_id
     {
         rt.send(Command::SetEditingTarget { id });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rw_core::{Costume, Target};
+
+    #[test]
+    fn stage_selector_places_header_thumbnail_and_backdrops_labels() {
+        let _locale = crate::target_pane::locale_test_guard();
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState {
+            targets: vec![Target {
+                id: "stage".into(),
+                name: "Stage".into(),
+                is_stage: true,
+                costumes: vec![Costume {
+                    name: "backdrop1".into(),
+                    ..Costume::default()
+                }],
+                ..Target::default()
+            }],
+            ..Default::default()
+        };
+        let mut rt = rw_bridge::NullRuntime::default();
+        let rect = Rect::from_min_size(Pos2::new(1200.0, 462.0), Vec2::new(72.0, 258.0));
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            show(ui, rect, Some(0), false, &mut state, &mut rt, &theme);
+        });
+        let texts: Vec<(String, Rect)> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                _ => None,
+            })
+            .collect();
+        let saw_thumb_border = out.shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::epaint::Shape::Rect(r)
+                    if r.rect == Rect::from_min_size(Pos2::new(1204.0, 509.0), Vec2::new(64.0, 48.0))
+                        && r.stroke == Stroke::new(1.0, theme.ui_black_transparent)
+            )
+        });
+        out.drop_without_applying_deltas();
+
+        assert!(saw_thumb_border, "Expected 64x48 backdrop thumbnail border at (1204, 509)");
+        assert!(texts.iter().any(|(t, _)| t == "Stage"));
+        let (_, backdrops_rect) = texts
+            .iter()
+            .find(|(t, _)| t == "Backdrops")
+            .expect("Expected 'Backdrops' label");
+        let (_, count_rect) = texts
+            .iter()
+            .find(|(t, _)| t == "1")
+            .expect("Expected backdrop count '1'");
+        assert!(
+            backdrops_rect.top() >= 568.0 && backdrops_rect.top() <= 571.0,
+            "Expected 'Backdrops' near y=569, got {backdrops_rect:?}"
+        );
+        assert!(
+            count_rect.top() > backdrops_rect.bottom(),
+            "Expected backdrop count below 'Backdrops', got {count_rect:?} vs {backdrops_rect:?}"
+        );
     }
 }

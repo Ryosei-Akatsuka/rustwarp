@@ -49,7 +49,8 @@
 /og-card.png
   Cache-Control: public, max-age=86400
 
-# Service Worker must always revalidate; placed last so it overrides any wildcard rule.
+# Service Worker must always revalidate; explicitly detach any inherited Cache-Control header.
 /sw.js
-  Cache-Control: no-cache
+  ! Cache-Control
+  Cache-Control: no-cache, no-store, must-revalidate, max-age=0
   Service-Worker-Allowed: /
