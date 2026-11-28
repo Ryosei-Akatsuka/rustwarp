@@ -301,8 +301,12 @@ export function createHost(editorCanvas) {
     }
     for (const font of ['Helvetica Neue', 'Helvetica', 'Arial']) vm.runtime.fontManager.restrictFont(font);
     vm.runtime.fontManager.on('change', () => {
-        const fonts = vm.runtime.fontManager.getFonts().map(({name, family, data}) => ({
-            name, family, data: data ? Buffer.from(data).toString('base64') : null
+        const fonts = vm.runtime.fontManager.getFonts().map(({name, family, system, fallback, data}) => ({
+            name,
+            family,
+            system: Boolean(system),
+            fallback: fallback ?? '',
+            data: data ? Buffer.from(data).toString('base64') : null
         }));
         emit('costumeFontsChanged', {fonts});
     });
@@ -477,6 +481,50 @@ export function createHost(editorCanvas) {
     let audio = null;
     let projectLoading = false;
     let pendingLoadEndConfirm = false;
+    let lastModalBlocked = false;
+    let loadEndRetryHandle = null;
+    const cancelLoadEndRetry = () => {
+        if (loadEndRetryHandle !== null) {
+            if (typeof cancelAnimationFrame === 'function') {
+                cancelAnimationFrame(loadEndRetryHandle);
+            } else {
+                clearTimeout(loadEndRetryHandle);
+            }
+            loadEndRetryHandle = null;
+        }
+    };
+    const scheduleLoadEndRetry = finishedGen => {
+        cancelLoadEndRetry();
+        let remaining = 60;
+        let unblockedTicks = 0;
+        const scheduleNext = fn => (typeof requestAnimationFrame === 'function'
+            ? requestAnimationFrame(fn)
+            : setTimeout(fn, 16));
+        const tick = () => {
+            loadEndRetryHandle = null;
+            if (!pendingLoadEndConfirm || projectLoading || finishedGen !== projectGen) {
+                return;
+            }
+            if (lastModalBlocked) {
+                unblockedTicks = 0;
+                if (!events.some(ev => ev.type === 'projectLoadEnd' || ev.type === 'projectLoaded')) {
+                    emit('projectLoadEnd');
+                }
+                onEvents?.();
+            } else {
+                unblockedTicks++;
+                if (unblockedTicks >= 5) {
+                    pendingLoadEndConfirm = false;
+                    return;
+                }
+            }
+            remaining--;
+            if (remaining > 0) {
+                loadEndRetryHandle = scheduleNext(tick);
+            }
+        };
+        loadEndRetryHandle = scheduleNext(tick);
+    };
 
     async function loadProject(data, nextTitle = 'Project', nextId = null, opts = {}) {
         const creating = data === defaultProject;
@@ -495,6 +543,7 @@ export function createHost(editorCanvas) {
             emittedLoadStart = true;
             projectLoading = true;
             pendingLoadEndConfirm = false;
+            cancelLoadEndRetry();
             emit('projectLoadStart', {creating});
         }
         projectGen++;
@@ -576,13 +625,7 @@ export function createHost(editorCanvas) {
                 projectLoading = false;
                 pendingLoadEndConfirm = !loadHadError;
                 if (pendingLoadEndConfirm) {
-                    const finishedGen = projectGen;
-                    setTimeout(() => {
-                        if (pendingLoadEndConfirm && !projectLoading && finishedGen === projectGen &&
-                                !events.some(ev => ev.type === 'projectLoadEnd' || ev.type === 'projectLoaded')) {
-                            emit('projectLoadEnd');
-                        }
-                    }, 0);
+                    scheduleLoadEndRetry(projectGen);
                 }
             }
             security.clearProjectApprovedExtensions();
@@ -956,6 +999,41 @@ export function createHost(editorCanvas) {
                 vm.runtime.emitProjectChanged();
             }
         },
+        setPaintEyedropper: enabled => stage.setPaintEyedropper(Boolean(enabled)),
+        addSystemFont: (name, fallback) => vm.runtime.fontManager.addSystemFont(name, fallback || 'sans-serif'),
+        addCustomFont: (name, fallback, format, bytes) => {
+            const storage = vm.runtime.storage;
+            const asset = storage.createAsset(
+                storage.AssetType.Font,
+                format || 'ttf',
+                Uint8Array.from(bytes),
+                null,
+                true,
+            );
+            return vm.runtime.fontManager.addCustomFont(name, fallback || 'sans-serif', asset);
+        },
+        deleteFont: index => vm.runtime.fontManager.deleteFont(index),
+        pickCustomFontFile: () => {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.ttf,.otf,.woff,.woff2';
+            input.addEventListener('change', async () => {
+                const selected = input.files?.[0];
+                if (!selected) return;
+                try {
+                    const data = new Uint8Array(await selected.arrayBuffer());
+                    const ext = (selected.name.split('.').pop() || 'ttf').toLowerCase();
+                    const format = ['ttf', 'otf', 'woff', 'woff2'].includes(ext) ? ext : 'ttf';
+                    const name = selected.name.replace(/\.[^.]+$/, '') || 'Custom Font';
+                    const storage = vm.runtime.storage;
+                    const asset = storage.createAsset(storage.AssetType.Font, format, data, null, true);
+                    vm.runtime.fontManager.addCustomFont(name, 'sans-serif', asset);
+                } catch (error) {
+                    reportError(error, 'pickCustomFontFile');
+                }
+            });
+            input.click();
+        },
     };
 
     const rawObjects = {
@@ -971,6 +1049,7 @@ export function createHost(editorCanvas) {
         'tw.setWindowFullscreen', 'tw.saveToHandle', 'tw.saveAsNew', 'tw.smartSave', 'saveProject',
         'tw.securityManagerResponse', 'tw.unknownPlatformResponse',
         'uploadSprite', 'uploadCostume', 'uploadBackdrop', 'uploadSound', 'playSoundPreview', 'stopSoundPreview',
+        'pickCustomFontFile', 'setPaintEyedropper',
     ]);
 
     const commands = {
@@ -1081,14 +1160,17 @@ export function createHost(editorCanvas) {
         },
         setStageInputBlocked(modalOpen, popupOpen, popupRectsJson = '[]') {
             const blocked = Boolean(modalOpen);
+            lastModalBlocked = blocked;
             if (!blocked) {
                 pendingLoadEndConfirm = false;
+                cancelLoadEndRetry();
             } else if (pendingLoadEndConfirm && !projectLoading) {
                 // If an external poll() consumer drained projectLoaded before Rust polled it,
                 // re-emit projectLoadEnd so the loading overlay cannot stay stuck blocking stage input.
                 if (!events.some(ev => ev.type === 'projectLoadEnd' || ev.type === 'projectLoaded')) {
                     emit('projectLoadEnd');
                 }
+                onEvents?.();
             }
             let rects = [];
             if (Array.isArray(popupRectsJson)) {

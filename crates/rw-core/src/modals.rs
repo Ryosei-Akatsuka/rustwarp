@@ -55,6 +55,8 @@ pub enum ModalKind {
     Username,
     /// `tw-unknown-platform-modal` (PLATFORM_MISMATCH warning).
     UnknownPlatform,
+    /// Custom font manager (`tw-fonts-modal`).
+    Fonts,
 }
 
 /// `lib/tw-security-manager-constants.js` prompt kinds.
@@ -813,6 +815,31 @@ impl Default for SoundRecorderState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontsModalScreen {
+    #[default]
+    Main,
+    System,
+    Custom,
+}
+
+#[derive(Clone, Debug)]
+pub struct FontsModalState {
+    pub screen: FontsModalScreen,
+    pub name: String,
+    pub fallback: String,
+}
+
+impl Default for FontsModalState {
+    fn default() -> Self {
+        Self {
+            screen: FontsModalScreen::Main,
+            name: String::new(),
+            fallback: "sans-serif".into(),
+        }
+    }
+}
+
 /// すべてのオーバーレイの状態。`AppState::modals` に入る。
 #[derive(Clone, Debug, Default)]
 pub struct Modals {
@@ -841,6 +868,7 @@ pub struct Modals {
     pub security_manager: Option<SecurityManagerState>,
     pub username_modal: UsernameModalState,
     pub unknown_platform: Option<UnknownPlatformState>,
+    pub fonts: FontsModalState,
 }
 
 impl Modals {
@@ -891,6 +919,7 @@ impl Modals {
             ModalKind::InvalidProject => self.invalid_project = None,
             ModalKind::SecurityManager => self.security_manager = None,
             ModalKind::UnknownPlatform => self.unknown_platform = None,
+            ModalKind::Fonts => self.fonts = FontsModalState::default(),
             _ => {}
         }
     }

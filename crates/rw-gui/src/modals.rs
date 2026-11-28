@@ -26,6 +26,7 @@ mod custom_extension;
 pub mod data;
 mod dialogs;
 mod extension_gallery;
+mod fonts;
 mod frame;
 mod library;
 mod loader;
@@ -85,6 +86,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             ModalKind::CustomExtension => custom_extension::show(ctx, state, rt, theme),
             ModalKind::SecurityManager => security_manager::show(ctx, state, rt, theme),
             ModalKind::UnknownPlatform => unknown_platform::show(ctx, state, rt, theme),
+            ModalKind::Fonts => fonts::show(ctx, state, rt, theme),
             ModalKind::Confirm
             | ModalKind::RestorePoints
             | ModalKind::InvalidProject

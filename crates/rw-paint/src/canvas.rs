@@ -1,22 +1,34 @@
 use egui::{
-    Color32, ColorImage, CursorIcon, Pos2, Sense, Stroke, StrokeKind, TextureHandle,
-    TextureOptions, Ui, Vec2 as ScreenVec, pos2, vec2,
+    Color32, ColorImage, CursorIcon, Pos2, Sense, Stroke, StrokeKind, TextureFilter,
+    TextureHandle, TextureOptions, TextureWrapMode, Ui, Vec2 as ScreenVec, pos2, vec2,
 };
 use kurbo::{Point, Rect, Vec2};
+use rw_addons::paint::{SnapGuide, StageColorPatch};
 use rw_theme::Theme;
 
 use crate::{
-    editor::{Action, Document, Editor, GestureKind, Handle, Mode, Selection, View},
+    editor::{Action, AnchorRef, Document, Editor, GestureKind, Handle, Mode, Selection, View},
     geometry, vector, workspace,
 };
 
 const MIN_ZOOM: f64 = 0.333;
 const GUIDE: Color32 = Color32::from_rgb(0, 157, 236);
+const MAX_VECTOR_TEX_DIM: f32 = 2048.0;
+const OVERSCAN_FRAC: f64 = 0.35;
+
+#[derive(Clone, Copy)]
+struct VectorCache {
+    world_rect: Rect,
+    zoom: f64,
+    dpr: f32,
+}
 
 pub(crate) struct CanvasTexture {
     handle: TextureHandle,
     generation: u64,
-    vector_view: Option<[f32; 5]>,
+    is_bitmap: bool,
+    pixel_size: [usize; 2],
+    vector_cache: Option<VectorCache>,
 }
 
 #[derive(Clone, Copy)]
@@ -143,8 +155,14 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
                 .flatten()
                 .any(|thumb| thumb.expand(4.0).contains(point))
     });
-    if editor.eyedropper.is_some() && pressed && !hovered {
+    let in_stage_pick = position.is_some_and(|point| {
+        editor
+            .stage_pick_rect()
+            .is_some_and(|stage| stage.contains(point))
+    });
+    if editor.eyedropper.is_some() && pressed && !hovered && !in_stage_pick {
         editor.eyedropper = None;
+        editor.stage_loupe = None;
     }
     if let Some(position) = position {
         let world = mapping.to_world(position);
@@ -219,13 +237,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         });
     } else if editor.gesture.is_some() {
         editor.end_gesture();
+    } else if in_stage_pick && editor.eyedropper.is_some() {
+        ui.ctx().set_cursor_icon(CursorIcon::None);
     } else if hovered {
         ui.ctx().set_cursor_icon(if space {
             CursorIcon::Grab
         } else {
             position.map_or_else(
                 || cursor(editor),
-                |pointer| hover_cursor(editor, mapping, pointer, modifiers.alt),
+                |pointer| hover_cursor(editor, mapping, pointer, modifiers),
             )
         });
     }
@@ -239,13 +259,23 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
     let checker = Checkerboard::new(editor.board, editor.document.is_bitmap(), dark);
     checker.show(ui, &painter, mapping);
     crosshair(&painter, mapping.to_screen(editor.board.center()), 41);
-    editor
-        .onions
-        .paint(ui, &painter, true, editor.board, |bounds| mapping.rect(bounds));
+    editor.onions.paint(
+        ui,
+        &painter,
+        true,
+        editor.board,
+        &editor.project_fonts,
+        |bounds| mapping.rect(bounds),
+    );
     image(editor, ui, &painter, mapping);
-    editor
-        .onions
-        .paint(ui, &painter, false, editor.board, |bounds| mapping.rect(bounds));
+    editor.onions.paint(
+        ui,
+        &painter,
+        false,
+        editor.board,
+        &editor.project_fonts,
+        |bounds| mapping.rect(bounds),
+    );
     if let Some(alpha) = drag_crosshair_alpha(editor) {
         crosshair(&painter, mapping.to_screen(editor.board.center()), alpha);
     }
@@ -293,6 +323,10 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         && let Some(position) = position
     {
         loupe(editor, ui, mapping, checker, position);
+    } else if editor.eyedropper.is_some()
+        && let Some((pos, patch)) = &editor.stage_loupe
+    {
+        stage_loupe(ui, checker.dark, *pos, patch);
     }
 
     if let Some(error) = &editor.error {
@@ -317,6 +351,7 @@ fn press(
 ) {
     if editor.mode == Mode::Text {
         if editor.text.is_none()
+            && editor.has_text_selection()
             && let Some(bounds) = editor.selection_bounds()
         {
             let rect = mapping.rect(bounds);
@@ -354,20 +389,69 @@ fn press(
         return;
     }
     if editor.mode == Mode::Fill {
-        editor.fill_at(world, modifiers.shift);
+        if editor.document.is_bitmap() {
+            editor.begin_bit_fill(world, modifiers.shift);
+        } else {
+            editor.fill_at(world, modifiers.shift);
+        }
         return;
+    }
+    if matches!(editor.mode, Mode::Rectangle | Mode::Oval)
+        && let Some(bounds) = editor.selection_bounds()
+    {
+        let rect = mapping.rect(bounds);
+        if let Some(handle) = handle_hit(rect, screen) {
+            editor.begin(
+                world,
+                GestureKind::Transform {
+                    handle,
+                    bounds,
+                    last: world,
+                },
+            );
+            return;
+        }
+        if rect.contains(screen) && !modifiers.shift {
+            editor.begin(
+                world,
+                GestureKind::Transform {
+                    handle: Handle::Move,
+                    bounds,
+                    last: world,
+                },
+            );
+            editor.clone_on_drag(modifiers.alt);
+            return;
+        }
     }
     if !matches!(editor.mode, Mode::Select | Mode::Reshape) {
         if editor.mode != Mode::Eraser || editor.document.is_bitmap() {
+            editor.commit_floating();
             editor.clear_selection();
         }
+        let line_start_hit = if editor.mode == Mode::Line
+            && let Document::Vector(vector) = &editor.document
+        {
+            vector.snap_endpoint(world, 6.0 / editor.view.zoom, None)
+        } else {
+            None
+        };
+        let start = line_start_hit.map_or(world, |hit| hit.point);
+        let mask_len = if editor.document.is_bitmap() && matches!(editor.mode, Mode::Brush | Mode::Eraser) {
+            (editor.board.width() as usize) * (editor.board.height() as usize)
+        } else {
+            0
+        };
         editor.begin(
-            world,
+            start,
             GestureKind::Paint {
-                points: vec![world],
-                current: world,
+                points: vec![start],
+                current: start,
                 constrain: modifiers.shift,
                 centered: modifiers.alt,
+                line_start_hit,
+                last_bitmap_point: start,
+                stroke_mask: vec![0; mask_len],
             },
         );
         return;
@@ -396,76 +480,146 @@ fn press(
 
     if editor.mode == Mode::Reshape {
         let mut insert_hit = None;
+        let mut anchor_hit: Option<AnchorRef> = None;
+        let mut control_hit: Option<(AnchorRef, geometry::Control)> = None;
         if let Document::Vector(vector) = &editor.document {
-            if let Some((item, index)) = editor.anchor
-                && let Some((path, transform)) = vector.anchors(item)
-                && let Some(control) = geometry::control_handles(&path, index)
-                    .into_iter()
-                    .flatten()
-                    .find(|control| {
-                        mapping
-                            .to_screen(transform * control.point)
-                            .distance(screen)
-                            <= 6.25
-                    })
-            {
-                editor.begin(
-                    world,
-                    GestureKind::Anchor {
-                        item,
-                        index,
-                        control: Some(control),
-                    },
-                );
-                return;
-            }
-            for &item in editor.selection.items() {
-                if let Some((path, transform)) = vector.anchors(item)
-                    && let Some((index, _)) = path.iter().enumerate().find(|&(_, element)| {
-                        geometry::endpoint(element).is_some_and(|point| {
-                            mapping.to_screen(transform * point).distance(screen) <= 6.25
+            // 1. Check control handles of all currently selected anchors.
+            for anchor in &editor.anchors {
+                if let Some((path, transform)) = vector.anchors_at(&anchor.path)
+                    && let Some(control) = geometry::control_handles(&path, anchor.index)
+                        .into_iter()
+                        .flatten()
+                        .find(|control| {
+                            mapping
+                                .to_screen(transform * control.point)
+                                .distance(screen)
+                                <= 6.25
                         })
-                    })
                 {
-                    editor.anchor = Some((item, index));
-                    if double_clicked {
-                        editor.action(Action::Delete);
-                        return;
-                    }
-                    editor.begin(
-                        world,
-                        GestureKind::Anchor {
-                            item,
-                            index,
-                            control: None,
-                        },
-                    );
-                    return;
+                    control_hit = Some((anchor.clone(), control));
+                    break;
                 }
             }
-            for &item in editor.selection.items() {
-                if let Some((path, transform)) = vector.anchors(item)
-                    && transform.determinant().abs() > 1e-9
-                {
-                    let c = transform.as_coeffs();
-                    let scale = c[0].hypot(c[1]).max(c[2].hypot(c[3])).max(1e-6);
-                    let tol = 6.25 / (editor.view.zoom * scale);
-                    let local = transform.inverse() * world;
-                    if let Some((next_path, inserted)) =
-                        geometry::insert_point_on_curve(&path, local, tol)
-                    {
-                        insert_hit = Some((item, next_path, inserted));
-                        break;
+            if control_hit.is_none() {
+                let candidate_paths = reshape_paths(editor, vector);
+                // 2. Check unique anchors of active reshape target / selected paths.
+                'anchors: for path_id in &candidate_paths {
+                    if let Some((path, transform)) = vector.anchors_at(path_id) {
+                        for (idx, pt) in geometry::unique_anchors(&path) {
+                            if mapping.to_screen(transform * pt).distance(screen) <= 6.25 {
+                                anchor_hit = Some(AnchorRef {
+                                    path: path_id.clone(),
+                                    index: idx,
+                                });
+                                break 'anchors;
+                            }
+                        }
+                    }
+                }
+                // 3. Check curve segments for point insertion (guarded against double-click!).
+                if anchor_hit.is_none() && !double_clicked {
+                    for path_id in &candidate_paths {
+                        if let Some((path, transform)) = vector.anchors_at(path_id)
+                            && transform.determinant().abs() > 1e-9
+                        {
+                            let c = transform.as_coeffs();
+                            let scale = c[0].hypot(c[1]).max(c[2].hypot(c[3])).max(1e-6);
+                            let tol = 6.25 / (editor.view.zoom * scale);
+                            let local = transform.inverse() * world;
+                            if let Some((next_path, inserted)) =
+                                geometry::insert_point_on_curve(&path, local, tol)
+                            {
+                                insert_hit = Some((path_id.clone(), next_path, inserted));
+                                break;
+                            }
+                        }
                     }
                 }
             }
         }
-        if let Some((item, next_path, inserted)) = insert_hit {
-            editor.insert_anchor(item, &next_path, inserted, world);
+        if let Some((primary, control)) = control_hit {
+            editor.begin(
+                world,
+                GestureKind::Anchor {
+                    anchors: vec![primary.clone()],
+                    primary,
+                    control: Some(control),
+                },
+            );
             return;
         }
-        editor.anchor = None;
-    } else if let Some(bounds) = editor.selection_bounds() {
+        if let Some(hit) = anchor_hit {
+            if double_clicked {
+                editor.anchors = vec![hit];
+                editor.action(Action::Delete);
+                return;
+            }
+            if modifiers.shift {
+                if let Some(pos) = editor.anchors.iter().position(|a| a == &hit) {
+                    editor.anchors.remove(pos);
+                    return;
+                }
+                editor.anchors.push(hit.clone());
+            } else if !editor.anchors.contains(&hit) {
+                editor.anchors = vec![hit.clone()];
+            }
+            let anchors = editor.anchors.clone();
+            editor.begin(
+                world,
+                GestureKind::Anchor {
+                    primary: hit,
+                    anchors,
+                    control: None,
+                },
+            );
+            return;
+        }
+        if let Some((path_id, next_path, inserted)) = insert_hit {
+            editor.insert_anchor(path_id, &next_path, inserted, world);
+            return;
+        }
+        // 4. Sub-select leaf path (even inside a `<g>`) without moving the whole group.
+        if let Some(leaf) = editor.hit_leaf(world) {
+            if double_clicked
+                && let Some(top) = leaf.top()
+                && editor.is_editable_text(top)
+            {
+                editor.set_mode(Mode::Text);
+                editor.open_text_item(top);
+                return;
+            }
+            editor.anchors.clear();
+            editor.reshape_target = Some(leaf.clone());
+            if let Some(top) = leaf.top() {
+                editor.select_hit(top, modifiers.shift);
+            }
+            return;
+        }
+        // Check if double-clicking text item in Reshape mode
+        if double_clicked
+            && let Some(item) = editor.hit(world)
+            && editor.is_editable_text(item)
+        {
+            editor.set_mode(Mode::Text);
+            editor.open_text_item(item);
+            return;
+        }
+        editor.anchors.clear();
+        editor.reshape_target = None;
+        if !modifiers.shift {
+            editor.clear_selection();
+        }
+        editor.begin(
+            world,
+            GestureKind::Marquee {
+                end: world,
+                extend: modifiers.shift,
+            },
+        );
+        return;
+    }
+
+    if let Some(bounds) = editor.selection_bounds() {
         let rect = mapping.rect(bounds);
         if let Some(handle) = handle_hit(rect, screen) {
             editor.begin(
@@ -501,16 +655,12 @@ fn press(
     }
 
     if let Some(item) = editor.hit(world) {
-        if double_clicked
-            && matches!(editor.mode, Mode::Select | Mode::Reshape)
-            && editor.is_editable_text(item)
-        {
+        if double_clicked && editor.is_editable_text(item) {
             editor.set_mode(Mode::Text);
             editor.open_text_item(item);
             return;
         }
         if editor.select_hit(item, modifiers.shift)
-            && matches!(editor.mode, Mode::Select | Mode::Reshape)
             && let Some(bounds) = editor.selection_bounds()
         {
             editor.begin(
@@ -525,6 +675,7 @@ fn press(
         }
     } else {
         if !modifiers.shift {
+            editor.commit_floating();
             editor.clear_selection();
         }
         editor.begin(
@@ -535,6 +686,25 @@ fn press(
             },
         );
     }
+}
+
+fn reshape_paths(editor: &Editor, vector: &vector::Vector) -> Vec<vector::NodePath> {
+    if let Some(target) = &editor.reshape_target {
+        return vec![target.clone()];
+    }
+    let mut paths = Vec::new();
+    for &item in editor.selection.items() {
+        if let Some(p) = vector.single_leaf_path(item) {
+            paths.push(p);
+        } else {
+            for p in vector.all_leaf_paths() {
+                if p.top() == Some(item) {
+                    paths.push(p);
+                }
+            }
+        }
+    }
+    paths
 }
 
 fn handle_hit(rect: egui::Rect, pos: Pos2) -> Option<Handle> {
@@ -559,21 +729,38 @@ fn handle_cursor(handle: Handle, dragging: bool) -> CursorIcon {
     }
 }
 
-fn hover_cursor(editor: &Editor, map: Mapping, pointer: Pos2, alt: bool) -> CursorIcon {
+fn hover_cursor(
+    editor: &Editor,
+    map: Mapping,
+    pointer: Pos2,
+    modifiers: egui::Modifiers,
+) -> CursorIcon {
     if editor.eyedropper.is_some() {
         return CursorIcon::None;
     }
     if matches!(editor.mode, Mode::Select | Mode::Reshape)
-        && alt
+        && modifiers.alt
         && map.to_screen(editor.board.center()).distance(pointer) <= 9.0
     {
         return CursorIcon::Grab;
     }
-    if (editor.mode == Mode::Select || (editor.mode == Mode::Text && editor.text.is_none()))
-        && let Some(bounds) = editor.selection_bounds()
-    {
+    let has_bbox = matches!(editor.mode, Mode::Select | Mode::Rectangle | Mode::Oval)
+        || (editor.mode == Mode::Text && editor.text.is_none() && editor.has_text_selection());
+    if has_bbox && let Some(bounds) = editor.selection_bounds() {
         let rect = map.rect(bounds);
         if let Some(handle) = handle_hit(rect, pointer) {
+            if modifiers.command
+                && matches!(handle, Handle::Scale { x: 0, .. } | Handle::Scale { y: 0, .. })
+                && editor
+                    .addon_settings
+                    .as_deref()
+                    .is_some_and(|s| s.enabled("paint-skew"))
+            {
+                return match handle {
+                    Handle::Scale { x: 0, .. } => CursorIcon::ResizeHorizontal,
+                    _ => CursorIcon::ResizeVertical,
+                };
+            }
             return handle_cursor(handle, false);
         }
     }
@@ -595,7 +782,7 @@ fn work_bounds(editor: &Editor, visible: Rect) -> Rect {
     let art = match &editor.document {
         Document::Vector(vector) => editor.scene.as_deref().and_then(|tree| {
             vector::union_bounds(
-                (0..vector.items.len()).filter_map(|index| vector::bounds(tree, index)),
+                (0..vector.items.len()).filter_map(|index| vector::visual_bounds(tree, index)),
             )
         }),
         Document::Bitmap(_) => None,
@@ -716,6 +903,25 @@ impl Checkerboard {
         }
     }
 
+    fn colors(self, on_board: bool) -> (Color32, Color32) {
+        let light = if self.dark {
+            if on_board { [17; 3] } else { [51; 3] }
+        } else if on_board {
+            [255; 3]
+        } else {
+            [236, 241, 249]
+        };
+        let tile = if self.dark { [34; 3] } else { [217, 227, 242] };
+        let blend = |cov: f64| {
+            let [r, g, b] = std::array::from_fn(|i| {
+                let b = f64::from(light[i]);
+                (b + (f64::from(tile[i]) - b) * cov * 0.55).round() as u8
+            });
+            Color32::from_rgb(r, g, b)
+        };
+        (blend(0.0), blend(1.0))
+    }
+
     fn color(self, point: Point, extent: f64, outside: Color32) -> Color32 {
         if !self.workspace.contains(point) {
             return outside;
@@ -744,59 +950,65 @@ impl Checkerboard {
         Color32::from_rgb(r, g, b)
     }
 
-    fn show(self, ui: &Ui, painter: &egui::Painter, map: Mapping) {
-        let dpr = ui.ctx().pixels_per_point();
-        let size = map.canvas.size() * dpr;
-        let width = size.x.ceil() as usize;
-        let height = size.y.ceil() as usize;
-        let id = egui::Id::unique("paint-checkerboard");
-        let outside = ui.visuals().window_fill();
-        let key = (self, map.visible(), dpr, [width, height], outside);
-        let stored = ui
-            .ctx()
-            .data(|data| data.get_temp::<(CheckerTextureKey, TextureHandle)>(id));
-        let handle = if let Some((previous, handle)) = stored
-            && previous == key
-        {
-            handle
+    fn tile_texture(self, ui: &Ui, on_board: bool) -> TextureHandle {
+        let id = egui::Id::unique(("paint-checker-tile", self.dark, self.bitmap, on_board));
+        if let Some(handle) = ui.ctx().data(|data| data.get_temp::<TextureHandle>(id)) {
+            return handle;
+        }
+        let (a, b) = self.colors(on_board);
+        let pixels = if self.bitmap {
+            vec![a, b, b, a]
         } else {
-            let screen_pixel = 1.0 / dpr;
-            let extent = f64::from(screen_pixel) / map.view.zoom;
-            let pixels = (0..height)
-                .flat_map(|y| {
-                    (0..width).map(move |x| {
-                        let screen = map.canvas.min
-                            + vec2(
-                                (x as f32 + 0.5) * screen_pixel,
-                                (y as f32 + 0.5) * screen_pixel,
-                            );
-                        self.color(map.to_world(screen), extent, outside)
-                    })
-                })
-                .collect();
-            let handle = ui.ctx().load_texture(
-                "Costume checkerboard",
-                ColorImage::new([width, height], pixels),
-                TextureOptions::NEAREST,
-            );
-            ui.ctx()
-                .data_mut(|data| data.insert_temp(id, (key, handle.clone())));
-            handle
+            vec![b, a, a, b]
         };
-        let rect = egui::Rect::from_min_size(
-            map.canvas.min,
-            vec2(width as f32 / dpr, height as f32 / dpr),
+        let options = TextureOptions {
+            magnification: TextureFilter::Nearest,
+            minification: TextureFilter::Nearest,
+            wrap_mode: TextureWrapMode::Repeat,
+            mipmap_mode: None,
+        };
+        let handle = ui.ctx().load_texture(
+            "Costume checker tile",
+            ColorImage::new([2, 2], pixels),
+            options,
         );
-        painter.image(
-            handle.id(),
-            rect,
-            egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(id, handle.clone()));
+        handle
+    }
+
+    /// GPU-tiled 2x2 repeating checkerboard with UV coordinates anchored to artboard center.
+    fn show(self, ui: &Ui, painter: &egui::Painter, map: Mapping) {
+        let outside = ui.visuals().window_fill();
+        painter.rect_filled(map.canvas, 0.0, outside);
+
+        let period_px = (16.0 * map.view.zoom as f32).max(8.0);
+        let origin = map.to_screen(self.board.center());
+        let paint_tiled = |target: egui::Rect, on_board: bool| {
+            let clipped = target.intersect(map.canvas);
+            if !clipped.is_positive() {
+                return;
+            }
+            let handle = self.tile_texture(ui, on_board);
+            let uv = egui::Rect::from_min_max(
+                pos2(
+                    (clipped.min.x - origin.x) / period_px,
+                    (clipped.min.y - origin.y) / period_px,
+                ),
+                pos2(
+                    (clipped.max.x - origin.x) / period_px,
+                    (clipped.max.y - origin.y) / period_px,
+                ),
+            );
+            painter.image(handle.id(), clipped, uv, Color32::WHITE);
+        };
+
+        if !self.bitmap {
+            paint_tiled(map.rect(self.workspace), false);
+        }
+        paint_tiled(map.rect(self.board), true);
     }
 }
-
-type CheckerTextureKey = (Checkerboard, Rect, f32, [usize; 2], Color32);
 
 fn stripe_coverage(center: f64, width: f64) -> f64 {
     let integral = |point: f64| (point / 16.0).floor() * 8.0 + point.rem_euclid(16.0).min(8.0);
@@ -847,8 +1059,69 @@ fn loupe(editor: &Editor, ui: &Ui, map: Mapping, checker: Checkerboard, position
             pixels.push(color.map_or(background, |color| color_over(color, background)));
         }
     }
+    paint_loupe_circle(
+        ui,
+        position,
+        pixels,
+        DIAMETER,
+        editor.color_at(center).unwrap_or_default(),
+        checker.dark,
+    );
+}
+
+fn stage_loupe(ui: &Ui, dark: bool, position: Pos2, patch: &StageColorPatch) {
+    const DIAMETER: usize = 120;
+    const RADIUS: f32 = DIAMETER as f32 / 2.0;
+    let pw = patch.width as usize;
+    let ph = patch.height as usize;
+    if pw == 0 || ph == 0 || patch.pixels.len() < pw * ph * 4 {
+        return;
+    }
+    let mut pixels = Vec::with_capacity(DIAMETER * DIAMETER);
+    for y in 0..DIAMETER {
+        for x in 0..DIAMETER {
+            let dx = x as f32 + 0.5 - RADIUS;
+            let dy = y as f32 + 0.5 - RADIUS;
+            if dx.hypot(dy) > RADIUS {
+                pixels.push(Color32::TRANSPARENT);
+                continue;
+            }
+            let sx = ((x as f32 / DIAMETER as f32) * pw as f32)
+                .floor()
+                .clamp(0.0, (pw - 1) as f32) as usize;
+            let sy = ((y as f32 / DIAMETER as f32) * ph as f32)
+                .floor()
+                .clamp(0.0, (ph - 1) as f32) as usize;
+            let i = (sy * pw + sx) * 4;
+            let c = Color32::from_rgba_unmultiplied(
+                patch.pixels[i],
+                patch.pixels[i + 1],
+                patch.pixels[i + 2],
+                patch.pixels[i + 3],
+            );
+            pixels.push(color_over(c, Color32::WHITE));
+        }
+    }
+    let center = Color32::from_rgba_unmultiplied(
+        patch.rgba[0],
+        patch.rgba[1],
+        patch.rgba[2],
+        patch.rgba[3],
+    );
+    paint_loupe_circle(ui, position, pixels, DIAMETER, center, dark);
+}
+
+fn paint_loupe_circle(
+    ui: &Ui,
+    position: Pos2,
+    pixels: Vec<Color32>,
+    diameter: usize,
+    color: Color32,
+    dark: bool,
+) {
+    let radius = diameter as f32 / 2.0;
     let id = egui::Id::unique("paint-eyedropper-loupe-texture");
-    let image = ColorImage::new([DIAMETER, DIAMETER], pixels);
+    let image = ColorImage::new([diameter, diameter], pixels);
     let old = ui.ctx().data(|data| data.get_temp::<TextureHandle>(id));
     let texture = if let Some(mut texture) = old {
         texture.set(image, TextureOptions::NEAREST);
@@ -864,18 +1137,17 @@ fn loupe(editor: &Editor, ui: &Ui, map: Mapping, checker: Checkerboard, position
     let painter = ui
         .ctx()
         .layer_painter(egui::LayerId::new(egui::Order::Foreground, id));
-    let rect = egui::Rect::from_center_size(position, ScreenVec::splat(DIAMETER as f32));
+    let rect = egui::Rect::from_center_size(position, ScreenVec::splat(diameter as f32));
     painter.image(
         texture.id(),
         rect,
         egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
         Color32::WHITE,
     );
-    let color = editor.color_at(center).unwrap_or_default();
-    painter.circle_stroke(position, RADIUS - 3.75, Stroke::new(7.5, color));
-    let border = Color32::from_gray(if checker.dark { 136 } else { 34 });
-    painter.circle_stroke(position, RADIUS, Stroke::new(1.0, border));
-    let center_border = if checker.dark {
+    painter.circle_stroke(position, radius - 3.75, Stroke::new(7.5, color));
+    let border = Color32::from_gray(if dark { 136 } else { 34 });
+    painter.circle_stroke(position, radius, Stroke::new(1.0, border));
+    let center_border = if dark {
         Color32::from_gray(136)
     } else {
         Color32::BLACK
@@ -901,86 +1173,174 @@ fn color_over(foreground: Color32, background: Color32) -> Color32 {
 }
 
 fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
-    let local = map.to_screen(Point::ORIGIN) - map.canvas.min;
     let dpr = ui.ctx().pixels_per_point();
-    let size = map.canvas.size() * dpr;
-    let view = matches!(editor.document, Document::Vector(_)).then_some([
-        size.x,
-        size.y,
-        map.view.zoom as f32 * dpr,
-        local.x * dpr,
-        local.y * dpr,
-    ]);
-    if editor.texture.as_ref().is_none_or(|texture| {
-        texture.vector_view != view || texture.generation != editor.generation
-    }) {
-        let image = match &editor.document {
-            Document::Vector(_) => {
-                let Some([width, height, scale, x, y]) = view else {
-                    return;
-                };
+    match &editor.document {
+        Document::Bitmap(bitmap) => {
+            let pixels = bitmap.pixels();
+            let w = pixels.width() as usize;
+            let h = pixels.height() as usize;
+            let needs_upload = editor.texture.as_ref().is_none_or(|tex| {
+                !tex.is_bitmap || tex.pixel_size != [w, h] || tex.generation != editor.generation
+            });
+            if needs_upload {
+                let dirty = editor.bitmap_dirty.take();
+                let options = TextureOptions::NEAREST;
+                if let Some(tex) = &mut editor.texture
+                    && tex.is_bitmap
+                    && tex.pixel_size == [w, h]
+                {
+                    if let Some(rect) = dirty {
+                        let x0 = (rect.x0.floor() as isize).clamp(0, w as isize) as usize;
+                        let y0 = (rect.y0.floor() as isize).clamp(0, h as isize) as usize;
+                        let x1 = (rect.x1.ceil() as isize).clamp(x0 as isize, w as isize) as usize;
+                        let y1 = (rect.y1.ceil() as isize).clamp(y0 as isize, h as isize) as usize;
+                        if x1 > x0 && y1 > y0 {
+                            let sw = x1 - x0;
+                            let sh = y1 - y0;
+                            let raw = pixels.as_raw();
+                            let mut sub = Vec::with_capacity(sw * sh * 4);
+                            for row in y0..y1 {
+                                let start = (row * w + x0) * 4;
+                                sub.extend_from_slice(&raw[start..start + sw * 4]);
+                            }
+                            let sub_img = ColorImage::from_rgba_unmultiplied([sw, sh], &sub);
+                            tex.handle.set_partial([x0, y0], sub_img, options);
+                        }
+                    } else {
+                        let full = ColorImage::from_rgba_unmultiplied([w, h], pixels.as_raw());
+                        tex.handle.set_partial([0, 0], full, options);
+                    }
+                    tex.generation = editor.generation;
+                } else {
+                    let full = ColorImage::from_rgba_unmultiplied([w, h], pixels.as_raw());
+                    let handle = ui
+                        .ctx()
+                        .load_texture("Scratch paint artwork", full, options);
+                    editor.texture = Some(CanvasTexture {
+                        handle,
+                        generation: editor.generation,
+                        is_bitmap: true,
+                        pixel_size: [w, h],
+                        vector_cache: None,
+                    });
+                }
+            } else {
+                editor.bitmap_dirty = None;
+            }
+            if let Some(tex) = &editor.texture {
+                let rect = map.rect(editor.board);
+                painter.with_clip_rect(rect).image(
+                    tex.handle.id(),
+                    rect,
+                    egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+        }
+        Document::Vector(_) => {
+            let visible = map.visible();
+            let cache_hit = editor.texture.as_ref().is_some_and(|tex| {
+                !tex.is_bitmap
+                    && tex.generation == editor.generation
+                    && tex.vector_cache.is_some_and(|cache| {
+                        (cache.zoom - map.view.zoom).abs() < 1e-6
+                            && (cache.dpr - dpr).abs() < 1e-4
+                            && visible.x0 >= cache.world_rect.x0 - 1e-4
+                            && visible.y0 >= cache.world_rect.y0 - 1e-4
+                            && visible.x1 <= cache.world_rect.x1 + 1e-4
+                            && visible.y1 <= cache.world_rect.y1 + 1e-4
+                    })
+            });
+            if !cache_hit {
                 let Some(tree) = editor.scene.as_deref() else {
                     return;
                 };
-                vector::render(tree, width.ceil() as u32, height.ceil() as u32, scale, x, y).map(
-                    |pixmap| {
-                        ColorImage::from_rgba_premultiplied(
-                            [pixmap.width() as usize, pixmap.height() as usize],
-                            pixmap.data(),
-                        )
-                    },
-                )
-            }
-            Document::Bitmap(bitmap) => {
-                let pixels = bitmap.pixels();
-                Some(ColorImage::from_rgba_unmultiplied(
-                    [pixels.width() as usize, pixels.height() as usize],
-                    pixels.as_raw(),
-                ))
-            }
-        };
-        if let Some(image) = image {
-            let options = if editor.document.is_bitmap() {
-                TextureOptions::LINEAR
-            } else {
-                TextureOptions::NEAREST
-            };
-            if let Some(texture) = &mut editor.texture {
-                texture.handle.set(image, options);
-                texture.generation = editor.generation;
-                texture.vector_view = view;
-            } else {
-                let handle = ui
+                let scale = map.view.zoom * f64::from(dpr);
+                let max_dim = ui
                     .ctx()
-                    .load_texture("Scratch paint artwork", image, options);
-                editor.texture = Some(CanvasTexture {
-                    handle,
-                    generation: editor.generation,
-                    vector_view: view,
-                });
+                    .input(|i| i.max_texture_side as f32)
+                    .min(MAX_VECTOR_TEX_DIM);
+                let margin_x = visible.width() * OVERSCAN_FRAC;
+                let margin_y = visible.height() * OVERSCAN_FRAC;
+                let mut world_rect = visible.inflate(margin_x, margin_y);
+                let raw_w = (world_rect.width() * scale).ceil() as f32;
+                let raw_h = (world_rect.height() * scale).ceil() as f32;
+                if raw_w > max_dim || raw_h > max_dim {
+                    // Shrink overscan margin so pixel size stays within `max_dim` while covering `visible`.
+                    let max_world_w = (f64::from(max_dim) / scale).max(visible.width());
+                    let max_world_h = (f64::from(max_dim) / scale).max(visible.height());
+                    let c = visible.center();
+                    world_rect = Rect::from_center_size(c, (max_world_w, max_world_h));
+                }
+                let px_w = ((world_rect.width() * scale).ceil() as u32)
+                    .clamp(1, max_dim as u32);
+                let px_h = ((world_rect.height() * scale).ceil() as u32)
+                    .clamp(1, max_dim as u32);
+                // Align world_rect right/bottom to exact integer pixel count so UV mapping is exact.
+                let exact_world_rect = Rect::from_origin_size(
+                    world_rect.origin(),
+                    (f64::from(px_w) / scale, f64::from(px_h) / scale),
+                );
+                if let Some(pixmap) = vector::render(
+                    tree,
+                    px_w,
+                    px_h,
+                    scale as f32,
+                    (-exact_world_rect.x0 * scale) as f32,
+                    (-exact_world_rect.y0 * scale) as f32,
+                ) {
+                    let img = ColorImage::from_rgba_premultiplied(
+                        [px_w as usize, px_h as usize],
+                        pixmap.data(),
+                    );
+                    let options = TextureOptions::LINEAR;
+                    let cache = Some(VectorCache {
+                        world_rect: exact_world_rect,
+                        zoom: map.view.zoom,
+                        dpr,
+                    });
+                    if let Some(tex) = &mut editor.texture
+                        && !tex.is_bitmap
+                        && tex.pixel_size == [px_w as usize, px_h as usize]
+                    {
+                        tex.handle.set_partial([0, 0], img, options);
+                        tex.generation = editor.generation;
+                        tex.vector_cache = cache;
+                    } else {
+                        let handle = ui
+                            .ctx()
+                            .load_texture("Scratch paint artwork", img, options);
+                        editor.texture = Some(CanvasTexture {
+                            handle,
+                            generation: editor.generation,
+                            is_bitmap: false,
+                            pixel_size: [px_w as usize, px_h as usize],
+                            vector_cache: cache,
+                        });
+                    }
+                }
+            }
+            if let Some(tex) = &editor.texture
+                && let Some(cache) = tex.vector_cache
+            {
+                let uv = egui::Rect::from_min_max(
+                    pos2(
+                        ((visible.x0 - cache.world_rect.x0) / cache.world_rect.width()) as f32,
+                        ((visible.y0 - cache.world_rect.y0) / cache.world_rect.height()) as f32,
+                    ),
+                    pos2(
+                        ((visible.x1 - cache.world_rect.x0) / cache.world_rect.width()) as f32,
+                        ((visible.y1 - cache.world_rect.y0) / cache.world_rect.height()) as f32,
+                    ),
+                );
+                painter.with_clip_rect(map.rect(workspace(editor.board))).image(
+                    tex.handle.id(),
+                    map.canvas,
+                    uv,
+                    Color32::WHITE,
+                );
             }
         }
-    }
-    if let Some(texture) = &editor.texture {
-        let rect = if editor.document.is_bitmap() {
-            map.rect(editor.board)
-        } else {
-            egui::Rect::from_min_size(
-                map.canvas.min,
-                vec2(size.x.ceil() / dpr, size.y.ceil() / dpr),
-            )
-        };
-        let clip = if editor.document.is_bitmap() {
-            editor.board
-        } else {
-            workspace(editor.board)
-        };
-        painter.with_clip_rect(map.rect(clip)).image(
-            texture.handle.id(),
-            rect,
-            egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
     }
 }
 
@@ -1138,16 +1498,70 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                 StrokeKind::Middle,
             );
         }
-        if editor.mode == Mode::Eraser
-            && !editor.document.is_bitmap()
-            && let GestureKind::Paint { ref points, .. } = gesture.kind
+        // Live Vector Brush & Eraser overlays (zero resvg rebuild per mousemove!).
+        if !editor.document.is_bitmap()
+            && let GestureKind::Paint { ref points, current, .. } = gesture.kind
         {
-            for point in points {
-                painter.circle_filled(
-                    map.to_screen(*point),
-                    (editor.vector_eraser * editor.view.zoom / 2.0) as f32,
-                    Color32::from_white_alpha(100),
+            if editor.mode == Mode::Brush
+                && let Some(color) = editor.fill.colors[0]
+            {
+                let width = (editor.vector_brush * editor.view.zoom) as f32;
+                let radius = width * 0.5;
+                if points.len() >= 2 {
+                    let screen_pts: Vec<Pos2> = points.iter().map(|&p| map.to_screen(p)).collect();
+                    painter.add(egui::Shape::line(screen_pts.clone(), Stroke::new(width, color)));
+                    for &p in &screen_pts {
+                        painter.circle_filled(p, radius, color);
+                    }
+                } else if let Some(&p) = points.first() {
+                    painter.circle_filled(map.to_screen(p), radius, color);
+                }
+            } else if editor.mode == Mode::Eraser {
+                for point in points {
+                    painter.circle_filled(
+                        map.to_screen(*point),
+                        (editor.vector_eraser * editor.view.zoom / 2.0) as f32,
+                        Color32::from_white_alpha(100),
+                    );
+                }
+            } else if editor.mode == Mode::Line
+                && let Document::Vector(vector) = &editor.document
+                && let Some(snap) = vector.snap_endpoint(current, 6.0 / editor.view.zoom, None)
+            {
+                painter.circle(
+                    map.to_screen(snap.point),
+                    4.0,
+                    Color32::WHITE,
+                    Stroke::new(1.5, GUIDE),
                 );
+            }
+        }
+    }
+
+    // Paint-snap guides (`paint-snap` addon)
+    if !editor.snap_guides.is_empty() {
+        for guide in &editor.snap_guides {
+            match *guide {
+                SnapGuide::Line {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    color,
+                } => {
+                    painter.line_segment(
+                        [
+                            map.to_screen(Point::new(x0, y0)),
+                            map.to_screen(Point::new(x1, y1)),
+                        ],
+                        Stroke::new(1.0, color),
+                    );
+                }
+                SnapGuide::Point { x, y, color } => {
+                    let p = map.to_screen(Point::new(x, y));
+                    painter.circle_filled(p, 5.5, Color32::from_black_alpha(48));
+                    painter.circle_filled(p, 4.0, color);
+                }
             }
         }
     }
@@ -1159,23 +1573,32 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
     {
         let world = map.to_world(pointer);
         if matches!(editor.mode, Mode::Select | Mode::Reshape | Mode::Fill)
-            && let Some(item) = editor.hit(world)
-            && !editor.selection.items().contains(&item)
             && let Document::Vector(vector) = &editor.document
         {
-            if let Some((path, transform)) = vector.anchors(item) {
-                paint_path_outline(painter, map, &path, transform, Stroke::new(1.5, GUIDE));
-            } else if let Some(bounds) = editor
-                .scene
-                .as_deref()
-                .and_then(|tree| vector::bounds(tree, item))
+            if editor.mode == Mode::Reshape {
+                if let Some(leaf) = vector.hit_leaf(world, 6.25 / editor.view.zoom)
+                    && editor.reshape_target.as_ref() != Some(&leaf)
+                    && let Some((path, transform)) = vector.anchors_at(&leaf)
+                {
+                    paint_path_outline(painter, map, &path, transform, Stroke::new(1.5, GUIDE));
+                }
+            } else if let Some(item) = editor.hit(world)
+                && !editor.selection.items().contains(&item)
             {
-                painter.rect_stroke(
-                    map.rect(bounds),
-                    0.0,
-                    Stroke::new(1.5, GUIDE),
-                    StrokeKind::Middle,
-                );
+                if let Some((path, transform)) = vector.anchors(item) {
+                    paint_path_outline(painter, map, &path, transform, Stroke::new(1.5, GUIDE));
+                } else if let Some(bounds) = editor
+                    .scene
+                    .as_deref()
+                    .and_then(|tree| vector::geometry_bounds(tree, item))
+                {
+                    painter.rect_stroke(
+                        map.rect(bounds),
+                        0.0,
+                        Stroke::new(1.5, GUIDE),
+                        StrokeKind::Middle,
+                    );
+                }
             }
         }
         if matches!(editor.mode, Mode::Brush | Mode::Eraser) {
@@ -1204,10 +1627,10 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
         }
         if editor.mode == Mode::Line
             && let Document::Vector(vector) = &editor.document
-            && let Some(snap) = vector.snap_endpoint(world, 6.0 / editor.view.zoom)
+            && let Some(snap) = vector.snap_endpoint(world, 6.0 / editor.view.zoom, None)
         {
             painter.circle(
-                map.to_screen(snap),
+                map.to_screen(snap.point),
                 4.0,
                 Color32::WHITE,
                 Stroke::new(1.5, GUIDE),
@@ -1225,47 +1648,44 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
 
     if editor.mode == Mode::Reshape {
         if let Document::Vector(vector) = &editor.document {
-            for &index in editor.selection.items() {
-                let Some((path, transform)) = vector.anchors(index) else {
+            for path_id in reshape_paths(editor, vector) {
+                let Some((path, transform)) = vector.anchors_at(&path_id) else {
                     continue;
                 };
                 paint_path_outline(painter, map, &path, transform, stroke);
-                if let Some((item, anchor)) = editor.anchor
-                    && item == index
-                    && let Some(point) = path
+                for anchor in editor.anchors.iter().filter(|a| a.path == path_id) {
+                    if let Some(point) = path
                         .elements()
-                        .get(anchor)
+                        .get(anchor.index)
                         .copied()
                         .and_then(geometry::endpoint)
-                {
-                    for control in geometry::control_handles(&path, anchor)
-                        .into_iter()
-                        .flatten()
                     {
-                        let control = map.to_screen(transform * control.point);
-                        painter.line_segment([map.to_screen(transform * point), control], stroke);
-                        painter.add(egui::Shape::convex_polygon(
-                            vec![
-                                control + vec2(0.0, -3.5),
-                                control + vec2(3.5, 0.0),
-                                control + vec2(0.0, 3.5),
-                                control + vec2(-3.5, 0.0),
-                            ],
-                            Color32::WHITE,
-                            stroke,
-                        ));
+                        for control in geometry::control_handles(&path, anchor.index)
+                            .into_iter()
+                            .flatten()
+                        {
+                            let control = map.to_screen(transform * control.point);
+                            painter
+                                .line_segment([map.to_screen(transform * point), control], stroke);
+                            painter.add(egui::Shape::convex_polygon(
+                                vec![
+                                    control + vec2(0.0, -3.5),
+                                    control + vec2(3.5, 0.0),
+                                    control + vec2(0.0, 3.5),
+                                    control + vec2(-3.5, 0.0),
+                                ],
+                                Color32::WHITE,
+                                stroke,
+                            ));
+                        }
                     }
                 }
-                for (anchor, point) in path
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, el)| geometry::endpoint(el).map(|p| (i, p)))
-                {
-                    let color = if editor.anchor == Some((index, anchor)) {
-                        GUIDE
-                    } else {
-                        Color32::WHITE
-                    };
+                for (anchor_idx, point) in geometry::unique_anchors(&path) {
+                    let selected = editor
+                        .anchors
+                        .iter()
+                        .any(|a| a.path == path_id && a.index == anchor_idx);
+                    let color = if selected { GUIDE } else { Color32::WHITE };
                     painter.circle(map.to_screen(transform * point), 4.0, color, stroke);
                 }
             }
@@ -1339,10 +1759,21 @@ fn text(editor: &mut Editor, ui: &mut Ui, map: Mapping) {
     if response.changed() {
         editor.preview_text();
     }
+    // Keep TextEdit alive while interacting with the Font dropdown or previewing fonts.
+    let in_font_dropdown = editor.font_dropdown_active
+        || editor.font_preview.is_some()
+        || ui.input(|input| {
+            input.pointer.interact_pos().is_some_and(|p| {
+                editor
+                    .font_dropdown_rect
+                    .is_some_and(|r| r.contains(p))
+            })
+        });
     if child.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
         response.surrender_focus();
         editor.cancel();
     } else if !opening
+        && !in_font_dropdown
         && (response.lost_focus()
             || child.input(|input| input.modifiers.command && input.key_pressed(egui::Key::Enter)))
     {

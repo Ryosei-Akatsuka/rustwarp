@@ -2298,6 +2298,7 @@ dependencies = [
  "js-sys",
  "rw-bridge",
  "rw-core",
+ "rw-i18n",
  "rw-theme",
  "serde",
  "serde_json",
@@ -2408,7 +2409,9 @@ version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
  "egui",
+ "flate2",
  "image",
+ "js-sys",
  "kurbo 0.13.1",
  "linesweeper",
  "resvg",
@@ -2420,6 +2423,9 @@ dependencies = [
  "rw-theme",
  "serde_json",
  "svgtypes",
+ "wasm-bindgen",
+ "web-sys",
+ "woff2-patched",
 ]
 
 [[package]]

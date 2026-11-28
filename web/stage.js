@@ -20,6 +20,7 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
     let press;
     let drag;
     let eyedropper = false;
+    let paintEyedropper = false;
     let modalBlocked = false;
     let popupBlocked = false;
     let popupRects = [];
@@ -247,6 +248,11 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
         if (!enabled) emit('stageEyedropperEnded');
     }
 
+    function setPaintEyedropper(enabled) {
+        paintEyedropper = Boolean(enabled);
+        if (paintEyedropper) finishPress(press?.point, true);
+    }
+
     function setInputBlocked(nextModal, nextPopup, rects = []) {
         const becameModal = nextModal && !modalBlocked;
         const becamePopup = nextPopup && !popupBlocked;
@@ -278,6 +284,7 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
             setEyedropper(false);
             return;
         }
+        if (paintEyedropper && inside(point)) return;
         if (modalBlocked || popupBlocked || event.target !== editorCanvas || !inside(point)) return;
         if (!press && event.button === 0) {
             press = {point, id: event.pointerId, button: 0};
@@ -480,6 +487,7 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
     return {
         resizeMonitors,
         setEyedropper,
+        setPaintEyedropper,
         sampleColor,
         setInputBlocked,
         updateMonitors(records) {
