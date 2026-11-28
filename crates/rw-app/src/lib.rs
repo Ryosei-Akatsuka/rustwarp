@@ -45,6 +45,7 @@ fn perf_now() -> f64 {
     web_assets::perf_now()
 }
 #[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
 fn perf_now() -> f64 {
     0.0
 }

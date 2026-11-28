@@ -73,7 +73,7 @@ pub(crate) fn perf_now() -> f64 {
     #[cfg(target_arch = "wasm32")]
     {
         web_sys::window()
-            .and_then(|window| window.performance().ok())
+            .and_then(|window| window.performance())
             .map_or(0.0, |performance| performance.now())
     }
     #[cfg(not(target_arch = "wasm32"))]
