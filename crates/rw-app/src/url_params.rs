@@ -13,6 +13,7 @@ pub struct UrlConfig {
     pub fullscreen: bool,
     pub settings_button: bool,
     pub fullscreen_background: Option<[u8; 4]>,
+    pub project_title: Option<String>,
     pub pixel_test: bool,
 }
 
@@ -59,7 +60,12 @@ impl UrlConfig {
         let player_hash = hash_lower == "player"
             || hash_lower.starts_with("player/")
             || hash_lower.ends_with("/player");
-        config.player_only = config.embedded || player_path || player_hash || param_truthy("player");
+        let editor_path = path_lower.ends_with("/editor") || path_lower.ends_with("/editor.html");
+        let editor_hash = hash_lower == "editor"
+            || hash_lower.starts_with("editor/")
+            || hash_lower.ends_with("/editor");
+        config.player_only = config.embedded
+            || (!editor_path && !editor_hash && (player_path || player_hash || param_truthy("player")));
 
         let fullscreen_path =
             path_lower.ends_with("/fullscreen") || path_lower.ends_with("/fullscreen.html");
@@ -79,6 +85,15 @@ impl UrlConfig {
             .find(|(k, _)| k.eq_ignore_ascii_case("fullscreen-background"))
         {
             config.fullscreen_background = parse_css_color(raw);
+        }
+
+        if let Some((_, raw)) = params
+            .iter()
+            .rev()
+            .find(|(k, _)| k.eq_ignore_ascii_case("project_title"))
+            && !raw.is_empty()
+        {
+            config.project_title = Some(raw.clone());
         }
 
         config
@@ -195,28 +210,284 @@ pub fn parse_css_color(raw: &str) -> Option<[u8; 4]> {
         return None;
     }
 
-    match s.as_str() {
-        "transparent" => Some([0, 0, 0, 0]),
-        "black" => Some([0, 0, 0, 255]),
-        "white" => Some([255, 255, 255, 255]),
-        "red" => Some([255, 0, 0, 255]),
-        "green" => Some([0, 128, 0, 255]),
-        "lime" => Some([0, 255, 0, 255]),
-        "blue" => Some([0, 0, 255, 255]),
-        "yellow" => Some([255, 255, 0, 255]),
-        "cyan" | "aqua" => Some([0, 255, 255, 255]),
-        "magenta" | "fuchsia" => Some([255, 0, 255, 255]),
-        "orange" => Some([255, 165, 0, 255]),
-        "purple" => Some([128, 0, 128, 255]),
-        "gray" | "grey" => Some([128, 128, 128, 255]),
-        "silver" => Some([192, 192, 192, 255]),
-        "navy" => Some([0, 0, 128, 255]),
-        "teal" => Some([0, 128, 128, 255]),
-        "maroon" => Some([128, 0, 0, 255]),
-        "olive" => Some([128, 128, 0, 255]),
-        "pink" => Some([255, 192, 203, 255]),
-        _ => None,
+    if let Some(inner) = s
+        .strip_prefix("hsl(")
+        .or_else(|| s.strip_prefix("hsla("))
+        .and_then(|rest| rest.strip_suffix(')'))
+    {
+        let parts: Vec<&str> = inner
+            .split([',', '/'])
+            .flat_map(|p| p.split_whitespace())
+            .filter(|p| !p.is_empty())
+            .collect();
+        if parts.len() == 3 || parts.len() == 4 {
+            let h = parse_hue(parts[0])?;
+            let sat = parse_percent(parts[1])?;
+            let lit = parse_percent(parts[2])?;
+            let a = if parts.len() == 4 {
+                parse_alpha(parts[3])?
+            } else {
+                255
+            };
+            let [r, g, b] = hsl_to_rgb(h, sat, lit);
+            return Some([r, g, b, a]);
+        }
+        return None;
     }
+
+    if let Some(named) = named_css_color(&s) {
+        return Some(named);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    if let Some(parsed) = parse_css_color_browser(&s) {
+        return Some(parsed);
+    }
+
+    None
+}
+
+fn parse_hue(s: &str) -> Option<f32> {
+    let deg = if let Some(v) = s.strip_suffix("deg") {
+        v.parse::<f32>().ok()?
+    } else if let Some(v) = s.strip_suffix("rad") {
+        v.parse::<f32>().ok()?.to_degrees()
+    } else if let Some(v) = s.strip_suffix("grad") {
+        v.parse::<f32>().ok()? * 0.9
+    } else if let Some(v) = s.strip_suffix("turn") {
+        v.parse::<f32>().ok()? * 360.0
+    } else {
+        s.parse::<f32>().ok()?
+    };
+    Some(deg.rem_euclid(360.0))
+}
+
+fn parse_percent(s: &str) -> Option<f32> {
+    let pct = s.strip_suffix('%')?;
+    Some((pct.parse::<f32>().ok()?.clamp(0.0, 100.0)) / 100.0)
+}
+
+fn hsl_to_rgb(h: f32, s: f32, l: f32) -> [u8; 3] {
+    let c = (1.0 - (2.0 * l - 1.0).abs()) * s;
+    let x = c * (1.0 - ((h / 60.0) % 2.0 - 1.0).abs());
+    let m = l - c / 2.0;
+    let (r, g, b) = if h < 60.0 {
+        (c, x, 0.0)
+    } else if h < 120.0 {
+        (x, c, 0.0)
+    } else if h < 180.0 {
+        (0.0, c, x)
+    } else if h < 240.0 {
+        (0.0, x, c)
+    } else if h < 300.0 {
+        (x, 0.0, c)
+    } else {
+        (c, 0.0, x)
+    };
+    [
+        ((r + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((g + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+        ((b + m) * 255.0).round().clamp(0.0, 255.0) as u8,
+    ]
+}
+
+#[cfg(target_arch = "wasm32")]
+fn parse_css_color_browser(raw: &str) -> Option<[u8; 4]> {
+    use wasm_bindgen::{JsCast, JsValue};
+    let document = web_sys::window()?.document()?;
+    let canvas: web_sys::HtmlCanvasElement = document.create_element("canvas").ok()?.dyn_into().ok()?;
+    let ctx = canvas.get_context("2d").ok().flatten()?;
+    let sentinel = "#010203";
+    let _ = js_sys::Reflect::set(&ctx, &JsValue::from_str("fillStyle"), &JsValue::from_str(sentinel));
+    let _ = js_sys::Reflect::set(&ctx, &JsValue::from_str("fillStyle"), &JsValue::from_str(raw));
+    let normalized = js_sys::Reflect::get(&ctx, &JsValue::from_str("fillStyle"))
+        .ok()
+        .and_then(|v| v.as_string())?;
+    if normalized == sentinel && raw != sentinel {
+        return None;
+    }
+    if normalized.starts_with('#') || normalized.starts_with("rgb") {
+        let s = normalized.trim().to_ascii_lowercase();
+        if let Some(hex) = s.strip_prefix('#') {
+            let b = hex.as_bytes();
+            if b.len() == 6 {
+                return Some([
+                    (hex_val(b[0])? << 4) | hex_val(b[1])?,
+                    (hex_val(b[2])? << 4) | hex_val(b[3])?,
+                    (hex_val(b[4])? << 4) | hex_val(b[5])?,
+                    255,
+                ]);
+            }
+        } else if let Some(inner) = s
+            .strip_prefix("rgb(")
+            .or_else(|| s.strip_prefix("rgba("))
+            .and_then(|rest| rest.strip_suffix(')'))
+        {
+            let parts: Vec<&str> = inner
+                .split([',', '/'])
+                .flat_map(|p| p.split_whitespace())
+                .filter(|p| !p.is_empty())
+                .collect();
+            if parts.len() == 3 || parts.len() == 4 {
+                let r = parse_channel(parts[0])?;
+                let g = parse_channel(parts[1])?;
+                let b = parse_channel(parts[2])?;
+                let a = if parts.len() == 4 { parse_alpha(parts[3])? } else { 255 };
+                return Some([r, g, b, a]);
+            }
+        }
+    }
+    None
+}
+
+/// Complete CSS Color Module Level 4 named colors (148 keywords + `transparent`).
+fn named_css_color(name: &str) -> Option<[u8; 4]> {
+    let rgb = match name {
+        "transparent" => return Some([0, 0, 0, 0]),
+        "aliceblue" => [0xF0, 0xF8, 0xFF],
+        "antiquewhite" => [0xFA, 0xEB, 0xD7],
+        "aqua" => [0x00, 0xFF, 0xFF],
+        "aquamarine" => [0x7F, 0xFF, 0xD4],
+        "azure" => [0xF0, 0xFF, 0xFF],
+        "beige" => [0xF5, 0xF5, 0xDC],
+        "bisque" => [0xFF, 0xE4, 0xC4],
+        "black" => [0x00, 0x00, 0x00],
+        "blanchedalmond" => [0xFF, 0xEB, 0xCD],
+        "blue" => [0x00, 0x00, 0xFF],
+        "blueviolet" => [0x8A, 0x2B, 0xE2],
+        "brown" => [0xA5, 0x2A, 0x2A],
+        "burlywood" => [0xDE, 0xB8, 0x87],
+        "cadetblue" => [0x5F, 0x9E, 0xA0],
+        "chartreuse" => [0x7F, 0xFF, 0x00],
+        "chocolate" => [0xD2, 0x69, 0x1E],
+        "coral" => [0xFF, 0x7F, 0x50],
+        "cornflowerblue" => [0x64, 0x95, 0xED],
+        "cornsilk" => [0xFF, 0xF8, 0xDC],
+        "crimson" => [0xDC, 0x14, 0x3C],
+        "cyan" => [0x00, 0xFF, 0xFF],
+        "darkblue" => [0x00, 0x00, 0x8B],
+        "darkcyan" => [0x00, 0x8B, 0x8B],
+        "darkgoldenrod" => [0xB8, 0x86, 0x0B],
+        "darkgray" | "darkgrey" => [0xA9, 0xA9, 0xA9],
+        "darkgreen" => [0x00, 0x64, 0x00],
+        "darkkhaki" => [0xBD, 0xB7, 0x6B],
+        "darkmagenta" => [0x8B, 0x00, 0x8B],
+        "darkolivegreen" => [0x55, 0x6B, 0x2F],
+        "darkorange" => [0xFF, 0x8C, 0x00],
+        "darkorchid" => [0x99, 0x32, 0xCC],
+        "darkred" => [0x8B, 0x00, 0x00],
+        "darksalmon" => [0xE9, 0x96, 0x7A],
+        "darkseagreen" => [0x8F, 0xBC, 0x8F],
+        "darkslateblue" => [0x48, 0x3D, 0x8B],
+        "darkslategray" | "darkslategrey" => [0x2F, 0x4F, 0x4F],
+        "darkturquoise" => [0x00, 0xCE, 0xD1],
+        "darkviolet" => [0x94, 0x00, 0xD3],
+        "deeppink" => [0xFF, 0x14, 0x93],
+        "deepskyblue" => [0x00, 0xBF, 0xFF],
+        "dimgray" | "dimgrey" => [0x69, 0x69, 0x69],
+        "dodgerblue" => [0x1E, 0x90, 0xFF],
+        "firebrick" => [0xB2, 0x22, 0x22],
+        "floralwhite" => [0xFF, 0xFA, 0xF0],
+        "forestgreen" => [0x22, 0x8B, 0x22],
+        "fuchsia" => [0xFF, 0x00, 0xFF],
+        "gainsboro" => [0xDC, 0xDC, 0xDC],
+        "ghostwhite" => [0xF8, 0xF8, 0xFF],
+        "gold" => [0xFF, 0xD7, 0x00],
+        "goldenrod" => [0xDA, 0xA5, 0x20],
+        "gray" | "grey" => [0x80, 0x80, 0x80],
+        "green" => [0x00, 0x80, 0x00],
+        "greenyellow" => [0xAD, 0xFF, 0x2F],
+        "honeydew" => [0xF0, 0xFF, 0xF0],
+        "hotpink" => [0xFF, 0x69, 0xB4],
+        "indianred" => [0xCD, 0x5C, 0x5C],
+        "indigo" => [0x4B, 0x00, 0x82],
+        "ivory" => [0xFF, 0xFF, 0xF0],
+        "khaki" => [0xF0, 0xE6, 0x8C],
+        "lavender" => [0xE6, 0xE6, 0xFA],
+        "lavenderblush" => [0xFF, 0xF0, 0xF5],
+        "lawngreen" => [0x7C, 0xFC, 0x00],
+        "lemonchiffon" => [0xFF, 0xFA, 0xCD],
+        "lightblue" => [0xAD, 0xD8, 0xE6],
+        "lightcoral" => [0xF0, 0x80, 0x80],
+        "lightcyan" => [0xE0, 0xFF, 0xFF],
+        "lightgoldenrodyellow" => [0xFA, 0xFA, 0xD2],
+        "lightgray" | "lightgrey" => [0xD3, 0xD3, 0xD3],
+        "lightgreen" => [0x90, 0xEE, 0x90],
+        "lightpink" => [0xFF, 0xB6, 0xC1],
+        "lightsalmon" => [0xFF, 0xA0, 0x7A],
+        "lightseagreen" => [0x20, 0xB2, 0xAA],
+        "lightskyblue" => [0x87, 0xCE, 0xFA],
+        "lightslategray" | "lightslategrey" => [0x77, 0x88, 0x99],
+        "lightsteelblue" => [0xB0, 0xC4, 0xDE],
+        "lightyellow" => [0xFF, 0xFF, 0xE0],
+        "lime" => [0x00, 0xFF, 0x00],
+        "limegreen" => [0x32, 0xCD, 0x32],
+        "linen" => [0xFA, 0xF0, 0xE6],
+        "magenta" => [0xFF, 0x00, 0xFF],
+        "maroon" => [0x80, 0x00, 0x00],
+        "mediumaquamarine" => [0x66, 0xCD, 0xAA],
+        "mediumblue" => [0x00, 0x00, 0xCD],
+        "mediumorchid" => [0xBA, 0x55, 0xD3],
+        "mediumpurple" => [0x93, 0x70, 0xDB],
+        "mediumseagreen" => [0x3C, 0xB3, 0x71],
+        "mediumslateblue" => [0x7B, 0x68, 0xEE],
+        "mediumspringgreen" => [0x00, 0xFA, 0x9A],
+        "mediumturquoise" => [0x48, 0xD1, 0xCC],
+        "mediumvioletred" => [0xC7, 0x15, 0x85],
+        "midnightblue" => [0x19, 0x19, 0x70],
+        "mintcream" => [0xF5, 0xFF, 0xFA],
+        "mistyrose" => [0xFF, 0xE4, 0xE1],
+        "moccasin" => [0xFF, 0xE4, 0xB5],
+        "navajowhite" => [0xFF, 0xDE, 0xAD],
+        "navy" => [0x00, 0x00, 0x80],
+        "oldlace" => [0xFD, 0xF5, 0xE6],
+        "olive" => [0x80, 0x80, 0x00],
+        "olivedrab" => [0x6B, 0x8E, 0x23],
+        "orange" => [0xFF, 0xA5, 0x00],
+        "orangered" => [0xFF, 0x45, 0x00],
+        "orchid" => [0xDA, 0x70, 0xD6],
+        "palegoldenrod" => [0xEE, 0xE8, 0xAA],
+        "palegreen" => [0x98, 0xFB, 0x98],
+        "paleturquoise" => [0xAF, 0xEE, 0xEE],
+        "palevioletred" => [0xDB, 0x70, 0x93],
+        "papayawhip" => [0xFF, 0xEF, 0xD5],
+        "peachpuff" => [0xFF, 0xDA, 0xB9],
+        "peru" => [0xCD, 0x85, 0x3F],
+        "pink" => [0xFF, 0xC0, 0xCB],
+        "plum" => [0xDD, 0xA0, 0xDD],
+        "powderblue" => [0xB0, 0xE0, 0xE6],
+        "purple" => [0x80, 0x00, 0x80],
+        "rebeccapurple" => [0x66, 0x33, 0x99],
+        "red" => [0xFF, 0x00, 0x00],
+        "rosybrown" => [0xBC, 0x8F, 0x8F],
+        "royalblue" => [0x41, 0x69, 0xE1],
+        "saddlebrown" => [0x8B, 0x45, 0x13],
+        "salmon" => [0xFA, 0x80, 0x72],
+        "sandybrown" => [0xF4, 0xA4, 0x60],
+        "seagreen" => [0x2E, 0x8B, 0x57],
+        "seashell" => [0xFF, 0xF5, 0xEE],
+        "sienna" => [0xA0, 0x52, 0x2D],
+        "silver" => [0xC0, 0xC0, 0xC0],
+        "skyblue" => [0x87, 0xCE, 0xEB],
+        "slateblue" => [0x6A, 0x5A, 0xCD],
+        "slategray" | "slategrey" => [0x70, 0x80, 0x90],
+        "snow" => [0xFF, 0xFA, 0xFA],
+        "springgreen" => [0x00, 0xFF, 0x7F],
+        "steelblue" => [0x46, 0x82, 0xB4],
+        "tan" => [0xD2, 0xB4, 0x8C],
+        "teal" => [0x00, 0x80, 0x80],
+        "thistle" => [0xD8, 0xBF, 0xD8],
+        "tomato" => [0xFF, 0x63, 0x47],
+        "turquoise" => [0x40, 0xE0, 0xD0],
+        "violet" => [0xEE, 0x82, 0xEE],
+        "wheat" => [0xF5, 0xDE, 0xB3],
+        "white" => [0xFF, 0xFF, 0xFF],
+        "whitesmoke" => [0xF5, 0xF5, 0xF5],
+        "yellow" => [0xFF, 0xFF, 0x00],
+        "yellowgreen" => [0x9A, 0xCD, 0x32],
+        _ => return None,
+    };
+    Some([rgb[0], rgb[1], rgb[2], 255])
 }
 
 fn parse_channel(s: &str) -> Option<u8> {

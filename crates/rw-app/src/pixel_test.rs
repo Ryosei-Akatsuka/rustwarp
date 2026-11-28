@@ -185,10 +185,11 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
         return driver.active.as_ref().map(|request| request.name.clone());
     };
     let name = request.name.as_str();
-    let _ = rw_i18n::set_locale_code(&request.locale);
+    let _ = rw_i18n::init_locale_code(&request.locale);
+    let messages = rw_i18n::vm_locale_messages_json(rw_i18n::locale());
     app.rt.send(Command::Raw {
         method: "tw.setLocale".into(),
-        args_json: serde_json::json!({"locale": request.locale}).to_string(),
+        args_json: serde_json::json!([request.locale, messages]).to_string(),
     });
 
     let state = &mut app.state;
