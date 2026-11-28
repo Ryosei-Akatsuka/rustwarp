@@ -75,14 +75,26 @@ pub fn svg_options() -> resvg::usvg::Options<'static> {
     };
     // Unknown families fall back to "Sans Serif" (the browser's `font-family: …, sans-serif`
     // behaviour used by `TextBubbleSkin.js:135`), then to any loaded face.
-    let fallback = options
-        .fontdb
-        .faces()
-        .next()
-        .map(|face| face.id);
+    let sans_serif = options.fontdb.query(&usvg::fontdb::Query {
+        families: &[usvg::fontdb::Family::Name(SCRATCH_FAMILIES[0])],
+        ..Default::default()
+    });
+    let fallback = sans_serif.or_else(|| options.fontdb.faces().next().map(|face| face.id));
     options.font_resolver = usvg::FontResolver {
         select_font: Box::new(move |font, database| {
-            usvg::FontResolver::default_font_selector()(font, database).or(fallback)
+            // `default_font_selector` honours the `Sans Serif`/`Serif` generic families, which
+            // are mapped onto the Scratch faces above, so it already covers most costumes.
+            usvg::FontResolver::default_font_selector()(font, database)
+                .or_else(|| {
+                    // One more chance: the parameters carry no resolvable family name but the
+                    // database does hold faces, so render with the Scratch default rather than
+                    // dropping the text entirely.
+                    font.families()
+                        .is_empty()
+                        .then_some(fallback)
+                        .flatten()
+                })
+                .or(fallback)
         }),
     };
     options
@@ -109,11 +121,12 @@ mod tests {
             families.iter().any(|name| name.contains("Source Serif")),
             "Serif face missing from fontdb: {families:?}"
         );
+        let query = resvg::usvg::fontdb::Query {
+            families: &[resvg::usvg::fontdb::Family::Name("Sans Serif")],
+            ..Default::default()
+        };
         assert!(
-            options.fontdb.query(&resvg::usvg::fontdb::Query {
-                families: &[resvg::usvg::fontdb::Family::Name("Sans Serif")],
-                ..Default::default()
-            }).is_some(),
+            options.fontdb.query(&query).is_some(),
             "fontdb cannot resolve the `Sans Serif` family"
         );
     }
@@ -137,7 +150,7 @@ mod tests {
         );
 
         // An embedded-bitmap costume, the shape the paint editor and Scratch produce.
-        let png = one_pixel_png();
+        let png = embedded_png();
         let image_svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10">
                 <image x="0" y="0" width="10" height="10" xlink:href="data:image/png;base64,{}"/>
@@ -154,19 +167,12 @@ mod tests {
         );
     }
 
+    /// A 2x2 opaque PNG (200, 30, 40) encoded with `tiny-skia` (already a dependency of `resvg`).
     #[cfg(not(target_arch = "wasm32"))]
-    fn one_pixel_png() -> Vec<u8> {
-        let mut out = Vec::new();
-        let image = image::RgbaImage::from_pixel(1, 1, image::Rgba([200, 30, 40, 255]));
-        image::ImageEncoder::write_image(
-            image::codecs::png::PngEncoder::new(&mut out),
-            image.as_raw(),
-            1,
-            1,
-            image::ColorType::Rgba8.into(),
-        )
-        .expect("encode test PNG");
-        out
+    fn embedded_png() -> Vec<u8> {
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(2, 2).expect("create 2x2 pixmap");
+        pixmap.fill(resvg::tiny_skia::Color::from_rgba8(200, 30, 40, 255));
+        pixmap.encode_png().expect("encode test PNG")
     }
 
     #[cfg(not(target_arch = "wasm32"))]
