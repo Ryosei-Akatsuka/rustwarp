@@ -140,6 +140,75 @@ impl From<&Theme> for Preferences {
     }
 }
 
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn css_color(color: egui::Color32) -> String {
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    if a == 255 {
+        format!("#{r:02x}{g:02x}{b:02x}")
+    } else {
+        format!("rgba({r}, {g}, {b}, {:.3})", f32::from(a) / 255.0)
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn blocks_theme_attr(blocks: BlockTheme) -> &'static str {
+    match blocks {
+        BlockTheme::Three => "three",
+        BlockTheme::Dark => "dark",
+        BlockTheme::HighContrast => "high-contrast",
+        BlockTheme::Custom => "custom",
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn document_css_properties(theme: &Theme) -> [(&'static str, egui::Color32); 30] {
+    let text_primary_transparent = if theme.mode == Mode::Dark {
+        let [r, g, b, _] = theme.text_primary.to_srgba_unmultiplied();
+        egui::Color32::from_rgba_unmultiplied(r, g, b, 191)
+    } else {
+        theme.text_primary_transparent
+    };
+    let stage = theme.stage_block_palette();
+    [
+        ("--ui-primary", theme.ui_primary),
+        ("--ui-secondary", theme.ui_secondary),
+        ("--ui-tertiary", theme.ui_tertiary),
+        ("--ui-white", theme.ui_white),
+        ("--ui-modal-background", theme.ui_modal_background),
+        ("--ui-modal-foreground", theme.ui_modal_foreground),
+        (
+            "--ui-modal-header-background",
+            theme.ui_modal_header_background,
+        ),
+        (
+            "--ui-modal-header-foreground",
+            theme.ui_modal_header_foreground,
+        ),
+        ("--ui-modal-overlay", theme.ui_modal_overlay),
+        ("--ui-black-transparent", theme.ui_black_transparent),
+        ("--text-primary", theme.text_primary),
+        ("--text-primary-transparent", text_primary_transparent),
+        ("--input-background", theme.input_background),
+        ("--popover-background", theme.popover_background),
+        ("--shadow", theme.shadow),
+        ("--looks-secondary", theme.looks_secondary),
+        ("--looks-transparent", theme.looks_transparent),
+        ("--looks-light-transparent", theme.looks_light_transparent),
+        ("--stage-block-text", stage.text),
+        ("--stage-block-motion", stage.motion.primary),
+        ("--stage-block-looks", stage.looks.primary),
+        ("--stage-block-sounds", stage.sounds.primary),
+        ("--stage-block-control", stage.control.primary),
+        ("--stage-block-event", stage.event.primary),
+        ("--stage-block-sensing", stage.sensing.primary),
+        ("--stage-block-pen", stage.pen.primary),
+        ("--stage-block-operators", stage.operators.primary),
+        ("--stage-block-data", stage.data.primary),
+        ("--stage-block-data-lists", stage.data_lists.primary),
+        ("--stage-block-more", stage.more.primary),
+    ]
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web {
 
@@ -218,15 +287,6 @@ mod web {
         }
     }
 
-    fn css_color(color: egui::Color32) -> String {
-        let [r, g, b, a] = color.to_srgba_unmultiplied();
-        if a == 255 {
-            format!("#{r:02x}{g:02x}{b:02x}")
-        } else {
-            format!("rgba({r}, {g}, {b}, {:.3})", f32::from(a) / 255.0)
-        }
-    }
-
     /// Reflect values from guiHelpers.js that the browser itself consumes.
     pub(crate) fn apply_document(theme: &Theme) {
         let Some(document) = web_sys::window().and_then(|window| window.document()) else {
@@ -238,29 +298,12 @@ mod web {
             "light"
         };
         if let Some(root) = document.document_element() {
+            let _ = root.set_attribute("data-theme-mode", scheme);
+            let _ = root.set_attribute("data-blocks-theme", blocks_theme_attr(theme.blocks));
             if let Some(root) = root.dyn_ref::<web_sys::HtmlElement>() {
                 let style = root.style();
                 let _ = style.set_property("color-scheme", scheme);
-                let text_primary_transparent = if theme.mode == Mode::Dark {
-                    let [r, g, b, _] = theme.text_primary.to_srgba_unmultiplied();
-                    egui::Color32::from_rgba_unmultiplied(r, g, b, 191)
-                } else {
-                    theme.text_primary_transparent
-                };
-                for (name, value) in [
-                    ("--looks-secondary", theme.looks_secondary),
-                    ("--looks-transparent", theme.looks_transparent),
-                    ("--ui-modal-overlay", theme.ui_modal_overlay),
-                    ("--ui-modal-background", theme.ui_modal_background),
-                    ("--ui-modal-foreground", theme.ui_modal_foreground),
-                    ("--ui-modal-header-background", theme.ui_modal_header_background),
-                    ("--ui-modal-header-foreground", theme.ui_modal_header_foreground),
-                    ("--input-background", theme.input_background),
-                    ("--ui-black-transparent", theme.ui_black_transparent),
-                    ("--text-primary", theme.text_primary),
-                    ("--text-primary-transparent", text_primary_transparent),
-                    ("--ui-white", theme.ui_white),
-                ] {
+                for (name, value) in document_css_properties(theme) {
                     let _ = style.set_property(name, &css_color(value));
                 }
             }
@@ -287,3 +330,52 @@ mod web {
 pub use web::SystemPreferenceListener;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web::apply_document;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn document_css_properties_export_gui_and_stage_block_tokens() {
+        let light = Theme::new(Mode::Light, Accent::Blue, BlockTheme::Three);
+        let props = document_css_properties(&light);
+        let find = |name: &str| {
+            props
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| css_color(*v))
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+
+        assert_eq!(find("--ui-primary"), "#e5f0ff");
+        assert_eq!(find("--ui-secondary"), "#e9f1fc");
+        assert_eq!(find("--ui-tertiary"), "#d9e3f2");
+        assert_eq!(find("--ui-white"), "#ffffff");
+        assert_eq!(find("--popover-background"), "#ffffff");
+        assert_eq!(find("--looks-secondary"), "#4c97ff");
+        assert_eq!(
+            find("--looks-light-transparent"),
+            css_color(light.looks_light_transparent)
+        );
+        assert!(find("--shadow").starts_with("rgba(0, 0, 0,"));
+        assert_eq!(find("--stage-block-text"), "#ffffff");
+        assert_eq!(find("--stage-block-motion"), "#4c97ff");
+        assert_eq!(find("--stage-block-data-lists"), "#ff661a");
+        assert_eq!(find("--stage-block-pen"), "#0fbd8c");
+
+        let dark_hc = Theme::new(Mode::Dark, Accent::Red, BlockTheme::HighContrast);
+        let dark_props = document_css_properties(&dark_hc);
+        let find_dark = |name: &str| {
+            dark_props
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| css_color(*v))
+                .unwrap_or_else(|| panic!("missing {name}"))
+        };
+        assert_eq!(find_dark("--ui-primary"), "#111111");
+        assert_eq!(find_dark("--popover-background"), "#1e1e1e");
+        assert_eq!(find_dark("--stage-block-text"), "#000000");
+        assert_eq!(find_dark("--stage-block-motion"), "#80b5ff");
+        assert_eq!(blocks_theme_attr(dark_hc.blocks), "high-contrast");
+    }
+}
