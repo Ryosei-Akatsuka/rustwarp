@@ -1,6 +1,13 @@
 import init, {start, start_addons} from './pkg/rw_app.js';
 import wasm from './pkg/rw_app_bg.wasm';
 import {createHost} from './host.js';
+import {
+    checkInvalidEmbed,
+    probeEnvironment,
+    showBrowserModal,
+    showCrashMessage,
+    showWebGlModal,
+} from './env-support.js';
 import * as addons from 'rustwarp-addons';
 import css from './style.css?raw';
 import enterIcon from '../assets/gui/components/question/icon--enter.svg?url';
@@ -162,11 +169,30 @@ async function main() {
     stylesheet.textContent = css;
     document.head.append(stylesheet);
 
+    window.rustwarpShowCrash = showCrashMessage;
+    window.rustwarpShowWebGlModal = showWebGlModal;
+    window.addEventListener('error', event => {
+        const err = event.error;
+        const msg = String(err?.message || event.message || '');
+        if (err instanceof WebAssembly.RuntimeError || /\bpanicked at\b|\bunreachable\b/i.test(msg)) {
+            showCrashMessage(err?.stack || msg);
+        }
+    });
+
+    const isAddonsPage = location.pathname.endsWith('/addons.html');
+    if (!isAddonsPage && checkInvalidEmbed()) {
+        return;
+    }
+    const envProbe = probeEnvironment({requireRenderer: !isAddonsPage});
+    if (!envProbe.ok) {
+        showBrowserModal(envProbe);
+        return;
+    }
+
     // Start fetching & streaming-compiling WASM immediately while JS initializes the VM/host.
     const wasmReady = init({module_or_path: wasm});
 
     const canvas = document.getElementById('rustwarp-canvas');
-    const isAddonsPage = location.pathname.endsWith('/addons.html');
     installKeyboardGuards(canvas, isAddonsPage);
     canvas.addEventListener('webglcontextlost', event => {
         event.preventDefault();
@@ -197,7 +223,5 @@ async function main() {
 
 main().catch(error => {
     console.error('[RustWarp] Startup failed', error);
-    const message = document.getElementById('startup-error');
-    message.textContent = `Could not start RustWarp: ${String(error)}`;
-    message.hidden = false;
+    showCrashMessage(error?.stack || error?.message || String(error));
 });
