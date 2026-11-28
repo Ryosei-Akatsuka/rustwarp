@@ -301,19 +301,32 @@ fn draw_atlas_into_canvas(
     ctx.set_text_baseline("alphabetic");
     ctx.set_fill_style_str("#ffffff");
     for draw in draws {
+        // Set font before `save()` so `restore()` preserves it and `canvas.last_font` stays valid.
         canvas.set_font(draw.style);
-        canvas
-            .ctx
-            .set_transform(
-                draw.scale,
-                0.0,
-                0.0,
-                draw.scale,
-                draw.origin_x,
-                draw.origin_y,
-            )
-            .ok()?;
-        let _ = canvas.ctx.fill_text(draw.text, 0.0, 0.0);
+        let ctx = &canvas.ctx;
+        ctx.save();
+        // Clip in unscaled strip canvas pixels so glyphs that exceed `actualBoundingBox`
+        // (common for CJK, emoji, and accented scripts) can never bleed into adjacent shelves.
+        ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0).ok()?;
+        ctx.begin_path();
+        ctx.rect(
+            draw.clip_rect[0],
+            draw.clip_rect[1],
+            draw.clip_rect[2],
+            draw.clip_rect[3],
+        );
+        ctx.clip();
+        ctx.set_transform(
+            draw.scale,
+            0.0,
+            0.0,
+            draw.scale,
+            draw.origin_x,
+            draw.origin_y,
+        )
+        .ok()?;
+        let _ = ctx.fill_text(draw.text, 0.0, 0.0);
+        ctx.restore();
     }
     Some(())
 }
