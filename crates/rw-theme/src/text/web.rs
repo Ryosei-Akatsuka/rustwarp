@@ -207,22 +207,11 @@ pub(super) fn line_metrics(
     style: TextStyle,
     line_height: Option<f32>,
 ) -> Option<(f32, f32)> {
-    // An ASCII run uses the primary font. Fallbacks such as Japanese/CJK and emoji can make the
-    // normal line box taller; bucket pure ASCII+CJK/Japanese strings to a single representative
-    // probe so non-English locales trigger 1 DOM reflow instead of hundreds.
-    let sample = if value.is_ascii() {
-        "Mg"
-    } else if value.chars().all(|c| {
-        c.is_ascii()
-            || matches!(
-                c as u32,
-                0x3000..=0x30FF | 0x4E00..=0x9FFF | 0xFF00..=0xFFEF
-            )
-    }) {
-        "Mgあ"
-    } else {
-        value
-    };
+    // An ASCII run uses the primary font. Fallbacks such as Japanese/CJK, Arabic, Hebrew, and
+    // emoji can make the normal line box taller; bucket known scripts to compact deterministic
+    // probe keys so non-English locales trigger one DOM reflow per script class instead of per run.
+    let sample = super::line_metrics_probe(value);
+    let sample = sample.as_ref();
     let key = (RunKey::new(sample, style), line_height.map(f32::to_bits));
     if let Some(metrics) = LINE_METRICS.with_borrow(|cache| cache.get(&key).copied()) {
         return Some(metrics);
