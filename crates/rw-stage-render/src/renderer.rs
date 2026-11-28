@@ -734,6 +734,30 @@ impl StageRenderer {
         self.skins.len()
     }
 
+    /// Every drawable whose skin rasterized to nothing, as `(drawable_id, width, height)`.
+    ///
+    /// Empty costumes are invisible by accident (`<image>` a rasterizer could not decode, a text
+    /// costume with an unavailable font, a corrupt bitmap) rather than by design like the stage's
+    /// 1x1 blank backdrop, so callers filter by size when that is expected.
+    pub fn blank_skins(&self) -> Vec<(DrawableId, u32, u32)> {
+        self.drawables
+            .values()
+            .filter_map(|drawable| {
+                let skin = self.skins.get(&drawable.skin_id()?)?;
+                if !skin.is_blank() {
+                    return None;
+                }
+                let [width, height] = skin.size();
+                Some((drawable.id(), width.max(0.0) as u32, height.max(0.0) as u32))
+            })
+            .collect()
+    }
+
+    /// Whether the skin's silhouette is entirely transparent.
+    pub fn skin_is_blank(&self, skin_id: SkinId) -> bool {
+        self.skins.get(&skin_id).is_some_and(Skin::is_blank)
+    }
+
     pub fn mark_skin_as_private(&mut self, skin_id: SkinId) {
         if let Some(skin) = self.skins.get_mut(&skin_id) {
             skin.set_private(true);
@@ -1025,9 +1049,9 @@ impl StageRenderer {
                     v = uv[1];
                 }
                 let mut sample = if use_nearest {
-                    silhouette.color_at_nearest([u, v])
+                    silhouette.texel_nearest([u, v])
                 } else {
-                    silhouette.color_at_linear([u, v])
+                    silhouette.texel_linear([u, v])
                 };
                 if enabled_effects != 0 {
                     sample = EffectTransform::transform_color(
@@ -1280,9 +1304,9 @@ impl StageRenderer {
                         v = uv[1];
                     }
                     let mut sample = if use_nearest {
-                        sil.color_at_nearest([u, v])
+                        sil.texel_nearest([u, v])
                     } else {
-                        sil.color_at_linear([u, v])
+                        sil.texel_linear([u, v])
                     };
                     if enabled != 0 {
                         sample = EffectTransform::transform_color(

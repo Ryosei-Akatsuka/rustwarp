@@ -1,0 +1,849 @@
+#!/usr/bin/env node
+// SPDX-License-Identifier: GPL-3.0-only
+//
+// Routing + asset-resolution verification for the built `web/dist` artifact.
+//
+// Runs a local HTTP server that reproduces Cloudflare Pages' serving rules
+// (developers.cloudflare.com/pages/configuration/serving-pages/):
+//
+//   - a real file always wins (`/main.<hash>.js`, `/static/**`, `/sw.js`, …)
+//   - `X.html` is 308-redirected to `X`
+//   - `.html` is attached for an extensionless name that has one
+//   - anything else falls back to the root `index.html` (SPA fallback)
+//
+// against the `_redirects` and `_headers` files emitted into `web/dist`, so the
+// production configuration is what gets exercised.
+//
+// Then, in real Chromium, it checks every route the router claims to support:
+// direct access, reload, see-inside / fullscreen transitions, browser back and
+// forward, `<title>`, and that no local asset request 404s.
+//
+// Usage (CI only; this repo does not run Playwright locally):
+//   node web/tests/routing.mjs [--build web/dist] [--out web/tests/out/routing.json]
+
+import assert from 'node:assert/strict';
+import {createReadStream} from 'node:fs';
+import {mkdir, readFile, readdir, stat, writeFile} from 'node:fs/promises';
+import {createServer} from 'node:http';
+import {createRequire} from 'node:module';
+import {dirname, extname, join, resolve, sep} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+import {DEFAULT_PROJECT_ID, generateRoutePath, resolveRoute} from '../routing.js';
+
+const require = createRequire(import.meta.url);
+const HERE = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(HERE, '..', '..');
+const {chromium} = require(process.env.PLAYWRIGHT_MODULE ?? join(ROOT, 'tools/pixeldiff/node_modules/playwright'));
+
+const args = process.argv.slice(2);
+const argValue = (name, fallback) => {
+    const index = args.indexOf(name);
+    return index >= 0 && args[index + 1] ? args[index + 1] : fallback;
+};
+const BUILD = resolve(ROOT, argValue('--build', 'web/dist'));
+const OUT = resolve(ROOT, argValue('--out', 'web/tests/out/routing.json'));
+const TIMEOUT = Number(process.env.ROUTING_TIMEOUT_MS ?? 120_000);
+
+// Hosted runners have no GPU; scratch-render needs SwiftShader there.
+const GPU_ARGS = (process.env.ROUTING_GPU_ARGS ?? [
+    '--use-angle=swiftshader',
+    '--enable-unsafe-swiftshader',
+    '--enable-unsafe-webgpu',
+    '--enable-features=Vulkan',
+    '--use-vulkan=swiftshader',
+    '--use-webgpu-adapter=swiftshader',
+    '--ignore-gpu-blocklist',
+].join(' ')).split(/\s+/).filter(Boolean);
+
+const MIME = {
+    '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
+    '.js': 'text/javascript; charset=utf-8', '.json': 'application/json',
+    '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg',
+    '.gif': 'image/gif', '.wav': 'audio/wav', '.mp3': 'audio/mpeg',
+    '.ttf': 'font/ttf', '.woff': 'font/woff', '.woff2': 'font/woff2',
+    '.wasm': 'application/wasm', '.gz': 'application/octet-stream',
+    '.ico': 'image/x-icon',
+};
+
+/** Parses the Cloudflare `_headers` file into `[{pattern, headers}]` blocks. */
+async function parseHeaders(file) {
+    let text = '';
+    try {
+        text = await readFile(file, 'utf8');
+    } catch {
+        return [];
+    }
+    const blocks = [];
+    let current = null;
+    for (const line of text.split('\n')) {
+        if (!line.trim() || line.trimStart().startsWith('#')) continue;
+        if (!/^\s/.test(line)) {
+            current = {pattern: line.trim(), headers: []};
+            blocks.push(current);
+        } else if (current) {
+            const match = /^\s*([^:]+):\s*(.*)$/.exec(line);
+            if (match) current.headers.push([match[1].trim(), match[2].trim()]);
+        }
+    }
+    return blocks;
+}
+
+/**
+ * Cloudflare matches `*` as one greedy splat and `:name` as one path segment.
+ * Returns the captured splat, `null` for no segment, or `false` for no match.
+ */
+function matchRule(pattern, pathname) {
+    if (!pattern.includes('*') && !pattern.includes(':')) return pathname === pattern ? null : false;
+    const source = pattern
+        .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+        .replace(/:([A-Za-z]\w*)/g, '[^/]+')
+        .replace('*', '(.*)');
+    const match = new RegExp(`^${source}$`).exec(pathname);
+    return match === null ? false : (match[1] ?? null);
+}
+
+/** Applies `_headers` in file order, honouring `! Name` detaches. */
+function headersFor(blocks, pathname) {
+    const headers = new Map();
+    for (const {pattern, headers: entries} of blocks) {
+        if (matchRule(pattern, pathname) === false) continue;
+        for (const [name, value] of entries) {
+            if (name.startsWith('!')) headers.delete(name.slice(1).trim());
+            else headers.set(name, value);
+        }
+    }
+    return Object.fromEntries(headers);
+}
+
+/** Parses `_redirects` into `[{source, destination, code}]`. */
+async function parseRedirects(file) {
+    let text = '';
+    try {
+        text = await readFile(file, 'utf8');
+    } catch {
+        return [];
+    }
+    return text.split('\n')
+        .map(line => line.trim())
+        .filter(line => line && !line.startsWith('#'))
+        .map(line => {
+            const [source, destination, code] = line.split(/\s+/);
+            return {source, destination, code: Number(code ?? 302)};
+        });
+}
+
+async function startPagesServer(build) {
+    const headers = await parseHeaders(join(build, '_headers'));
+    const redirects = await parseRedirects(join(build, '_redirects'));
+    const files = new Set();
+    const walk = async (directory, prefix = '/') => {
+        for (const entry of await readdir(directory, {withFileTypes: true})) {
+            if (entry.name.startsWith('_')) continue;
+            const path = join(directory, entry.name);
+            const url = `${prefix}${entry.name}`;
+            if (entry.isDirectory()) await walk(path, `${url}/`);
+            else if (entry.isFile()) files.add(url);
+        }
+    };
+    await walk(build);
+
+    const missing = [];
+
+    const server = createServer(async (request, response) => {
+        const pathname = decodeURIComponent(new URL(request.url, 'http://pages.local').pathname);
+        const base = headersFor(headers, pathname);
+        const send = (status, file, extra = {}) => {
+            response.writeHead(status, {
+                ...base,
+                'Content-Type': MIME[extname(file)] ?? 'application/octet-stream',
+                'Document-Isolation-Policy': 'isolate-and-credentialless',
+                ...extra,
+            });
+            if (request.method === 'HEAD' || status === 304) {
+                response.end();
+            } else {
+                createReadStream(file).on('error', () => response.destroy()).pipe(response);
+            }
+        };
+
+        // 1. Pages strips `.html` with a 308 (`/editor.html` → `/editor`) *before*
+        //    serving, so the real `editor.html` file existing does not prevent the
+        //    redirect. The production E2E asserts that redirect.
+        if (pathname.endsWith('.html') && files.has(pathname)) {
+            response.writeHead(308, {...base, Location: pathname.slice(0, -5)}).end();
+            return;
+        }
+
+        // 2. Real files win over rewrites, exactly like Pages.
+        if (pathname.endsWith('/') && files.has(`${pathname}index.html`)) {
+            return send(200, join(build, `${pathname}index.html`));
+        }
+        if (files.has(pathname)) return send(200, join(build, pathname));
+
+        // 3. Extensionless name that has an `.html` file (`/editor` → editor.html).
+        if (!extname(pathname) && files.has(`${pathname}.html`)) {
+            return send(200, join(build, `${pathname}.html`));
+        }
+
+        // 4. `_redirects` rules, in file order (Cloudflare applies them regardless
+        // of whether an asset matched, so this is not reached for real files above).
+        for (const rule of redirects) {
+            const splat = matchRule(rule.source, pathname);
+            if (splat === false) continue;
+            const destination = rule.destination.replace(':splat', splat ?? '');
+            // `200` is a proxy: serve the destination content at the original URL.
+            // Anything else is a redirect, and 404/451 would be a "not found" stub,
+            // which Cloudflare does not support in `_redirects` either.
+            if (rule.code !== 200) continue;
+            const target = destination.split('?')[0];
+            const file = files.has(target) ? join(build, target) : join(build, 'index.html');
+            return send(200, file);
+        }
+
+        // 5. SPA fallback: any other path is the app shell.
+        if (files.has('/index.html')) return send(200, join(build, 'index.html'));
+
+        missing.push(pathname);
+        response.writeHead(404, {...base, 'Content-Type': 'text/plain'}).end();
+    });
+
+    await new Promise((done, fail) => {
+        server.once('error', fail);
+        server.listen(0, '127.0.0.1', done);
+    });
+    return {
+        origin: `http://127.0.0.1:${server.address().port}`,
+        missing,
+        close: async () => {
+            server.closeAllConnections();
+            await new Promise(done => server.close(done));
+        },
+    };
+}
+
+/* ------------------------------------------------------------------ */
+/* Browser checks                                                      */
+/* ------------------------------------------------------------------ */
+
+const results = [];
+const records = [];
+const add = async (section, id, title, run) => {
+    const started = Date.now();
+    try {
+        const details = await run();
+        results.push({section, id, title, pass: true, details, ms: Date.now() - started});
+        console.log(`PASS ${section} ${id} — ${title}`);
+    } catch (error) {
+        results.push({
+            section, id, title, pass: false,
+            details: {message: error.message.split('\n').slice(0, 20).join('\n')},
+            ms: Date.now() - started,
+        });
+        console.log(`FAIL ${section} ${id} — ${title}\n  ${error.message}`);
+    }
+};
+
+function expect(label, condition, extra = '') {
+    if (!condition) throw new Error(`${label}${extra ? ` (${extra})` : ''}`);
+}
+
+const measure = page => page.evaluate(() => ({
+    pathname: location.pathname,
+    search: location.search,
+    hash: location.hash,
+    title: document.title,
+    playerOnly: window.rustwarpHost?.playerOnly ?? null,
+    projectId: window.vm?.runtime?.targets ? true : null,
+    targeting: window.vm?.editingTarget?.getName?.() ?? null,
+    stageVisible: Boolean(document.getElementById('stage')?.offsetWidth),
+    canvas: Boolean(document.getElementById('rustwarp-canvas')?.width > 0),
+}));
+
+async function waitForEditor(page) {
+    await page.waitForFunction(() => {
+        const canvas = document.getElementById('rustwarp-canvas');
+        return Boolean(window.vm?.runtime?.targets?.length) &&
+            Boolean(canvas && canvas.width > 0 && canvas.height > 0);
+    }, null, {timeout: TIMEOUT});
+}
+
+/**
+ * Watches every local request on the page and returns the ones that did not
+ * resolve to a 2xx/304. Asset resolution at nested paths is the whole point of
+ * the webpack `publicPath` change, so this is the primary assertion.
+ *
+ * Aborted requests are ignored: navigating (the deliberate `reload()` below)
+ * cancels in-flight font and WASM fetches, which surfaces as
+ * `net::ERR_ABORTED` and is not an asset-resolution failure. A genuinely
+ * unresolvable URL still appears either as an HTTP status >= 400 or as a
+ * non-abort network error.
+ */
+function trackResponses(page, origin) {
+    const bad = [];
+    const seen = [];
+    page.on('response', response => {
+        const url = response.url();
+        if (!url.startsWith(origin)) return;
+        seen.push({url, status: response.status()});
+        const status = response.status();
+        if (status >= 400) bad.push({url, status});
+    });
+    page.on('requestfailed', request => {
+        if (!request.url().startsWith(origin)) return;
+        const errorText = request.failure()?.errorText ?? '';
+        if (/ERR_ABORTED/.test(errorText)) return;
+        bad.push({url: request.url(), status: errorText || 'failed'});
+    });
+    return {bad, seen};
+}
+
+/**
+ * Sends a `raw` host command and returns the resulting route state, polling in
+ * the page so a failure reports the real pathname / mode instead of only a
+ * timeout. The Rust UI owns the mode, so the host handler is what a menu click
+ * ultimately calls (`tw.setInEditor` from rw-gui/src/menu_bar.rs:1727).
+ */
+async function driveRoute(page, command, accept, timeout = 20_000) {
+    const deadline = Date.now() + timeout;
+    let state = null;
+    // Sample immediately, after a microtask, and after the command settles: a push
+    // that is reverted by the UI (`tw.setInEditor` echo) shows up as an intermediate
+    // pathname, while a never-executed `syncHistoryUrl` shows nothing at all.
+    const trace = await page.evaluate(async payload => {
+        window.__routingErrors = [];
+        window.__routingPageErrors = [];
+        window.__routingConsole = [];
+        // `reportError` (web/host.js) logs every swallowed command failure here, and
+        // `enqueue` catches handler exceptions into it, so this is the only place a
+        // failed route command shows up.
+        if (!window.__routingConsoleHooked) {
+            window.__routingConsoleHooked = true;
+            const original = console.error;
+            console.error = (...args) => {
+                window.__routingConsole.push(args.map(arg =>
+                    String(arg?.stack || arg?.message || arg)).join(' '));
+                original.apply(console, args);
+            };
+        }
+        for (const type of ['error', 'unhandledrejection']) {
+            window.addEventListener(type, event => {
+                window.__routingPageErrors.push(String(event.reason?.stack || event.message || event.reason));
+            }, {once: true});
+        }
+        const snap = () => ({
+            pathname: location.pathname,
+            search: location.search,
+            hash: location.hash,
+            playerOnly: window.rustwarpHost?.playerOnly ?? null,
+            canonical: document.querySelector('link[rel=canonical]')?.getAttribute('href') ?? null,
+            historyLength: history.length,
+            historyState: history.state,
+            bodyBg: getComputedStyle(document.body).backgroundColor,
+            htmlStyleBg: document.documentElement.style.background,
+            errors: [...window.__routingErrors],
+            pageErrors: [...window.__routingPageErrors],
+            console: [...window.__routingConsole],
+        });
+        const before = snap();
+        window.rustwarpHost.send(JSON.stringify(payload));
+        const immediate = snap();
+        await Promise.resolve();
+        const microtask = snap();
+        await new Promise(resolve => setTimeout(resolve, 150));
+        return {before, immediate, microtask, settled: snap()};
+    }, command);
+    state = trace.settled;
+    while (Date.now() < deadline) {
+        if (accept(state)) {
+            const {settled, ...rest} = trace;
+            return {...state, trace: rest};
+        }
+        await page.waitForTimeout(50);
+        state = await page.evaluate(() => ({
+            pathname: location.pathname,
+            search: location.search,
+            hash: location.hash,
+            playerOnly: window.rustwarpHost?.playerOnly ?? null,
+            canonical: document.querySelector('link[rel=canonical]')?.getAttribute('href') ?? null,
+            errors: window.__routingErrors ?? [],
+        }));
+    }
+    const {settled: _settled, ...rest} = trace;
+    throw new Error(`route did not update: ${JSON.stringify({state, trace: rest})}`);
+}
+
+const ROUTES = [
+    {path: '/', mode: 'editor'},
+    {path: '/editor', mode: 'editor'},
+    {path: '/fullscreen', mode: 'fullscreen'},
+    {path: '/embed', mode: 'embed'},
+    {path: '/addons', mode: 'addons'},
+    {path: '/addons.html', mode: 'addons', redirect: '/addons'},
+    {path: '/editor.html', mode: 'editor', redirect: '/editor'},
+    {path: '/fullscreen.html', mode: 'fullscreen', redirect: '/fullscreen'},
+    {path: '/embed.html', mode: 'embed', redirect: '/embed'},
+    {path: '/10128407', mode: 'player'},
+    {path: '/10128407/editor', mode: 'editor'},
+    {path: '/10128407/fullscreen', mode: 'fullscreen'},
+    {path: '/10128407/embed', mode: 'embed'},
+    {path: '/10128407/', mode: 'player'},
+];
+
+async function main() {
+    const buildInfo = await stat(BUILD).catch(() => null);
+    assert.ok(buildInfo?.isDirectory(), `missing build directory ${BUILD}`);
+
+    const site = await startPagesServer(BUILD);
+    console.log(`Serving ${BUILD} at ${site.origin} with Cloudflare Pages rules`);
+
+    // The pure router must agree with the expected mode for every route before
+    // a browser is involved; a mismatch there is a routing-model bug.
+    for (const route of ROUTES) {
+        await add('Model', `model_${route.path}`, `${route.path} resolves as ${route.mode}`, () => {
+            const resolved = resolveRoute({pathname: route.path.replace(/\.html$/, '')});
+            const actual = resolved.addons ? 'addons' : resolved.fullscreen ? 'fullscreen'
+                : resolved.embedded ? 'embed' : resolved.playerOnly ? 'player' : 'editor';
+            expect('mode', actual === route.mode, `${actual} != ${route.mode}`);
+            return {mode: actual, projectId: resolved.projectId};
+        });
+    }
+
+    await add('Model', 'canonical_hash', '`/#10128407` canonicalises to `/10128407`', async () => {
+        const {canonicalizeHashRoute} = await import('../routing.js');
+        const next = canonicalizeHashRoute({pathname: '/', search: '', hash: '#10128407'});
+        expect('canonical path', next === '/10128407', String(next));
+        const withQuery = canonicalizeHashRoute({pathname: '/', search: '?fps=60', hash: '#10128407'});
+        expect('search preserved', withQuery === '/10128407?fps=60', String(withQuery));
+        return {next, withQuery};
+    });
+
+    await add('Model', 'routing_exports', 'every routing helper host.js imports exists', async () => {
+        // A missing named export is `undefined` at runtime in the bundle (webpack
+        // only warns), which silently disabled the URL push once already.
+        const routing = await import('../routing.js');
+        const required = [
+            'canonicalProjectUrl', 'canonicalizeHashRoute', 'generateRoutePath',
+            'resolveRoute', 'runtimeSearchParams', 'searchParamsToString',
+            'readHashRoute', 'splitWildcardPath',
+        ];
+        const missing = required.filter(name => typeof routing[name] !== 'function');
+        expect('all exports present', missing.length === 0, `missing: ${missing.join(', ')}`);
+        return {required};
+    });
+
+    await add('Model', 'generate_route_path', 'generateRoutePath matches TurboWarp shape', async () => {
+        expect('editor id', generateRoutePath({projectId: '104', playerOnly: false}) === '/104/editor');
+        expect('player id', generateRoutePath({projectId: '104', playerOnly: true}) === '/104');
+        expect('fullscreen id', generateRoutePath({projectId: '104', fullscreen: true}) === '/104/fullscreen');
+        expect('editor default', generateRoutePath({projectId: DEFAULT_PROJECT_ID, playerOnly: false}) === '/editor');
+        expect('player default', generateRoutePath({projectId: DEFAULT_PROJECT_ID, playerOnly: true}) === '/');
+        return {ok: true};
+    });
+
+    const browser = await chromium.launch({
+        channel: 'chromium',
+        executablePath: process.env.CHROMIUM_PATH,
+        headless: process.env.ROUTING_HEADLESS !== '0',
+        args: GPU_ARGS,
+    });
+
+    try {
+        // Keep the run independent of Scratch's CDN.
+        const context = await browser.newContext({
+            viewport: {width: 1280, height: 720},
+            locale: 'en-US',
+        });
+        const projectBytes = await readFile(join(ROOT, 'web/default-project/project.json'));
+        const svg = await readFile(join(ROOT, 'web/default-project/dango-cat.svg'));
+        await context.route('https://projects.scratch.mit.edu/**', route => route.fulfill({
+            status: 200, contentType: 'application/json', body: projectBytes,
+            headers: {'access-control-allow-origin': '*'},
+        }));
+        await context.route('https://assets.scratch.mit.edu/**', route => route.fulfill({
+            status: 200, contentType: 'image/svg+xml', body: svg,
+            headers: {'access-control-allow-origin': '*'},
+        }));
+        await context.route(/^https:\/\/trampoline\.turbowarp\.(?:org|xyz)\//, route => route.fulfill({
+            status: 200, contentType: 'application/json', body: '[]',
+            headers: {'access-control-allow-origin': '*'},
+        }));
+
+        // ---- Direct access + reload at every route ------------------------
+        for (const route of ROUTES) {
+            await add('Direct', `direct_${route.path}`, `${route.path} boots and reloads without a 404 asset`,
+                async () => {
+                    const page = await context.newPage();
+                    page.setDefaultTimeout(TIMEOUT);
+                    const watch = trackResponses(page, site.origin);
+                    try {
+                        const response = await page.goto(`${site.origin}${route.path}`, {
+                            waitUntil: 'domcontentloaded',
+                            timeout: TIMEOUT,
+                        });
+                        expect('HTTP status', response.status() === 200, String(response.status()));
+                        if (route.mode === 'addons') {
+                            await page.waitForFunction(() => {
+                                const canvas = document.getElementById('rustwarp-canvas');
+                                return document.title.startsWith('Addon Settings') &&
+                                    Boolean(canvas && canvas.width > 100 && canvas.height > 100);
+                            }, null, {timeout: TIMEOUT});
+                            expect('no VM on /addons', await page.evaluate(() => typeof window.vm === 'undefined'));
+                        } else {
+                            await waitForEditor(page);
+                        }
+                        const before = await measure(page);
+                        expect('final path', before.pathname === (route.redirect ?? route.path),
+                            `${before.pathname} != ${route.redirect ?? route.path}`);
+
+                        // Reload at the same depth: this is the case that used to
+                        // request `/<id>/main.<hash>.js` and receive HTML.
+                        await page.reload({waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+                        if (route.mode === 'addons') {
+                            await page.waitForFunction(() => document.title.startsWith('Addon Settings'),
+                                null, {timeout: TIMEOUT});
+                        } else {
+                            await waitForEditor(page);
+                        }
+                        const after = await measure(page);
+                        expect('path after reload', after.pathname === before.pathname);
+                        expect('no local 4xx', watch.bad.length === 0, JSON.stringify(watch.bad.slice(0, 5)));
+                        expect('loaded the hashed bundle', watch.seen.some(item =>
+                            /^\/(?:main|early-preload|external-assets)\.[0-9a-f]+\.js$/.test(new URL(item.url).pathname)));
+                        return {pathname: after.pathname, requests: watch.seen.length};
+                    } finally {
+                        await page.close();
+                    }
+                });
+        }
+
+        // ---- Absolute asset URLs, whatever the depth ----------------------
+        await add('Assets', 'asset_urls_rooted', 'nested routes request assets from the origin root', async () => {
+            const page = await context.newPage();
+            page.setDefaultTimeout(TIMEOUT);
+            const watch = trackResponses(page, site.origin);
+            try {
+                await page.goto(`${site.origin}/10128407/editor`, {
+                    waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                });
+                await waitForEditor(page);
+                const scripts = await page.evaluate(() => Array.from(document.querySelectorAll('script[src]'))
+                    .map(script => new URL(script.src).pathname));
+                expect('rooted scripts', scripts.every(path => path.startsWith('/') && !path.startsWith('/10128407/')),
+                    JSON.stringify(scripts));
+                const wasm = watch.seen.filter(item => new URL(item.url).pathname.endsWith('.wasm'));
+                expect('wasm loaded', wasm.length > 0, JSON.stringify(watch.seen.map(i => i.url).slice(0, 10)));
+                const icon = await page.evaluate(() =>
+                    new URL(document.querySelector('link[rel=icon]').getAttribute('href'), location.href).pathname);
+                expect('rooted favicon', icon === '/favicon.ico', icon);
+                return {scripts, icon};
+            } finally {
+                await page.close();
+            }
+        });
+
+        await add('Assets', 'sw_and_fonts', 'service worker and static fonts resolve at a nested route', async () => {
+            const page = await context.newPage();
+            page.setDefaultTimeout(TIMEOUT);
+            const watch = trackResponses(page, site.origin);
+            try {
+                await page.goto(`${site.origin}/10128407/fullscreen`, {
+                    waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                });
+                await waitForEditor(page);
+                const sw = await page.evaluate(async () => {
+                    const response = await fetch('/sw.js');
+                    const text = await response.text();
+                    return {status: response.status, cacheable: /rustwarp-static-/.test(text)};
+                });
+                expect('sw.js 200', sw.status === 200, String(sw.status));
+                expect('sw.js is the worker', sw.cacheable);
+                const fonts = await page.evaluate(async () => {
+                    const urls = ['/static/fonts/NotoSans-Medium.ttf'];
+                    const statuses = [];
+                    for (const url of urls) statuses.push((await fetch(url)).status);
+                    return statuses;
+                });
+                expect('font 200', fonts.every(status => status === 200), JSON.stringify(fonts));
+                expect('no local 4xx', watch.bad.length === 0, JSON.stringify(watch.bad.slice(0, 5)));
+                return {sw, fonts};
+            } finally {
+                await page.close();
+            }
+        });
+
+        // ---- See inside / See project page / fullscreen -------------------
+        await add('Transitions', 'player_editor_roundtrip',
+            '`/10128407` → editor → player updates the pathname each time', async () => {
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                try {
+                    await page.goto(`${site.origin}/10128407`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    await waitForEditor(page);
+                    const player = await measure(page);
+                    expect('starts player-only', player.playerOnly === true);
+                    expect('player path', player.pathname === '/10128407', player.pathname);
+
+                    // "See inside" flips mode through `tw.setInEditor`, the same
+                    // command the Rust menu bar sends (rw-gui menu_bar.rs:1727).
+                    const editor = await driveRoute(page,
+                        {type: 'raw', method: 'tw.setInEditor', args_json: '[true]'},
+                        state => state.pathname === '/10128407/editor');
+                    expect('editor mode', editor.playerOnly === false, JSON.stringify(editor));
+
+                    const back = await driveRoute(page,
+                        {type: 'raw', method: 'tw.setInEditor', args_json: '[false]'},
+                        state => state.pathname === '/10128407');
+                    expect('player mode restored', back.playerOnly === true, JSON.stringify(back));
+                    return {player: player.pathname, editor: editor.pathname};
+                } finally {
+                    await page.close();
+                }
+            });
+
+        await add('Transitions', 'fullscreen_toggle',
+            'fullscreen transition pushes `/<id>/fullscreen` and back', async () => {
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                try {
+                    await page.goto(`${site.origin}/10128407/editor`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    await waitForEditor(page);
+                    // The stage header dispatches `setFullScreen(true)` and the state
+                    // manager pushes `/<id>/fullscreen` (scratch-gui
+                    // containers/stage-header.jsx:101, tw-state-manager-hoc.jsx:384-399).
+                    const full = await driveRoute(page,
+                        {type: 'raw', method: 'tw.syncRoute', args_json: '[false,true]'},
+                        state => state.pathname === '/10128407/fullscreen');
+                    expect('search preserved', full.search === '', full.search);
+
+                    const restored = await driveRoute(page,
+                        {type: 'raw', method: 'tw.syncRoute', args_json: '[false,false]'},
+                        state => state.pathname === '/10128407/editor');
+                    expect('back to the editor', restored.playerOnly === false, JSON.stringify(restored));
+                    return {fullscreen: full.pathname, restored: restored.pathname};
+                } finally {
+                    await page.close();
+                }
+            });
+
+        await add('Transitions', 'query_preserved',
+            '`?fps=60&turbo` survives editor ↔ player transitions', async () => {
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                try {
+                    await page.goto(`${site.origin}/10128407/editor?fps=60&turbo`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    await waitForEditor(page);
+                    const state = await driveRoute(page,
+                        {type: 'raw', method: 'tw.setInEditor', args_json: '[false]'},
+                        next => next.pathname === '/10128407');
+                    const params = new URLSearchParams(state.search);
+                    expect('fps kept', params.get('fps') === '60', state.search);
+                    expect('turbo kept', params.has('turbo'), state.search);
+                    return {search: state.search};
+                } finally {
+                    await page.close();
+                }
+            });
+
+        await add('Transitions', 'title_updates',
+            '`<title>` follows the project metadata rules', async () => {
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                try {
+                    await page.goto(`${site.origin}/editor`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    await waitForEditor(page);
+                    // The wasm UI owns `document.title`; it sets the default title once
+                    // the project metadata event has been applied.
+                    await page.waitForFunction(
+                        () => document.title === 'RustWarp - Run Scratch projects faster',
+                        null, {timeout: 30_000},
+                    );
+                    await page.evaluate(() => window.rustwarpHost.send(JSON.stringify({
+                        type: 'raw', method: 'setProjectTitle', args_json: '["Routing smoke"]',
+                    })));
+                    await page.evaluate(() => window.rustwarpHost.resyncState());
+                    await page.waitForFunction(() => document.title === 'Routing smoke - RustWarp',
+                        null, {timeout: 30_000});
+                    return {ok: true};
+                } finally {
+                    await page.close();
+                }
+            });
+
+        // ---- Browser back / forward --------------------------------------
+        await add('History', 'back_forward',
+            'browser back/forward restore the mode and the project id', async () => {
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                try {
+                    await page.goto(`${site.origin}/10128407/editor`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    await waitForEditor(page);
+                    // Enter player mode from the editor, so history has two entries:
+                    // `/10128407/editor` then `/10128407`.
+                    const player = await driveRoute(page,
+                        {type: 'raw', method: 'tw.setInEditor', args_json: '[false]'},
+                        state => state.pathname === '/10128407');
+
+                    await page.goBack({waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+                    await page.waitForFunction(() => location.pathname === '/10128407/editor',
+                        null, {timeout: TIMEOUT});
+                    await waitForEditor(page);
+                    const back = await measure(page);
+                    expect('back to editor', back.playerOnly === false, String(back.playerOnly));
+
+                    await page.goForward({waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+                    await page.waitForFunction(() => location.pathname === '/10128407',
+                        null, {timeout: TIMEOUT});
+                    const forward = await measure(page);
+                    expect('forward to player', forward.playerOnly === true, String(forward.playerOnly));
+                    return {player: player.pathname, back: back.pathname, forward: forward.pathname};
+                } finally {
+                    await page.close();
+                }
+            });
+
+        await add('History', 'hash_normalised',
+            '`/#10128407` loads the project and rewrites to `/10128407`', async () => {
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                try {
+                    await page.goto(`${site.origin}/#10128407`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    await waitForEditor(page);
+                    await page.waitForFunction(() => location.hash === '',
+                        null, {timeout: 30_000});
+                    const state = await measure(page);
+                    expect('pathname', state.pathname === '/10128407', state.pathname);
+                    expect('hash cleared', state.hash === '', state.hash);
+                    return state.pathname;
+                } finally {
+                    await page.close();
+                }
+            });
+
+        await add('History', 'project_url_param',
+            '`?project_url=` loads without inventing a project id', async () => {
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                const watch = trackResponses(page, site.origin);
+                try {
+                    const url = encodeURIComponent('https://projects.scratch.mit.edu/10128407');
+                    await page.goto(`${site.origin}/editor?project_url=${url}`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    await waitForEditor(page);
+                    const state = await measure(page);
+                    expect('pathname', state.pathname === '/editor', state.pathname);
+                    expect('param kept', state.search.includes('project_url='), state.search);
+                    expect('no local 4xx', watch.bad.length === 0, JSON.stringify(watch.bad.slice(0, 5)));
+                    return {search: state.search};
+                } finally {
+                    await page.close();
+                }
+            });
+
+        // ---- Headers ------------------------------------------------------
+        await add('Headers', 'cache_control',
+            'hashed bundles stay immutable, wildcard routes revalidate', async () => {
+                const shell = await fetch(`${site.origin}/10128407/editor`);
+                expect('shell 200', shell.status === 200, String(shell.status));
+                expect('shell no-cache', /no-cache/.test(shell.headers.get('cache-control') ?? ''),
+                    String(shell.headers.get('cache-control')));
+                const html = await shell.text();
+                const bundle = /src="?([^" ]*main\.[0-9a-f]+\.js)/.exec(html)?.[1];
+                expect('hashed bundle in html', Boolean(bundle), html.slice(0, 200));
+                const asset = await fetch(`${site.origin}${bundle}`);
+                expect('bundle 200', asset.status === 200, String(asset.status));
+                const cache = asset.headers.get('cache-control') ?? '';
+                expect('bundle immutable', /immutable/.test(cache), cache);
+                expect('bundle not no-cache', !/no-cache/.test(cache), cache);
+                return {bundle, cache};
+            });
+
+        await add('Headers', 'document_isolation',
+            'every response keeps Document-Isolation-Policy', async () => {
+                const response = await fetch(`${site.origin}/10128407/embed`);
+                expect('header', response.headers.get('document-isolation-policy') === 'isolate-and-credentialless',
+                    String(response.headers.get('document-isolation-policy')));
+                return {ok: true};
+            });
+
+        // ---- Server-side integrity ---------------------------------------
+        await add('Server', 'html_assets_resolve',
+            'every asset the served shell references resolves to a real file', async () => {
+                // This is the regression guard for the relative-`publicPath` bug: at
+                // `/10128407/editor` the shell used to reference `main.<hash>.js`,
+                // which the browser resolved to `/10128407/main.<hash>.js` and
+                // received as index.html again (a 200 that is not JavaScript).
+                const response = await fetch(`${site.origin}/10128407/editor`);
+                const html = await response.text();
+                const refs = [...html.matchAll(/(?:src|href)="?(\/?[^" >]+\.(?:js|css|ico|png|wasm))"?/g)]
+                    .map(match => match[1]);
+                expect('shell references assets', refs.length > 0, html.slice(0, 200));
+                const bad = [];
+                for (const ref of new Set(refs)) {
+                    expect('origin-rooted reference', ref.startsWith('/'), ref);
+                    const asset = await fetch(`${site.origin}${ref}`);
+                    const type = asset.headers.get('content-type') ?? '';
+                    if (asset.status !== 200 || type.includes('text/html')) {
+                        bad.push({ref, status: asset.status, type});
+                    }
+                }
+                expect('all shell assets are real', bad.length === 0, JSON.stringify(bad));
+                return {refs: [...new Set(refs)]};
+            });
+    } finally {
+        await browser.close();
+        await site.close();
+    }
+
+    const failed = results.filter(result => !result.pass);
+    await mkdir(dirname(OUT), {recursive: true});
+    const report = {
+        generatedAt: new Date().toISOString(),
+        build: BUILD,
+        passed: results.length - failed.length,
+        failed: failed.length,
+        results,
+        // The Pages mirror never had to answer a request it could not map.
+        unmatchedServerPaths: site.missing,
+    };
+    await writeFile(OUT, JSON.stringify(report, null, 2));
+    await writeFile(OUT.replace(/\.json$/, '.md'), renderMarkdown(report));
+
+    console.log(`\n${report.passed} passed, ${report.failed} failed`);
+    console.log(`Report: ${OUT}`);
+    if (failed.length > 0) process.exitCode = 1;
+}
+
+function renderMarkdown(report) {
+    const lines = [
+        '# RustWarp routing / asset resolution',
+        '',
+        `Build: \`${report.build}\`  `,
+        `Generated: ${report.generatedAt}`,
+        '',
+        `**${report.passed} passed, ${report.failed} failed**`,
+        '',
+        '| Section | Check | Result | Notes |',
+        '| --- | --- | --- | --- |',
+    ];
+    for (const result of report.results) {
+        const notes = result.pass ? '' : String(result.details?.message ?? '').replace(/\|/g, '\\|').split('\n')[0];
+        lines.push(`| ${result.section} | ${result.title} | ${result.pass ? '✅' : '❌'} | ${notes} |`);
+    }
+    return `${lines.join('\n')}\n`;
+}
+
+await main();

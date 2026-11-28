@@ -116,3 +116,72 @@ anonymized to `player`, and the choice is persisted in `settings.json`. `tw.togg
   - Restore points use TurboWarp's 5 minute default (configurable, 0 disables), automatic-only retention (24 total, 12 per project title, four per hourly subgroup) and manual points that are never deleted automatically. Metadata, `.sb3` archives and PNG thumbnails live in the OS application-data directory; List, Load, Delete, Delete All, Export and thumbnails work in the existing dialog.
   - Remote loading accepts `#123`, `123`, `#123?token=…`, `scratch.mit.edu/projects/123`, `turbowarp.org/123` and direct `.sb3`/`project.json` URLs on the command line (`rustwarp <id or URL>`). Metadata comes from the TurboWarp trampoline, the project from `projects.scratch.mit.edu` and assets from `assets.scratch.mit.edu`. TurboWarp Desktop has no "Load from URL" menu item, so the native File menu keeps `Load from your computer`; `Command::LoadProjectUrl`/`LoadProjectId` and the `tw.loadProjectURL`/`tw.loadProjectId` raw methods are wired for future UI.
   - Cloud variables connect to `wss://clouddata.turbowarp.org` when a project with an id contains cloud data and cloud variables are enabled. The username rules, 50 ms send throttle, exponential reconnect jitter, close-code handling (4002 opens the change-username modal) and `set` message forwarding match `web/cloud-provider.js`. Local projects have no server project id, so they do not connect, matching the web build; the desktop app also does not implement TurboWarp Desktop's cross-window `BroadcastChannel` mode. A custom server can be set with `cloudHost` in `<app data>/settings.json`.
+
+## Stage and bubble parity
+`tools/native-parity` renders a fixed set of fixture projects twice: with TurboWarp's own
+`scratch-render` (the Reference TurboWarp build in headless Chromium) and with the native path
+(`GpuStageRenderer` on a wgpu adapter, plus `StageRenderer::render_to_rgba8` as a second
+backend). Both sides capture after the same number of VM ticks, with no animation frames in
+between, at 480×360 and 960×720.
+
+The comparison reuses the `>16/255` metric from `tools/verify/region_diff.mjs`. Per-fixture
+ceilings live in `tools/native-parity/ceilings.json`: each is a measurement plus 0.25 percentage
+points, `run_parity.mjs` never loosens an entry, and a measurement above its ceiling fails the job.
+Regenerate the file with `--write-ceilings` only when a renderer change is a real improvement.
+
+The job is `.github/workflows/native-stage-parity.yml`; it runs on pushes and pull requests that
+touch `crates/rw-stage-render`, `crates/rw-native-runtime` or `tools/native-parity`.
+The markdown table with `>16/255`, `>64/255`, MAE and RMSE per fixture and size is rendered into
+the run's step summary, and the PNGs (reference, RustWarp, side-by-side, heatmap) are uploaded as
+the `native-stage-parity` artifact.
+
+Fixtures cover bitmap and vector costumes, the three rotation styles, scale, rotation, layering,
+the seven graphic effects, ghost, pen lines/stamps/clear, say and think bubbles (short, wrapping,
+empty and CJK text) and a visible monitor (monitors are not part of the stage canvas).
+
+Locally, only fixture generation is expected to work without the toolchain and `node_modules`:
+
+```sh
+node tools/native-parity/run_parity.mjs --fixtures-only --out=/tmp/native-parity
+```
+
+Capture runs need Playwright from `tools/pixeldiff`, the Reference build, and a built
+`stage_parity` example.
+
+### Known mismatches
+
+- **Vector costume antialiasing.** `>16/255` for `vector-layering` is 2.9 % at 480×360 and 3.5 % at
+  960×720, but the `>64/255` share of the same frame is 0.15 % / 0.39 %: the shape bounds agree to
+  the pixel (`x=34,y=54,w=397` for both) and the differences are confined to shape edges. TurboWarp
+  rasterizes SVG costumes with the browser's canvas antialiasing
+  (`scratch-render src/SVGSkin.js:109-152`) and native uses `resvg` + `tiny-skia`, so edge pixels
+  do not have identical coverage. Bitmap fixtures, which skip that rasterization, are 0.02–0.15 %.
+- **Bubble text density.** Native bubble skins are rasterized once at a fixed 2 texels per Scratch
+  unit (`DENSITY` in `cb_text_skin`, `crates/rw-native-runtime/src/stage_bindings.rs`), while
+  `TextBubbleSkin.getTexture` re-rasterizes on the drawn scale
+  (`scratch-render src/TextBubbleSkin.js:266-292`, capped at `MAX_SCALE = 10`). At 480×360
+  TurboWarp draws the bubble at 1× and the native bubble at 2×, so
+  glyph strokes come out slightly heavier and one line of a wrapped bubble can sit a pixel
+  higher. Measured `>16/255` for `bubble-say-long` / `bubble-think-long`: 2.53 % at 480×360 and
+  1.48 % at 960×720; short bubbles 0.03–0.10 %. Line breaking itself matches (identical wrap
+  widths), so this is the density, not the metric or the wrapper.
+- **Bubble body edge rounding.** Beyond the density difference above, the remaining bubble error is
+  at the top and bottom of the body, not in the glyphs. TurboWarp's
+  bubble canvas is `Math.ceil(size * scale)` tall (`TextBubbleSkin.js:179-180`) and the native
+  rasterizer ceils the scaled logical size the same way, but the body height there is
+  `lines * 16 + 20 + 4 + 12` in floats before the ceiling, so a one-pixel band can land at a
+  different edge. Measured `>16/255` for `bubble-say-cjk` / `bubble-think-cjk`: 2.24 % at 480×360
+  and 2.04 % at 960×720.
+- **CJK bubble font.** Latin bubble glyphs come from the embedded Ubuntu face in both renderers, but
+  CJK needs a system fallback and the two sides pick different ones: TurboWarp asks Canvas2D for
+  `14px Helvetica, sans-serif` and Chromium resolves through fontconfig, while resvg resolves
+  through `fontdb`. Both wrap the fixture to the same line count, but the glyph advances inside a
+  line differ, which is the remaining 2.0–2.2 %. Naming the Noto CJK families in the SVG
+  `font-family` list (and loading system fonts in sorted order) made the native side deterministic
+  -- it previously produced 5 or 6 wrapped lines at random, depending on the directory order
+  `load_system_fonts` happened to use -- but it does not change which face Chromium itself picks.
+- **Reference font timing.** Canvas2D bubble metrics depend on the fonts Chromium has resolved when
+  the skin is first rasterized. The harness loads the bubble's glyph set, waits for
+  `document.fonts.ready`, then re-runs the looks extension's `_renderBubble` so the bubble is
+  re-measured and re-positioned; without that, the same fixture measured between 1.35 % and 2.58 %
+  across runs while the native frame was byte-identical.

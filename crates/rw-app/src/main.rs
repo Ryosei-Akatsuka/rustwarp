@@ -6,37 +6,14 @@
 //! WebView, Electron, or CEF dependency.
 
 #[cfg(not(target_arch = "wasm32"))]
-mod native_assets;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_cloud;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_host;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_library;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_media;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_monitors;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_projects;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_restore;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_settings;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_smoke_fixture;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_stage_input;
-
-#[cfg(not(target_arch = "wasm32"))]
 mod desktop {
     use std::path::PathBuf;
     use std::time::Instant;
 
-    use crate::native_host::{
+    use rw_app::native_host::{
         DesktopNativeRuntime, DesktopRuntimeHandle, DesktopStagePresenter, run_smoke_sb3,
     };
-    use crate::native_projects;
+    use rw_app::native_projects;
     use rw_core::PromptRequest;
 
     #[derive(Clone, Debug, Default)]
@@ -120,7 +97,7 @@ mod desktop {
             // the grid also works offline after a first view (the Web build relies on the
             // browser HTTP cache here).
             cc.egui_ctx.add_bytes_loader(std::sync::Arc::new(
-                crate::native_library::CachedAssetLoader::new(),
+                rw_app::native_library::CachedAssetLoader::new(),
             ));
 
             if !cli.null_runtime {

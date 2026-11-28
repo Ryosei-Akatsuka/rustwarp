@@ -34,6 +34,33 @@ mod url_params;
 #[cfg(target_arch = "wasm32")]
 mod web_assets;
 
+// Pure-native desktop host (embedded V8 + TurboWarp `scratch-vm`, `rw-stage-render`, remote
+// project loading, cloud variables, restore points). Exposed from the library so the CLI binary
+// (`src/main.rs`), the `paper_minecraft` example harness, and integration tests all drive exactly
+// the same code path the desktop editor uses.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_assets;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_cloud;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_host;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_library;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_media;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_monitors;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_projects;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_restore;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_settings;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_smoke_fixture;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_stage_input;
+
 use rw_gui::asset_list::{self, AssetKind};
 use rw_gui::backpack::{self, Backpack, Kind as BackpackKind};
 use rw_gui::stage_header::icons::{self, Filter, Icon};
@@ -1175,12 +1202,16 @@ impl eframe::App for RustWarpApp {
             });
         }
         if !state.embedded && !state.pixel_test_mode {
+            // `tw-state-manager-hoc.jsx:384-399` pushes on project-id, player-only and
+            // fullscreen changes alike, and `generateURL` encodes fullscreen as the
+            // `/fullscreen` suffix in both the player and the editor
+            // (containers/stage-header.jsx:101-102 dispatch `setFullScreen`).
             let route_state = (state.player_only, state.fullscreen);
             if self.last_route_state != Some(route_state) {
                 self.last_route_state = Some(route_state);
                 rt.send(rw_core::Command::Raw {
                     method: "tw.syncRoute".into(),
-                    args_json: format!("[{},{}]", state.player_only, state.fullscreen),
+                    args_json: format!("[{},{}]", route_state.0, route_state.1),
                 });
             }
         }

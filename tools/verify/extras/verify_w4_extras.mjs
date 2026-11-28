@@ -16,6 +16,7 @@ import { deflateRawSync, deflateSync } from 'node:zlib';
 
 import { withStaticSite } from '../../pixeldiff/static-site.mjs';
 import {
+    capturePngSafe,
     DEFAULT_BUILD_DIR as DEFAULT_BUILD,
     DEFAULT_OUT_DIR,
     PNG,
@@ -495,12 +496,8 @@ async function getTelemetryStrings(page) {
 }
 
 async function capturePng(page, shotName = null) {
-    const buf = await page.screenshot({ type: 'png', scale: 'css' });
-    if (OPTS.shots && shotName) {
-        await mkdir(SHOTS_DIR, { recursive: true });
-        await writeFile(join(SHOTS_DIR, `${shotName}.png`), buf);
-    }
-    return PNG.sync.read(buf);
+    const savePath = OPTS.shots && shotName ? join(SHOTS_DIR, `${shotName}.png`) : null;
+    return capturePngSafe(page, { savePath });
 }
 
 function scanRegion(png, rect, predicate) {

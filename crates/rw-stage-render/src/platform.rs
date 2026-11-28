@@ -112,7 +112,7 @@ pub struct NativeSvgRasterizer;
 #[cfg(not(target_arch = "wasm32"))]
 impl SvgRasterizer for NativeSvgRasterizer {
     fn parse_metadata(&self, svg_bytes: &[u8]) -> Result<SvgMetadata, String> {
-        let usvg_opts = resvg::usvg::Options::default();
+        let usvg_opts = crate::svg::svg_options();
         let tree = resvg::usvg::Tree::from_data(svg_bytes, &usvg_opts)
             .map_err(|e| format!("failed to parse SVG: {e}"))?;
         let s = tree.size();
@@ -130,7 +130,7 @@ impl SvgRasterizer for NativeSvgRasterizer {
         scale: f32,
         max_texture_dimension: u32,
     ) -> Result<RasterizedImage, String> {
-        let usvg_opts = resvg::usvg::Options::default();
+        let usvg_opts = crate::svg::svg_options();
         let tree = resvg::usvg::Tree::from_data(svg_bytes, &usvg_opts)
             .map_err(|e| format!("failed to parse SVG: {e}"))?;
         let natural = tree.size();

@@ -31,6 +31,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { withStaticSite } from '../../pixeldiff/static-site.mjs';
 import {
+    capturePngSafe,
     DEFAULT_BUILD_DIR as DEFAULT_BUILD,
     DEFAULT_OUT_DIR,
     DEFAULT_REF_BUILD_DIR as DEFAULT_REF,
@@ -398,7 +399,7 @@ async function openReference(browser, baseUrl) {
 }
 
 async function capturePng(page) {
-    return PNG.sync.read(await page.screenshot({ type: 'png', scale: 'css' }));
+    return capturePngSafe(page);
 }
 
 function getPixel(png, x, y) {
