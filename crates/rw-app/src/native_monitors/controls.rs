@@ -532,7 +532,7 @@ impl ListUi<'_, '_> {
                         }
                     }
                 });
-        view.scroll_offset = Some(output.state.offset().y);
+        view.scroll_offset = Some(output.state.clamped_offset().y);
     }
 
     fn edit_row(

@@ -1055,7 +1055,7 @@ mod tests {
 
     #[test]
     fn svg_upload_sanitises_scripts_and_keeps_rotation_center_comment() {
-        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" onload="steal()"><script>alert(1)</script><rect width="10" height="10" fill="#0f0"/></svg><!--rotationCenter:5:5-->"#;
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" onload="steal()"><script>alert(1)</script><rect width="10" height="10" fill="#0f0"/></svg><!--rotationCenter:5:5-->"##;
         let costume = prepare_image_costumes("shape", svg.as_bytes(), "svg", None)
             .unwrap()
             .remove(0);
