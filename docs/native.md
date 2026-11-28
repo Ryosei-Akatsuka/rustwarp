@@ -134,7 +134,7 @@ Then run tests and build:
 # Test native runtime and stage renderer
 cargo test --locked -p rw-stage-render -p rw-native-runtime
 
-# Build the native desktop editor (requires eframe's x11/wayland features enabled in workspace Cargo.toml)
+# Build the native desktop editor
 cargo build --release --locked -p rw-app
 ./target/release/rustwarp
 ```
@@ -166,7 +166,6 @@ rm crates/rw-native-runtime/js/scratch-vm.bundle.js
 
 ## Remaining Native Checklist
 
-- [ ] **Linux `eframe` windowing features**: Enable `eframe`'s `x11` and `wayland` features for Linux targets in workspace `Cargo.toml` so `cargo build --release --locked -p rw-app` succeeds on `ubuntu-latest`.
 - [ ] **Stage 2B — V8 + `wgpu` Stage Wire-Up**:
   - Replace `HeadlessRenderer` methods in `crates/rw-native-runtime/js/shims.js` with batched Rust V8 bindings (`__rw_render_*`) driving `rw_stage_render::StageRenderer`.
   - Composite `GpuStageRenderer::render_to_view` directly into `rw-app`'s `eframe`/`wgpu` viewport texture.

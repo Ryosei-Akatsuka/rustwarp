@@ -90,6 +90,18 @@ jobs:
           shared-key: native-release-${{ matrix.target }}
           save-if: ${{ github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') }}
 
+      - name: Invalidate stale v8 build-script cache if gn_out is missing
+        shell: bash
+        run: |
+          if [ -d target ]; then
+            for profile_dir in target/*; do
+              [ -d "$profile_dir" ] || continue
+              if [ ! -f "$profile_dir/gn_out/obj/librusty_v8.a" ] && [ ! -f "$profile_dir/gn_out/obj/rusty_v8.lib" ]; then
+                rm -rf "$profile_dir"/.fingerprint/v8-* "$profile_dir"/build/v8-* "$profile_dir"/deps/libv8* "$profile_dir"/deps/v8* 2>/dev/null || true
+              fi
+            done
+          fi
+
       - name: Test native runtime and stage renderer
         run: cargo test --locked -p rw-stage-render -p rw-native-runtime
 
