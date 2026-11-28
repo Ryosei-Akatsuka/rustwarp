@@ -192,7 +192,7 @@ const MAX_ZOOM_SWEEP_FRAME_MS = 2500; // Software SwiftShader hang guard
 const PARITY_TARGET_WORKSPACE_DIFF_PCT = 2.0;
 
 // Ratchet-down upper-bound ceilings for workspace `>16/255` diff percentage per matrix case.
-// Verify run 46137701114 (PR #46 merged onto #45, fixture watermark ready) measured all 20 cases.
+// Verify run 46141616093 (PR #51 Wave E; workspace unchanged by #50) measured all 20 cases.
 // Each ceiling adds 0.25 percentage points to its measurement and rounds up to 0.01, and never
 // rises above the previous ceiling.
 //
@@ -200,29 +200,29 @@ const PARITY_TARGET_WORKSPACE_DIFF_PCT = 2.0;
 // its new CI diff. Passing a ratchet cap means "no regression above the current ceiling",
 // NOT "UI parity achieved".
 const RATCHET_MAX_WORKSPACE_DIFF_PCT = {
-    light_en_zmin: 2.24,
-    light_ja_zmin: 2.33,
-    dark_en_zmin: 2.13,
-    dark_ja_zmin: 2.21,
+    light_en_zmin: 1.98,
+    light_ja_zmin: 2.02,
+    dark_en_zmin: 1.89,
+    dark_ja_zmin: 1.92,
 
-    light_en_zdefault: 3.86,
-    dark_en_zdefault: 3.87,
-    light_ja_zdefault: 4.16,
-    dark_ja_zdefault: 3.91,
+    light_en_zdefault: 2.81,
+    dark_en_zdefault: 2.85,
+    light_ja_zdefault: 3.13,
+    dark_ja_zdefault: 2.93,
 
-    'light_en_z1.0': 1.95,
-    'light_ja_z1.0': 1.58,
-    'dark_en_z1.0': 2.65,
-    'dark_ja_z1.0': 2.47,
+    'light_en_z1.0': 0.95,
+    'light_ja_z1.0': 0.81,
+    'dark_en_z1.0': 1.69,
+    'dark_ja_z1.0': 1.73,
 
-    'light_en_z2.0': 3.19,
-    'light_ja_z2.0': 3.14,
-    'dark_en_z2.0': 3.31,
-    'dark_ja_z2.0': 3.34,
+    'light_en_z2.0': 0.73,
+    'light_ja_z2.0': 0.72,
+    'dark_en_z2.0': 0.91,
+    'dark_ja_z2.0': 1.02,
 
-    light_en_zmax: 1.00,
+    light_en_zmax: 0.81,
     light_ja_zmax: 0.78,
-    dark_en_zmax: 1.18,
+    dark_en_zmax: 1.04,
     dark_ja_zmax: 1.03,
 };
 
