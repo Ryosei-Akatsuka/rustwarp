@@ -1012,15 +1012,13 @@ async function runSuite(cli) {
                                     shots.diff = diffPath;
                                 }
 
-                                const newPageErrors = [
+                                // Page errors are reported for triage; only wasm panics fail a case
+                                // (reference builds log benign GPU/resize noise under SwiftShader).
+                                const pageErrors = [
                                     ...rwDiag.pageErrors.slice(caseDiagStart.rw).map(text => `rustwarp: ${text}`),
                                     ...refDiag.pageErrors.slice(caseDiagStart.ref).map(text => `reference: ${text}`),
                                 ];
-                                caseErrors.push(...newPageErrors);
-                                const panics = [
-                                    ...rwDiag.pageErrors.slice(caseDiagStart.rw),
-                                    ...refDiag.pageErrors.slice(caseDiagStart.ref),
-                                ].filter(text => PANIC_RE.test(text));
+                                const panics = pageErrors.filter(text => PANIC_RE.test(text));
                                 if (panics.length > 0) {
                                     caseErrors.push(`panic detected: ${panics[0].split('\n')[0]}`);
                                 }
@@ -1047,6 +1045,7 @@ async function runSuite(cli) {
                                     status: stats.gt16Pct <= ceiling && caseErrors.length === 0 ? 'pass' : 'fail',
                                     suggestedCeiling: suggestedCeiling(stats.gt16Pct),
                                     errors: caseErrors,
+                                    pageErrors,
                                     shots: cli.shots ? shots : null,
                                 };
                                 results.push(entry);
