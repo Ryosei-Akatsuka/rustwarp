@@ -407,17 +407,12 @@ mod web {
             else {
                 return false;
             };
+            // scratch-gui addons/settings/settings.jsx:1016-1022
             input.set_type("file");
             input.set_accept(".json,application/json");
-            let _ = input.set_attribute("style", "display:none");
-            if let Some(body) = document.body() {
-                let _ = body.append_child(&input);
-            }
             let imported = self.imported.clone();
             let context = self.context.clone();
-            let input_for_change = input.clone();
             let handler = Closure::once_into_js(move |event: web_sys::Event| {
-                input_for_change.remove();
                 if let Some(input) = event
                     .target()
                     .and_then(|target| target.dyn_into::<HtmlInputElement>().ok())
@@ -436,13 +431,20 @@ mod web {
                     });
                 }
             });
-            let input_for_cancel = input.clone();
-            let cancel_handler = Closure::once_into_js(move |_event: web_sys::Event| {
-                input_for_cancel.remove();
-            });
             input.set_onchange(Some(handler.unchecked_ref()));
-            let _ = input.add_event_listener_with_callback("cancel", cancel_handler.unchecked_ref());
-            input.click();
+            // Attach transiently around `.click()` matching upstream `settings.jsx:1019-1021`
+            // without `display:none` so Chromium/Playwright always dispatches `filechooser`.
+            let _ = input.set_attribute(
+                "style",
+                "position:fixed;left:-9999px;top:-9999px;opacity:0;pointer-events:none",
+            );
+            if let Some(body) = document.body() {
+                let _ = body.append_child(&input);
+                input.click();
+                let _ = body.remove_child(&input);
+            } else {
+                input.click();
+            }
             true
         }
 
