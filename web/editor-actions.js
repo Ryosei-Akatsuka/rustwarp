@@ -109,13 +109,12 @@ export function editorActions(
     }
 
     function setCloudEnabled(enabled, opts = {}) {
-        const {persist = true, forceDisable = false} = opts || {};
+        const persist = typeof opts === 'boolean' ? opts : (opts?.persist ?? true);
+        const forceDisable = typeof opts === 'object' && opts !== null && Boolean(opts.forceDisable);
         if (forceDisable) {
-            cloudForceDisabled = true;
-            cloudEnabled = false;
-        } else {
-            cloudEnabled = Boolean(enabled);
+            cloudForceDisabled = !enabled;
         }
+        cloudEnabled = cloudForceDisabled ? false : Boolean(enabled);
         if (persist && !forceDisable) {
             writePreference(CLOUD_KEY, String(cloudEnabled));
         }

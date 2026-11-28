@@ -208,7 +208,9 @@ fn show_mode(
     ms.preferences = preferences;
     ms.locale = rw_i18n::locale_code();
     ms.fps = state.modals.settings.framerate.round() as u32;
-
+    if rw_theme::popups_dismissed(&ctx) {
+        ms.close();
+    }
     // GAP-3: Escape closes any open Menu Bar dropdown (File/Edit/Settings/Compiler and submenus).
     if ms.open.is_some()
         && !state.modals.any_modal_open()
@@ -839,6 +841,12 @@ fn show_mode(
         });
         if clicked && !just_opened && !inside_popup {
             ms.close();
+        }
+        if ms.open.is_some() {
+            rw_theme::register_foreground_popup(&ctx, layout.rect);
+            if let Some(sub_rect) = ms.sub_rect {
+                rw_theme::register_foreground_popup(&ctx, sub_rect);
+            }
         }
     }
 
