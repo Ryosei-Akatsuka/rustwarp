@@ -26,8 +26,8 @@ env:
   CARGO_INCREMENTAL: "0"
   RUST_TOOLCHAIN: "1.100.0"
   TURBOWARP_REF_COMMIT: "28132778f766e97d1cc7553bc5e4f269c6737bb8"
-  # Software Vulkan (lavapipe) so the GPU path runs on a runner with no GPU.
-  VK_ICD_FILENAMES: /usr/share/vulkan/icd.d/lvp_icd.x86_64.json
+  # Software Vulkan (lavapipe) so the GPU path runs on a runner with no GPU. The ICD file name
+  # differs between Mesa releases, so let the loader discover it and only restrict the backend.
   WGPU_BACKEND: vulkan
 
 jobs:
@@ -90,6 +90,7 @@ jobs:
             libasound2-dev pkg-config mesa-vulkan-drivers vulkan-tools \
             fonts-noto-cjk fonts-liberation
           sudo fc-cache -f
+          ls -l /usr/share/vulkan/icd.d/ || true
           vulkaninfo --summary || true
 
       - uses: dtolnay/rust-toolchain@master

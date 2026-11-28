@@ -97,7 +97,9 @@ fn run() -> Result<(), String> {
     std::fs::create_dir_all(&args.out).map_err(|e| e.to_string())?;
 
     let bytes = std::fs::read(&args.sb3).map_err(|e| format!("read {}: {e}", args.sb3.display()))?;
-    let mut rt = NativeRuntime::new().map_err(|e| format!("runtime: {e}"))?;
+    // Offline audio keeps the runner quiet: no ALSA device is opened and the mixer advances
+    // deterministically, which the fixtures do not depend on either way.
+    let mut rt = NativeRuntime::new_headless(48_000).map_err(|e| format!("runtime: {e}"))?;
     rt.load_project_sync(&bytes)
         .map_err(|e| format!("load project: {e}"))?;
     let _ = rt.poll();
