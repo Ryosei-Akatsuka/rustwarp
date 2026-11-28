@@ -226,7 +226,19 @@ fn show_inner(
     let canvas_rect = Rect::from_min_max(pos2(left, y), pos2(right, bottom));
     if canvas_rect.width() > 3.0 {
         let controls = Rect::from_min_max(pos2(left, bottom + 4.0), pos2(right, bottom + 40.0));
-        canvas_controls(editor, &body, controls, theme, rtl);
+        let snap_on = addons
+            .as_ref()
+            .is_some_and(|(settings, _)| settings.enabled("paint-snap"));
+        let onion_on = addons
+            .as_ref()
+            .is_some_and(|(settings, _)| settings.enabled("onion-skinning"));
+        let addon_count = usize::from(snap_on) + usize::from(onion_on);
+        let addon_reserve_w = if addon_count > 0 {
+            addon_count as f32 * 64.0 + (addon_count.saturating_sub(1) as f32) * 8.0 + 12.0
+        } else {
+            0.0
+        };
+        canvas_controls(editor, &body, controls, theme, rtl, addon_reserve_w);
 
         // Stack `paint-snap` and `onion-skinning` bottom-bar controls cleanly next to Theme button.
         let size = vec2(64.0, 32.0);
@@ -237,7 +249,7 @@ fn show_inner(
             controls.right() - 4.0 * SMALL_BUTTON - 16.0
         };
         if let Some((settings, tools)) = addons.as_mut() {
-            if settings.enabled("paint-snap") {
+            if snap_on {
                 let x = if rtl {
                     let x = addon_edge;
                     addon_edge += size.x + 8.0;
@@ -255,7 +267,7 @@ fn show_inner(
                 );
                 tools.show_snap_controls(&mut buttons, settings, theme);
             }
-            if settings.enabled("onion-skinning") {
+            if onion_on {
                 let x = if rtl {
                     addon_edge
                 } else {
@@ -424,27 +436,89 @@ fn labeled_width(ui: &Ui, label: &str) -> f32 {
 }
 
 fn labeled(ui: &Ui, start: Pos2, spec: &ButtonSpec, theme: &Theme, recolor: bool) -> (f32, bool) {
-    let style = TextStyle::gui(10.0).line_height(12.0);
-    let width = labeled_width(ui, &spec.label);
+    labeled_fitted(ui, start, spec, theme, recolor, None)
+}
+
+fn labeled_fitted(
+    ui: &Ui,
+    start: Pos2,
+    spec: &ButtonSpec,
+    theme: &Theme,
+    recolor: bool,
+    max_width: Option<f32>,
+) -> (f32, bool) {
+    let single_style = TextStyle::gui(10.0).line_height(12.0);
+    let natural = labeled_width(ui, &spec.label);
+    let width = max_width.map_or(natural, |limit| natural.min(limit.max(36.0)));
     let rect = Rect::from_min_size(start, vec2(width, LABELED_HEIGHT));
     let response = button(ui, rect, spec, theme).on_hover_text(&spec.label);
     let alpha = if spec.enabled { 255 } else { 128 };
-    spec.icon.paint_ex(
-        ui,
-        Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0), Vec2::splat(24.0)),
-        recolor.then_some(theme.looks_secondary),
-        alpha,
-        spec.flip_x,
-    );
-    text::paint_aligned(
-        ui.painter(),
-        pos2(rect.center().x, rect.top() + 36.0),
-        Align2::CENTER_CENTER,
-        &spec.label,
-        style,
-        theme.text_primary.gamma_multiply(f32::from(alpha) / 255.0),
-    );
+    let text_color = theme.text_primary.gamma_multiply(f32::from(alpha) / 255.0);
+    if max_width.is_some() && natural > width + 0.5 {
+        // Fit multi-word non-English labels onto up to 2 compact centered lines without clipping.
+        let inner_w = (width - 4.0).max(20.0);
+        let compact_style = TextStyle::gui(9.5).line_height(10.5);
+        let mut layout = text::layout(ui.ctx(), &spec.label, compact_style, Overflow::Wrap(inner_w));
+        if layout.lines.len() > 2 {
+            // Fall back to 2nd line ellipsized so it stays cleanly inside the 46px button height.
+            let joined = layout.lines[1..]
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let second = text::layout(ui.ctx(), &joined, compact_style, Overflow::Ellipsis(inner_w));
+            layout.lines.truncate(1);
+            if let Some(line) = second.lines.into_iter().next() {
+                layout.lines.push(line);
+            }
+        }
+        let icon_y = if layout.lines.len() > 1 { 13.0 } else { 16.0 };
+        spec.icon.paint_ex(
+            ui,
+            Rect::from_center_size(pos2(rect.center().x, rect.top() + icon_y), Vec2::splat(22.0)),
+            recolor.then_some(theme.looks_secondary),
+            alpha,
+            spec.flip_x,
+        );
+        let painter = ui.painter().with_clip_rect(rect);
+        let mut line_y = if layout.lines.len() > 1 {
+            rect.top() + 25.0
+        } else {
+            rect.top() + 30.0
+        };
+        for line in &layout.lines {
+            let lx = rect.center().x - line.width / 2.0;
+            text::paint_baseline(
+                &painter,
+                pos2(lx, line_y + line.baseline),
+                &line.text,
+                compact_style,
+                text_color,
+            );
+            line_y += line.height;
+        }
+    } else {
+        spec.icon.paint_ex(
+            ui,
+            Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0), Vec2::splat(24.0)),
+            recolor.then_some(theme.looks_secondary),
+            alpha,
+            spec.flip_x,
+        );
+        text::paint_aligned(
+            ui.painter(),
+            pos2(rect.center().x, rect.top() + 36.0),
+            Align2::CENTER_CENTER,
+            &spec.label,
+            single_style,
+            text_color,
+        );
+    }
     (width, response.clicked() && spec.enabled)
+}
+
+fn more_button_width(ui: &Ui, label: &str) -> f32 {
+    (text::measure(ui.ctx(), label, TextStyle::gui(12.8)).x + 36.0).max(65.0)
 }
 
 fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool, rtl: bool) {
@@ -486,52 +560,39 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
         return;
     }
 
-    for tools in [
-        [
-            (
-                asset!("fixed-tools/icons/group.svg"),
-                t("paint.paintEditor.group", "Group"),
-                Action::Group,
-            ),
-            (
-                asset!("fixed-tools/icons/ungroup.svg"),
-                t("paint.paintEditor.ungroup", "Ungroup"),
-                Action::Ungroup,
-            ),
-        ],
-        [
-            (
-                asset!("fixed-tools/icons/send-forward.svg"),
-                t("paint.paintEditor.forward", "Forward"),
-                Action::Order {
-                    forward: true,
-                    end: false,
-                },
-            ),
-            (
-                asset!("fixed-tools/icons/send-backward.svg"),
-                t("paint.paintEditor.backward", "Backward"),
-                Action::Order {
-                    forward: false,
-                    end: false,
-                },
-            ),
-        ],
-    ] {
-        for (icon, title, action) in tools {
-            let spec = ButtonSpec::new(icon, title).enabled(editor.can(action));
-            let w = labeled_width(ui, &spec.label);
-            let x = cur.take(w);
-            let (_, chosen) = labeled(ui, pos2(x, row.top()), &spec, theme, true);
-            if chosen {
-                editor.action(action);
-            }
-        }
-        divider_cur(ui, row, &mut cur, theme);
-    }
-
-    let endpoints = [
+    let items: [(u8, Icon, String, Action); 6] = [
         (
+            0,
+            asset!("fixed-tools/icons/group.svg"),
+            t("paint.paintEditor.group", "Group"),
+            Action::Group,
+        ),
+        (
+            0,
+            asset!("fixed-tools/icons/ungroup.svg"),
+            t("paint.paintEditor.ungroup", "Ungroup"),
+            Action::Ungroup,
+        ),
+        (
+            1,
+            asset!("fixed-tools/icons/send-forward.svg"),
+            t("paint.paintEditor.forward", "Forward"),
+            Action::Order {
+                forward: true,
+                end: false,
+            },
+        ),
+        (
+            1,
+            asset!("fixed-tools/icons/send-backward.svg"),
+            t("paint.paintEditor.backward", "Backward"),
+            Action::Order {
+                forward: false,
+                end: false,
+            },
+        ),
+        (
+            2,
             asset!("fixed-tools/icons/send-front.svg"),
             t("paint.paintEditor.front", "Front"),
             Action::Order {
@@ -540,6 +601,7 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
             },
         ),
         (
+            2,
             asset!("fixed-tools/icons/send-back.svg"),
             t("paint.paintEditor.back", "Back"),
             Action::Order {
@@ -548,30 +610,90 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
             },
         ),
     ];
-    if wide && cur.remaining(row) >= 96.0 {
-        for (icon, title, action) in endpoints {
-            let spec = ButtonSpec::new(icon, title).enabled(editor.can(action));
-            let w = labeled_width(ui, &spec.label);
+
+    let widths: Vec<f32> = items.iter().map(|(_, _, title, _)| labeled_width(ui, title)).collect();
+    let total_all_w: f32 = widths.iter().sum::<f32>() + 17.0 * 2.0;
+
+    if wide && total_all_w <= cur.remaining(row) {
+        let mut prev_grp = None;
+        for ((grp, icon, title, action), &w) in items.iter().zip(&widths) {
+            if prev_grp.is_some_and(|pg| pg != *grp) {
+                divider_cur(ui, row, &mut cur, theme);
+            }
+            let spec = ButtonSpec::new(*icon, title.clone()).enabled(editor.can(*action));
             let x = cur.take(w);
             let (_, chosen) = labeled(ui, pos2(x, row.top()), &spec, theme, true);
             if chosen {
-                editor.action(action);
+                editor.action(*action);
             }
+            prev_grp = Some(*grp);
         }
-    } else {
-        let more_x = cur.take(65.0);
+        return;
+    }
+
+    let more_label = t("paint.paintEditor.more", "More");
+    let more_w = more_button_width(ui, &more_label);
+    let mut overflow: Vec<(Icon, String, Action)> = Vec::new();
+    let mut prev_grp: Option<u8> = None;
+    let mut folding = false;
+
+    for ((grp, icon, title, action), &w) in items.iter().zip(&widths) {
+        if folding || (!wide && *grp == 2) {
+            overflow.push((*icon, title.clone(), *action));
+            folding = true;
+            continue;
+        }
+        let need_div = prev_grp.is_some_and(|pg| pg != *grp);
+        let div_w = if need_div { 17.0 } else { 0.0 };
+        // Reserve room for trailing divider + measured "More" button so it never clips.
+        if div_w + w + 17.0 + more_w <= cur.remaining(row) {
+            if need_div {
+                divider_cur(ui, row, &mut cur, theme);
+            }
+            let spec = ButtonSpec::new(*icon, title.clone()).enabled(editor.can(*action));
+            let x = cur.take(w);
+            let (_, chosen) = labeled(ui, pos2(x, row.top()), &spec, theme, true);
+            if chosen {
+                editor.action(*action);
+            }
+            prev_grp = Some(*grp);
+        } else {
+            overflow.push((*icon, title.clone(), *action));
+            folding = true;
+        }
+    }
+
+    if !overflow.is_empty() {
+        if prev_grp.is_some() && cur.remaining(row) >= more_w + 17.0 {
+            divider_cur(ui, row, &mut cur, theme);
+        }
+        let btn_w = more_w.min(cur.remaining(row).max(40.0));
+        let more_x = cur.take(btn_w);
         let response = dropdown(
             ui,
-            Rect::from_min_size(pos2(more_x, row.center().y - 16.0), vec2(65.0, 32.0)),
+            Rect::from_min_size(pos2(more_x, row.center().y - 16.0), vec2(btn_w, 32.0)),
             "paint-more",
-            &t("paint.paintEditor.more", "More"),
+            &more_label,
             theme,
             rtl,
         );
+        let popup_w = overflow
+            .iter()
+            .map(|(_, title, _)| text::measure(ui.ctx(), title, TextStyle::gui(12.8)).x + 48.0)
+            .fold(136.0_f32, f32::max);
         let shown = popup(&response, theme, false).show(|ui| {
-            for (icon, title, action) in endpoints {
-                if menu_item(ui, &title, Some(icon), editor.can(action), theme) {
-                    editor.action(action);
+            for (icon, title, action) in &overflow {
+                if menu_row_sized(
+                    ui,
+                    title,
+                    Some(*icon),
+                    editor.can(*action),
+                    theme,
+                    TextStyle::gui(12.8),
+                    popup_w,
+                    rtl,
+                ) {
+                    editor.action(*action);
                 }
             }
         });
@@ -583,15 +705,75 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
 
 fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool, rtl: bool) {
     let bitmap = editor.document.is_bitmap();
+    // Measure mode tools up-front so long locales can switch Fill/Outline to stacked labels
+    // rather than hard-clipping Flip Vertical or other trailing controls at 1280x720.
+    let natural_mode_w = match editor.mode {
+        Mode::Select => {
+            let labels = [
+                t("paint.modeTools.copy", "Copy"),
+                t("paint.modeTools.paste", "Paste"),
+                t("paint.modeTools.delete", "Delete"),
+                t("paint.modeTools.flipHorizontal", "Flip Horizontal"),
+                t("paint.modeTools.flipVertical", "Flip Vertical"),
+            ];
+            labels.iter().map(|s| labeled_width(ui, s)).sum::<f32>() + 21.0 * 2.0
+        }
+        Mode::Reshape => {
+            let labels = [
+                t("paint.modeTools.curved", "Curved"),
+                t("paint.modeTools.pointed", "Pointed"),
+                t("paint.modeTools.delete", "Delete"),
+            ];
+            labels.iter().map(|s| labeled_width(ui, s)).sum::<f32>() + 21.0
+        }
+        _ => 0.0,
+    };
+    let fill_w = text::measure(
+        ui.ctx(),
+        &t("paint.paintEditor.fill", "Fill"),
+        TextStyle::gui(10.0).bold(),
+    )
+    .x;
+    let stroke_w = text::measure(
+        ui.ctx(),
+        &t("paint.paintEditor.stroke", "Outline"),
+        TextStyle::gui(10.0).bold(),
+    )
+    .x;
+    let wide_colors_w = if bitmap {
+        fill_w + 8.0 + 48.0 + 8.0 + 17.0
+    } else {
+        fill_w + 8.0 + 48.0 + 16.0 + stroke_w + 8.0 + 48.0 + 8.0 + 64.0 + 17.0
+    };
+    let wide_colors = wide && (natural_mode_w == 0.0 || wide_colors_w + natural_mode_w <= row.width());
+
     let mut cur = RowCursor::new(row, rtl);
-    color_indicator(editor, ui, row, &mut cur, ColorField::Fill, wide, theme, rtl);
+    color_indicator(
+        editor,
+        ui,
+        row,
+        &mut cur,
+        ColorField::Fill,
+        wide_colors,
+        theme,
+        rtl,
+    );
     if !bitmap {
         // Fill has mod-margin-after (8px) plus the adjacent InputGroup margin-left (8px).
         cur.skip(16.0);
-        color_indicator(editor, ui, row, &mut cur, ColorField::Stroke, wide, theme, rtl);
+        color_indicator(
+            editor,
+            ui,
+            row,
+            &mut cur,
+            ColorField::Stroke,
+            wide_colors,
+            theme,
+            rtl,
+        );
         cur.skip(8.0);
         let nx = cur.take(64.0);
-        let rect = Rect::from_min_size(pos2(nx, field_y(row, wide)), vec2(64.0, 32.0));
+        let rect = Rect::from_min_size(pos2(nx, field_y(row, wide_colors)), vec2(64.0, 32.0));
         if let Some(width) = number(
             ui,
             rect,
@@ -612,7 +794,7 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
     let labeled_top = row.top() + 1.0;
     match editor.mode {
         Mode::Select => {
-            for (index, (icon, label, action)) in [
+            let specs = [
                 (
                     asset!("mode-tools/icons/copy.svg"),
                     t("paint.modeTools.copy", "Copy"),
@@ -638,12 +820,25 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                     t("paint.modeTools.flipVertical", "Flip Vertical"),
                     Action::Flip(false),
                 ),
-            ]
-            .into_iter()
-            .enumerate()
-            {
+            ];
+            let natural_widths: Vec<f32> = specs.iter().map(|(_, l, _)| labeled_width(ui, l)).collect();
+            let sum_natural: f32 = natural_widths.iter().sum();
+            let remaining = cur.remaining(row);
+            let compact = sum_natural + 21.0 * 2.0 > remaining;
+            let div_step = if compact { 9.0 } else { 21.0 };
+            let avail_btns = (remaining - div_step * 2.0).max(1.0);
+            let scale = if compact && sum_natural > avail_btns {
+                avail_btns / sum_natural
+            } else {
+                1.0
+            };
+            for (index, ((icon, label, action), &nat_w)) in specs.into_iter().zip(&natural_widths).enumerate() {
                 if index == 2 || index == 3 {
-                    mode_divider_cur(ui, row, &mut cur, theme);
+                    if compact {
+                        compact_divider_cur(ui, row, &mut cur, theme);
+                    } else {
+                        mode_divider_cur(ui, row, &mut cur, theme);
+                    }
                 }
                 let enabled = if matches!(action, Action::Copy | Action::Delete) {
                     editor.ready()
@@ -651,16 +846,21 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                     editor.can(action)
                 };
                 let spec = ButtonSpec::new(icon, label).enabled(enabled);
-                let w = labeled_width(ui, &spec.label);
+                let limit = if compact {
+                    Some((nat_w * scale).floor().max(40.0).min(cur.remaining(row)))
+                } else {
+                    None
+                };
+                let w = limit.map_or(nat_w, |l| nat_w.min(l.max(36.0)));
                 let x = cur.take(w);
-                let (_, chosen) = labeled(ui, pos2(x, labeled_top), &spec, theme, true);
+                let (_, chosen) = labeled_fitted(ui, pos2(x, labeled_top), &spec, theme, true, limit);
                 if chosen {
                     editor.action(action);
                 }
             }
         }
         Mode::Reshape => {
-            for (icon, label, action) in [
+            let specs = [
                 (
                     asset!("mode-tools/icons/curved-point.svg"),
                     t("paint.modeTools.curved", "Curved"),
@@ -676,9 +876,25 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                     t("paint.modeTools.delete", "Delete"),
                     Action::Delete,
                 ),
-            ] {
+            ];
+            let natural_widths: Vec<f32> = specs.iter().map(|(_, l, _)| labeled_width(ui, l)).collect();
+            let sum_natural: f32 = natural_widths.iter().sum();
+            let remaining = cur.remaining(row);
+            let compact = sum_natural + 21.0 > remaining;
+            let div_step = if compact { 9.0 } else { 21.0 };
+            let avail_btns = (remaining - div_step).max(1.0);
+            let scale = if compact && sum_natural > avail_btns {
+                avail_btns / sum_natural
+            } else {
+                1.0
+            };
+            for ((icon, label, action), &nat_w) in specs.into_iter().zip(&natural_widths) {
                 if matches!(action, Action::Delete) {
-                    mode_divider_cur(ui, row, &mut cur, theme);
+                    if compact {
+                        compact_divider_cur(ui, row, &mut cur, theme);
+                    } else {
+                        mode_divider_cur(ui, row, &mut cur, theme);
+                    }
                 }
                 let enabled = if matches!(action, Action::Delete) {
                     editor.ready()
@@ -686,9 +902,14 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                     editor.can(action)
                 };
                 let spec = ButtonSpec::new(icon, label).enabled(enabled);
-                let w = labeled_width(ui, &spec.label);
+                let limit = if compact {
+                    Some((nat_w * scale).floor().max(40.0).min(cur.remaining(row)))
+                } else {
+                    None
+                };
+                let w = limit.map_or(nat_w, |l| nat_w.min(l.max(36.0)));
                 let x = cur.take(w);
-                let (_, chosen) = labeled(ui, pos2(x, labeled_top), &spec, theme, true);
+                let (_, chosen) = labeled_fitted(ui, pos2(x, labeled_top), &spec, theme, true, limit);
                 if chosen {
                     editor.action(action);
                 }
@@ -958,7 +1179,14 @@ fn modes(editor: &mut Editor, ui: &Ui, start: Pos2, theme: &Theme, wide: bool, r
     }
 }
 
-fn canvas_controls(editor: &mut Editor, ui: &Ui, rect: Rect, theme: &Theme, rtl: bool) {
+fn canvas_controls(
+    editor: &mut Editor,
+    ui: &Ui,
+    rect: Rect,
+    theme: &Theme,
+    rtl: bool,
+    addon_reserve_w: f32,
+) {
     let buttons = [
         ButtonSpec::new(
             asset!("paint-editor/icons/zoom-out.svg"),
@@ -1003,7 +1231,11 @@ fn canvas_controls(editor: &mut Editor, ui: &Ui, rect: Rect, theme: &Theme, rtl:
         t("paint.paintEditor.bitmap", "Convert to Bitmap")
     };
     let style = TextStyle::gui(12.0).bold().line_height(24.0);
-    let convert_w = text::measure(ui.ctx(), &text, style).x + 44.0;
+    // Reserve space for zoom + theme + any enabled bottom-bar addon controls (onion-skinning / paint-snap).
+    let right_reserved = 4.0 * SMALL_BUTTON + 16.0 + addon_reserve_w + 8.0;
+    let max_convert_w = (rect.width() - right_reserved).max(36.0);
+    let natural_convert_w = text::measure(ui.ctx(), &text, style).x + 44.0;
+    let convert_w = natural_convert_w.min(max_convert_w);
     let convert_x = if rtl {
         rect.right() - convert_w
     } else {
@@ -1015,9 +1247,11 @@ fn canvas_controls(editor: &mut Editor, ui: &Ui, rect: Rect, theme: &Theme, rtl:
         convert,
         &ButtonSpec::new(icon, &text).enabled(editor.ready()),
         theme,
-    );
+    )
+    .on_hover_text(&text);
     ui.painter()
         .rect_filled(convert, 5.0, theme.looks_secondary);
+    let label_max_w = (convert_w - 44.0).max(0.0);
     if rtl {
         icon.paint(
             ui,
@@ -1025,14 +1259,21 @@ fn canvas_controls(editor: &mut Editor, ui: &Ui, rect: Rect, theme: &Theme, rtl:
             None,
             255,
         );
-        text::paint_aligned(
-            ui.painter(),
-            convert.right_center() - vec2(36.0, 0.0),
-            Align2::RIGHT_CENTER,
-            &text,
-            style,
-            Color32::WHITE,
-        );
+        if label_max_w >= 8.0 {
+            let layout = text::layout(ui.ctx(), &text, style, Overflow::Ellipsis(label_max_w));
+            let clip = Rect::from_min_max(
+                pos2(convert.left() + 6.0, convert.top()),
+                pos2(convert.right() - 34.0, convert.bottom()),
+            );
+            layout.paint(
+                &ui.painter().with_clip_rect(clip),
+                pos2(
+                    convert.right() - 36.0 - layout.size.x,
+                    convert.center().y - layout.size.y / 2.0,
+                ),
+                Color32::WHITE,
+            );
+        }
     } else {
         icon.paint(
             ui,
@@ -1040,14 +1281,21 @@ fn canvas_controls(editor: &mut Editor, ui: &Ui, rect: Rect, theme: &Theme, rtl:
             None,
             255,
         );
-        text::paint_aligned(
-            ui.painter(),
-            convert.left_center() + vec2(36.0, 0.0),
-            Align2::LEFT_CENTER,
-            &text,
-            style,
-            Color32::WHITE,
-        );
+        if label_max_w >= 8.0 {
+            let layout = text::layout(ui.ctx(), &text, style, Overflow::Ellipsis(label_max_w));
+            let clip = Rect::from_min_max(
+                pos2(convert.left() + 34.0, convert.top()),
+                pos2(convert.right() - 6.0, convert.bottom()),
+            );
+            layout.paint(
+                &ui.painter().with_clip_rect(clip),
+                pos2(
+                    convert.left() + 36.0,
+                    convert.center().y - layout.size.y / 2.0,
+                ),
+                Color32::WHITE,
+            );
+        }
     }
     if response.clicked() {
         editor.action(Action::Convert);
@@ -2158,6 +2406,16 @@ fn mode_divider_cur(ui: &Ui, row: Rect, cur: &mut RowCursor, theme: &Theme) {
     );
 }
 
+fn compact_divider_cur(ui: &Ui, row: Rect, cur: &mut RowCursor, theme: &Theme) {
+    let x = cur.take(9.0);
+    dashed(
+        ui.painter(),
+        pos2(x + 4.5, row.top() + 1.2),
+        pos2(x + 4.5, row.bottom() - 1.2),
+        theme,
+    );
+}
+
 fn dashed(painter: &egui::Painter, from: Pos2, to: Pos2, theme: &Theme) {
     let distance = from.distance(to);
     if distance <= 0.0 {
@@ -2322,20 +2580,19 @@ fn popup<'a>(response: &Response, theme: &Theme, keep_open: bool) -> egui::Popup
         })
 }
 
-fn menu_item(ui: &mut Ui, title: &str, icon: Option<Icon>, enabled: bool, theme: &Theme) -> bool {
-    menu_row(ui, title, icon, enabled, theme, TextStyle::gui(12.8))
-}
-
-fn menu_row(
+#[allow(clippy::too_many_arguments)]
+fn menu_row_sized(
     ui: &mut Ui,
     title: &str,
     icon: Option<Icon>,
     enabled: bool,
     theme: &Theme,
     style: TextStyle,
+    width: f32,
+    rtl: bool,
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(
-        vec2(136.0, 36.0),
+        vec2(width, 36.0),
         if enabled {
             Sense::click()
         } else {
@@ -2345,25 +2602,47 @@ fn menu_row(
     if response.hovered() && enabled {
         ui.painter().rect_filled(rect, 0.0, theme.looks_transparent);
     }
-    let mut left = rect.left() + 8.0;
-    if let Some(icon) = icon {
-        icon.paint(
-            ui,
-            Rect::from_center_size(pos2(left + 10.0, rect.center().y), Vec2::splat(20.0)),
-            Some(theme.looks_secondary),
-            if enabled { 255 } else { 128 },
+    let color = theme
+        .text_primary
+        .gamma_multiply(if enabled { 1.0 } else { 0.5 });
+    if rtl {
+        let mut right = rect.right() - 8.0;
+        if let Some(icon) = icon {
+            icon.paint(
+                ui,
+                Rect::from_center_size(pos2(right - 10.0, rect.center().y), Vec2::splat(20.0)),
+                Some(theme.looks_secondary),
+                if enabled { 255 } else { 128 },
+            );
+            right -= 28.0;
+        }
+        text::paint_aligned(
+            ui.painter(),
+            pos2(right, rect.center().y),
+            Align2::RIGHT_CENTER,
+            title,
+            style,
+            color,
         );
-        left += 28.0;
+    } else {
+        let mut left = rect.left() + 8.0;
+        if let Some(icon) = icon {
+            icon.paint(
+                ui,
+                Rect::from_center_size(pos2(left + 10.0, rect.center().y), Vec2::splat(20.0)),
+                Some(theme.looks_secondary),
+                if enabled { 255 } else { 128 },
+            );
+            left += 28.0;
+        }
+        text::paint_aligned(
+            ui.painter(),
+            pos2(left, rect.center().y),
+            Align2::LEFT_CENTER,
+            title,
+            style,
+            color,
+        );
     }
-    text::paint_aligned(
-        ui.painter(),
-        pos2(left, rect.center().y),
-        Align2::LEFT_CENTER,
-        title,
-        style,
-        theme
-            .text_primary
-            .gamma_multiply(if enabled { 1.0 } else { 0.5 }),
-    );
     response.clicked() && enabled
 }
