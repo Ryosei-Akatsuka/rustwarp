@@ -909,6 +909,9 @@ async function main() {
         window.__rustwarpStartupMark = name => {
             mark(name);
             if (name === 'wgpu-ready') measure('wgpu-init', 'wgpu-start', 'wgpu-ready');
+            if (name === 'first-egui-begin') {
+                measure('first-pass-delay', 'ui-start-return', 'first-egui-begin');
+            }
             if (name === 'first-egui-pass') {
                 // eframe paints synchronously after the egui pass. The next RAF samples
                 // the first frame after that render submission.

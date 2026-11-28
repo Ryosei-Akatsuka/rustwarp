@@ -736,6 +736,10 @@ impl eframe::App for RustWarpApp {
         let perf_start = web_assets::take_startup_first_pass().then(perf_now);
         #[cfg(not(target_arch = "wasm32"))]
         let perf_start: Option<f64> = None;
+        #[cfg(target_arch = "wasm32")]
+        if perf_start.is_some() {
+            startup_mark("first-egui-begin");
+        }
         self.pump_events();
         rw_theme::text::set_rtl(rw_i18n::is_rtl());
         let viewport_size = ctx.content_rect().size();
@@ -3860,6 +3864,10 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
                 let context = cc.egui_ctx.clone();
                 rw_bridge::web::wake_on_events(move || context.request_repaint());
                 let mut app = RustWarpApp::new(cc);
+                // The browser schedules the first animation frame from the resize
+                // observer. Without a pending repaint that frame only reschedules
+                // itself, so request the first editor frame up front.
+                cc.egui_ctx.request_repaint();
                 app.canvas = Some(canvas);
                 Ok(Box::new(app))
             }),
