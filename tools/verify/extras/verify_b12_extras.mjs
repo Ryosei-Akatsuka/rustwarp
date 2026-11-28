@@ -557,30 +557,30 @@ async function check1_LightBlueAndThemeTokens(baseUrl, browser) {
                 textRgb && textRgb[0] === 0 && textRgb[1] === 0 && textRgb[2] === 0 &&
                 motionRgb && rgbDist(motionRgb, [128, 181, 255]) <= 8
             );
-            // In HC Motion flyout, "turn ↻ 15 degrees" & "turn ↺ 15 degrees" sit at y=170..265, x=68..250,
-            // and "go to [random position v]" dropdown sits around y=275..340, x=68..260.
-            // On pastel blue (#80b5ff), pre-B12 renders WHITE turn arrows & WHITE dropdown chevron.
-            // Post-B12 wires HC SVGs & black chevron, so inside the turn-arrow icon area (around x=104..132, y=184..250)
-            // there must be dark/black pixels (r<40, g<40, b<40) and NOT pure white pixels (r>245,g>245,b>245)!
-            const turnArrowZone = { x: 100, y: 185, w: 34, h: 72 };
-            const turnWhitePx = scanRegion(png, turnArrowZone, (r, g, b) => r > 245 && g > 245 && b > 245);
-            const turnDarkPx = scanRegion(png, turnArrowZone, (r, g, b) => r < 45 && g < 45 && b < 45);
-            // Dropdown chevron in "go to [random position v]" (inside darker HC dropdown #4280d7 or #4c97ff pill, y=280..350)
-            // Scan all HC Motion flyout blocks for bright white icon pixels (excluding input ovals which have white fill #ffffff):
-            // Specifically check the turn arrow icon band where there are NO text inputs!
-            const hcTurnArrowsDark = turnDarkPx.matches >= 40 && turnWhitePx.matches < 20;
+            // scratch-blocks blocks_vertical/motion.js:51-95 gives each arrow a 24px image
+            // before the degrees input. At default zoom these crops cover the two glyphs
+            // visible in the reference screenshot, excluding the white inputs and the row gap.
+            const arrowZones = [{ x: 98, y: 192, w: 20, h: 17 }, { x: 98, y: 239, w: 20, h: 15 }];
+            const arrows = arrowZones.map(zone => ({
+                white: scanRegion(png, zone, (r, g, b) => r > 245 && g > 245 && b > 245).matches,
+                dark: scanRegion(png, zone, (r, g, b) => r < 45 && g < 45 && b < 45).matches,
+            }));
+            const turnWhitePx = arrows.reduce((sum, arrow) => sum + arrow.white, 0);
+            const turnDarkPx = arrows.reduce((sum, arrow) => sum + arrow.dark, 0);
+            const hcTurnArrowsDark = arrows.every(arrow => arrow.dark >= 20) && turnWhitePx < 20;
 
             details.lightHighContrast = {
                 cssStageBlockText: cssVars['--stage-block-text'],
                 cssStageBlockMotion: cssVars['--stage-block-motion'],
                 hcVarsOk,
-                turnArrowDarkPx: turnDarkPx.matches,
-                turnArrowWhitePx: turnWhitePx.matches,
+                turnArrowDarkPx: turnDarkPx,
+                turnArrowWhitePx: turnWhitePx,
+                arrows,
                 hcTurnArrowsDark,
                 pageErrors,
             };
             if (!hcVarsOk) failures.push(`light-hc CSS vars missing/wrong (text=${JSON.stringify(cssVars['--stage-block-text'])}, motion=${JSON.stringify(cssVars['--stage-block-motion'])})`);
-            if (!hcTurnArrowsDark) failures.push(`light-hc flyout turn arrows still white instead of HC black (darkPx=${turnDarkPx.matches}, whitePx=${turnWhitePx.matches})`);
+            if (!hcTurnArrowsDark) failures.push(`light-hc flyout turn arrows lack black glyphs (darkPx=${turnDarkPx}, whitePx=${turnWhitePx})`);
         } finally {
             await context.close();
         }
@@ -930,8 +930,9 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
             const addExt = await probeTooltipOutsideButton(page, 30, 680, { x: 64, y: 610, w: 220, h: 110 }, 'c3_tooltip_add_ext');
             const showToggle = await probeTooltipOutsideButton(page, 855, 534, { x: 785, y: 554, w: 220, h: 70 }, 'c3_tooltip_show_toggle');
 
-            // 4. Sound tab: add a tiny deterministic WAV sound so the full Sound Editor renders,
-            //    then check "Sound" label ink color (P1-16: #575e75 text_primary, NOT pure #000000) & Play cursor
+            // 4. Sound tab: add a tiny deterministic WAV sound so the full Sound Editor renders.
+            // scratch-gui components/sound-editor/sound-editor.jsx:179-195 uses Label, whose
+            // forms/label.css:20-38 inherits CanvasText from lib/themes/global-styles.css:6-8.
             await page.evaluate(async () => {
                 const sampleRate = 22050;
                 const numSamples = 4410;
@@ -970,7 +971,7 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
             const soundLabelRect = { x: 130, y: 108, w: 75, h: 48 };
             const pureBlackPx = scanRegion(soundLightPng, soundLabelRect, (r, g, b) => r <= 24 && g <= 24 && b <= 24);
             const slatePrimaryPx = scanRegion(soundLightPng, soundLabelRect, (r, g, b) => r >= 68 && r <= 130 && b - r >= 16);
-            const soundLabelUsesTextPrimaryLight = slatePrimaryPx.matches >= 12 && pureBlackPx.matches < 8;
+            const soundLabelUsesCanvasTextLight = pureBlackPx.matches >= 12 && slatePrimaryPx.matches < 8;
             // Locate Sound Play button (accent circle at bottom-left of sound editor, x=140..250, y=340..490)
             const playBtnScan = scanRegion(soundLightPng, { x: 130, y: 330, w: 120, h: 160 }, (r, g, b) => r > 210 && g < 110 && b < 110);
             const soundPlayCursor = playBtnScan.bbox
@@ -994,7 +995,7 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
                 soundLight: {
                     pureBlackPx: pureBlackPx.matches,
                     slatePrimaryPx: slatePrimaryPx.matches,
-                    soundLabelUsesTextPrimaryLight,
+                    soundLabelUsesCanvasTextLight,
                     playBtnBbox: playBtnScan.bbox,
                     soundPlayCursor,
                 },
@@ -1015,8 +1016,8 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
             }
             if (!addExt.tooltipShown) failures.push(`Add Extension tooltip missing (diffPx=${addExt.diffChangedPx} P1-32)`);
             if (!showToggle.tooltipShown) failures.push(`Target Pane Show/Hide tooltip missing (diffPx=${showToggle.diffChangedPx} P1-31)`);
-            if (!soundLabelUsesTextPrimaryLight) {
-                failures.push(`Sound editor "Sound" label uses pure black instead of theme.text_primary #575e75 (blackPx=${pureBlackPx.matches}, slatePx=${slatePrimaryPx.matches} P1-16)`);
+            if (!soundLabelUsesCanvasTextLight) {
+                failures.push(`Sound editor "Sound" label should inherit black CanvasText in light mode (blackPx=${pureBlackPx.matches}, slatePx=${slatePrimaryPx.matches})`);
             }
             if (soundPlayCursor !== 'pointer') {
                 failures.push(`Sound editor Play button cursor=${soundPlayCursor} (expected pointer)`);

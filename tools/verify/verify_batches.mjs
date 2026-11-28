@@ -4635,10 +4635,11 @@ async function runBatch10(baseUrl, browser) {
         const ctxEn = await createConfiguredContext(browser);
         let soundPreviewResult = {};
         let spinnerResult = {};
+        const gallery = Promise.withResolvers();
         try {
-            // Delay extension gallery fetch so loading spinner renders long enough to capture 2 frames 250ms apart
+            // Keep the gallery pending while sampling two loading frames 250ms apart.
             await ctxEn.route('**/extensions.turbowarp.org/**', async route => {
-                await new Promise(r => setTimeout(r, 1500));
+                await gallery.promise;
                 await route.fulfill({
                     status: 200,
                     contentType: 'application/json',
@@ -4678,21 +4679,25 @@ async function runBatch10(baseUrl, browser) {
             // Step browser time so a slow screenshot cannot run past the loading window.
             const clockStart = new Date();
             await page.clock.install({ time: clockStart });
-            await page.clock.pauseAt(new Date(clockStart.getTime() + 1000));
+            await page.clock.pauseAt(new Date(clockStart.getTime() + 5000));
             await page.mouse.click(30, 665);
             await page.clock.runFor(150);
             const spinPng0 = await capturePng(page, shot('b10_spinner_t0'));
             await page.clock.runFor(250);
             const spinPng1 = await capturePng(page, shot('b10_spinner_t1'));
+            gallery.resolve();
             await page.clock.resume();
             // Spinner sits at center of modal body grid (~x=640, y=420, diameter 40px -> scan 580..700, 340..500)
             const spinnerDiff = diffRegion(spinPng0, spinPng1, { x: 580, y: 340, w: 120, h: 160 });
-            const spinnerVisible = scanRegion(
-                spinPng0, { x: 600, y: 360, w: 80, h: 120 },
+            const accentInk = png => scanRegion(
+                png, { x: 600, y: 360, w: 80, h: 120 },
                 (r, g, b) => r > 180 && g < 120 && b < 120,
-            ).matches >= 15;
+            ).matches;
+            const accentPixels = [accentInk(spinPng0), accentInk(spinPng1)];
+            const spinnerVisible = accentPixels.every(count => count >= 15);
             spinnerResult = {
                 spinnerVisible,
+                accentPixels,
                 spinnerChangedPx: spinnerDiff.changed,
                 rotatesOverTime: spinnerVisible && spinnerDiff.changed >= 20,
             };
@@ -4734,6 +4739,7 @@ async function runBatch10(baseUrl, browser) {
                 playsOnceWithoutReplay: callsEnd.count === 1,
             };
         } finally {
+            gallery.resolve();
             await ctxEn.close();
         }
 

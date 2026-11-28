@@ -719,6 +719,7 @@ async function checkAddonsHtmlPolish(baseUrl, browser) {
             const importBtn = segments[2] ?? { cx: 300, cy: 105 };
             let fileChooserOpened = false;
             let importedSettingsApplied = false;
+            let importError = null;
             try {
                 const [chooser] = await Promise.all([
                     page.waitForEvent('filechooser', { timeout: 3500 }),
@@ -737,8 +738,8 @@ async function checkAddonsHtmlPolish(baseUrl, browser) {
                 await page.waitForTimeout(300);
                 const ls = JSON.parse(await page.evaluate(() => localStorage.getItem('tw:addons') || '{}'));
                 importedSettingsApplied = ls?.['cat-blocks']?.enabled === true;
-            } catch {
-                fileChooserOpened = false;
+            } catch (error) {
+                importError = error.message;
             }
 
             importFirstClickOk = fileChooserOpened && importedSettingsApplied && diag.pageErrors.length === 0;
@@ -747,6 +748,7 @@ async function checkAddonsHtmlPolish(baseUrl, browser) {
                 clickedImportAt: { x: importBtn.cx, y: importBtn.cy },
                 fileChooserOpenedFirstClick: fileChooserOpened,
                 importedSettingsApplied,
+                importError,
                 pageErrors: diag.pageErrors,
             };
             if (!importFirstClickOk) {

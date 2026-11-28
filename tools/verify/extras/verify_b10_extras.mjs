@@ -1643,7 +1643,18 @@ async function check5_LibrariesAndBackpackParity(baseUrl, browser) {
             let menuHeight = menuDiff.bbox?.h ?? 0;
             if (menuDiff.bbox && menuDiff.bbox.w >= 40 && menuDiff.bbox.h >= 30) {
                 const hoverX = Math.round(menuDiff.bbox.x + menuDiff.bbox.w / 2);
-                const hoverY = Math.round(menuDiff.bbox.y + menuDiff.bbox.h * 0.72);
+                // context-menu.css:5-14,20-22. Anchor to the second item below the top
+                // shadow and padding, since the diff can also include the trigger's hover outline.
+                const rowHeight = await page.evaluate(() => {
+                    const span = document.createElement('span');
+                    span.style.cssText = 'position:absolute;visibility:hidden;font:13.6px "Helvetica Neue", Helvetica, Arial, sans-serif';
+                    span.textContent = 'delete';
+                    document.body.append(span);
+                    const height = span.getBoundingClientRect().height;
+                    span.remove();
+                    return height + 16;
+                });
+                const hoverY = Math.round(menuDiff.bbox.y + 6 + 1 + 5 + rowHeight * 1.5);
                 await page.mouse.move(hoverX, hoverY);
                 await waitFrames(page, 6);
                 await page.waitForTimeout(150);
