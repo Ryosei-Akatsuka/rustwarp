@@ -8,25 +8,50 @@ use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::definitions::Shape;
 
-pub(crate) const GRID_UNIT: f32 = 4.0;
-pub(crate) const PADDING: f32 = 2.0 * GRID_UNIT;
-pub(crate) const STACK_WIDTH: f32 = 16.0 * GRID_UNIT;
-pub(crate) const STACK_HEIGHT: f32 = 12.0 * GRID_UNIT;
-pub(crate) const REPORTER_WIDTH: f32 = 12.0 * GRID_UNIT;
-pub(crate) const REPORTER_HEIGHT: f32 = 10.0 * GRID_UNIT;
-pub(crate) const SHADOW_WIDTH: f32 = 10.0 * GRID_UNIT;
-pub(crate) const SHADOW_HEIGHT: f32 = 8.0 * GRID_UNIT;
-pub(crate) const MOUTH_WIDTH: f32 = 40.0 * GRID_UNIT;
-pub(crate) const MOUTH_HEIGHT: f32 = 6.0 * GRID_UNIT;
-pub(crate) const MOUTH_FOOT: f32 = 8.0 * GRID_UNIT;
-pub(crate) const MOUTH_EDGE: f32 = 4.0 * GRID_UNIT;
-pub(crate) const NOTCH: f32 = 8.0 * GRID_UNIT;
-pub(crate) const NOTCH_HEIGHT: f32 = 2.0 * GRID_UNIT;
-pub(crate) const HAT_HEIGHT: f32 = 16.0;
+pub(crate) const GRID_UNIT: f32 = 4.0; // scratch-blocks/core/block_render_svg_vertical.js:39
+pub(crate) const PADDING: f32 = 2.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:45 (SEP_SPACE_X)
+pub(crate) const STACK_WIDTH: f32 = 16.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:57 (MIN_BLOCK_X)
+pub(crate) const REPORTER_WIDTH: f32 = 12.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:63 (MIN_BLOCK_X_OUTPUT)
+pub(crate) const SHADOW_WIDTH: f32 = 10.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:69 (MIN_BLOCK_X_SHADOW_OUTPUT)
+pub(crate) const STACK_HEIGHT: f32 = 12.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:75 (MIN_BLOCK_Y)
+pub(crate) const MOUTH_FOOT: f32 = 8.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:81 (EXTRA_STATEMENT_ROW_Y)
+pub(crate) const MOUTH_WIDTH: f32 = 40.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:87 (MIN_BLOCK_X_WITH_STATEMENT)
+pub(crate) const SHADOW_HEIGHT: f32 = 8.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:94 (MIN_BLOCK_Y_SINGLE_FIELD_OUTPUT)
+pub(crate) const REPORTER_HEIGHT: f32 = 10.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:100 (MIN_BLOCK_Y_REPORTER)
+pub(crate) const MOUTH_HEIGHT: f32 = 6.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:106 (MIN_STATEMENT_INPUT_HEIGHT)
+pub(crate) const NOTCH: f32 = 8.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:112 (NOTCH_WIDTH)
+pub(crate) const NOTCH_HEIGHT: f32 = 2.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:118
+pub(crate) const CORNER: f32 = 1.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:124 (CORNER_RADIUS)
+pub(crate) const MOUTH_EDGE: f32 = 4.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:130 (STATEMENT_INPUT_EDGE_WIDTH)
+pub(crate) const STATEMENT_INPUT_INNER_SPACE: f32 = 2.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:136
+pub(crate) const HAT_HEIGHT: f32 = 16.0; // scratch-blocks/core/block_render_svg_vertical.js:142 (START_HAT_HEIGHT)
+pub(crate) const ICON_SEPARATOR_HEIGHT: f32 = 10.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:149
+pub(crate) const START_HAT_WIDTH: f32 = 96.0; // scratch-blocks/core/block_render_svg_vertical.js:155 (START_HAT_PATH)
+// Peak y of cubic START_HAT_PATH `c 25,-22 71,-22 96,0` at t=0.5: 0.75 * 22 = 16.5 (block_render_svg_vertical.js:155)
 pub(crate) const HAT_PEAK: f32 = 16.5;
-pub(crate) const CAT_HAT_HEIGHT: f32 = 32.0;
-pub(crate) const SOCKET_HEIGHT: f32 = 8.0 * GRID_UNIT;
-pub(crate) const CORNER: f32 = GRID_UNIT;
+pub(crate) const START_HAT_MIN_WIDTH: f32 = 100.0; // scratch-blocks/core/block_render_svg_vertical.js:1141
+pub(crate) const NOTCH_START_PADDING: f32 = 3.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:189
+pub(crate) const NOTCH_PATH_SPAN: f32 = 9.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:161-169 (4+4+4+12+4+4+4 = 36)
+pub(crate) const CAT_HAT_HEIGHT: f32 = 32.0; // scratch-gui/src/addons/addons/cat-blocks/userscript.js
+pub(crate) const INPUT_SHAPE_HEXAGONAL_WIDTH: f32 = 12.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:276
+pub(crate) const INPUT_SHAPE_SQUARE_WIDTH: f32 = 10.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:297
+pub(crate) const INPUT_SHAPE_ROUND_WIDTH: f32 = 12.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:318
+pub(crate) const SOCKET_HEIGHT: f32 = 8.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:324 (INPUT_SHAPE_HEIGHT)
+pub(crate) const FIELD_HEIGHT: f32 = 8.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:330
+pub(crate) const FIELD_WIDTH: f32 = 6.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:336
+pub(crate) const EDITABLE_FIELD_PADDING: f32 = 6.0; // scratch-blocks/core/block_render_svg_vertical.js:342
+pub(crate) const BOX_FIELD_PADDING: f32 = 2.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:348
+pub(crate) const DROPDOWN_ARROW_PADDING: f32 = 2.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:354
+pub(crate) const FIELD_WIDTH_MIN_EDIT: f32 = 8.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:360
+pub(crate) const FIELD_HEIGHT_MAX_EDIT: f32 = FIELD_HEIGHT; // scratch-blocks/core/block_render_svg_vertical.js:372
+pub(crate) const TEXT_FIELD_CORNER_RADIUS: f32 = 1.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:390
+pub(crate) const INPUT_AND_FIELD_MIN_X: f32 = 12.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:409
+pub(crate) const INLINE_PADDING_Y: f32 = 1.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:415
+// 12pt CSS font-size = 16px at 96dpi (scratch-blocks/core/css.js:471,724; block_render_svg_vertical.js:421,427)
+pub(crate) const FIELD_TEXT_FONT_SIZE: f32 = 16.0;
+pub(crate) const FIELD_DROPDOWN_ARROW_SIZE: f32 = 12.0; // scratch-blocks/core/field_dropdown.js:125
+pub(crate) const FIELD_DROPDOWN_ARROW_Y: f32 = 11.0; // scratch-blocks/core/field_dropdown.js:129
+pub(crate) const DEFINE_HAT_CORNER_RADIUS: f32 = 5.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:473
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BlockMetrics {
@@ -68,7 +93,7 @@ impl From<ShapeScale> for BlockMetrics {
             notch: NOTCH * p,
             notch_height: NOTCH_HEIGHT * n,
             socket_height: SOCKET_HEIGHT * p,
-            row_padding: 2.0 * GRID_UNIT * p,
+            row_padding: 2.0 * INLINE_PADDING_Y * p, // scratch-blocks/core/block_render_svg_vertical.js:849
         }
     }
 }
@@ -116,7 +141,11 @@ pub(crate) struct Outline {
 impl Outline {
     pub fn bounds(&self) -> Rect {
         let top = if self.define_hat {
-            if self.cat_ears { -CAT_HAT_HEIGHT } else { -20.0 }
+            if self.cat_ears {
+                -CAT_HAT_HEIGHT
+            } else {
+                -DEFINE_HAT_CORNER_RADIUS
+            }
         } else if self.shape == Shape::Hat {
             if self.cat_ears { -CAT_HAT_HEIGHT } else { -HAT_PEAK }
         } else {
@@ -181,17 +210,23 @@ impl Outline {
                 }
                 if point.y < 0.0 {
                     if self.define_hat {
-                        let top = if self.cat_ears { -CAT_HAT_HEIGHT } else { -20.0 };
+                        let top = if self.cat_ears {
+                            -CAT_HAT_HEIGHT
+                        } else {
+                            -DEFINE_HAT_CORNER_RADIUS
+                        };
                         return point.y >= top;
                     }
                     if self.shape == Shape::Hat {
-                        return point.x <= 96.0;
+                        return point.x <= START_HAT_WIDTH;
                     }
                     return false;
                 }
                 if point.y > h {
                     let p = self.scale.padding;
-                    return self.shape.next() && point.x >= 12.0 * p && point.x <= 48.0 * p;
+                    return self.shape.next()
+                        && point.x >= NOTCH_START_PADDING * p
+                        && point.x <= (NOTCH_START_PADDING + NOTCH_PATH_SPAN) * p;
                 }
                 true
             }
@@ -240,15 +275,27 @@ impl Outline {
         if self.define_hat {
             if self.cat_ears {
                 cat_hat_path(path);
-                let top_r = (20.0_f32).min((w - 96.0).max(0.0));
+                let top_r = DEFINE_HAT_CORNER_RADIUS.min((w - START_HAT_WIDTH).max(0.0));
                 if top_r > 0.5 {
                     arc(path, pos2(w - top_r, 0.0), top_r, -FRAC_PI_2, 0.0);
                 } else {
                     path.push(pos2(w, 0.0));
                 }
             } else {
-                arc(path, pos2(20.0, 0.0), 20.0, PI, PI + FRAC_PI_2);
-                arc(path, pos2(w - 20.0, 0.0), 20.0, -FRAC_PI_2, 0.0);
+                arc(
+                    path,
+                    pos2(DEFINE_HAT_CORNER_RADIUS, 0.0),
+                    DEFINE_HAT_CORNER_RADIUS,
+                    PI,
+                    PI + FRAC_PI_2,
+                );
+                arc(
+                    path,
+                    pos2(w - DEFINE_HAT_CORNER_RADIUS, 0.0),
+                    DEFINE_HAT_CORNER_RADIUS,
+                    -FRAC_PI_2,
+                    0.0,
+                );
             }
         } else {
             if self.shape == Shape::Hat {
@@ -256,11 +303,12 @@ impl Outline {
                     cat_hat_path(path);
                 } else {
                     path.push(Pos2::ZERO);
+                    // START_HAT_PATH = 'c 25,-22 71,-22 96,0' (scratch-blocks/core/block_render_svg_vertical.js:155)
                     cubic(
                         path,
                         pos2(25.0, -22.0),
                         pos2(71.0, -22.0),
-                        pos2(96.0, 0.0),
+                        pos2(START_HAT_WIDTH, 0.0),
                         20,
                     );
                 }
@@ -270,7 +318,7 @@ impl Outline {
                 path.push(Pos2::ZERO);
             }
             if self.shape.previous() {
-                notch_scaled(path, pos2(12.0 * p, 0.0), 1.0, p, n);
+                notch_scaled(path, pos2(NOTCH_START_PADDING * p, 0.0), 1.0, p, n);
             }
             if corner > 0.01 {
                 arc(path, pos2(w - corner, corner), corner, -FRAC_PI_2, 0.0);
@@ -278,6 +326,10 @@ impl Outline {
                 path.push(pos2(w, 0.0));
             }
         }
+        // Statement notch X = edge + CORNER + STATEMENT_INPUT_INNER_SPACE + NOTCH_PATH_SPAN
+        // (scratch-blocks/core/block_render_svg_vertical.js:1555-1579)
+        let mouth_notch_start = CORNER + STATEMENT_INPUT_INNER_SPACE; // 12wu
+        let mouth_notch_end = mouth_notch_start + NOTCH_PATH_SPAN; // 48wu
         for mouth in &self.mouths {
             let y = mouth.top;
             let end = y + mouth.height;
@@ -288,7 +340,7 @@ impl Outline {
             } else {
                 path.push(pos2(w, y));
             }
-            notch_scaled(path, pos2(edge + 48.0 * p, y), -1.0, p, n);
+            notch_scaled(path, pos2(edge + mouth_notch_end * p, y), -1.0, p, n);
             if mc > 0.01 {
                 arc(path, pos2(edge + mc, y + mc), mc, -FRAC_PI_2, -PI);
                 arc(path, pos2(edge + mc, end - mc), mc, PI, FRAC_PI_2);
@@ -297,7 +349,7 @@ impl Outline {
                 path.push(pos2(edge, end));
             }
             if mouth.bottom_notch {
-                notch_scaled(path, pos2(edge + 12.0 * p, end), 1.0, p, n);
+                notch_scaled(path, pos2(edge + mouth_notch_start * p, end), 1.0, p, n);
             }
             if mc > 0.01 {
                 arc(path, pos2(w - mc, end + mc), mc, -FRAC_PI_2, 0.0);
@@ -311,7 +363,13 @@ impl Outline {
             path.push(pos2(w, h));
         }
         if self.shape.next() {
-            notch_scaled(path, pos2(48.0 * p, h), -1.0, p, n);
+            notch_scaled(
+                path,
+                pos2((NOTCH_START_PADDING + NOTCH_PATH_SPAN) * p, h),
+                -1.0,
+                p,
+                n,
+            );
         }
         if corner > 0.01 {
             arc(path, pos2(corner, h - corner), corner, FRAC_PI_2, PI);
@@ -510,6 +568,9 @@ pub(crate) fn push_rounded_rect(
 
 /// Bake the `dropdown-arrow.svg` chevron directly into the solid geometry batch so thousands of
 /// dropdown fields require zero image draw calls.
+/// Sources: `scratch-blocks/media/dropdown-arrow.svg` (`#fff`),
+/// `scratch-blocks/media/dropdown-arrow-dark.svg` (`#575E75`), and
+/// `scratch-gui/src/lib/themes/blocks/high-contrast-media/blocks-media/dropdown-arrow.svg` (`#000`).
 pub(crate) fn push_dropdown_arrow(
     vertices: &mut Vec<SolidVertex>,
     indices: &mut Vec<u32>,
@@ -541,7 +602,7 @@ pub(crate) fn push_dropdown_arrow(
     let shadow_col = Color32::from_rgba_unmultiplied(0x23, 0x1f, 0x20, (25.5 * opacity).round() as u8);
     triangulate_convex_fan(&shadow_pts, Vec2::ZERO, shadow_col, vertices, indices);
 
-    // Inner arrow tinted to match block text color (white by default, dark under High Contrast / colorOnWhite)
+    // Inner arrow tinted to match block text color (white by default, #000 under High Contrast, #575E75 on light textField)
     let arrow_pts = [
         pt(1.42, 1.45),
         pt(6.36, 1.03),
@@ -649,27 +710,41 @@ fn triangulate_block_fill(
     // Build top chain of the first bar (x: 0 -> w)
     scratch.top.clear();
     if outline.define_hat {
-        arc(&mut scratch.top, pos2(20.0, 0.0), 20.0, PI, PI + FRAC_PI_2);
-        arc(&mut scratch.top, pos2(w - 20.0, 0.0), 20.0, -FRAC_PI_2, 0.0);
+        arc(
+            &mut scratch.top,
+            pos2(DEFINE_HAT_CORNER_RADIUS, 0.0),
+            DEFINE_HAT_CORNER_RADIUS,
+            PI,
+            PI + FRAC_PI_2,
+        );
+        arc(
+            &mut scratch.top,
+            pos2(w - DEFINE_HAT_CORNER_RADIUS, 0.0),
+            DEFINE_HAT_CORNER_RADIUS,
+            -FRAC_PI_2,
+            0.0,
+        );
     } else {
         if outline.shape == Shape::Hat {
             scratch.top.push(Pos2::ZERO);
+            // START_HAT_PATH = 'c 25,-22 71,-22 96,0' (scratch-blocks/core/block_render_svg_vertical.js:155)
             cubic(
                 &mut scratch.top,
                 pos2(25.0, -22.0),
                 pos2(71.0, -22.0),
-                pos2(96.0, 0.0),
+                pos2(START_HAT_WIDTH, 0.0),
                 20,
             );
         } else {
             arc(&mut scratch.top, pos2(CORNER, CORNER), CORNER, PI, PI + FRAC_PI_2);
         }
         if outline.shape.previous() {
-            notch(&mut scratch.top, pos2(12.0, 0.0), 1.0);
+            notch(&mut scratch.top, pos2(NOTCH_START_PADDING, 0.0), 1.0);
         }
         arc(&mut scratch.top, pos2(w - CORNER, CORNER), CORNER, -FRAC_PI_2, 0.0);
     }
 
+    let mouth_notch_start = CORNER + STATEMENT_INPUT_INNER_SPACE; // 12wu (block_render_svg_vertical.js:1555)
     for mouth in &outline.mouths {
         let y = mouth.top;
         let end = y + mouth.height;
@@ -685,7 +760,7 @@ fn triangulate_block_fill(
             -PI,
             -FRAC_PI_2,
         );
-        notch(&mut scratch.bot, pos2(edge + 12.0, y), 1.0);
+        notch(&mut scratch.bot, pos2(edge + mouth_notch_start, y), 1.0);
         arc(&mut scratch.bot, pos2(w - CORNER, y - CORNER), CORNER, FRAC_PI_2, 0.0);
 
         emit_monotone_band(&scratch.top, &scratch.bot, offset, c, vertices, indices);
@@ -713,7 +788,7 @@ fn triangulate_block_fill(
             FRAC_PI_2,
         );
         if mouth.bottom_notch {
-            notch(&mut scratch.top, pos2(edge + 12.0, end), 1.0);
+            notch(&mut scratch.top, pos2(edge + mouth_notch_start, end), 1.0);
         }
         arc(&mut scratch.top, pos2(w - CORNER, end + CORNER), CORNER, -FRAC_PI_2, 0.0);
     }
@@ -722,7 +797,7 @@ fn triangulate_block_fill(
     scratch.bot.clear();
     arc(&mut scratch.bot, pos2(CORNER, h - CORNER), CORNER, PI, FRAC_PI_2);
     if outline.shape.next() {
-        notch(&mut scratch.bot, pos2(12.0, h), 1.0);
+        notch(&mut scratch.bot, pos2(NOTCH_START_PADDING, h), 1.0);
     }
     arc(&mut scratch.bot, pos2(w - CORNER, h - CORNER), CORNER, FRAC_PI_2, 0.0);
 
@@ -1041,10 +1116,11 @@ fn notch(path: &mut Vec<Pos2>, at: Pos2, direction: f32) {
 fn notch_scaled(path: &mut Vec<Pos2>, at: Pos2, direction: f32, p: f32, n: f32) {
     path.push(at);
     if n.abs() < 1e-4 {
-        path.push(at + vec2(36.0 * p * direction, 0.0));
+        path.push(at + vec2(NOTCH_PATH_SPAN * p * direction, 0.0));
         return;
     }
     let point = |x: f32, y: f32| at + vec2(x * p * direction, y * n);
+    // NOTCH_PATH_LEFT (scratch-blocks/core/block_render_svg_vertical.js:161-169)
     cubic(path, point(2.0, 0.0), point(3.0, 1.0), point(4.0, 2.0), 3);
     path.push(point(8.0, 6.0));
     cubic(path, point(9.0, 7.0), point(10.0, 8.0), point(12.0, 8.0), 3);
@@ -1057,12 +1133,12 @@ fn notch_scaled(path: &mut Vec<Pos2>, at: Pos2, direction: f32, p: f32, n: f32) 
         3,
     );
     path.push(point(32.0, 2.0));
-    // The upstream path advances 36 units visually, while connections use NOTCH_WIDTH = 32.
+    // The upstream path advances NOTCH_PATH_SPAN (36wu) visually, while connections use NOTCH_WIDTH (32wu).
     cubic(
         path,
         point(33.0, 1.0),
         point(34.0, 0.0),
-        point(36.0, 0.0),
+        point(NOTCH_PATH_SPAN, 0.0),
         3,
     );
 }
