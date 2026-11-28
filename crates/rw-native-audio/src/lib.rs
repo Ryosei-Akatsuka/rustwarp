@@ -15,6 +15,8 @@
 
 pub mod decode;
 pub mod effects;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod input;
 pub mod mixer;
 mod output;
 
@@ -94,7 +96,7 @@ impl From<DecodeError> for AudioError {
 
 /// Extensible microphone loudness provider hook for [`AudioBackend::get_loudness`].
 pub trait LoudnessSource: Send + Sync {
-    /// Return current loudness in `0.0..=100.0` (or `0.0` when unavailable/headless).
+    /// Return current loudness in `0.0..=100.0`, or `-1.0` when input is unavailable.
     fn loudness(&self) -> f32;
 }
 
@@ -457,7 +459,7 @@ impl AudioBackend for NativeAudioEngine {
     fn get_loudness(&self) -> f32 {
         let val = self.loudness.loudness();
         if val.is_finite() {
-            val.clamp(0.0, 100.0)
+            val.clamp(-1.0, 100.0)
         } else {
             0.0
         }
