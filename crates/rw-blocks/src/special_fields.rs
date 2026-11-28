@@ -315,12 +315,11 @@ pub(crate) fn edit_note(
             .iter()
             .chain(&white_keys)
             .find(|(key, pitch)| *pitch <= MAX_I && key.contains(pointer))
+        && *last_glissando != Some(*pitch)
     {
-        if *last_glissando != Some(*pitch) {
-            *last_glissando = Some(*pitch);
-            *value = pitch.to_string();
-            played = Some(*pitch);
-        }
+        *last_glissando = Some(*pitch);
+        *value = pitch.to_string();
+        played = Some(*pitch);
     }
     let active_pitch = value
         .trim()

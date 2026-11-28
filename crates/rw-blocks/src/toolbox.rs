@@ -1055,7 +1055,10 @@ pub(crate) fn menu_options_with_runtime(
                         ("SENSING_OF_SIZE", "size"),
                         ("SENSING_OF_VOLUME", "volume"),
                     ],
-                    state.targets.iter().find(|t| t.name == object),
+                    state
+                        .targets
+                        .iter()
+                        .find(|t| !t.is_stage && t.name == object),
                 )
             };
             choices = props
@@ -1426,12 +1429,14 @@ mod tests {
             r##"<category name="Custom" id="ext" colour="#8B5CF6"><block type="ext_repCounter"></block></category>"##,
         );
 
-        let mut sprite_state = AppState::default();
-        sprite_state.targets = vec![
-            Target { id: "stage-id".into(), is_stage: true, ..Target::default() },
-            Target { id: "sprite1-id".into(), is_stage: false, ..Target::default() },
-        ];
-        sprite_state.editing_target = Some("sprite1-id".into());
+        let sprite_state = AppState {
+            targets: vec![
+                Target { id: "stage-id".into(), is_stage: true, ..Target::default() },
+                Target { id: "sprite1-id".into(), is_stage: false, ..Target::default() },
+            ],
+            editing_target: Some("sprite1-id".into()),
+            ..AppState::default()
+        };
         let stage_state = AppState {
             targets: sprite_state.targets.clone(),
             editing_target: Some("stage-id".into()),

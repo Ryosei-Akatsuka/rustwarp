@@ -381,7 +381,8 @@ impl Layout {
             };
 
             let mut placed_ids: FxHashSet<&str> = FxHashSet::default();
-            let mut place_stack: Vec<(&str, Pos2, Option<Color32>, Option<(Color32, usize)>)> =
+            type PlaceEntry<'a> = (&'a str, Pos2, Option<Color32>, Option<(Color32, usize)>);
+            let mut place_stack: Vec<PlaceEntry<'_>> =
                 vec![(root.as_str(), block.at, None, None)];
             while let Some((id, at, parent_stroke, surround)) = place_stack.pop() {
                 if !placed_ids.insert(id) {
@@ -1319,9 +1320,19 @@ impl Measure {
                 );
                 (child, shape, size)
             };
+            let is_value_slot = |arg: &Arg| {
+                arg.kind == "input_value"
+                    || (arg.kind == "field_dropdown"
+                        && !block.fields.contains_key(&arg.name)
+                        && block
+                            .inputs
+                            .get(&arg.name)
+                            .and_then(|i| i.visible())
+                            .is_some())
+            };
             for token in &row.inline {
                 if let Token::Arg(arg) = token {
-                    height = height.max(if arg.kind == "input_value" {
+                    height = height.max(if is_value_slot(arg) {
                         input(arg).2.y + m.row_padding
                     } else {
                         arg.height
@@ -1333,7 +1344,7 @@ impl Measure {
                     return m.padding;
                 }
                 if let Some(Token::Arg(arg)) =
-                    token.filter(|t| matches!(t, Token::Arg(a) if a.kind == "input_value"))
+                    token.filter(|t| matches!(t, Token::Arg(a) if is_value_slot(a)))
                 {
                     let (_, inner, size) = input(arg);
                     output_padding(shape, Some(inner), size.y + m.row_padding, m)
@@ -1357,7 +1368,7 @@ impl Measure {
                         });
                         x += cached_width(ctx, text, text_style, width_cache);
                     }
-                    Token::Arg(arg) if arg.kind == "input_value" => {
+                    Token::Arg(arg) if is_value_slot(arg) => {
                         if shape.previous() {
                             // scratch-blocks/core/block_render_svg_vertical.js:409,901
                             x = x.max(INPUT_AND_FIELD_MIN_X * shape_scale.padding);
@@ -1390,7 +1401,11 @@ impl Measure {
                     }
                     Token::Arg(arg) if arg.kind == "field_image" => {
                         let size = vec2(arg.width, arg.height);
-                        let icon_y_offset = if def.extension && shape.previous() && i == 0 {
+                        // Only offset the leading extension header icon on row 0; footer icons
+                        // such as BlockType.LOOP `media://repeat.svg` stay vertically centered in
+                        // the C-block footer row (scratch-blocks/core/block_render_svg_vertical.js:149,849).
+                        let icon_y_offset = if def.extension && shape.previous() && index == 0 && i == 0
+                        {
                             4.0
                         } else {
                             0.0

@@ -807,7 +807,7 @@ fn triangulate_block_fill(
         for v in &mut vertices[v_start..] {
             v.pos[0] = mirror_x - v.pos[0];
         }
-        for tri in indices[i_start..].chunks_exact_mut(3) {
+        for tri in indices[i_start..].as_chunks_mut::<3>().0 {
             tri.swap(1, 2);
         }
     }
