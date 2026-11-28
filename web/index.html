@@ -10,20 +10,9 @@
             const mode = perf ? params.get('wasm') : null;
             if ((mode === null || mode === 'raw-early') &&
                 typeof WebAssembly !== 'undefined' && typeof WebAssembly.instantiateStreaming === 'function') {
-                const response = fetch(<%= JSON.stringify(wasmUrl) %>);
-                const compile = mode === null && typeof WebAssembly.compileStreaming === 'function';
-                if (perf && compile) {
-                    response.then(() => performance.mark('rustwarp:wasm-headers'), () => {});
-                }
-                let source = compile ? WebAssembly.compileStreaming(response) : response;
-                if (perf && compile) {
-                    source = source.then(module => {
-                        performance.mark('rustwarp:wasm-compile-end');
-                        return module;
-                    });
-                }
+                const source = fetch(<%= JSON.stringify(wasmUrl) %>);
                 source.catch(() => {}); // main.js surfaces a failed startup.
-                window.__rustwarpWasmSource = {source, compile};
+                window.__rustwarpWasmSource = {source};
             }
         })();
     </script>
