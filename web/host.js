@@ -332,8 +332,15 @@ export function createHost(editorCanvas) {
         }
     }
 
+    let precompileTimer = null;
+    let startingGreenFlag = false;
+
     async function loadProject(data, nextTitle = 'Project', nextId = null) {
         projectGen++;
+        if (precompileTimer !== null) {
+            clearTimeout(precompileTimer);
+            precompileTimer = null;
+        }
         while (thumbQueue.length > 0) thumbQueue.pop().resolve();
         thumbByKey.clear();
         binaryEvents.length = 0;
@@ -357,8 +364,9 @@ export function createHost(editorCanvas) {
             renderer._rwStartBackgroundPrehydrate?.(vm);
             const loadedGen = projectGen;
             if (vm.runtime.compilerOptions?.enabled && typeof vm.runtime.precompile === 'function') {
-                setTimeout(() => {
-                    if (loadedGen === projectGen && vm.runtime.threads.length === 0) {
+                precompileTimer = setTimeout(() => {
+                    precompileTimer = null;
+                    if (loadedGen === projectGen && !startingGreenFlag && vm.runtime.threads.length === 0) {
                         try {
                             vm.runtime.precompile();
                         } catch {
@@ -629,8 +637,17 @@ export function createHost(editorCanvas) {
 
     const commands = {
         greenFlag: async () => {
-            await renderer._rwPrioritizeRunSkins?.(vm, 800);
-            vm.greenFlag();
+            if (precompileTimer !== null) {
+                clearTimeout(precompileTimer);
+                precompileTimer = null;
+            }
+            startingGreenFlag = true;
+            try {
+                await renderer._rwPrioritizeRunSkins?.(vm, 400);
+                vm.greenFlag();
+            } finally {
+                startingGreenFlag = false;
+            }
         },
         stopAll: () => {
             stage.finishPress();

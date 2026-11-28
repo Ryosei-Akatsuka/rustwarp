@@ -129,9 +129,14 @@ export function installFastSvgSkin(renderer) {
     let bgQueue = [];
     let bgCursor = 0;
     let bgGen = 0;
-    const MAX_IN_FLIGHT = 128;
+    let prioritizingRun = false;
+    const IDLE_MAX_IN_FLIGHT = 24;
+    const IDLE_BATCH_SIZE = 12;
+    const RUN_MAX_SKINS = 64;
+    const RUN_WAVE_SIZE = 16;
 
     const isVmRunning = () => Boolean(attachedVm?.runtime?.threads?.length > 0);
+    const isBgPaused = () => prioritizingRun || isVmRunning();
 
     const cancelBg = () => {
         bgGen++;
@@ -148,18 +153,16 @@ export function installFastSvgSkin(renderer) {
     const scheduleBgDrain = (urgent = false) => {
         if (idleScheduled) return;
         // Pause low-priority background DOMParser hydration while VM threads are actively running
-        // so heavy projects (e.g. Somato Labyrinth with 600+ SVG costumes) never stall gameplay FPS.
-        if (!urgent && isVmRunning()) return;
+        // or while Green Flag startup priming is in progress.
+        if (!urgent && isBgPaused()) return;
         if (bgCursor >= bgQueue.length && pendingSkins.size === 0) return;
         idleScheduled = true;
         const run = () => {
             idleScheduled = false;
             idleHandle = null;
-            if (!urgent && isVmRunning()) return;
-            drainBgBatch(urgent ? 48 : 64);
+            if (!urgent && isBgPaused()) return;
+            drainBgBatch(IDLE_BATCH_SIZE);
         };
-        // Yield cleanly between batches with setTimeout(0) while idle so large projects
-        // (600+ SVGs) finish pre-hydration well within ~1s instead of stalling on 40ms idle ticks.
         idleHandle = setTimeout(run, 0);
     };
 
@@ -170,9 +173,9 @@ export function installFastSvgSkin(renderer) {
     };
 
     const drainBgBatch = batchSize => {
-        if (isVmRunning()) return;
+        if (isBgPaused()) return;
         let started = 0;
-        while (started < batchSize && hydrating.size < MAX_IN_FLIGHT && bgCursor < bgQueue.length) {
+        while (started < batchSize && hydrating.size < IDLE_MAX_IN_FLIGHT && bgCursor < bgQueue.length) {
             const skin = bgQueue[bgCursor++];
             if (skin && skin._rwPendingSvg) {
                 hydrateSkin(skin);
@@ -183,14 +186,14 @@ export function installFastSvgSkin(renderer) {
             bgQueue = [];
             bgCursor = 0;
             for (const skin of pendingSkins) {
-                if (started >= batchSize || hydrating.size >= MAX_IN_FLIGHT) break;
+                if (started >= batchSize || hydrating.size >= IDLE_MAX_IN_FLIGHT) break;
                 if (skin._rwPendingSvg) {
                     hydrateSkin(skin);
                     started++;
                 }
             }
         }
-        if (!isVmRunning() && (bgCursor < bgQueue.length || pendingSkins.size > 0)) {
+        if (!isBgPaused() && (bgCursor < bgQueue.length || pendingSkins.size > 0)) {
             scheduleBgDrain(false);
         }
     };
@@ -202,9 +205,7 @@ export function installFastSvgSkin(renderer) {
         const costumes = meta.target?.sprite?.costumes;
         if (!costumes || costumes.length <= 1) return;
         skin._rwNeighborsQueued = true;
-        // Do not push low-priority neighbor batches while the VM is actively running
-        // (pen_stamp skins are already pre-hydrated up front; on-demand getTexture handles active frames).
-        if (isVmRunning()) return;
+        if (isBgPaused()) return;
         const len = costumes.length;
         const base = meta.index;
         const toFront = [];
@@ -417,15 +418,6 @@ export function installFastSvgSkin(renderer) {
                 skin._rotationCenter[1] = rc[1] - y;
                 skin._svgImageLoaded = true;
                 skin.emitWasAltered();
-                // Pre-warm the 100% MIP texture during idle for pen_stamp targets so the first
-                // stamp burst during playback never stalls on Canvas2D + gl.texImage2D uploads.
-                if (skin._rwCostumeMeta?.isPen && !skin._renderer?._rwIsVmRunning?.()) {
-                    try {
-                        origGetTexture.call(skin, [100, 100]);
-                    } catch {
-                        // ignore WebGL error if context unavailable
-                    }
-                }
                 finishLoad();
             };
             skin._svgImage.onerror = () => {
@@ -505,9 +497,9 @@ export function installFastSvgSkin(renderer) {
     }
 
     const indexTargets = vm => {
-        if (!vm?.runtime?.targets) return {penSkins: [], currentSkins: [], priority: [], rest: []};
-        const penSkins = [];
+        if (!vm?.runtime?.targets) return {currentSkins: [], penOrdered: [], priority: [], rest: []};
         const currentSkins = [];
+        const penGroups = [];
         const priority = [];
         const rest = [];
         const seen = new Set();
@@ -533,18 +525,39 @@ export function installFastSvgSkin(renderer) {
                     usesAnim = true;
                 }
             }
-            // Always prioritize current costume first.
+            // Always prioritize each target's currently selected costume first.
             const cur = target.currentCostume ?? 0;
             if (costumes[cur]) {
-                addSkin(renderer._allSkins[costumes[cur].skinId], target, cur, usesPenStamp ? penSkins : currentSkins, usesPenStamp);
+                addSkin(renderer._allSkins[costumes[cur].skinId], target, cur, currentSkins, usesPenStamp);
             }
-            const bucket = usesPenStamp ? penSkins : (target.visible || usesAnim) ? priority : rest;
-            for (let i = 0; i < costumes.length; i++) {
-                if (i === cur) continue;
-                addSkin(renderer._allSkins[costumes[i].skinId], target, i, bucket, usesPenStamp);
+            if (usesPenStamp) {
+                const group = [];
+                for (let i = 0; i < costumes.length; i++) {
+                    if (i === cur) continue;
+                    addSkin(renderer._allSkins[costumes[i].skinId], target, i, group, true);
+                }
+                if (group.length > 0) penGroups.push(group);
+            } else {
+                const bucket = (target.visible || usesAnim) ? priority : rest;
+                for (let i = 0; i < costumes.length; i++) {
+                    if (i === cur) continue;
+                    addSkin(renderer._allSkins[costumes[i].skinId], target, i, bucket, false);
+                }
             }
         }
-        return {penSkins, currentSkins, priority, rest};
+        // Interleave pen targets round-robin so multi-sprite pen projects (e.g. GalakU with 3 pen sprites)
+        // prime the opening costumes of every pen target fairly instead of starving later targets.
+        const penOrdered = [];
+        let maxLen = 0;
+        for (let g = 0; g < penGroups.length; g++) {
+            if (penGroups[g].length > maxLen) maxLen = penGroups[g].length;
+        }
+        for (let i = 0; i < maxLen; i++) {
+            for (let g = 0; g < penGroups.length; g++) {
+                if (i < penGroups[g].length) penOrdered.push(penGroups[g][i]);
+            }
+        }
+        return {currentSkins, penOrdered, priority, rest};
     };
 
     renderer._rwHydrating = hydrating;
@@ -553,7 +566,7 @@ export function installFastSvgSkin(renderer) {
     renderer._rwHydrateNeighbors = hydrateNeighbors;
     renderer._rwScheduleBg = () => scheduleBgDrain(false);
     renderer._rwOnHydrateComplete = () => {
-        if (!isVmRunning() && hydrating.size < MAX_IN_FLIGHT && (bgCursor < bgQueue.length || pendingSkins.size > 0)) {
+        if (!isBgPaused() && hydrating.size < IDLE_MAX_IN_FLIGHT && (bgCursor < bgQueue.length || pendingSkins.size > 0)) {
             scheduleBgDrain(false);
         }
     };
@@ -561,56 +574,117 @@ export function installFastSvgSkin(renderer) {
         if (attachedVm === vm) return;
         attachedVm = vm;
         vm?.runtime?.on?.('PROJECT_RUN_STOP', () => {
-            if (bgCursor < bgQueue.length || pendingSkins.size > 0) {
+            if (!isBgPaused() && (bgCursor < bgQueue.length || pendingSkins.size > 0)) {
                 scheduleBgDrain(false);
             }
         });
     };
     renderer._rwResetPrehydrate = () => {
+        prioritizingRun = false;
         cancelBg();
         hydrating.clear();
         pendingSkins.clear();
     };
     renderer._rwStartBackgroundPrehydrate = (vm = attachedVm) => {
         cancelBg();
-        const {penSkins, currentSkins, priority, rest} = indexTargets(vm);
-        bgQueue = [...penSkins, ...currentSkins, ...priority, ...rest];
+        const {currentSkins, penOrdered, priority, rest} = indexTargets(vm);
+        bgQueue = [...currentSkins, ...penOrdered, ...priority, ...rest];
         bgCursor = 0;
-        if (!isVmRunning() && (bgQueue.length > 0 || pendingSkins.size > 0)) {
+        if (!isBgPaused() && (bgQueue.length > 0 || pendingSkins.size > 0)) {
             scheduleBgDrain(false);
         }
     };
-    renderer._rwPrioritizeRunSkins = async (vm = attachedVm, maxWaitMs = 250) => {
+    renderer._rwPrioritizeRunSkins = async (vm = attachedVm, maxWaitMs = 400) => {
+        prioritizingRun = true;
         cancelBg();
-        const {penSkins, currentSkins, priority, rest} = indexTargets(vm);
-        const wave = [];
-        // Immediately hydrate all pen_stamp target skins (no cap so CharFX / multi-frame stamp
-        // animations never stamp blank costumes) plus each sprite's currently visible costume.
-        for (let i = 0; i < penSkins.length; i++) {
-            const skin = penSkins[i];
-            if (skin._rwPendingSvg) {
-                hydrateSkin(skin);
-                if (skin._rwLoadPromise) wave.push(skin._rwLoadPromise);
+        try {
+            const deadline = performance.now() + Math.max(0, maxWaitMs);
+            const {currentSkins, penOrdered, priority, rest} = indexTargets(vm);
+            const startupQueue = [];
+            const queued = new Set();
+            const pushUnique = skin => {
+                if (!skin || !skin._rwPendingSvg || queued.has(skin)) return;
+                queued.add(skin);
+                startupQueue.push(skin);
+            };
+            for (let i = 0; i < currentSkins.length; i++) pushUnique(currentSkins[i]);
+            for (let i = 0; i < penOrdered.length && startupQueue.length < RUN_MAX_SKINS; i++) {
+                pushUnique(penOrdered[i]);
             }
-        }
-        for (let i = 0; i < currentSkins.length; i++) {
-            const skin = currentSkins[i];
-            if (skin._rwPendingSvg) {
-                hydrateSkin(skin);
-                if (skin._rwLoadPromise) wave.push(skin._rwLoadPromise);
+
+            // Park remaining skins in bgQueue for idle / PROJECT_RUN_STOP drain — never stall gameplay.
+            const remainingPen = penOrdered.filter(skin => skin._rwPendingSvg && !queued.has(skin));
+            bgQueue = [...remainingPen, ...priority, ...rest];
+            bgCursor = 0;
+
+            const waitWithBudget = async promises => {
+                const remainingMs = deadline - performance.now();
+                if (promises.length === 0 || remainingMs <= 0) return false;
+                let timedOut = false;
+                await Promise.race([
+                    Promise.allSettled(promises),
+                    new Promise(resolve => setTimeout(() => {
+                        timedOut = true;
+                        resolve();
+                    }, remainingMs)),
+                ]);
+                return !timedOut;
+            };
+
+            // Give any already-in-flight idle decodes a brief window to settle so we don't stack
+            // new waves on top of stale decoder work.
+            if (hydrating.size > 0) {
+                const preBudget = Math.min(120, Math.max(0, deadline - performance.now()));
+                if (preBudget > 0) {
+                    await Promise.race([
+                        Promise.allSettled([...hydrating]),
+                        new Promise(resolve => setTimeout(resolve, preBudget)),
+                    ]);
+                }
             }
-        }
-        // Park remaining skins in bgQueue for idle/PROJECT_RUN_STOP drain — never stall the live VM loop.
-        bgQueue = [...priority, ...rest];
-        bgCursor = 0;
-        // Also wait for any already-in-flight image decodes in `hydrating` so the very first
-        // pen.stamp frames never see partially-decoded skins or mid-playback onload bursts.
-        const toAwait = hydrating.size > 0 ? [...wave, ...hydrating] : wave;
-        if (toAwait.length > 0 && maxWaitMs > 0) {
-            await Promise.race([
-                Promise.allSettled(toAwait),
-                new Promise(resolve => setTimeout(resolve, maxWaitMs)),
-            ]);
+
+            // Pump startupQueue in bounded waves (RUN_WAVE_SIZE) so mega-projects (500-1000+ SVGs)
+            // never block the main thread or leak hundreds of in-flight <img> decodes into playback,
+            // while small/medium pen sprites (Frame-0 9-cell pen_stamp, Somato Labyrinth) finish 100%.
+            let cursor = 0;
+            let waveNum = 0;
+            while (cursor < startupQueue.length) {
+                if (waveNum > 0 && performance.now() >= deadline - 25) break;
+                const slots = waveNum === 0
+                    ? RUN_WAVE_SIZE
+                    : Math.max(0, RUN_WAVE_SIZE - hydrating.size);
+                if (slots === 0) {
+                    const ok = await waitWithBudget([...hydrating]);
+                    if (!ok) break;
+                    continue;
+                }
+                const wave = [];
+                const end = Math.min(startupQueue.length, cursor + slots);
+                for (; cursor < end; cursor++) {
+                    const skin = startupQueue[cursor];
+                    if (skin._rwPendingSvg) {
+                        hydrateSkin(skin);
+                        if (skin._rwLoadPromise) wave.push(skin._rwLoadPromise);
+                    }
+                }
+                waveNum++;
+                if (wave.length > 0) {
+                    const ok = await waitWithBudget(wave);
+                    if (!ok) break;
+                }
+            }
+            if (cursor < startupQueue.length) {
+                const unstarted = [];
+                for (; cursor < startupQueue.length; cursor++) {
+                    if (startupQueue[cursor]._rwPendingSvg) unstarted.push(startupQueue[cursor]);
+                }
+                if (unstarted.length > 0) {
+                    bgQueue = [...unstarted, ...bgQueue];
+                    bgCursor = 0;
+                }
+            }
+        } finally {
+            prioritizingRun = false;
         }
     };
     renderer._rwWaitHydratingSkins = async (timeoutMs = 2000) => {
