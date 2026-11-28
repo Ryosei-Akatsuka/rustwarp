@@ -1696,8 +1696,6 @@ fn show_player(
     changed_theme
 }
 
-
-
 /// 全画面表示を描き、`state.stage_rect` を全画面のステージに更新する。
 fn show_fullscreen(
     ui: &mut egui::Ui,

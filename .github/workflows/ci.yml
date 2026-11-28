@@ -171,10 +171,18 @@ jobs:
             --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
             --ignore-gpu-blocklist
         run: |
+          # Cloudflare Pages serves the shell for unmatched paths and keeps the URL
+          # (`web/_redirects`), so `/60917032` and `/60917032/editor` resolve like
+          # `index.html`. Mirror that here: the project page URLs under test are the
+          # real wildcard routes, not `#hash` spellings.
           cat > "$RUNNER_TEMP/serve-project-page.py" <<'EOF'
-          import http.server, sys
+          import http.server, os, sys
           class Handler(http.server.SimpleHTTPRequestHandler):
               extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, '.wasm': 'application/wasm'}
+              def send_head(self):
+                  if not os.path.exists(self.translate_path(self.path.split('?')[0])):
+                      self.path = '/index.html'
+                  return super().send_head()
               def end_headers(self):
                   self.send_header('Document-Isolation-Policy', 'isolate-and-credentialless')
                   super().end_headers()

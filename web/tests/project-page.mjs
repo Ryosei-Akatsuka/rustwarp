@@ -227,10 +227,9 @@ try {
         const target = new URL(url, site);
         return target.href;
     };
-    // TurboWarp's project page for `<id>` is `/<id>`; RustWarp's hash router maps that
-    // to `#player/<id>` (the bare `#<id>` hash is the editor, see web/host.js
-    // `buildRouteUrl` and web/projects.js `parseRouteFromLocation`).
-    const playerRoute = id => `#player/${id}`;
+    // turbowarp.org's project page for `<id>` is `/<id>` (web/routing.js
+    // `generateRoutePath`); the CI server falls back to the shell like Cloudflare Pages.
+    const playerRoute = id => `/${id}`;
     const waitForPage = async () => {
         try {
             await page.waitForFunction(() => {
@@ -246,6 +245,7 @@ try {
             // Dump what the page actually rendered so the CI log alone is enough to
             // diagnose the failure.
             const diagnostic = await page.evaluate(() => ({
+                pathname: location.pathname,
                 hash: location.hash,
                 hasProbe: typeof window.__rustwarpProjectPage,
                 probe: window.__rustwarpProjectPage?.() ?? null,
@@ -485,21 +485,21 @@ try {
     // =================================================================================
     // 3. Clicking a card loads that project (featured-projects.jsx:43-45 -> setProjectId)
     // =================================================================================
-    const before = await page.evaluate(() => location.hash);
+    const before = await page.evaluate(() => location.pathname);
     const card = await clickRect(async () => {
         const live = (await probeNow()).cards;
         return live.length > 1 ? live[1].rect : cards[1].rect;
     });
     await page.waitForFunction(
-        previous => location.hash !== previous || window.vm?.runtime?.projectId === '7001',
+        previous => location.pathname !== previous || window.vm?.runtime?.projectId === '7001',
         before,
         {timeout: TIMEOUT},
     );
     check(
         'clicking a featured card loads its project',
-        (await page.evaluate(() => location.hash)).includes('7001') ||
+        (await page.evaluate(() => location.pathname)).includes('7001') ||
             (await page.evaluate(() => window.vm?.runtime?.projectId)) === '7001',
-        {hash: await page.evaluate(() => location.hash)},
+        {pathname: await page.evaluate(() => location.pathname)},
         'studioview.js:147-160 + featured-projects.jsx:43-45',
     );
 
@@ -514,7 +514,7 @@ try {
         await page.keyboard.type('https://scratch.mit.edu/projects/123456789/');
         await page.keyboard.press('Enter');
         try {
-            await page.waitForFunction(() => location.hash.includes('123456789'), null, {timeout: 20000});
+            await page.waitForFunction(() => location.pathname.includes('123456789'), null, {timeout: 20000});
             typedLoaded = true;
         } catch {
             // The click may have landed before the input took focus; try again.
@@ -522,15 +522,15 @@ try {
     }
     if (!typedLoaded) {
         const diagnostic = await page.evaluate(() => ({
-            hash: location.hash,
+            pathname: location.pathname,
             probe: window.__rustwarpProjectPage?.() ?? null,
         })).catch(reason => ({evaluateFailed: String(reason)}));
         console.error('project input diagnostic: ' + JSON.stringify(diagnostic));
     }
     check(
         'typing a Scratch URL + Enter loads that project',
-        (await page.evaluate(() => location.hash)).includes('123456789'),
-        {hash: await page.evaluate(() => location.hash)},
+        (await page.evaluate(() => location.pathname)).includes('123456789'),
+        {pathname: await page.evaluate(() => location.pathname)},
         'project-input.jsx:65-90 (extractProjectId + blur -> setProjectId)',
     );
 
@@ -551,8 +551,8 @@ try {
     };
     await clickToggle();
     await page.waitForFunction(() => {
-        // The editor route drops `player/` from the hash (web/host.js buildRouteUrl).
-        return !location.hash.includes('player/');
+        // `WildcardRouter.generateURL`: player -> `/`, editor -> `/<id>/editor`.
+        return !/^\/\d+\/?$/.test(location.pathname);
     }, null, {timeout: TIMEOUT});
     await page.waitForFunction(() => {
         const probe = window.__rustwarpProjectPage?.();
@@ -564,7 +564,7 @@ try {
     const editorState = await page.evaluate(() => {
         const probe = window.__rustwarpProjectPage?.();
         return {
-            hash: location.hash,
+            pathname: location.pathname,
             canvasVisible: document.querySelector('#rustwarp-canvas')?.offsetWidth > 0,
             stageVisible: document.querySelector('#stage')?.offsetWidth > 0,
             probe: probe ? JSON.parse(probe) : null,
@@ -583,7 +583,11 @@ try {
     // "See Project Page" (components/menu-bar/community-button.jsx:18-35).
     const [tx, ty, tw, th] = editorState.probe.toggleButton;
     await page.mouse.click(tx + tw / 2, ty + th / 2);
-    await page.waitForFunction(() => location.hash.includes('player/'), null, {timeout: TIMEOUT});
+    await page.waitForFunction(
+        id => location.pathname === `/${id}` || location.pathname === `/${id}/`,
+        META.id,
+        {timeout: TIMEOUT},
+    );
     const backToPlayer = await waitForPage();
     check(
         'the editor returns to the player page with input / description / featured drawn',
