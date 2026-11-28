@@ -3,7 +3,7 @@ html, body {
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background: #e5f0ff;
+    background: var(--ui-primary, #e5f0ff);
     font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
 
@@ -103,8 +103,8 @@ html, body {
     margin: 0 5px;
     padding: 0 2px;
     border-radius: 0.25rem;
-    background: var(--monitor-color, #ff8c1a);
-    color: white;
+    background: var(--monitor-color, var(--stage-block-data, #ff8c1a));
+    color: var(--stage-block-text, white);
     white-space: pre-wrap;
     transform: translateZ(0);
 }
@@ -178,8 +178,8 @@ html, body {
 }
 
 .monitor-list-value {
-    background: var(--monitor-color, #ff661a);
-    color: #fff;
+    background: var(--monitor-color, var(--stage-block-data-lists, #ff661a));
+    color: var(--stage-block-text, #fff);
     border: 1px solid rgb(0 0 0 / 15%);
     border-radius: 0.25rem;
     flex: 1;
@@ -280,10 +280,10 @@ html, body {
     margin: 2px 0 0;
     border: 1px solid var(--ui-black-transparent, rgb(0 0 0 / 15%));
     border-radius: 0.25rem;
-    box-shadow: 0 0 5px 1px rgb(0 0 0 / 15%);
+    box-shadow: 0 0 5px 1px var(--shadow, rgb(0 0 0 / 15%));
     box-sizing: border-box;
-    background: var(--ui-modal-background, white);
-    color: var(--ui-modal-foreground, #575e75);
+    background: var(--ui-white, white);
+    color: var(--text-primary, #575e75);
 }
 
 .monitor-menu button {

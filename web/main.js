@@ -150,6 +150,12 @@ function installKeyboardGuards(canvas, isAddonsPage) {
                 forwardToCanvas();
                 return;
             }
+            if (bodyOrCanvas && !event.shiftKey && (key === 'c' || key === 'x' || key === 'v')) {
+                // Allow Ctrl/Cmd+C/X/V when document.body has focus without blocking
+                // native copy/cut/paste clipboard events.
+                forwardToCanvas();
+                return;
+            }
             if (bodyOrCanvas && !isAddonsPage && (key === 'arrowleft' || key === 'arrowright' || key === ' ')) {
                 event.preventDefault();
                 forwardToCanvas();
@@ -329,12 +335,17 @@ async function main() {
 
     window.rustwarpShowCrash = showCrashMessage;
     window.rustwarpShowWebGlModal = showWebGlModal;
-    window.addEventListener('error', event => {
-        const err = event.error;
-        const msg = String(err?.message || event.message || '');
+    const handleRuntimeCrash = (err, fallbackMessage = '') => {
+        const msg = String(err?.message || fallbackMessage || err || '');
         if (err instanceof WebAssembly.RuntimeError || /\bpanicked at\b|\bunreachable\b/i.test(msg)) {
             showCrashMessage(err?.stack || msg);
         }
+    };
+    window.addEventListener('error', event => {
+        handleRuntimeCrash(event.error, event.message);
+    });
+    window.addEventListener('unhandledrejection', event => {
+        handleRuntimeCrash(event.reason);
     });
 
     const isAddonsPage = location.pathname.endsWith('/addons.html');
