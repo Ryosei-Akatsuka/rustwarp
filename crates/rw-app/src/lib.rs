@@ -1281,7 +1281,28 @@ fn handle_file_drops(
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = (zone_name, want, hd, fitting, rt);
+        use base64::Engine as _;
+        let files: Vec<serde_json::Value> = dropped
+            .iter()
+            .filter(|f| {
+                let (name, mime) = dropped_file_meta(f);
+                settings.file_drop(&name, &mime).is_some_and(want)
+            })
+            .filter_map(|f| {
+                let (name, _) = dropped_file_meta(f);
+                let bytes = f.bytes().ok()?;
+                Some(serde_json::json!({
+                    "name": name,
+                    "bytes": base64::engine::general_purpose::STANDARD.encode(bytes),
+                }))
+            })
+            .collect();
+        if !files.is_empty() {
+            rt.send(rw_core::Command::Raw {
+                method: "dropFiles".into(),
+                args_json: serde_json::json!([zone_name, files, hd, fitting]).to_string(),
+            });
+        }
     }
 }
 

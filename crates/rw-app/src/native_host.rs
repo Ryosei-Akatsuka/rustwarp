@@ -157,6 +157,8 @@ pub struct DesktopRuntimeState {
     list_import_pending: Option<ListImportRequest>,
     /// VM commands waiting for their library assets to download.
     library_pending: Vec<PendingLibraryCommand>,
+    /// Voice id of a library sound preview (native mixer).
+    sound_preview: Option<rw_native_audio::VoiceId>,
 }
 
 /// A `scratch-vm` command that needs library assets cached in storage first.
@@ -227,6 +229,7 @@ impl DesktopRuntimeState {
             upload_pending: None,
             list_import_pending: None,
             library_pending: Vec::new(),
+            sound_preview: None,
         })
     }
 
@@ -930,6 +933,63 @@ impl DesktopRuntimeState {
                     self.export_list(id, &name, values);
                 }
             }
+            // OS drag-and-drop (`web/asset-actions.js` dropFiles). Files arrive base64-encoded
+            // because `rw-gui`/`rw-app/drop_zones.rs` names the zone before the runtime sees them.
+            "dropFiles" => {
+                let zone = args.get(0).and_then(Value::as_str).unwrap_or("");
+                let hd = args.get(2).and_then(Value::as_bool).unwrap_or(false);
+                let fitting = args.get(3).and_then(Value::as_str).unwrap_or("fit");
+                let kind = match zone {
+                    "sprite" => Some(UploadKind::Sprite),
+                    "stage" => Some(UploadKind::Backdrop),
+                    "sound" => Some(UploadKind::Sound),
+                    "costume" => Some(UploadKind::Costume),
+                    _ => None,
+                };
+                if let (Some(kind), Some(files)) =
+                    (kind, args.get(1).and_then(Value::as_array))
+                {
+                    let fitting = hd.then_some(fitting);
+                    let target = if kind == UploadKind::Backdrop {
+                        self.vm
+                            .eval_json("vm.runtime.getTargetForStage()?.id ?? null")
+                            .ok()
+                            .and_then(|value| value.as_str().map(str::to_owned))
+                    } else {
+                        self.resolve_target(None)
+                    };
+                    for file in files {
+                        let Some(name) = file.get("name").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let Some(bytes) = file
+                            .get("bytes")
+                            .and_then(Value::as_str)
+                            .and_then(|b64| {
+                                use base64::Engine;
+                                base64::engine::general_purpose::STANDARD.decode(b64).ok()
+                            })
+                        else {
+                            continue;
+                        };
+                        let (stem, format) = crate::native_assets::split_filename(name);
+                        if let Err(message) = self.import_bytes(
+                            kind,
+                            &stem,
+                            &format,
+                            &bytes,
+                            fitting,
+                            target.as_deref(),
+                        ) {
+                            log::warn!("[rw-native-host] drop '{name}' failed: {message}");
+                            self.pending_events.push(Event::Error {
+                                message,
+                                operation: Some("Drop".into()),
+                            });
+                        }
+                    }
+                }
+            }
             "restorePoints.list" => self.emit_restore_points_updated(),
             "restorePoints.create" => self.create_restore_point(RestorePointKind::Manual),
             "restorePoints.delete" => {
@@ -978,11 +1038,16 @@ impl DesktopRuntimeState {
             | "tw.syncRoute"
             | "setPaintEyedropper"
             | "tw.setWindowFullscreen"
-            | "tw.fetchFeaturedProjects"
-            | "stopSoundPreview"
-            | "playSoundPreview" => {
+            | "tw.fetchFeaturedProjects" => {
                 log::debug!("[rw-native-host] ignoring web-only raw command: {method}");
             }
+            // Library sound hover/play preview (`components/library/library.jsx` play button).
+            "playSoundPreview" => {
+                if let Some(md5ext) = args.get(0).and_then(Value::as_str) {
+                    self.start_sound_preview(md5ext);
+                }
+            }
+            "stopSoundPreview" => self.stop_sound_preview(),
             other => {
                 log::debug!("[rw-native-host] unhandled native raw command: {other} ({args_json})");
             }
@@ -1149,6 +1214,42 @@ impl DesktopRuntimeState {
     /// Ask the library prefetcher for an asset needed by a selection.
     pub fn prefetch_library_asset(&mut self, md5ext: &str) {
         self.library_assets.request(md5ext);
+    }
+
+    // -----------------------------------------------------------------------
+    // Library sound preview (web/editor-audio.js playSoundPreview)
+    // -----------------------------------------------------------------------
+
+    /// Decode a library sound and play it through the native mixer.
+    ///
+    /// Mirrors `web/editor-audio.js` `playSoundPreview`: the preview is independent of sprite
+    /// volumes and is stopped by the next hover or by closing the library.
+    fn start_sound_preview(&mut self, md5ext: &str) {
+        self.stop_sound_preview();
+        let Some(bytes) = self.library_assets.get(md5ext).map(<[u8]>::to_vec) else {
+            // Not downloaded yet: fetch it, the next hover will pick it up from the cache.
+            self.library_assets.request(md5ext);
+            return;
+        };
+        let format = md5ext.rsplit_once('.').map(|(_, ext)| ext);
+        let sample_rate = self.vm.audio_engine().sample_rate();
+        let sound = rw_native_audio::decode::decode_audio_or_empty(&bytes, format, sample_rate);
+        if sound.frame_count() == 0 {
+            return;
+        }
+        const PREVIEW_ID: &str = "\0library-preview";
+        let audio = self.vm.audio_engine_mut();
+        audio.register_decoded_sound(PREVIEW_ID, sound);
+        let voice = audio.play_sound(PREVIEW_ID, PREVIEW_ID).ok();
+        audio.unload_sound(PREVIEW_ID);
+        self.sound_preview = voice;
+    }
+
+    fn stop_sound_preview(&mut self) {
+        if let Some(voice) = self.sound_preview.take() {
+            self.vm.audio_engine_mut().stop_voice(voice);
+            self.pending_events.push(Event::SoundPreviewEnded);
+        }
     }
 
     // -----------------------------------------------------------------------

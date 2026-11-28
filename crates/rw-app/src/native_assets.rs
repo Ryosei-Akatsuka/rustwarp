@@ -506,25 +506,21 @@ fn strip_javascript_urls(svg: &str) -> String {
 /// Keeps TurboWarp's `<!--rotationCenter:x:y-->` metadata comment, which `load-costume.js`
 /// reads back, exactly like upstream.
 pub fn sanitize_svg(input: &str) -> String {
-    const COMMENT_START: &str = "<!--";
-    const COMMENT_END: &str = "-->";
     let extra_metadata = rotation_center_comment(input);
     let mut svg = fixup_svg_string(input);
     svg = strip_blocked_elements(&svg);
     svg = strip_script_attributes(&svg);
     svg = strip_javascript_urls(&svg);
-    // DOMPurify drops a leading partial XML prolog left behind by bad markup.
-    if let Some(index) = svg.find("]&gt;") {
-        if index >= 5 {
-            svg = svg[index - 5 + 5..].to_owned();
-        }
+    // DOMPurify leaves a partial XML prolog behind for some malformed files;
+    // `sanitize-svg.js` drops the first five characters in that case.
+    if svg.contains("]&gt;") {
+        svg = svg.chars().skip(5).collect();
     }
     if let Some(comment) = extra_metadata
         && !svg.contains(&comment)
     {
         svg.push_str(&comment);
     }
-    let _ = (COMMENT_START, COMMENT_END);
     svg
 }
 
@@ -640,9 +636,11 @@ pub fn decode_gif_frames(bytes: &[u8]) -> Result<Vec<RgbaImage>, String> {
                     for row in y..(y + fh).min(height) {
                         let start = ((row * width + x) * 4) as usize;
                         let end = ((row * width + (x + fw).min(width)) * 4) as usize;
-                        let src = ((row - y) * fw + 0) as usize * 4;
+                        let src = ((row - y) * fw) as usize * 4;
                         let len = end - start;
-                        canvas[start..end].copy_from_slice(&saved[src..src + len]);
+                        if let Some(saved) = saved.get(src..src + len) {
+                            canvas[start..end].copy_from_slice(saved);
+                        }
                     }
                 }
                 _ => {}
@@ -665,7 +663,6 @@ pub fn decode_gif_frames(bytes: &[u8]) -> Result<Vec<RgbaImage>, String> {
             None
         };
         // Source-over composite of the frame over the canvas.
-        let stride = (u32::from(frame.width) * 4) as usize;
         for row in 0..fh {
             for col in 0..fw {
                 let src = (row * u32::from(frame.width) + col) as usize * 4;
@@ -691,7 +688,6 @@ pub fn decode_gif_frames(bytes: &[u8]) -> Result<Vec<RgbaImage>, String> {
                 }
             }
         }
-        let _ = stride;
         previous = Some((frame.dispose, (fx, fy, fw, fh), saved.unwrap_or_default()));
         let snapshot = RgbaImage::from_raw(width, height, canvas.clone())
             .ok_or_else(|| "Could not build GIF frame".to_owned())?;
