@@ -58,15 +58,27 @@ pub(super) fn paint_opaque_centered(
     // the opaque blit can never cover the 1px `$ui-black-transparent` border
     // (backpack.css:11).
     let clamp = |value: f32, low: f32, high: f32| value.max(low).min(high);
-    let left = clamp((position.x * ppp).floor(), bounds.left() * ppp, bounds.right() * ppp);
-    let top = clamp((position.y * ppp).floor(), bounds.top() * ppp, bounds.bottom() * ppp);
+    // Grow by one device pixel on each side (rw-theme/web.rs rasterize does the same)
+    // so a glyph's side bearing or AA fringe is never clipped; the extra ring is filled
+    // with the same header colour, so it is invisible.
+    let pad = 1.0;
+    let left = clamp(
+        (position.x * ppp).floor() - pad,
+        bounds.left() * ppp,
+        bounds.right() * ppp,
+    );
+    let top = clamp(
+        (position.y * ppp).floor() - pad,
+        bounds.top() * ppp,
+        bounds.bottom() * ppp,
+    );
     let right = clamp(
-        ((position.x + layout.size.x) * ppp).ceil(),
+        ((position.x + layout.size.x) * ppp).ceil() + pad,
         left,
         bounds.right() * ppp,
     );
     let bottom = clamp(
-        ((position.y + layout.size.y) * ppp).ceil(),
+        ((position.y + layout.size.y) * ppp).ceil() + pad,
         top,
         bounds.bottom() * ppp,
     );
