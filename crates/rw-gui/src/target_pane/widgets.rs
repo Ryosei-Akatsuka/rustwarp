@@ -59,9 +59,10 @@ pub fn data_primary() -> Color32 {
     Color32::from_rgb(0xFF, 0x8C, 0x1A)
 }
 
-/// `$input-background` と `$assets-background` はライトテーマでは白。
+// `$input-background` と `$assets-background` はライトテーマでは白。
 
 /// CSS の `filter: grayscale(100%)`（Rec.601）。
+#[allow(dead_code)]
 pub fn grayscale(color: Color32) -> Color32 {
     let l = 0.299 * color.r() as f32 + 0.587 * color.g() as f32 + 0.114 * color.b() as f32;
     let l = l.round().clamp(0.0, 255.0) as u8;
@@ -136,12 +137,23 @@ pub fn draw_text_truncated(
 /// `tw-recolor` と同じく `#855CD6`（旧 looks-secondary）をアクセント色に置き換える。
 /// 白いアイコン（action-menu / asset-panel）は `gui_asset!` をそのまま使う。
 pub fn recolored_svg(bytes: &'static [u8], name: &str, color: Color32) -> ImageSource<'static> {
+    recolored_svg_from(bytes, name, "#855CD6", color)
+}
+
+/// Replace all occurrences (case-insensitive) of `from_hex` (e.g. `"#575E75"`) in an inline SVG
+/// with `color`, used to emulate CSS `$filter-icon-gray` / `tw-recolor` without raster tint artifacts.
+pub fn recolored_svg_from(
+    bytes: &'static [u8],
+    name: &str,
+    from_hex: &str,
+    color: Color32,
+) -> ImageSource<'static> {
     // URI に `#` を入れるとフラグメント扱いになるので、色は # 抜きで入れる。
     let hex = format!("{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
     let source = std::str::from_utf8(bytes).unwrap_or_default();
     let recolored = source
-        .replace("#855CD6", &format!("#{hex}"))
-        .replace("#855cd6", &format!("#{hex}"));
+        .replace(&from_hex.to_ascii_uppercase(), &format!("#{hex}"))
+        .replace(&from_hex.to_ascii_lowercase(), &format!("#{hex}"));
     ImageSource::Bytes {
         uri: Cow::Owned(format!("bytes://recolor/{name}-{hex}.svg")),
         bytes: Bytes::Shared(recolored.into_bytes().into()),
@@ -149,6 +161,7 @@ pub fn recolored_svg(bytes: &'static [u8], name: &str, color: Color32) -> ImageS
 }
 
 /// 元の縦横比を保ったまま `rect` に収める。
+#[allow(dead_code)]
 pub fn paint_image_contained(ui: &Ui, rect: Rect, source: ImageSource<'static>) {
     paint_image_contained_in(ui.painter(), rect, source);
 }
@@ -288,11 +301,11 @@ pub fn buffered_input(
         });
     let preserve_buffer = currently_focused || had_focus_last || state.was_focused;
     if !preserve_buffer {
-        if state.last_display != expected_display {
-            if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), id) {
-                edit_state.clear_undoer();
-                egui::TextEdit::store_state(ui.ctx(), id, edit_state);
-            }
+        if state.last_display != expected_display
+            && let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), id)
+        {
+            edit_state.clear_undoer();
+            egui::TextEdit::store_state(ui.ctx(), id, edit_state);
         }
         state.value = expected_display.to_owned();
         state.last_display = expected_display.to_owned();
@@ -428,23 +441,15 @@ pub fn draw_label(
     theme: &Theme,
     secondary: bool,
 ) {
-    let color = if secondary {
-        Color32::from_rgba_unmultiplied(
-            theme.text_primary.r(),
-            theme.text_primary.g(),
-            theme.text_primary.b(),
-            204,
-        )
-    } else {
-        theme.text_primary
-    };
+    // scratch-gui components/forms/label.css:20-38 & components/sprite-info/sprite-info.css:9
+    // `.input-label` and `.input-label-secondary` both render in opaque `$text-primary`.
     draw_text(
         painter,
         Pos2::new(right_x, center_y),
         Align2::RIGHT_CENTER,
         text,
         10.0,
-        color,
+        theme.text_primary,
         !secondary,
     );
 }
@@ -480,15 +485,6 @@ pub fn toggle_buttons(
     let mut clicked = None;
     let painter = ui.painter().with_clip_rect(rect);
     let stroke = Stroke::new(1.0, black_transparent(theme));
-    // 外枠は全体で 1 つの角丸矩形（最初と最後の外側の角だけ丸い）。
-    painter.rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
-    for i in 1..buttons.len() {
-        let x = rect.left() + i as f32 * TOGGLE_SIZE;
-        painter.line_segment(
-            [Pos2::new(x, rect.top()), Pos2::new(x, rect.bottom())],
-            stroke,
-        );
-    }
     for (i, button) in buttons.iter().enumerate() {
         let b = Rect::from_min_size(
             Pos2::new(rect.left() + i as f32 * TOGGLE_SIZE, rect.top()),
@@ -514,26 +510,47 @@ pub fn toggle_buttons(
             ne: if last { 4 } else { 0 },
             se: if last { 4 } else { 0 },
         };
+        // scratch-gui components/toggle-buttons/toggle-buttons.css:13,32-39,69-81
+        // Non-last buttons have `border-right: none`, so their content box is 33px wide
+        // (left border 1px, right border 0px) while the last button has 1px on both sides (32px).
+        let inner_b = Rect::from_min_max(
+            Pos2::new(b.left() + 1.0, b.top() + 1.0),
+            Pos2::new(b.right() - if last { 1.0 } else { 0.0 }, b.bottom() - 1.0),
+        );
         if !disabled && response.is_pointer_button_down_on() {
-            painter.rect_filled(b.shrink(1.0), corner_radius, looks_transparent(theme));
+            painter.rect_filled(inner_b, corner_radius, looks_transparent(theme));
         } else if button.selected {
-            painter.rect_filled(b.shrink(1.0), corner_radius, looks_light_transparent(theme));
+            painter.rect_filled(inner_b, corner_radius, looks_light_transparent(theme));
         }
         if !disabled && response.has_focus() {
             painter.rect_stroke(
-                b.shrink(1.0),
+                b,
                 corner_radius,
-                Stroke::new(1.5, theme.looks_secondary),
+                Stroke::new(1.0, theme.looks_secondary),
                 StrokeKind::Inside,
             );
         }
-        let icon_rect = Rect::from_center_size(b.center(), Vec2::splat(icon_size));
+        let icon_rect = Rect::from_center_size(inner_b.center(), Vec2::splat(icon_size));
         paint_icon(ui, icon_rect, button.icon.clone());
         let key_activated = response.has_focus()
             && ui.input(|input| input.key_pressed(Key::Space) || input.key_pressed(Key::Enter));
         if (response.clicked() || key_activated) && !disabled {
             clicked = Some(i);
         }
+    }
+    // 外枠は全体で 1 つの角丸矩形（最初と最後の外側の角だけ丸い）。
+    // scratch-gui components/toggle-buttons/toggle-buttons.css:13,32-39,53-65
+    painter.rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
+    for i in 1..buttons.len() {
+        // Next button's 1px `border-left` sits on pixel column `x..x+1` (center at `x + 0.5`).
+        let x = rect.left() + i as f32 * TOGGLE_SIZE + 0.5;
+        painter.line_segment(
+            [
+                Pos2::new(x, rect.top() + 1.0),
+                Pos2::new(x, rect.bottom() - 1.0),
+            ],
+            stroke,
+        );
     }
     clicked
 }

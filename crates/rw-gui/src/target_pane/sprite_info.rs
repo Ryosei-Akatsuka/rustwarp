@@ -14,8 +14,7 @@ use rw_theme::{
 
 use super::widgets::{
     self, InputStyle, TOGGLE_SIZE, ToggleButton, black_transparent, buffered_input, draw_label,
-    draw_text, grayscale, json_string, label_width, looks_transparent, raw, rounded,
-    toggle_buttons,
+    draw_text, json_string, label_width, looks_transparent, raw, rounded, toggle_buttons,
 };
 
 // scratch-gui components/sprite-info/sprite-info.css:6 (`padding: 0.75rem`)
@@ -60,18 +59,16 @@ fn is_wide_locale() -> bool {
     )
 }
 
-fn label_height(ctx: &egui::Context) -> f32 {
-    let sample = rw_i18n::t("gui.SpriteInfo.sprite", "Sprite");
-    let measured = text::measure(ctx, &sample, TextStyle::gui(10.0).bold())
-        .y
-        .ceil();
-    let code = rw_i18n::locale_code().to_ascii_lowercase();
-    if matches!(code.as_str(), "ja" | "ja-hira" | "ko") {
-        // Reference browser CSS CJK fallback line-height at 10px is 15px (+3px per row = +6px total).
-        measured.max(15.0)
+fn label_height(ctx: &egui::Context, sample: &str, bold: bool) -> f32 {
+    // scratch-gui components/forms/label.css:20-26,36-38 (font-size: 0.625rem = 10px; bold for primary, regular for secondary)
+    // On web, `text::measure` queries the browser's live DOM line-box height (`web::line_metrics`),
+    // so both macOS (Hiragino) and Linux (Noto/Liberation) match Reference TurboWarp with no hardcoded OS override.
+    let style = if bold {
+        TextStyle::gui(10.0).bold()
     } else {
-        measured
-    }
+        TextStyle::gui(10.0)
+    };
+    text::measure(ctx, sample, style).y.round().max(1.0)
 }
 
 pub fn is_popover_open(ctx: &egui::Context) -> bool {
@@ -87,18 +84,20 @@ fn row_heights(ctx: &egui::Context, info_size: SpriteInfoSize) -> (f32, f32) {
         SpriteInfoSize::Small => (32.0, 32.0),
         SpriteInfoSize::Constrained => {
             if label_above {
-                let lh = label_height(ctx);
-                (lh + LABEL_ABOVE_GAP + 32.0, lh + LABEL_ABOVE_GAP + 34.0)
+                let lh1 = label_height(ctx, &rw_i18n::t("gui.SpriteInfo.sprite", "Sprite"), true);
+                let lh2 = label_height(ctx, &rw_i18n::t("gui.SpriteInfo.size", "Size"), false);
+                (lh1 + LABEL_ABOVE_GAP + 32.0, lh2 + LABEL_ABOVE_GAP + 34.0)
             } else {
                 (32.0, 34.0)
             }
         }
         SpriteInfoSize::Full => {
             if label_above {
-                let lh = label_height(ctx);
+                let lh1 = label_height(ctx, &rw_i18n::t("gui.SpriteInfo.sprite", "Sprite"), true);
+                let lh2 = label_height(ctx, &rw_i18n::t("gui.SpriteInfo.show", "Show"), false);
                 (
-                    (lh + LABEL_ABOVE_GAP + 32.0).max(34.0),
-                    lh + LABEL_ABOVE_GAP + 34.0,
+                    (lh1 + LABEL_ABOVE_GAP + 32.0).max(34.0),
+                    lh2 + LABEL_ABOVE_GAP + 34.0,
                 )
             } else {
                 (34.0, 34.0)
@@ -402,16 +401,9 @@ fn draw_above_label(
     secondary: bool,
     rtl: bool,
 ) {
-    let color = if secondary {
-        Color32::from_rgba_unmultiplied(
-            theme.text_primary.r(),
-            theme.text_primary.g(),
-            theme.text_primary.b(),
-            204,
-        )
-    } else {
-        theme.text_primary
-    };
+    // scratch-gui components/forms/label.css:20-38 & components/sprite-info/sprite-info.css:9
+    // Both `.input-label` and `.input-label-secondary` inherit opaque `$text-primary` (opacity: 1).
+    let color = theme.text_primary;
     let (pos, align) = if rtl {
         (
             Pos2::new(input_rect.right(), input_rect.top() - LABEL_ABOVE_GAP),
@@ -588,19 +580,25 @@ fn position_field(
         (icon_box, label_right, field)
     };
     if let (Some(icon_path), Some(icon_box)) = (icon_path, icon_box) {
+        // scratch-gui components/sprite-info/sprite-info.css:42-55 (34x34 wrapper, 8px padding -> 18x18 icon; filter: $filter-icon-gray)
+        // scratch-gui components/sprite-info/icon--{x,y}.svg:8 (stroke="#575E75")
         let icon_rect = Rect::from_center_size(icon_box.center(), Vec2::splat(18.0));
-        match icon_path {
-            "icon--x.svg" => widgets::paint_icon(
-                ui,
-                icon_rect,
-                rw_theme::gui_asset!("components/sprite-info/icon--x.svg"),
+        let filtered = theme.apply_filter_icon_gray(Color32::from_rgb(0x57, 0x5E, 0x75));
+        let source = match icon_path {
+            "icon--x.svg" => widgets::recolored_svg_from(
+                include_bytes!("../../../../assets/gui/components/sprite-info/icon--x.svg"),
+                "sprite-info-x",
+                "#575E75",
+                filtered,
             ),
-            _ => widgets::paint_icon(
-                ui,
-                icon_rect,
-                rw_theme::gui_asset!("components/sprite-info/icon--y.svg"),
+            _ => widgets::recolored_svg_from(
+                include_bytes!("../../../../assets/gui/components/sprite-info/icon--y.svg"),
+                "sprite-info-y",
+                "#575E75",
+                filtered,
             ),
-        }
+        };
+        widgets::paint_icon(ui, icon_rect, source);
     }
     draw_label(painter, label_right, rect.center().y, label, theme, false);
     let events = buffered_input(
@@ -734,7 +732,8 @@ fn row_secondary(
         )
     };
     let accent = theme.looks_secondary;
-    let gray = grayscale(accent);
+    // scratch-gui components/toggle-buttons/toggle-buttons.css:29 (filter: $filter-icon-gray)
+    let gray = theme.apply_filter_icon_gray(accent);
     let visible = target.map(|t| t.visible).unwrap_or(false);
     let visibility_icon = |selected: bool, path: &'static str| {
         widgets::recolored_svg(
@@ -769,7 +768,8 @@ fn row_secondary(
     } else {
         None
     };
-    let clicked = toggle_buttons(ui, toggles, &buttons, 18.0, disabled, theme);
+    // scratch-gui components/sprite-info/icon--{show,hide}.svg:2 (intrinsic 16x16px, unscaled in toggle-buttons.css:26-30)
+    let clicked = toggle_buttons(ui, toggles, &buttons, 16.0, disabled, theme);
     if let Some(clicked) = captured.or(clicked) {
         let visible = if rtl { clicked == 1 } else { clicked == 0 };
         rt.send(raw("postSpriteInfo", format!("{{\"visible\":{visible}}}")));
@@ -993,7 +993,8 @@ fn popover(
                         Vec2::new(TOGGLE_SIZE * 3.0, TOGGLE_SIZE),
                     );
                     let accent = theme.looks_secondary;
-                    let gray = grayscale(accent);
+                    // scratch-gui components/toggle-buttons/toggle-buttons.css:29 (filter: $filter-icon-gray)
+                    let gray = theme.apply_filter_icon_gray(accent);
                     let mk = |name: &'static str, selected: bool| {
                         let bytes: &'static [u8] = match name {
                             "all-around" => include_bytes!(
@@ -1176,7 +1177,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sprite_info_height_ja_matches_turbowarp_cjk_metrics() {
+    fn sprite_info_height_tracks_measured_labels_without_hardcoded_ja_overshoot() {
         let ctx = egui::Context::default();
         let prev = rw_i18n::locale();
         struct Restore(rw_i18n::Locale);
@@ -1189,18 +1190,33 @@ mod tests {
 
         let mut h_en = 0.0;
         let mut h_ja = 0.0;
+        let mut h_small_en = 0.0;
+        let mut h_small_ja = 0.0;
+        let mut expected_ja = 0.0;
         ctx.run_ui(egui::RawInput::default(), |_ui| {
             rw_i18n::init_locale(rw_i18n::Locale::ENGLISH);
             h_en = height(&ctx, SpriteInfoSize::Full);
+            h_small_en = height(&ctx, SpriteInfoSize::Small);
+
             rw_i18n::init_locale(rw_i18n::Locale::from_code("ja").unwrap());
             h_ja = height(&ctx, SpriteInfoSize::Full);
+            h_small_ja = height(&ctx, SpriteInfoSize::Small);
+            let lh1 = label_height(&ctx, &rw_i18n::t("gui.SpriteInfo.sprite", "Sprite"), true);
+            let lh2 = label_height(&ctx, &rw_i18n::t("gui.SpriteInfo.show", "Show"), false);
+            expected_ja = PADDING * 2.0
+                + (lh1 + LABEL_ABOVE_GAP + 32.0).max(34.0)
+                + ROW_GAP
+                + (lh2 + LABEL_ABOVE_GAP + 34.0)
+                + 1.0;
         })
         .drop_without_applying_deltas();
 
         assert_eq!(h_en, 101.0);
-        assert!(
-            h_ja >= 137.0,
-            "ja SpriteInfo Full height must include 15px CJK label height (>=137px), got {h_ja}"
+        assert_eq!(h_small_en, 97.0);
+        assert_eq!(h_small_ja, 97.0);
+        assert_eq!(
+            h_ja, expected_ja,
+            "ja SpriteInfo Full height must match measured DOM/font label height without hardcoded +6px floor"
         );
     }
 

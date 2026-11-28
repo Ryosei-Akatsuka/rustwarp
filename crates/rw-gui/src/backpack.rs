@@ -37,9 +37,15 @@ const MORE_MARGIN: f32 = 8.0; // scratch-gui components/backpack/backpack.css:99
 
 fn header_height(ctx: &Context) -> f32 {
     let label = t("gui.backpack.header", "Backpack");
-    let text_h = text::measure(ctx, &label, TextStyle::gui(FONT_SIZE)).y.ceil();
-    // scratch-gui components/backpack/backpack.css:11,13 (4px top + 4px bottom padding + 1px*2 border = 10px)
-    (text_h + (HEADER_PADDING + HEADER_BORDER) * 2.0).max(26.0)
+    // scratch-gui components/backpack/backpack.css:11,13,15 (font-size: 0.85rem; padding: 0.25rem; border: 1px solid)
+    // Match Chromium's DOM line-box height directly without a macOS-specific floor so Linux
+    // Liberation Sans (15px + 10px = 25px), macOS Helvetica Neue (16px + 10px = 26px), and
+    // CJK locales (e.g. 20px + 10px = 30px) align to the exact CSS pixel.
+    let text_h = text::measure(ctx, &label, TextStyle::gui(FONT_SIZE))
+        .y
+        .round()
+        .max(1.0);
+    text_h + (HEADER_PADDING + HEADER_BORDER) * 2.0
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -112,6 +118,7 @@ struct DraggedItem {
 #[derive(Clone)]
 struct Command {
     method: &'static str,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     args: Value,
 }
 
@@ -957,4 +964,65 @@ fn draw_status(ui: &Ui, rect: Rect, label: &str, color: Color32) {
         TextStyle::gui(FONT_SIZE),
         color,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn collapsed_backpack_layout_tracks_measured_text_height_and_paints_border() {
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let settings = SettingsStore::default();
+        let mut backpack = Backpack::default();
+        let panel = Rect::from_min_size(pos2(0.0, 92.0), vec2(782.0, 628.0));
+
+        let mut strip = Rect::NOTHING;
+        let mut expected_header_h = 0.0;
+        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let label = t("gui.backpack.header", "Backpack");
+            let text_h = text::measure(&ctx, &label, TextStyle::gui(FONT_SIZE))
+                .y
+                .round()
+                .max(1.0);
+            expected_header_h = text_h + (HEADER_PADDING + HEADER_BORDER) * 2.0;
+            strip = backpack.layout(&ctx, panel, &settings, true);
+            backpack.show(ui, strip, &theme, &settings, false);
+        });
+
+        assert_eq!(strip.left(), 0.0);
+        assert_eq!(strip.right(), 782.0);
+        assert_eq!(strip.bottom(), 720.0);
+        assert_eq!(
+            strip.height(),
+            HEADER_MARGIN + expected_header_h,
+            "Collapsed backpack height must equal 8px margin + measured text height + 10px padding/border"
+        );
+        let expected_header_rect = Rect::from_min_size(
+            pos2(0.0, strip.top() + HEADER_MARGIN),
+            vec2(782.0, expected_header_h),
+        );
+        let saw_header_fill = output.shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::epaint::Shape::Rect(r)
+                    if r.rect == expected_header_rect
+                        && r.fill == theme.ui_white
+                        && r.corner_radius == CornerRadius { nw: 0, ne: HEADER_RADIUS, sw: 0, se: 0 }
+            )
+        });
+        let saw_header_border = output.shapes.iter().any(|cs| {
+            matches!(
+                &cs.shape,
+                egui::epaint::Shape::Rect(r)
+                    if r.rect == expected_header_rect
+                        && r.stroke == Stroke::new(HEADER_BORDER, theme.ui_black_transparent)
+            )
+        });
+        output.drop_without_applying_deltas();
+        assert!(saw_header_fill, "Expected backpack header fill rect {expected_header_rect:?}");
+        assert!(saw_header_border, "Expected backpack header 1px border rect {expected_header_rect:?}");
+    }
 }
