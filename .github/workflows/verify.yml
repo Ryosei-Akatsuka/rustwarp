@@ -264,6 +264,9 @@ jobs:
           - id: vreg
             needs_ref: true
             cmd: node tools/verify/extras/verify_user_regressions.mjs --out=tools/verify/out/extras/vreg.json --shots
+          - id: drag
+            needs_ref: true
+            cmd: node tools/verify/extras/verify_drag_parity.mjs --out tools/verify/out/extras/drag.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
