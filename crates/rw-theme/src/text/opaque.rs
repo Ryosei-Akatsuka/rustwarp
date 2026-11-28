@@ -7,12 +7,15 @@
 //! values over `$input-background`). Painting those runs through here reproduces the reference's
 //! colored glyph fringes instead of flat gray ones.
 //!
-//! Copied from `crates/rw-blocks/src/browser_text.rs` (`paint_opaque_label`), which already
-//! matches Chromium for the toolbox category rail.
+//! Mirrors `crates/rw-blocks/src/browser_text.rs` (`paint_opaque_label`), which already matches
+//! Chromium for the toolbox category rail, but stays inside `rw-theme`'s existing `web-sys`
+//! features so no new dependency is needed.
 
 use egui::{Color32, Pos2, Rect, TextureHandle, TextureOptions, Vec2, cache::FramePublisher, pos2};
-use wasm_bindgen::{JsCast as _, JsValue};
-use js_sys::{Array, Function, Reflect, Uint8ClampedArray};
+use wasm_bindgen::JsCast as _;
+use web_sys::{
+    CanvasRenderingContext2d, ContextAttributes2d, HtmlCanvasElement, ImageData,
+};
 
 use super::TextLayout;
 
@@ -25,30 +28,14 @@ fn tile_rect(rect: Rect, pixels_per_point: f32) -> Rect {
     )
 }
 
-fn property(target: &JsValue, name: &str) -> Option<JsValue> {
-    Reflect::get(target, &JsValue::from_str(name)).ok()
-}
-
-fn call(
-    target: &JsValue,
-    name: &str,
-    args: impl IntoIterator<Item = JsValue>,
-) -> Option<JsValue> {
-    let method: Function = property(target, name)?.dyn_into().ok()?;
-    method.apply(target, &Array::from_iter(args)).ok()
-}
-
-fn set(target: &JsValue, name: &str, value: impl Into<JsValue>) -> Option<()> {
-    Reflect::set(target, &name.into(), &value.into()).ok()?.then_some(())
-}
-
 type TileCache = FramePublisher<egui::Id, TextureHandle>;
 
-/// Paint `layout` (positioned by its CSS line box) onto an opaque `background` tile using the
-/// browser's LCD text rasterizer. Returns `None` when the caller must fall back to [`super::paint`].
+/// Paint `layout` (positioned by its CSS line box at `rect`) onto an opaque `background` tile
+/// using the browser's LCD text rasterizer.
 ///
 /// `rect` must be the CSS line box (`layout.size`), and `background` must be fully opaque: a
 /// translucent fill would force Chromium back to grayscale coverage and change the fringe colors.
+/// Returns `None` when no tile can be built and the caller must fall back to the grayscale painter.
 pub fn paint_opaque_raw(
     painter: &egui::Painter,
     rect: Rect,
@@ -80,49 +67,8 @@ pub fn paint_opaque_raw(
     let texture = match cached {
         Some(texture) => texture,
         None => {
-            let document = property(&js_sys::global(), "document")?;
-            let canvas = call(&document, "createElement", ["canvas".into()])?;
             let [w, h] = size.map(|edge| edge as u32);
-            set(&canvas, "width", w)?;
-            set(&canvas, "height", h)?;
-            let options = js_sys::Object::new();
-            // `alpha: false` is what selects Chromium's LCD rasterizer; `willReadFrequently`
-            // keeps the same rasterizer across repeated readbacks.
-            set(&options, "alpha", false)?;
-            set(&options, "willReadFrequently", true)?;
-            let context = call(&canvas, "getContext", ["2d".into(), options.into()])?;
-            let css_color = |color: Color32| {
-                let [r, g, b, a] = color.to_srgba_unmultiplied();
-                format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
-            };
-            set(&context, "fillStyle", css_color(background))?;
-            call(&context, "fillRect", [0.into(), 0.into(), w.into(), h.into()])?;
-            call(
-                &context,
-                "setTransform",
-                [ppp, 0.0, 0.0, ppp, offset.x, offset.y].map(JsValue::from),
-            )?;
-            set(&context, "font", font)?;
-            set(&context, "direction", if rtl { "rtl" } else { "ltr" })?;
-            set(&context, "textAlign", "left")?;
-            set(&context, "textBaseline", "alphabetic")?;
-            set(&context, "fillStyle", css_color(foreground))?;
-            let mut line_top = 0.0;
-            for line in &layout.lines {
-                call(
-                    &context,
-                    "fillText",
-                    [
-                        line.text.as_str().into(),
-                        0.into(),
-                        (line_top + line.baseline).into(),
-                    ],
-                )?;
-                line_top += line.height;
-            }
-            let data = call(&context, "getImageData", [0.into(), 0.into(), w.into(), h.into()])?;
-            let pixels = property(&data, "data")?.dyn_into::<Uint8ClampedArray>().ok()?;
-            let image = egui::ColorImage::from_rgba_unmultiplied(size, &pixels.to_vec());
+            let image = rasterize(w, h, ppp, offset, &font, rtl, layout, foreground, background)?;
             ctx.load_texture("opaque text", image, TextureOptions::NEAREST)
         }
     };
@@ -135,4 +81,75 @@ pub fn paint_opaque_raw(
         Color32::WHITE,
     );
     Some(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rasterize(
+    width: u32,
+    height: u32,
+    ppp: f32,
+    offset: Vec2,
+    font: &str,
+    rtl: bool,
+    layout: &TextLayout,
+    foreground: Color32,
+    background: Color32,
+) -> Option<egui::ColorImage> {
+    let document = web_sys::window()?.document()?;
+    let canvas = document
+        .create_element("canvas")
+        .ok()?
+        .dyn_into::<HtmlCanvasElement>()
+        .ok()?;
+    canvas.set_width(width);
+    canvas.set_height(height);
+    let attributes = ContextAttributes2d::new();
+    // `alpha: false` is what selects Chromium's LCD rasterizer; an explicit
+    // `willReadFrequently` keeps the same rasterizer across repeated readbacks.
+    attributes.set_alpha(false);
+    attributes.set_will_read_frequently(true);
+    let ctx = canvas
+        .get_context_with_context_options("2d", &attributes)
+        .ok()??
+        .dyn_into::<CanvasRenderingContext2d>()
+        .ok()?;
+    let css_color = |color: Color32| {
+        let [r, g, b, a] = color.to_srgba_unmultiplied();
+        format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+    };
+    ctx.set_fill_style_str(&css_color(background));
+    ctx.fill_rect(0.0, 0.0, f64::from(width), f64::from(height));
+    let ppp = f64::from(ppp);
+    ctx.set_transform(ppp, 0.0, 0.0, ppp, f64::from(offset.x), f64::from(offset.y))
+        .ok()?;
+    ctx.set_font(font);
+    set_direction(&ctx, rtl);
+    ctx.set_text_align("left");
+    ctx.set_text_baseline("alphabetic");
+    ctx.set_fill_style_str(&css_color(foreground));
+    let mut line_top = 0.0;
+    for line in &layout.lines {
+        ctx.fill_text(&line.text, 0.0, line_top + f64::from(line.baseline))
+            .ok()?;
+        line_top += f64::from(line.height);
+    }
+    let data: ImageData = ctx
+        .get_image_data(0.0, 0.0, f64::from(width), f64::from(height))
+        .ok()?;
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [width as usize, height as usize],
+        &data.data().0,
+    ))
+}
+
+fn set_direction(ctx: &CanvasRenderingContext2d, rtl: bool) {
+    use wasm_bindgen::prelude::wasm_bindgen;
+    #[wasm_bindgen]
+    extern "C" {
+        type CanvasDirectionExt;
+        #[wasm_bindgen(method, setter = direction)]
+        fn set_direction(this: &CanvasDirectionExt, value: &str);
+    }
+    ctx.unchecked_ref::<CanvasDirectionExt>()
+        .set_direction(if rtl { "rtl" } else { "ltr" });
 }
