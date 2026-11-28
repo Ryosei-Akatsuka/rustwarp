@@ -80,18 +80,22 @@ fn is_bold_weight(weight: &str) -> bool {
         || w.parse::<u16>().is_ok_and(|n| n >= 600)
 }
 
-#[cfg(target_arch = "wasm32")]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn css_font_family(family: &str) -> String {
+    const CJK_FALLBACK: &str =
+        "\"Noto Sans CJK JP\", \"Noto Sans CJK SC\", \"Noto Sans CJK KR\", sans-serif";
     let trimmed = family.trim();
     if trimmed.is_empty() {
-        return "\"Sans Serif\", \"Helvetica Neue\", Helvetica, Arial, sans-serif".to_owned();
+        return format!(
+            "\"Sans Serif\", \"Helvetica Neue\", Helvetica, Arial, {CJK_FALLBACK}"
+        );
     }
-    // If already a comma-separated fallback list (e.g. JAPANESE/CHINESE), append sans-serif fallback.
+    // If already a comma-separated fallback list (e.g. JAPANESE/CHINESE), append CJK + sans-serif fallback.
     if trimmed.contains(',') {
-        return format!("{trimmed}, sans-serif");
+        return format!("{trimmed}, {CJK_FALLBACK}");
     }
     let clean = trimmed.trim_matches(|c| c == '"' || c == '\'');
-    format!("\"{clean}\", \"Helvetica Neue\", Helvetica, Arial, sans-serif")
+    format!("\"{clean}\", \"Helvetica Neue\", Helvetica, Arial, {CJK_FALLBACK}")
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -443,5 +447,25 @@ fn apply_canvas_style(
         ctx.set_stroke_style_str(paint_str);
     } else {
         ctx.set_fill_style_str(paint_str);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn css_font_family_includes_cjk_fallbacks() {
+        for family in ["", "Sans Serif", "\"Hiragino Sans\", sans-serif"] {
+            let stack = css_font_family(family);
+            assert!(
+                stack.contains("Noto Sans CJK JP"),
+                "missing Noto Sans CJK JP fallback for {family:?}: {stack}"
+            );
+            assert!(
+                stack.ends_with("sans-serif"),
+                "missing sans-serif fallback for {family:?}: {stack}"
+            );
+        }
     }
 }

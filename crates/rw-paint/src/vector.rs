@@ -543,7 +543,7 @@ impl Element {
     }
 
     fn with_transform(mut self, transform: Affine) -> Element {
-        if transform != Affine::IDENTITY {
+        if !is_identity_affine(transform) {
             self.set("transform", matrix(transform * self.affine()));
         }
         self
@@ -1269,6 +1269,16 @@ fn is_pure_translation(transform: Affine) -> bool {
     (a - 1.0).abs() < 1e-9 && b.abs() < 1e-9 && c.abs() < 1e-9 && (d - 1.0).abs() < 1e-9
 }
 
+fn is_identity_affine(transform: Affine) -> bool {
+    let [a, b, c, d, e, f] = transform.as_coeffs();
+    (a - 1.0).abs() < 1e-9
+        && b.abs() < 1e-9
+        && c.abs() < 1e-9
+        && (d - 1.0).abs() < 1e-9
+        && e.abs() < 1e-9
+        && f.abs() < 1e-9
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Item {
     pub node: Element,
@@ -1410,8 +1420,19 @@ impl Vector {
         let view_box = root_element.get("viewBox").and_then(parse_view_box);
         let par = root_element.get("preserveAspectRatio");
         let vb_transform = view_box_transform(svg_w, svg_h, view_box, par);
+        // Scratch / TurboWarp (`SVGSkin.js`, `paper-canvas.jsx`) define `rotationCenter` in the
+        // SVG's viewBox coordinate space, so compensate for non-zero viewBox origin when a
+        // viewport transform is applied.
+        let eff_center = match (svg_w, svg_h, view_box) {
+            (Some(w), Some(h), Some([min_x, min_y, vb_w, vb_h]))
+                if w > 0.0 && h > 0.0 && vb_w > 0.0 && vb_h > 0.0 =>
+            {
+                Point::new(center.x - min_x, center.y - min_y)
+            }
+            _ => center,
+        };
 
-        let transform = Affine::translate(board.center().to_vec2() - center.to_vec2() * 2.0)
+        let transform = Affine::translate(board.center().to_vec2() - eff_center.to_vec2() * 2.0)
             * Affine::scale(2.0)
             * vb_transform
             * root_element.affine();
@@ -1506,17 +1527,21 @@ impl Vector {
 
     fn svg(
         &self,
+        view_box_origin: [f64; 2],
         size: [f64; 2],
         transform: Affine,
         annotate: bool,
         crisp: bool,
         render_project: Option<&fonts::ProjectFonts>,
     ) -> String {
+        let [vx, vy] = view_box_origin;
         let [width, height] = size;
+        let vx = format_num(vx);
+        let vy = format_num(vy);
         let w = format_num(width);
         let h = format_num(height);
         let mut output = format!(
-            "<svg version=\"1.1\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{w}\" height=\"{h}\" viewBox=\"0,0,{w},{h}\""
+            "<svg version=\"1.1\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{w}\" height=\"{h}\" viewBox=\"{vx},{vy},{w},{h}\""
         );
         if crisp {
             output.push_str(" shape-rendering=\"crispEdges\"");
@@ -1569,6 +1594,7 @@ impl Vector {
         crisp: bool,
     ) -> Result<usvg::Tree, String> {
         let svg = self.svg(
+            [0.0, 0.0],
             [self.board.width(), self.board.height()],
             Affine::IDENTITY,
             true,
@@ -1598,22 +1624,42 @@ impl Vector {
         .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0);
         let Some(bounds) = bounds else {
             return (
-                Self::default().svg([0.0, 0.0], Affine::IDENTITY, false, false, None),
+                Self::default().svg([0.0, 0.0], [0.0, 0.0], Affine::IDENTITY, false, false, None),
                 Point::ORIGIN,
             );
         };
         let origin = bounds.origin();
-        let transform = Affine::scale(0.5) * Affine::translate(-origin.to_vec2());
-        let center = (clean.board.center() - origin) * 0.5;
+        // When a top-level `<g>` group is unmoved in original SVG coordinates (`scale(0.5) * item.transform == I`),
+        // express the crop via `viewBox="{ox},{oy},{w},{h}"` rather than attaching a synthetic
+        // translation matrix to `<g>`. Both `SVGSkin.js` and `Vector::import` subtract `(viewBox.x, viewBox.y)`
+        // from `rotationCenter`, preserving exact Stage placement and zero round-trip drift.
+        let preserve_group_coords = clean
+            .items
+            .iter()
+            .any(|item| item.node.tag == "g" && is_identity_affine(Affine::scale(0.5) * item.transform));
+        let (view_box_origin, transform, center) = if preserve_group_coords {
+            (
+                [origin.x / 2.0, origin.y / 2.0],
+                Affine::scale(0.5),
+                (clean.board.center().to_vec2() * 0.5).to_point(),
+            )
+        } else {
+            (
+                [0.0, 0.0],
+                Affine::scale(0.5) * Affine::translate(-origin.to_vec2()),
+                ((clean.board.center() - origin) * 0.5).to_point(),
+            )
+        };
         (
             clean.svg(
+                view_box_origin,
                 [bounds.width() / 2.0, bounds.height() / 2.0],
                 transform,
                 false,
                 false,
                 None,
             ),
-            center.to_point(),
+            center,
         )
     }
 
@@ -3003,5 +3049,59 @@ mod tests {
             assert!(tree.has_text_nodes(), "{family}");
             assert!(bounds(&tree, 0).is_some(), "{family}");
         }
+    }
+
+    #[test]
+    fn reshape_subselect_inside_group_leaves_group_and_sibling_untouched() {
+        let grouped_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">
+            <rect x="4" y="4" width="2" height="2" fill="#cccccc"/>
+            <rect x="474" y="354" width="2" height="2" fill="#cccccc"/>
+            <g>
+                <rect x="120" y="100" width="110" height="120" fill="#9966ff" stroke="#000000" stroke-width="4"/>
+                <circle cx="310" cy="160" r="55" fill="#ff9900" stroke="#000000" stroke-width="4"/>
+            </g>
+        </svg>"##;
+        let mut vector = Vector::import(grouped_svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        // Click purple rect interior at SVG (175, 160) -> 2x artboard (350, 320)
+        let leaf = vector.hit_leaf(Point::new(350.0, 320.0), 12.5).unwrap();
+        assert_eq!(leaf, NodePath(vec![2, 0]));
+
+        // Drag top-left corner (120, 100) by (-30, -30) in SVG units
+        let (bez, tr) = vector.anchors_at(&leaf).unwrap();
+        let inv = tr.inverse();
+        let local_delta = inv * Point::new(-60.0, -60.0) - inv * Point::ORIGIN;
+        let moved = geometry::move_points(&bez, &[0], local_delta);
+        vector.replace_path_at(&leaf, &moved);
+
+        let tree = vector.tree().unwrap();
+        let (exported, center) = vector.export(Some(&tree));
+        assert!(
+            exported.contains("<g><path "),
+            "unmoved <g> must not gain a synthetic transform matrix: {exported}"
+        );
+        assert!(
+            exported.contains(r##"<circle cx="310" cy="160" r="55" fill="#ff9900""##),
+            "sibling circle inside <g> must remain untouched: {exported}"
+        );
+        assert!(
+            exported.contains("M90,70 "),
+            "purple rect top-left corner should move to (90,70): {exported}"
+        );
+        assert!(
+            exported.contains("L230,220 "),
+            "purple rect bottom-right corner should stay at (230,220): {exported}"
+        );
+        assert!(
+            exported.contains(r#"viewBox="4,4,472,352""#),
+            "viewBox should encode crop origin: {exported}"
+        );
+        assert_eq!(center, Point::new(240.0, 180.0));
+
+        // Round-trip re-import must render pixel-identically with zero drift!
+        let round_trip = Vector::import(&exported, center, ARTBOARD).unwrap();
+        let rerender = round_trip.tree().unwrap();
+        let before_px = render(&tree, 480, 360, 0.5, 0.0, 0.0).unwrap();
+        let after_px = render(&rerender, 480, 360, 0.5, 0.0, 0.0).unwrap();
+        assert_eq!(before_px.data(), after_px.data(), "group viewBox export must round-trip with zero drift");
     }
 }

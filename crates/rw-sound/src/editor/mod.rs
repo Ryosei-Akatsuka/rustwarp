@@ -903,7 +903,6 @@ impl Editor {
                 self.trim_start,
                 self.trim_end,
                 duration,
-                layout.rtl,
             );
             let (anchor, align) = layout.text_anchor(layout.info, true);
             text::paint_aligned(
@@ -2131,13 +2130,13 @@ fn format_time(seconds: f64) -> String {
     format!("{:02}:{:05.2}", minutes as i64, seconds)
 }
 
-/// `formatDuration`。RTL 環境では HTML `dir="rtl"` の UBA 規則に従い `<total> / <current>` 順で描画する。
+/// `formatDuration`。Canvas2D の `ctx.direction = "rtl"` が UBA 規則で自動的に視覚順序を反転するため、
+/// 論理文字列は常に `<current> / <total>`（`scratch-gui/src/components/sound-editor/sound-editor.jsx` と同一）を返す。
 fn format_duration(
     playhead: Option<f64>,
     trim_start: Option<f64>,
     trim_end: Option<f64>,
     duration: f64,
-    rtl: bool,
 ) -> String {
     let trim_start = trim_start.unwrap_or(0.0);
     let trim_end = trim_end.unwrap_or(1.0);
@@ -2151,11 +2150,7 @@ fn format_duration(
     let current = progress * trim_duration;
     let current_str = format_time(current);
     let total_str = format_time(trim_duration);
-    if rtl {
-        format!("{total_str} / {current_str}")
-    } else {
-        format!("{current_str} / {total_str}")
-    }
+    format!("{current_str} / {total_str}")
 }
 
 /// `formatSoundSize`。
@@ -2574,31 +2569,28 @@ mod tests {
     #[test]
     fn format_duration_uses_selection() {
         assert_eq!(
-            format_duration(Some(0.5), None, None, 2.0, false),
+            format_duration(Some(0.5), None, None, 2.0),
             "00:01.00 / 00:02.00"
         );
         assert_eq!(
-            format_duration(Some(0.75), Some(0.5), Some(1.0), 2.0, false),
+            format_duration(Some(0.75), Some(0.5), Some(1.0), 2.0),
             "00:00.50 / 00:01.00"
         );
         // playhead null -> trim start
         assert_eq!(
-            format_duration(None, Some(0.5), Some(1.0), 2.0, false),
+            format_duration(None, Some(0.5), Some(1.0), 2.0),
             "00:00.00 / 00:01.00"
         );
         // zero-length selection behaves as the whole sound
         assert_eq!(
-            format_duration(None, Some(0.4), Some(0.4), 2.0, false),
+            format_duration(None, Some(0.4), Some(0.4), 2.0),
             "00:00.00 / 00:02.00"
         );
-        // RTL swaps visual order to `<total> / <current>` matching HTML dir="rtl"
+        // Logical string is always `<current> / <total>` (matching scratch-gui sound-editor.jsx)
+        // so Canvas2D `direction = "rtl"` applies UBA once without double-reversing.
         assert_eq!(
-            format_duration(None, None, None, 2.0, true),
-            "00:02.00 / 00:00.00"
-        );
-        assert_eq!(
-            format_duration(Some(0.75), Some(0.5), Some(1.0), 2.0, true),
-            "00:01.00 / 00:00.50"
+            format_duration(None, None, None, 2.0),
+            "00:00.00 / 00:02.00"
         );
     }
 

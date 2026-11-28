@@ -23,7 +23,7 @@ use crate::{
 
 const SCRATCH_PURPLE: Color32 = Color32::from_rgb(153, 102, 255);
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
     #[default]
     Select,
@@ -3113,8 +3113,18 @@ impl Editor {
         }
         let mut action = None;
         let mut delta = Vec2::ZERO;
-        let mut close_popover_only = false;
         let popover_open = self.popover_open || egui::Popup::is_any_open(ui.ctx());
+        if popover_open {
+            // While a color picker or font dropdown popover is open, only Escape dismisses it;
+            // never let canvas shortcuts (e.g. Cmd/Ctrl+A or tool hotkeys) hijack input or switch modes.
+            let close = ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+            if close {
+                egui::Popup::close_all(ui.ctx());
+                self.commit_style();
+                self.cancel_font_preview();
+            }
+            return;
+        }
 
         let consume_cmd = |input: &mut egui::InputState, key: Key, shift: bool| -> bool {
             let cmd_mod = if shift {
@@ -3178,7 +3188,7 @@ impl Editor {
                 action = Some(Action::Group);
             }
             if consume_cmd(input, Key::A, false) {
-                if self.mode != Mode::Reshape {
+                if !matches!(self.mode, Mode::Reshape | Mode::Text) {
                     self.set_mode(Mode::Select);
                 }
                 self.select_all();
@@ -3188,11 +3198,7 @@ impl Editor {
                 action = Some(Action::Delete);
             }
             if input.consume_key(Modifiers::NONE, Key::Escape) {
-                if popover_open {
-                    close_popover_only = true;
-                } else {
-                    self.cancel();
-                }
+                self.cancel();
             }
             if input.consume_key(Modifiers::NONE, Key::Delete)
                 || input.consume_key(Modifiers::NONE, Key::Backspace)
@@ -3230,12 +3236,6 @@ impl Editor {
                 }
             }
         });
-        if close_popover_only {
-            egui::Popup::close_all(ui.ctx());
-            self.commit_style();
-            self.cancel_font_preview();
-            return;
-        }
         if let Some(action) = action {
             self.action(action);
         }
@@ -3629,5 +3629,257 @@ mod tests {
         editor.set_mode(Mode::Text);
         assert!(editor.mode == Mode::Text);
         assert!(editor.text.is_none());
+    }
+
+    #[test]
+    fn line_polyline_join_close_and_fill_fills_interior_red() {
+        let mut editor = Editor::default();
+        editor.active = Some(ActiveCostume {
+            key: CostumeKey {
+                target: "s".into(),
+                index: 0,
+                asset_id: "a".into(),
+            },
+            loaded: true,
+            full_name: "c".into(),
+            last_name: "c".into(),
+            pending_updates: VecDeque::new(),
+        });
+        editor.view = View {
+            center: ARTBOARD.center(),
+            zoom: 0.5,
+        };
+        editor.fill = Paint::solid(Some(Color32::from_rgb(0x99, 0x66, 0xff)));
+        editor.stroke = Paint::solid(Some(Color32::BLACK));
+        editor.stroke_width = 4.0;
+        editor.set_mode(Mode::Line);
+
+        let to_world = |sx: f64, sy: f64| -> Point {
+            Point::new(480.0 + (sx - 526.5) * 2.0, 360.0 + (sy - 434.5) * 2.0)
+        };
+        let drags = [
+            ((460.0, 380.0), (560.0, 380.0)),
+            ((561.0, 381.0), (560.0, 480.0)),
+            ((559.0, 481.0), (460.0, 480.0)),
+            ((459.0, 479.0), (461.0, 381.0)),
+        ];
+        for ((x0, y0), (x1, y1)) in drags {
+            let p0 = to_world(x0, y0);
+            let p1 = to_world(x1, y1);
+            let line_start_hit = if let Document::Vector(vector) = &editor.document {
+                vector.snap_endpoint(p0, 6.0 / editor.view.zoom, None)
+            } else {
+                None
+            };
+            let start = line_start_hit.map_or(p0, |h| h.point);
+            editor.begin(
+                start,
+                GestureKind::Paint {
+                    points: vec![start],
+                    current: start,
+                    constrain: false,
+                    centered: false,
+                    line_start_hit,
+                    last_bitmap_point: start,
+                    stroke_mask: Vec::new(),
+                },
+            );
+            editor.update_gesture(p1, egui::pos2(x1 as f32, y1 as f32), egui::Modifiers::NONE);
+            editor.end_gesture();
+        }
+        let Document::Vector(v) = &editor.document else {
+            panic!("vector");
+        };
+        assert_eq!(v.items.len(), 1);
+        let (svg_before, _) = v.export(editor.scene.as_deref());
+        assert!(svg_before.contains(" Z\""), "expected closed path: {svg_before}");
+
+        // Switch to Fill mode and verify Ctrl+A while color popover is open does NOT switch to Select.
+        editor.set_mode(Mode::Fill);
+        let ctx = egui::Context::default();
+        let mut state = AppState::default();
+        state.editing_target = Some("s".into());
+        state.targets.push(rw_core::Target {
+            id: "s".into(),
+            costumes: vec![Costume {
+                asset_id: "a".into(),
+                name: "c".into(),
+                data_format: "svg".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        let mut runtime = TestRuntime::default();
+        let theme = Theme::default();
+        let detail_rect = egui::Rect::from_min_max(egui::pos2(153.0, 95.0), egui::pos2(779.0, 719.0));
+        let run_frame = |editor: &mut Editor,
+                         state: &mut AppState,
+                         runtime: &mut TestRuntime,
+                         events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 720.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(detail_rect));
+                editor.show(&mut child, state, runtime, &theme);
+            });
+            out.textures_delta.clear();
+        };
+        let click = |editor: &mut Editor,
+                     state: &mut AppState,
+                     runtime: &mut TestRuntime,
+                     x: f32,
+                     y: f32| {
+            let pos = egui::pos2(x, y);
+            run_frame(editor, state, runtime, vec![egui::Event::PointerMoved(pos)]);
+            run_frame(
+                editor,
+                state,
+                runtime,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            run_frame(
+                editor,
+                state,
+                runtime,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            run_frame(editor, state, runtime, vec![]);
+        };
+        run_frame(&mut editor, &mut state, &mut runtime, vec![]);
+        // Open Fill popover, then send Ctrl+A BEFORE clicking hex input (simulating same-frame focus race)
+        click(&mut editor, &mut state, &mut runtime, 210.0, 183.0);
+        assert!(editor.popover_open);
+        run_frame(
+            &mut editor,
+            &mut state,
+            &mut runtime,
+            vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+        );
+        assert_eq!(
+            editor.mode,
+            Mode::Fill,
+            "Ctrl+A while popover is open must not kick editor out of Fill mode"
+        );
+        // Close popover and fill interior red
+        click(&mut editor, &mut state, &mut runtime, 740.0, 200.0);
+        editor.fill = Paint::solid(Some(Color32::from_rgb(255, 0, 0)));
+        click(&mut editor, &mut state, &mut runtime, 510.0, 430.0);
+        let Document::Vector(v) = &editor.document else {
+            panic!("vector");
+        };
+        let (svg_after, _) = v.export(editor.scene.as_deref());
+        assert!(svg_after.contains(r##"fill="#ff0000""##), "after={svg_after}");
+    }
+
+    #[test]
+    fn cmd_a_in_text_mode_keeps_text_mode_and_creates_text_over_selected_shape() {
+        let rect_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360"><rect x="140" y="100" width="200" height="160" fill="#9966ff" stroke="#000000" stroke-width="4"/></svg>"##;
+        let vector = Vector::import(rect_svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let mut editor = Editor {
+            document: Document::Vector(vector),
+            view: View {
+                center: ARTBOARD.center(),
+                zoom: 0.5,
+            },
+            mode: Mode::Text,
+            ..Default::default()
+        };
+        editor.invalidate();
+
+        // Simulate Cmd/Ctrl+A while in Mode::Text via Editor::keys
+        let ctx = egui::Context::default();
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 720.0),
+            )),
+            events: vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            editor.keys(ui, ARTBOARD);
+        });
+        out.textures_delta.clear();
+        assert_eq!(editor.mode, Mode::Text, "Cmd/Ctrl+A must preserve Mode::Text");
+        assert_eq!(editor.selection.items(), &[0]);
+        assert!(!editor.has_text_selection());
+
+        // Clicking inside the selected non-text rect starts a new TextEntry (deselecting the rect)
+        editor.begin_text(ARTBOARD.center());
+        assert!(editor.text.is_some());
+        assert!(editor.selection.is_empty());
+        editor.text.as_mut().unwrap().text = "OVER".into();
+        editor.commit_text();
+
+        let Document::Vector(v) = &editor.document else {
+            panic!("vector");
+        };
+        let (svg, _) = v.export(editor.scene.as_deref());
+        assert!(svg.contains("<text"), "expected <text> in svg={svg}");
+        assert!(svg.contains("OVER"), "expected OVER in svg={svg}");
+
+        // Also verify Bitmap Mode::Text stays in Mode::Text across Cmd/Ctrl+A
+        let mut bit_editor = Editor {
+            document: Document::Bitmap(Bitmap::default()),
+            mode: Mode::Text,
+            ..Default::default()
+        };
+        let input2 = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1280.0, 720.0),
+            )),
+            events: vec![egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::CTRL,
+            }],
+            ..Default::default()
+        };
+        let mut out2 = ctx.run_ui(input2, |ui| {
+            bit_editor.keys(ui, ARTBOARD);
+        });
+        out2.textures_delta.clear();
+        assert_eq!(
+            bit_editor.mode,
+            Mode::Text,
+            "Cmd/Ctrl+A must preserve Bitmap Mode::Text"
+        );
     }
 }
