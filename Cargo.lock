@@ -3005,13 +3005,16 @@ dependencies = [
 name = "rw-app"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "eframe",
  "egui",
  "egui-wgpu",
  "egui_extras",
+ "image",
  "js-sys",
  "log",
  "rfd",
+ "rustls",
  "rw-addons",
  "rw-blocks",
  "rw-bridge",
@@ -3027,9 +3030,11 @@ dependencies = [
  "rw-theme",
  "serde",
  "serde_json",
+ "ureq",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "webpki-roots",
  "wgpu",
 ]
 

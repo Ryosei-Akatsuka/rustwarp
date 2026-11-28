@@ -32,13 +32,18 @@ rw-i18n.workspace = true
 rw-addons.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+base64 = "0.23"
 egui-wgpu.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
 rfd = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12", "ring"] }
 rw-host-core = { path = "../rw-host-core" }
 rw-native-extensions = { path = "../rw-native-extensions" }
 rw-native-runtime = { path = "../rw-native-runtime" }
 rw-stage-render = { path = "../rw-stage-render" }
 serde.workspace = true
+ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
+webpki-roots = { version = "1", default-features = false }
 wgpu.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

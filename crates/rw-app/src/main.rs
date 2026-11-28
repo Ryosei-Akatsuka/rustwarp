@@ -6,9 +6,17 @@
 //! WebView, Electron, or CEF dependency.
 
 #[cfg(not(target_arch = "wasm32"))]
+mod native_cloud;
+#[cfg(not(target_arch = "wasm32"))]
 mod native_host;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_monitors;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_projects;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_restore;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_settings;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_smoke_fixture;
 
@@ -20,10 +28,12 @@ mod desktop {
     use crate::native_host::{
         DesktopNativeRuntime, DesktopRuntimeHandle, DesktopStagePresenter, run_smoke_sb3,
     };
+    use crate::native_projects;
 
     #[derive(Clone, Debug, Default)]
     struct CliArgs {
-        project_path: Option<PathBuf>,
+        /// Local `.sb3`, Scratch project id/`#id`, or project URL.
+        project: Option<String>,
         smoke_sb3: Option<Option<PathBuf>>,
         null_runtime: bool,
         smoke_audio_output: bool,
@@ -61,7 +71,7 @@ mod desktop {
                     return Err(format!("Unknown CLI option: {other}"));
                 }
                 path => {
-                    parsed.project_path = Some(PathBuf::from(path));
+                    parsed.project = Some(path.to_owned());
                 }
             }
         }
@@ -76,7 +86,7 @@ mod desktop {
             "RustWarp Native Desktop Editor\n\
              \n\
              USAGE:\n\
-               rustwarp [OPTIONS] [project.sb3]\n\
+               rustwarp [OPTIONS] [project.sb3 | project-id | project-url]\n\
              \n\
              OPTIONS:\n\
                --smoke-sb3 [path|--builtin]  Run headless V8 + StageRenderer + .sb3 round-trip smoke test\n\
@@ -100,12 +110,13 @@ mod desktop {
             if !cli.null_runtime {
                 match DesktopNativeRuntime::new_shared(true) {
                     Ok((rt, handle)) => {
-                        if let Some(path) = &cli.project_path {
-                            if let Err(err) = handle.load_sb3_file(path) {
-                                log::error!(
-                                    "[rustwarp] failed to load CLI project '{}': {err}",
-                                    path.display()
-                                );
+                        if let Some(input) = &cli.project {
+                            if native_projects::is_remote_project_input(input) {
+                                handle.begin_remote_load(input);
+                            } else if let Err(err) =
+                                handle.load_sb3_file(std::path::Path::new(input))
+                            {
+                                log::error!("[rustwarp] failed to load CLI project '{input}': {err}");
                                 handle.report_project_load_error(err);
                             }
                         } else if let Err(err) = handle.load_default_project() {
