@@ -585,12 +585,18 @@ fn centered_text_offset(layout_advance: f32, raster_advance: f32) -> f32 {
     (layout_advance - raster_advance) * 0.5
 }
 
-/// Ask the browser for the position used by the SVG text layout engine. Canvas
-/// ink ascent need not equal the font x-height used by `dominant-baseline`.
-/// Scratch Blocks uses this baseline for both fields and labels
-/// (scratch-blocks/core/field.js:247-255 and field_label.js:87-94).
+/// Compare the SVG character boxes at the same anchor. The SVG start position
+/// is relative to the selected dominant baseline, so it cannot tell the atlas
+/// where to place Canvas2D's alphabetic baseline.
+/// See scratch-blocks/core/field.js:247-255, field_label.js:87-94.
+#[cfg(any(target_arch = "wasm32", test))]
+fn svg_baseline_delta(alphabetic_top: f64, aligned_top: f64) -> Option<f32> {
+    let delta = (aligned_top - alphabetic_top) as f32;
+    delta.is_finite().then_some(delta)
+}
+
 #[cfg(target_arch = "wasm32")]
-fn svg_middle_baseline(style: TextStyle) -> Option<f32> {
+fn svg_middle_baseline(style: TextStyle, scale: f32) -> Option<f32> {
     use js_sys::{
         Array, Function, Reflect,
         wasm_bindgen::{JsCast, JsValue},
@@ -619,17 +625,36 @@ fn svg_middle_baseline(style: TextStyle) -> Option<f32> {
         call(element, "setAttribute", [name.into(), value.into()])
     };
     let svg = create_svg("svg")?;
-    let label = create_svg("text")?;
-    attribute(&svg, "style", "position:absolute;visibility:hidden;pointer-events:none")?;
-    attribute(&label, "style", &format!("font:{}", style.canvas_font()))?;
-    attribute(&label, "dominant-baseline", "middle")?;
-    Reflect::set(&label, &"textContent".into(), &"x".into()).ok()?;
-    call(&svg, "appendChild", [label.clone()])?;
+    let group = create_svg("g")?;
+    attribute(
+        &svg,
+        "style",
+        "position:absolute;visibility:hidden;pointer-events:none",
+    )?;
+    // Let SVG scale the authored font as Scratch Blocks does (workspace_svg.js:878-880).
+    attribute(&group, "transform", &format!("scale({scale})"))?;
+    call(&svg, "appendChild", [group.clone()])?;
+    let font = format!("font:{}", style.canvas_font());
+    let make_label = |baseline: &str| {
+        let label = create_svg("text")?;
+        attribute(&label, "style", &font)?;
+        attribute(&label, "dominant-baseline", baseline)?;
+        attribute(&label, "x", "0")?;
+        attribute(&label, "y", "0")?;
+        Reflect::set(&label, &"textContent".into(), &"x".into()).ok()?;
+        call(&group, "appendChild", [label.clone()])?;
+        Some(label)
+    };
+    let alphabetic = make_label("alphabetic")?;
+    let middle = make_label("middle")?;
     call(&body, "appendChild", [svg.clone()])?;
-    let baseline = call(&label, "getStartPositionOfChar", [0.into()])
-        .and_then(|point| property(&point, "y")?.as_f64())
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .map(|value| value as f32);
+    let top = |label: &JsValue| {
+        let extent = call(label, "getExtentOfChar", [0.into()])?;
+        property(&extent, "y")?.as_f64()
+    };
+    let baseline = top(&alphabetic)
+        .zip(top(&middle))
+        .and_then(|(alphabetic, middle)| svg_baseline_delta(alphabetic, middle));
     let _ = call(&svg, "remove", []);
     baseline
 }
@@ -2147,9 +2172,16 @@ fn build_text_batch(
                 band_max_y = band_max_y.max(ay + h);
             }
 
+            let raster_scale = build_scale * item.raster_scale;
             let svg_baseline = *baseline_cache
                 .entry(item.style.size.to_bits())
-                .or_insert_with(|| svg_middle_baseline(item.style));
+                .or_insert_with(|| {
+                    let world_style = TextStyle {
+                        size: f32::from_bits(item.key.font_size_bits),
+                        ..item.style
+                    };
+                    svg_middle_baseline(world_style, raster_scale).map(|offset| offset * raster_scale)
+                });
             let baseline_from_center = svg_baseline.unwrap_or_else(|| {
                 let sample_style = TextStyle {
                     size: item.style.size * X_HEIGHT_SAMPLE_SCALE,
@@ -2162,7 +2194,7 @@ fn build_text_batch(
                     item.ink.baseline,
                 )
             });
-            let inv_scale = 1.0 / (build_scale * item.raster_scale).max(0.001);
+            let inv_scale = 1.0 / raster_scale.max(0.001);
             let glyph = AtlasGlyph {
                 uv_min: [ax as f32 * inv_w, ay as f32 * inv_h],
                 uv_max: [(ax + w) as f32 * inv_w, (ay + h) as f32 * inv_h],
@@ -2644,6 +2676,17 @@ mod tests {
         valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
             .validate(&module)
             .unwrap();
+    }
+
+    #[test]
+    fn svg_baseline_delta_uses_box_positions_and_accepts_zero_offset() {
+        use super::svg_baseline_delta;
+
+        // Synthetic extents at the same y anchor (field.js:247-255). The box
+        // moves down by a fractional amount even though neither top is positive.
+        assert_eq!(svg_baseline_delta(-24.0, -15.75), Some(8.25));
+        assert_eq!(svg_baseline_delta(-24.0, -24.0), Some(0.0));
+        assert_eq!(svg_baseline_delta(-24.0, f64::NAN), None);
     }
 
     #[test]
