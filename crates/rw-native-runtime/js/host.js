@@ -80,10 +80,18 @@
     const renderer = new g.__rw_RustStageRenderer();
     vm.setStageSize(480, 360);
     vm.attachRenderer(renderer);
-    vm.attachAudioEngine(new g.__rw_HeadlessAudioEngine());
+    const audio = new g.__rw_NativeAudioEngine();
+    vm.attachAudioEngine(audio);
     vm.attachV2BitmapAdapter(new g.__rw_HeadlessBitmapAdapter());
 
     const runtime = vm.runtime;
+    g.__rw_install_extensions(vm);
+    runtime.on('PROJECT_STOP_ALL', () => audio.stopAllSounds());
+    runtime.on('AFTER_EXECUTE', () => audio.pollVoices());
+    runtime.on('RUNTIME_OPTIONS_CHANGED', options => {
+        g.__rw_audio_set_misc_limits(options.miscLimits !== false);
+    });
+    runtime.on('targetWasRemoved', target => audio.stopTargetSounds(target.id));
 
     // -------------------------------------------------------------------------
     // Connect scratch-vm events -> rw_core::Event

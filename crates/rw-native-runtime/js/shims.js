@@ -914,49 +914,129 @@
     }
 
     // -------------------------------------------------------------------------
-    // Headless AudioEngine stub (Stage 1 — replaced by cpal/symphonia in Stage 3)
-    // -------------------------------------------------------------------------
-    class HeadlessSoundBank {
-        constructor() { this._players = new Map(); }
-        addSoundPlayer(player) { if (player) this._players.set(player.id, player); }
-        getSoundPlayer(id) { return this._players.get(id) || null; }
-        playSound() { return Promise.resolve(); }
-        stop() {}
-        stopAllSounds() {}
-        dispose() { this._players.clear(); }
-        setEffects() {}
+    // scratch-audio SoundBank.js:112-168. Each sound has one player shared by
+    // the original sprite and its clones, and only its current owner can stop it.
+    class NativeSoundPlayer {
+        constructor(engine, id, buffer) {
+            this.engine = engine;
+            this.id = id;
+            this.buffer = buffer;
+            this.voiceId = null;
+            this.targetId = null;
+            this.completion = Promise.resolve();
+        }
+        play(targetId) {
+            this.stop();
+            this.targetId = targetId;
+            this.voiceId = g.__rw_audio_play_sound(this.id, targetId);
+            this.completion = this.engine.waitForVoice(this.voiceId, targetId);
+        }
+        stop() { this.engine.stopVoice(this.voiceId); }
+        finished() { return this.completion; }
     }
 
-    class HeadlessAudioEngine {
-        constructor() {
-            this.audioContext = null;
-            this.inputNode = null;
+    class NativeSoundBank {
+        constructor(engine) {
+            this.engine = engine;
+            this.players = new Map();
         }
-        createBank() { return new HeadlessSoundBank(); }
-        decodeSoundPlayer(sound) {
-            return Promise.resolve({
-                id: sound?.soundId ?? sound?.assetId ?? 'stub',
-                buffer: {sampleRate: 44100, length: 0, numberOfChannels: 1, getChannelData() { return new Float32Array(0); }},
-                play() {},
-                stop() {},
-                connect() {},
-                addListener() {},
-                removeListener() {},
-                on() {},
-                off() {},
-                finished() { return Promise.resolve(); },
-                copy() { return this; },
+        addSoundPlayer(player) { this.players.set(player.id, player); }
+        getSoundPlayer(id) { return this.players.get(id) || null; }
+        removeSoundPlayer(id) {
+            const player = this.players.get(id);
+            if (!player) return;
+            player.stop();
+            this.players.delete(id);
+            g.__rw_audio_unload_sound(id);
+        }
+        playSound(target, id) {
+            const player = this.getSoundPlayer(id);
+            if (!player) return Promise.resolve();
+            this.setEffects(target);
+            player.play(target.id);
+            return player.finished();
+        }
+        stop(target, id) {
+            const player = this.getSoundPlayer(id);
+            if (player?.targetId === target.id) player.stop();
+        }
+        stopAllSounds(target) {
+            if (target) {
+                this.engine.stopTargetSounds(target.id);
+            } else {
+                for (const player of this.players.values()) player.stop();
+            }
+        }
+        dispose() {
+            for (const id of this.players.keys()) this.removeSoundPlayer(id);
+        }
+        setEffects(target) {
+            const {pitch = 0, pan = 0} = target.soundEffects ?? {};
+            g.__rw_audio_set_target_volume(target.id, target.volume);
+            if (pitch === 0 && pan === 0) {
+                g.__rw_audio_clear_target_effects(target.id);
+            } else {
+                g.__rw_audio_set_target_effect(target.id, 'pitch', pitch);
+                g.__rw_audio_set_target_effect(target.id, 'pan', pan);
+            }
+        }
+    }
+
+    class NativeAudioEngine {
+        constructor() {
+            this.nextSoundId = 0;
+            this.voices = new Map();
+            this.pollTimer = null;
+        }
+        createBank() { return new NativeSoundBank(this); }
+        async decodeSoundPlayer(sound) {
+            const id = `sound-${++this.nextSoundId}`;
+            const data = sound.data instanceof Uint8Array ? sound.data : new Uint8Array(sound.data?.buffer);
+            const [sampleRate, numberOfChannels, length, duration] =
+                g.__rw_audio_decode_sound(id, data, sound.dataFormat ?? '');
+            return new NativeSoundPlayer(this, id, {sampleRate, numberOfChannels, length, duration});
+        }
+        waitForVoice(id, targetId) {
+            if (id == null || !g.__rw_audio_is_voice_playing(id)) return Promise.resolve();
+            return new Promise(resolve => {
+                this.voices.set(id, {targetId, resolve});
+                if (this.pollTimer === null) {
+                    this.pollTimer = setInterval(() => this.pollVoices(), 16);
+                }
             });
         }
-        createEffectChain() {
-            return {
-                set() {},
-                clear() {},
-                clone() { return this; },
-                dispose() {},
-            };
+        completeVoice(id) {
+            const voice = this.voices.get(id);
+            if (voice) {
+                this.voices.delete(id);
+                voice.resolve();
+            }
+            if (this.voices.size === 0 && this.pollTimer !== null) {
+                clearInterval(this.pollTimer);
+                this.pollTimer = null;
+            }
         }
-        getLoudness() { return -1; }
+        pollVoices() {
+            for (const id of this.voices.keys()) {
+                if (!g.__rw_audio_is_voice_playing(id)) this.completeVoice(id);
+            }
+        }
+        stopVoice(id) {
+            if (id == null || !this.voices.has(id)) return;
+            g.__rw_audio_stop_voice(id);
+            this.completeVoice(id);
+        }
+        stopTargetSounds(targetId) {
+            g.__rw_audio_stop_target_sounds(targetId);
+            for (const [id, voice] of this.voices) {
+                if (voice.targetId === targetId) this.completeVoice(id);
+            }
+        }
+        stopAllSounds() {
+            g.__rw_audio_stop_all_sounds();
+            for (const id of this.voices.keys()) this.completeVoice(id);
+        }
+        getLoudness() { return g.__rw_audio_get_loudness(); }
     }
 
     class HeadlessBitmapAdapter {
@@ -966,6 +1046,6 @@
 
     g.__rw_RustStageRenderer = RustStageRenderer;
     g.__rw_HeadlessRenderer = RustStageRenderer;
-    g.__rw_HeadlessAudioEngine = HeadlessAudioEngine;
+    g.__rw_NativeAudioEngine = NativeAudioEngine;
     g.__rw_HeadlessBitmapAdapter = HeadlessBitmapAdapter;
 })(globalThis);
