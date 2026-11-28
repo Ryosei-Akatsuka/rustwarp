@@ -84,12 +84,17 @@ impl Theme {
         visuals.error_fg_color = self.red_primary;
         visuals.window_corner_radius = CornerRadius::ZERO;
         visuals.window_shadow = Shadow::NONE;
-        visuals.window_fill = self.ui_modal_background;
-        visuals.window_stroke = Stroke::NONE;
+        visuals.window_fill = self.popover_background;
+        visuals.window_stroke = Stroke::new(1.0, self.ui_black_transparent);
         visuals.window_highlight_topmost = false;
-        visuals.menu_corner_radius = CornerRadius::ZERO;
+        visuals.menu_corner_radius = CornerRadius::same(4);
         visuals.panel_fill = self.ui_primary;
-        visuals.popup_shadow = Shadow::NONE;
+        visuals.popup_shadow = Shadow {
+            offset: [0, 2],
+            blur: 6,
+            spread: 0,
+            color: self.shadow,
+        };
         visuals.resize_corner_size = 0.0;
         visuals.text_cursor.stroke = Stroke::new(1.0, self.text_primary);
         visuals.ime_composition.active_underline_stroke = Stroke::new(2.0, self.text_primary);
@@ -98,6 +103,8 @@ impl Theme {
         visuals.collapsing_header_frame = false;
         visuals.indent_has_left_vline = false;
 
+        style.spacing.menu_margin = egui::Margin::symmetric(8, 4);
+        style.interaction.tooltip_delay = 0.4;
         style.visuals = visuals;
         let egui_mode = if dark {
             egui::Theme::Dark
@@ -108,5 +115,38 @@ impl Theme {
         ctx.set_theme(egui_mode);
         #[cfg(target_arch = "wasm32")]
         crate::preferences::apply_document(self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Accent, blocks::BlockTheme};
+
+    #[test]
+    fn apply_configures_tooltip_and_popup_frame_styling() {
+        let ctx = Context::default();
+        for mode in [Mode::Light, Mode::Dark] {
+            let theme = Theme::new(mode, Accent::Red, BlockTheme::Three);
+            theme.apply(&ctx);
+            let style = ctx.global_style();
+            assert_eq!(style.visuals.window_fill, theme.popover_background);
+            assert_eq!(
+                style.visuals.window_stroke,
+                Stroke::new(1.0, theme.ui_black_transparent)
+            );
+            assert_eq!(style.visuals.menu_corner_radius, CornerRadius::same(4));
+            assert_eq!(
+                style.visuals.popup_shadow,
+                Shadow {
+                    offset: [0, 2],
+                    blur: 6,
+                    spread: 0,
+                    color: theme.shadow,
+                }
+            );
+            assert_eq!(style.spacing.menu_margin, egui::Margin::symmetric(8, 4));
+            assert_eq!(style.interaction.tooltip_delay, 0.4);
+        }
     }
 }

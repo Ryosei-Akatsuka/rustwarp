@@ -449,6 +449,44 @@ impl Theme {
             gradient.paint(painter, rect);
         }
     }
+
+    /// Apply CSS `grayscale(100%)` using Rec.709 luminance coefficients.
+    pub fn css_grayscale(color: Color32) -> Color32 {
+        let [r, g, b, a] = color.to_srgba_unmultiplied();
+        let l = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+        let v = l.round().clamp(0.0, 255.0) as u8;
+        Color32::from_rgba_unmultiplied(v, v, v, a)
+    }
+
+    /// Apply `$filter-icon-gray` (`grayscale(100%)` in Light, `grayscale(100%) brightness(1.7)` in Dark).
+    pub fn apply_filter_icon_gray(&self, color: Color32) -> Color32 {
+        let [r, g, b, a] = color.to_srgba_unmultiplied();
+        let mut l = 0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b);
+        if self.mode == Mode::Dark {
+            l = (l * 1.7).min(255.0);
+        }
+        let v = l.round().clamp(0.0, 255.0) as u8;
+        Color32::from_rgba_unmultiplied(v, v, v, a)
+    }
+
+    /// Apply `$paint-filter-icon-gray` (`none` in Light, `brightness(1.7)` in Dark).
+    pub fn apply_paint_filter_icon_gray(&self, color: Color32) -> Color32 {
+        if self.mode != Mode::Dark {
+            return color;
+        }
+        let [r, g, b, a] = color.to_srgba_unmultiplied();
+        let brighten = |c: u8| (f32::from(c) * 1.7).min(255.0).round() as u8;
+        Color32::from_rgba_unmultiplied(brighten(r), brighten(g), brighten(b), a)
+    }
+
+    /// Apply `$filter-icon-black` (`none` in Light, `invert(100%)` in Dark).
+    pub fn apply_filter_icon_black(&self, color: Color32) -> Color32 {
+        if self.mode != Mode::Dark {
+            return color;
+        }
+        let [r, g, b, a] = color.to_srgba_unmultiplied();
+        Color32::from_rgba_unmultiplied(255 - r, 255 - g, 255 - b, a)
+    }
 }
 
 impl Default for Theme {
@@ -466,19 +504,112 @@ pub(crate) const fn hexa(rgba: u32) -> Color32 {
     Color32::from_rgba_unmultiplied_const(r, g, b, a)
 }
 
-fn hsl(hue: f64, saturation: u8, lightness: u8, alpha: f64) -> Color32 {
-    // CSS Color 4 HSL to sRGB conversion.
-    let light = f64::from(lightness) / 100.0;
-    let a = f64::from(saturation) / 100.0 * light.min(1.0 - light);
-    let channel = |offset: f64| {
+fn hsl(hue: f32, saturation: u8, lightness: u8, alpha: f64) -> Color32 {
+    // CSS Color 4 HSL to sRGB conversion matching Blink's float Color::FromHSLA
+    // (channels computed in f32, then scaled to 0..255 in f64 before rounding).
+    let light = f32::from(lightness) / 100.0;
+    let a = f32::from(saturation) / 100.0 * light.min(1.0 - light);
+    let channel = |offset: f32| {
         let k = (offset + hue / 30.0) % 12.0;
-        let value = light - a * (-1.0_f64).max((k - 3.0).min(9.0 - k).min(1.0));
-        (value * 255.0).round() as u8
+        let value = (light - a * (-1.0_f32).max((k - 3.0).min(9.0 - k).min(1.0))).clamp(0.0, 1.0);
+        (f64::from(value) * 255.0).round() as u8
     };
     Color32::from_rgba_unmultiplied(
         channel(0.0),
         channel(8.0),
         channel(4.0),
-        (alpha * 255.0).round() as u8,
+        (alpha.clamp(0.0, 1.0) * 255.0).round() as u8,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hsl_matches_chromium_css_color4_rounding() {
+        let blue = Theme::new(Mode::Light, Accent::Blue, BlockTheme::Three);
+        assert_eq!(blue.looks_secondary, Color32::from_rgb(76, 151, 255));
+        assert_eq!(blue.motion_primary, Color32::from_rgb(76, 151, 255));
+        assert_eq!(blue.ui_primary, Color32::from_rgb(0xE5, 0xF0, 0xFF));
+
+        let red = Theme::new(Mode::Light, Accent::Red, BlockTheme::Three);
+        assert_eq!(red.ui_primary, Color32::from_rgb(0xE5, 0xF0, 0xFF));
+
+        let purple = Theme::new(Mode::Light, Accent::Purple, BlockTheme::Three);
+        assert_eq!(purple.looks_secondary, Color32::from_rgb(0x85, 0x5C, 0xD6));
+
+        // Derived transparent blue tokens must keep #4C97FF RGB channels.
+        assert_eq!(
+            blue.looks_transparent,
+            Color32::from_rgba_unmultiplied(76, 151, 255, (0.35_f64 * 255.0).round() as u8)
+        );
+        assert_eq!(
+            blue.looks_light_transparent,
+            Color32::from_rgba_unmultiplied(76, 151, 255, (0.15_f64 * 255.0).round() as u8)
+        );
+        assert_eq!(
+            blue.motion_primary_transparent,
+            Color32::from_rgba_unmultiplied(76, 151, 255, (0.90_f64 * 255.0).round() as u8)
+        );
+    }
+
+    #[test]
+    fn css_filter_helpers_match_rec709_and_dark_mode() {
+        let light = Theme::new(Mode::Light, Accent::Blue, BlockTheme::Three);
+        let dark = Theme::new(Mode::Dark, Accent::Blue, BlockTheme::Three);
+
+        let blue = Color32::from_rgb(0x4C, 0x97, 0xFF);
+        let purple = Color32::from_rgb(0x85, 0x5C, 0xD6);
+        let red = Color32::from_rgb(0xFF, 0x4C, 0x4C);
+
+        // Pure Rec.709 grayscale
+        assert_eq!(Theme::css_grayscale(blue), Color32::from_rgb(143, 143, 143));
+        assert_eq!(
+            Theme::css_grayscale(purple),
+            Color32::from_rgb(110, 110, 110)
+        );
+        assert_eq!(
+            Theme::css_grayscale(Color32::from_rgba_unmultiplied(0x4C, 0x97, 0xFF, 128)),
+            Color32::from_rgba_unmultiplied(143, 143, 143, 128)
+        );
+
+        // apply_filter_icon_gray
+        assert_eq!(
+            light.apply_filter_icon_gray(blue),
+            Color32::from_rgb(143, 143, 143)
+        );
+        assert_eq!(
+            dark.apply_filter_icon_gray(blue),
+            Color32::from_rgb(242, 242, 242)
+        );
+        assert_eq!(
+            dark.apply_filter_icon_gray(red),
+            Color32::from_rgb(194, 194, 194)
+        );
+        assert_eq!(
+            dark.apply_filter_icon_gray(Color32::WHITE),
+            Color32::WHITE
+        );
+
+        // apply_paint_filter_icon_gray
+        assert_eq!(light.apply_paint_filter_icon_gray(purple), purple);
+        assert_eq!(
+            dark.apply_paint_filter_icon_gray(Color32::from_rgb(100, 200, 50)),
+            Color32::from_rgb(170, 255, 85)
+        );
+        assert_eq!(
+            dark.apply_paint_filter_icon_gray(Color32::from_rgba_unmultiplied(100, 200, 50, 200))
+                .a(),
+            200
+        );
+
+        // apply_filter_icon_black
+        assert_eq!(light.apply_filter_icon_black(Color32::BLACK), Color32::BLACK);
+        assert_eq!(dark.apply_filter_icon_black(Color32::BLACK), Color32::WHITE);
+        assert_eq!(
+            dark.apply_filter_icon_black(Color32::from_rgba_unmultiplied(0x57, 0x5E, 0x75, 180)),
+            Color32::from_rgba_unmultiplied(255 - 0x57, 255 - 0x5E, 255 - 0x75, 180)
+        );
+    }
 }

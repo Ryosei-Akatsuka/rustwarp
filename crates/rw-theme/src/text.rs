@@ -447,8 +447,77 @@ pub fn paint_aligned(
     color: Color32,
 ) {
     let layout = layout(painter.ctx(), value.as_ref(), style, Overflow::Visible);
-    let position = align.anchor_size(anchor, layout.size).min;
+    let position = aligned_position(anchor, align, layout.size);
     layout.paint(painter, position, color);
+}
+
+fn aligned_position(anchor: Pos2, align: Align2, size: Vec2) -> Pos2 {
+    let mut position = align.anchor_size(anchor, size).min;
+    if align.y() == egui::Align::Center {
+        // Match Blink Flexbox `align-items: center` CSS-pixel rounding (`16.5 -> 17.0`).
+        // Avoids a -0.5 CSS px (-1 device px) baseline shift at DPR=2 for odd line heights.
+        position.y = position.y.round();
+    }
+    position
+}
+
+/// Map a string to a deterministic representative DOM line-metrics probe key so ASCII, CJK,
+/// Arabic, Hebrew, and Emoji runs reuse cached line-box metrics instead of reflowing per string.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn line_metrics_probe(value: &str) -> std::borrow::Cow<'_, str> {
+    use std::borrow::Cow;
+
+    if value.is_ascii() {
+        return Cow::Borrowed("Mg");
+    }
+
+    let mut has_cjk = false;
+    let mut has_arabic = false;
+    let mut has_hebrew = false;
+    let mut has_emoji = false;
+
+    for c in value.chars() {
+        if c.is_ascii() {
+            continue;
+        }
+        match c as u32 {
+            // Directional isolate/mark controls do not select fallback fonts.
+            0x200E | 0x200F | 0x2066..=0x2069 => {}
+            0x3000..=0x30FF | 0x4E00..=0x9FFF | 0xFF00..=0xFFEF => has_cjk = true,
+            0x0600..=0x06FF
+            | 0x0750..=0x077F
+            | 0x08A0..=0x08FF
+            | 0xFB50..=0xFDFF
+            | 0xFE70..=0xFEFF => has_arabic = true,
+            0x0590..=0x05FF | 0xFB1D..=0xFB4F => has_hebrew = true,
+            0x1F300..=0x1FAFF | 0x2600..=0x27BF | 0xFE0F | 0x200D => has_emoji = true,
+            _ => return Cow::Borrowed(value),
+        }
+    }
+
+    match (has_cjk, has_arabic, has_hebrew, has_emoji) {
+        (false, false, false, false) => Cow::Borrowed("Mg"),
+        (true, false, false, false) => Cow::Borrowed("Mgあ"),
+        (false, true, false, false) => Cow::Borrowed("Mgع"),
+        (false, false, true, false) => Cow::Borrowed("Mgא"),
+        (false, false, false, true) => Cow::Borrowed("Mg😀"),
+        _ => {
+            let mut probe = String::from("Mg");
+            if has_cjk {
+                probe.push('あ');
+            }
+            if has_arabic {
+                probe.push('ع');
+            }
+            if has_hebrew {
+                probe.push('א');
+            }
+            if has_emoji {
+                probe.push('😀');
+            }
+            Cow::Owned(probe)
+        }
+    }
 }
 
 /// An egui label with the same measurement and rasterization as [`paint`].
@@ -511,5 +580,45 @@ impl Widget for Label<'_> {
             );
         }
         response
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn center_aligned_text_rounds_y_for_dpr2_baseline_parity() {
+        // 48px Menu Bar center (24.0) with 15px odd line height: 24.0 - 7.5 = 16.5 -> 17.0.
+        let centered = aligned_position(pos2(10.0, 24.0), Align2::LEFT_CENTER, vec2(40.0, 15.0));
+        assert_eq!(centered.y, 17.0);
+        assert_eq!(centered.x, 10.0);
+
+        // Even line heights stay exact.
+        let even = aligned_position(pos2(10.0, 24.0), Align2::CENTER_CENTER, vec2(40.0, 16.0));
+        assert_eq!(even.y, 16.0);
+
+        // Top/bottom alignment is not rounded.
+        let top = aligned_position(pos2(10.0, 24.5), Align2::LEFT_TOP, vec2(40.0, 15.0));
+        assert_eq!(top.y, 24.5);
+    }
+
+    #[test]
+    fn line_metrics_probe_buckets_known_scripts_deterministically() {
+        assert_eq!(line_metrics_probe("File"), "Mg");
+        assert_eq!(line_metrics_probe("\u{2066}60 FPS\u{2069}"), "Mg");
+        assert_eq!(line_metrics_probe("ファイル 123"), "Mgあ");
+        assert_eq!(line_metrics_probe("ملف 60"), "Mgع");
+        assert_eq!(line_metrics_probe("קובץ 60"), "Mgא");
+        assert_eq!(line_metrics_probe("Cat 😀"), "Mg😀");
+        assert_eq!(line_metrics_probe("👨‍👩‍👧‍👦"), "Mg😀");
+
+        // Mixed known scripts produce canonical fixed-order probes.
+        assert_eq!(line_metrics_probe("مرحبا 😀"), "Mgع😀");
+        assert_eq!(line_metrics_probe("😀 日本語 קובץ"), "Mgあא😀");
+
+        // Unclassified non-ASCII scripts fall back to the input string.
+        assert_eq!(line_metrics_probe("Привет"), "Привет");
+        assert_eq!(line_metrics_probe("Ελληνικά"), "Ελληνικά");
     }
 }

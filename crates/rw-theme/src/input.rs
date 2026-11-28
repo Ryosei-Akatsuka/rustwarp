@@ -1,7 +1,13 @@
 use egui::{
-    Align2, Color32, CornerRadius, Frame, Id, Margin, Rect, Response, Shape, Stroke, StrokeKind,
-    TextEdit, Ui, Widget, epaint::RectShape, pos2, vec2,
+    Align2, Color32, CornerRadius, Event, Frame, Id, ImeEvent, Key, Margin, Rect, Response, Shape,
+    Stroke, StrokeKind, TextEdit, Ui, Widget,
+    epaint::RectShape,
+    pos2,
+    text::{CCursor, CCursorRange, CharIndex},
+    text_edit::TextEditState,
+    vec2,
 };
+use unicode_segmentation::UnicodeSegmentation as _;
 
 use crate::{
     REM, Theme, metrics,
@@ -13,6 +19,134 @@ const INPUT_SIZE: f32 = 0.625 * REM;
 const INPUT_PADDING: i8 = (0.75 * REM) as i8;
 const SMALL_WIDTH: f32 = 3.0 * REM;
 const SMALL_PADDING: i8 = (0.5 * REM) as i8;
+
+#[derive(Clone, Debug, Default)]
+struct ImeCompositionState {
+    active: bool,
+    base_text: String,
+    preedit_start: usize,
+    preedit_len: usize,
+}
+
+impl ImeCompositionState {
+    fn clear(&mut self) {
+        self.active = false;
+        self.base_text.clear();
+        self.preedit_start = 0;
+        self.preedit_len = 0;
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SnapBias {
+    Left,
+    Right,
+    Nearest,
+}
+
+fn ime_state_id(id: Id) -> Id {
+    id.with("rw_ime_composition")
+}
+
+fn load_ime_state(ctx: &egui::Context, id: Id) -> ImeCompositionState {
+    ctx.data(|d| d.get_temp::<ImeCompositionState>(ime_state_id(id)))
+        .unwrap_or_default()
+}
+
+fn store_ime_state(ctx: &egui::Context, id: Id, state: ImeCompositionState) {
+    ctx.data_mut(|d| d.insert_temp(ime_state_id(id), state));
+}
+
+fn grapheme_char_boundaries(text: &str) -> Vec<usize> {
+    let mut boundaries = Vec::with_capacity(text.len() + 1);
+    let mut char_offset = 0;
+    boundaries.push(0);
+    for (_, grapheme) in text.grapheme_indices(true) {
+        char_offset += grapheme.chars().count();
+        boundaries.push(char_offset);
+    }
+    boundaries
+}
+
+fn snap_to_grapheme_boundary(text: &str, char_idx: usize, bias: SnapBias) -> usize {
+    let boundaries = grapheme_char_boundaries(text);
+    let max_idx = *boundaries.last().unwrap_or(&0);
+    let clamped = char_idx.min(max_idx);
+    match boundaries.binary_search(&clamped) {
+        Ok(_) => clamped,
+        Err(pos) => {
+            let lo = boundaries[pos - 1];
+            let hi = boundaries[pos];
+            match bias {
+                SnapBias::Left => lo,
+                SnapBias::Right => hi,
+                SnapBias::Nearest => {
+                    if clamped - lo <= hi - clamped {
+                        lo
+                    } else {
+                        hi
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn prev_grapheme_boundary(text: &str, char_idx: usize) -> usize {
+    let boundaries = grapheme_char_boundaries(text);
+    let clamped = char_idx.min(*boundaries.last().unwrap_or(&0));
+    match boundaries.binary_search(&clamped) {
+        Ok(0) => 0,
+        Ok(pos) => boundaries[pos - 1],
+        Err(pos) => boundaries[pos - 1],
+    }
+}
+
+fn next_grapheme_boundary(text: &str, char_idx: usize) -> usize {
+    let boundaries = grapheme_char_boundaries(text);
+    let max_idx = *boundaries.last().unwrap_or(&0);
+    let clamped = char_idx.min(max_idx);
+    match boundaries.binary_search(&clamped) {
+        Ok(pos) => boundaries.get(pos + 1).copied().unwrap_or(max_idx),
+        Err(pos) => boundaries.get(pos).copied().unwrap_or(max_idx),
+    }
+}
+
+fn snap_cursor_range(text: &str, range: CCursorRange, bias: SnapBias) -> CCursorRange {
+    let mut snapped = range;
+    snapped.primary.index = CharIndex(snap_to_grapheme_boundary(text, range.primary.index.0, bias));
+    snapped.secondary.index = CharIndex(snap_to_grapheme_boundary(
+        text,
+        range.secondary.index.0,
+        bias,
+    ));
+    snapped
+}
+
+fn current_cursor_range(state: &TextEditState, text: &str) -> CCursorRange {
+    let len = text.chars().count();
+    state
+        .cursor
+        .char_range()
+        .map(|mut r| {
+            r.primary.index = CharIndex(r.primary.index.0.min(len));
+            r.secondary.index = CharIndex(r.secondary.index.0.min(len));
+            r
+        })
+        .unwrap_or_else(|| CCursorRange::one(CCursor::new(len)))
+}
+
+fn text_without_char_range(text: &str, start: usize, end: usize) -> String {
+    let start_byte = text
+        .char_indices()
+        .nth(start)
+        .map_or(text.len(), |(b, _)| b);
+    let end_byte = text.char_indices().nth(end).map_or(text.len(), |(b, _)| b);
+    let mut out = String::with_capacity(text.len() - (end_byte - start_byte));
+    out.push_str(&text[..start_byte]);
+    out.push_str(&text[end_byte..]);
+    out
+}
 
 /// The scratch-gui form input with egui's text editing, including the host IME and clipboard.
 ///
@@ -163,6 +297,363 @@ impl Widget for TextInput<'_> {
             INPUT_HEIGHT as u8
         });
 
+        let id = self.id.unwrap_or_else(|| {
+            let id = ui.next_auto_id();
+            ui.skip_ahead_auto_ids(1);
+            id
+        });
+        let had_focus = self.interactive && ui.memory(|mem| mem.has_focus(id));
+        let owns_ime = had_focus && ui.memory(|mem| mem.owns_ime_events(id));
+        let mut ime_state = load_ime_state(ui.ctx(), id);
+        if !had_focus && ime_state.active {
+            ime_state.clear();
+        }
+
+        let mut pre_mutated_text = false;
+        let mut interrupt_ime = false;
+        if had_focus {
+            let mut edit_state = TextEditState::load(ui.ctx(), id).unwrap_or_default();
+            let mut pre_mutated_state = false;
+            let now = ui.input(|i| i.time);
+            let os = ui.os();
+            let is_mutable = self.value.is_mutable();
+            let char_limit = self.char_limit;
+            let multiline = self.multiline;
+
+            let events = ui.ctx().input_mut(|i| std::mem::take(&mut i.events));
+            let has_ime_event = owns_ime
+                && is_mutable
+                && events.iter().any(|e| matches!(e, Event::Ime(_)));
+            let mut remaining = Vec::with_capacity(events.len());
+            let mut copy_override: Option<String> = None;
+
+            for event in events {
+                match event {
+                    Event::Text(ref text_to_insert)
+                        if has_ime_event
+                            && !ime_state.active
+                            && is_mutable
+                            && !text_to_insert.is_empty()
+                            && text_to_insert != "\n"
+                            && text_to_insert != "\r" =>
+                    {
+                        let range = current_cursor_range(&edit_state, self.value.as_str());
+                        let mut undoer = edit_state.undoer();
+                        undoer.feed_state(now, &(range, self.value.as_str().to_owned()));
+                        edit_state.set_undoer(undoer);
+                        let mut ccursor = self.value.delete_selected(&range);
+                        self.value
+                            .insert_text_at(&mut ccursor, text_to_insert, char_limit);
+                        edit_state
+                            .cursor
+                            .set_char_range(Some(CCursorRange::one(ccursor)));
+                        pre_mutated_text = true;
+                        pre_mutated_state = true;
+                    }
+                    Event::Ime(ImeEvent::Preedit {
+                        ref text,
+                        active_range_chars,
+                    }) if owns_ime && is_mutable => {
+                        if text == "\n" || text == "\r" {
+                            // Ignore newline preedits, matching egui::TextEdit.
+                        } else if text.is_empty() {
+                            if ime_state.active {
+                                self.value.replace_with(&ime_state.base_text);
+                                edit_state.cursor.set_char_range(Some(CCursorRange::one(
+                                    CCursor::new(ime_state.preedit_start),
+                                )));
+                                ime_state.clear();
+                                remaining.retain(|e| {
+                                    !matches!(e, Event::Ime(ImeEvent::Preedit { .. }))
+                                });
+                                remaining.push(Event::Ime(ImeEvent::Commit(String::new())));
+                                pre_mutated_text = true;
+                                pre_mutated_state = true;
+                            }
+                        } else {
+                            if !ime_state.active {
+                                let range = current_cursor_range(&edit_state, self.value.as_str());
+                                let sorted = range.as_sorted_char_range();
+                                ime_state.active = true;
+                                ime_state.base_text = text_without_char_range(
+                                    self.value.as_str(),
+                                    sorted.start.0,
+                                    sorted.end.0,
+                                );
+                                ime_state.preedit_start = sorted.start.0;
+                            }
+                            ime_state.preedit_len = text.chars().count();
+                            remaining.push(Event::Ime(ImeEvent::Preedit {
+                                text: text.clone(),
+                                active_range_chars,
+                            }));
+                        }
+                    }
+                    #[expect(deprecated)]
+                    Event::Ime(ImeEvent::Disabled) if owns_ime && is_mutable => {
+                        if ime_state.active {
+                            self.value.replace_with(&ime_state.base_text);
+                            edit_state.cursor.set_char_range(Some(CCursorRange::one(
+                                CCursor::new(ime_state.preedit_start),
+                            )));
+                            ime_state.clear();
+                            remaining
+                                .retain(|e| !matches!(e, Event::Ime(ImeEvent::Preedit { .. })));
+                            remaining.push(Event::Ime(ImeEvent::Commit(String::new())));
+                            pre_mutated_text = true;
+                            pre_mutated_state = true;
+                        }
+                    }
+                    Event::Ime(ImeEvent::Commit(ref commit_text)) if owns_ime && is_mutable => {
+                        if commit_text == "\n" || commit_text == "\r" {
+                            // Ignore newline commits, matching egui::TextEdit.
+                        } else if ime_state.active {
+                            self.value.replace_with(&ime_state.base_text);
+                            let mut ccursor = CCursor::new(ime_state.preedit_start);
+                            if !commit_text.is_empty() {
+                                self.value
+                                    .insert_text_at(&mut ccursor, commit_text, char_limit);
+                            }
+                            edit_state
+                                .cursor
+                                .set_char_range(Some(CCursorRange::one(ccursor)));
+                            ime_state.clear();
+                            remaining
+                                .retain(|e| !matches!(e, Event::Ime(ImeEvent::Preedit { .. })));
+                            remaining.push(Event::Ime(ImeEvent::Commit(String::new())));
+                            pre_mutated_text = true;
+                            pre_mutated_state = true;
+                        } else {
+                            remaining.push(Event::Ime(ImeEvent::Commit(commit_text.clone())));
+                        }
+                    }
+                    Event::Key {
+                        key: Key::Escape,
+                        pressed: true,
+                        ..
+                    } if ime_state.active && is_mutable => {
+                        self.value.replace_with(&ime_state.base_text);
+                        edit_state.cursor.set_char_range(Some(CCursorRange::one(
+                            CCursor::new(ime_state.preedit_start),
+                        )));
+                        ime_state.clear();
+                        remaining.retain(|e| !matches!(e, Event::Ime(ImeEvent::Preedit { .. })));
+                        remaining.push(Event::Ime(ImeEvent::Commit(String::new())));
+                        pre_mutated_text = true;
+                        pre_mutated_state = true;
+                        interrupt_ime = true;
+                    }
+                    Event::Copy if ime_state.active => {
+                        // During active IME composition egui stores the preedit span in
+                        // `cursor_range`, so `TextEdit` would copy only the preedit substring
+                        // (dropping base text when the browser's TextAgent swallowed Cmd+A).
+                        copy_override = Some(self.value.as_str().to_owned());
+                    }
+                    Event::Key {
+                        key: Key::ArrowLeft | Key::ArrowRight,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if !ime_state.active
+                        && !modifiers.alt
+                        && !modifiers.ctrl
+                        && !modifiers.mac_cmd
+                        && !modifiers.command =>
+                    {
+                        let key = match event {
+                            Event::Key { key, .. } => key,
+                            _ => unreachable!(),
+                        };
+                        let text = self.value.as_str();
+                        let range = current_cursor_range(&edit_state, text);
+                        let new_range = if !modifiers.shift && !range.is_empty() {
+                            let [min, max] = range.sorted_cursors();
+                            let target = if key == Key::ArrowLeft {
+                                snap_to_grapheme_boundary(text, min.index.0, SnapBias::Left)
+                            } else {
+                                snap_to_grapheme_boundary(text, max.index.0, SnapBias::Right)
+                            };
+                            CCursorRange::one(CCursor::new(target))
+                        } else {
+                            let next = if key == Key::ArrowLeft {
+                                prev_grapheme_boundary(text, range.primary.index.0)
+                            } else {
+                                next_grapheme_boundary(text, range.primary.index.0)
+                            };
+                            let primary = CCursor::new(next);
+                            if modifiers.shift {
+                                let secondary = CCursor::new(snap_to_grapheme_boundary(
+                                    text,
+                                    range.secondary.index.0,
+                                    SnapBias::Nearest,
+                                ));
+                                CCursorRange {
+                                    primary,
+                                    secondary,
+                                    h_pos: None,
+                                }
+                            } else {
+                                CCursorRange::one(primary)
+                            }
+                        };
+                        edit_state.cursor.set_char_range(Some(new_range));
+                        pre_mutated_state = true;
+                    }
+                    Event::Key {
+                        key: Key::Home | Key::End,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if !ime_state.active
+                        && !multiline
+                        && !modifiers.alt
+                        && !modifiers.ctrl
+                        && !modifiers.mac_cmd
+                        && !modifiers.command =>
+                    {
+                        let key = match event {
+                            Event::Key { key, .. } => key,
+                            _ => unreachable!(),
+                        };
+                        let text = self.value.as_str();
+                        let range = current_cursor_range(&edit_state, text);
+                        let target = if key == Key::Home {
+                            0
+                        } else {
+                            text.chars().count()
+                        };
+                        let primary = CCursor::new(target);
+                        let new_range = if modifiers.shift {
+                            CCursorRange {
+                                primary,
+                                secondary: range.secondary,
+                                h_pos: None,
+                            }
+                        } else {
+                            CCursorRange::one(primary)
+                        };
+                        edit_state.cursor.set_char_range(Some(new_range));
+                        pre_mutated_state = true;
+                    }
+                    Event::Key {
+                        key: Key::Backspace,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if !ime_state.active
+                        && is_mutable
+                        && !modifiers.alt
+                        && !modifiers.ctrl
+                        && !modifiers.mac_cmd
+                        && !modifiers.command =>
+                    {
+                        let range = current_cursor_range(&edit_state, self.value.as_str());
+                        let (start, end) = if let Some(cursor) = range.single() {
+                            let end = snap_to_grapheme_boundary(
+                                self.value.as_str(),
+                                cursor.index.0,
+                                SnapBias::Right,
+                            );
+                            let start = prev_grapheme_boundary(self.value.as_str(), end);
+                            (start, end)
+                        } else {
+                            let [min, max] = range.sorted_cursors();
+                            (
+                                snap_to_grapheme_boundary(
+                                    self.value.as_str(),
+                                    min.index.0,
+                                    SnapBias::Left,
+                                ),
+                                snap_to_grapheme_boundary(
+                                    self.value.as_str(),
+                                    max.index.0,
+                                    SnapBias::Right,
+                                ),
+                            )
+                        };
+                        if start < end {
+                            let mut undoer = edit_state.undoer();
+                            undoer.feed_state(now, &(range, self.value.as_str().to_owned()));
+                            edit_state.set_undoer(undoer);
+                            self.value
+                                .delete_char_range(CharIndex(start)..CharIndex(end));
+                            edit_state
+                                .cursor
+                                .set_char_range(Some(CCursorRange::one(CCursor::new(start))));
+                            pre_mutated_text = true;
+                            pre_mutated_state = true;
+                        }
+                    }
+                    Event::Key {
+                        key: Key::Delete,
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } if !ime_state.active
+                        && is_mutable
+                        && !modifiers.alt
+                        && !modifiers.ctrl
+                        && !modifiers.mac_cmd
+                        && !modifiers.command
+                        && (!modifiers.shift || os != egui::os::OperatingSystem::Windows) =>
+                    {
+                        let range = current_cursor_range(&edit_state, self.value.as_str());
+                        let (start, end) = if let Some(cursor) = range.single() {
+                            let start = snap_to_grapheme_boundary(
+                                self.value.as_str(),
+                                cursor.index.0,
+                                SnapBias::Left,
+                            );
+                            let end = next_grapheme_boundary(self.value.as_str(), start);
+                            (start, end)
+                        } else {
+                            let [min, max] = range.sorted_cursors();
+                            (
+                                snap_to_grapheme_boundary(
+                                    self.value.as_str(),
+                                    min.index.0,
+                                    SnapBias::Left,
+                                ),
+                                snap_to_grapheme_boundary(
+                                    self.value.as_str(),
+                                    max.index.0,
+                                    SnapBias::Right,
+                                ),
+                            )
+                        };
+                        if start < end {
+                            let mut undoer = edit_state.undoer();
+                            undoer.feed_state(now, &(range, self.value.as_str().to_owned()));
+                            edit_state.set_undoer(undoer);
+                            self.value
+                                .delete_char_range(CharIndex(start)..CharIndex(end));
+                            edit_state
+                                .cursor
+                                .set_char_range(Some(CCursorRange::one(CCursor::new(start))));
+                            pre_mutated_text = true;
+                            pre_mutated_state = true;
+                        }
+                    }
+                    other => {
+                        if ime_state.active
+                            && matches!(other, Event::Text(_) | Event::Paste(_) | Event::Cut)
+                        {
+                            ime_state.clear();
+                        }
+                        remaining.push(other);
+                    }
+                }
+            }
+
+            ui.ctx().input_mut(|i| i.events = remaining);
+            if let Some(copied) = copy_override {
+                ui.ctx().copy_text(copied);
+            }
+            if pre_mutated_state {
+                edit_state.store(ui.ctx(), id);
+            }
+        }
+
         let background = theme.map(|_| ui.painter().add(Shape::Noop));
         let mut edit = if self.multiline {
             TextEdit::multiline(self.value)
@@ -221,6 +712,7 @@ impl Widget for TextInput<'_> {
             galley
         };
         edit = edit
+            .id(id)
             .font(face.clone())
             .text_color(self.color)
             .desired_rows(self.rows)
@@ -242,10 +734,7 @@ impl Widget for TextInput<'_> {
         if let Some(width) = self.width {
             edit = edit.desired_width(width);
         }
-        if let Some(id) = self.id {
-            edit = edit.id(id);
-        }
-        let output = if let Some(rect) = self.rect {
+        let mut output = if let Some(rect) = self.rect {
             ui.scope_builder(
                 egui::UiBuilder::new()
                     .max_rect(rect)
@@ -256,8 +745,43 @@ impl Widget for TextInput<'_> {
         } else {
             edit.show(ui)
         };
-        let response = output.response.response;
+        let mut response = output.response.response;
+        if pre_mutated_text {
+            response.mark_changed();
+        }
         let focused = response.has_focus();
+        if !focused && ime_state.active {
+            ime_state.clear();
+        }
+        if focused && ime_state.active {
+            // Keep focus locked across `Escape` while an IME composition is active so
+            // `Key::Escape` cancels only the preedit without blurring or closing modals.
+            ui.memory_mut(|mem| {
+                mem.set_focus_lock_filter(
+                    id,
+                    egui::EventFilter {
+                        tab: self.multiline,
+                        horizontal_arrows: true,
+                        vertical_arrows: true,
+                        escape: true,
+                    },
+                );
+            });
+        }
+        if interrupt_ime {
+            ui.memory_mut(|mem| mem.interrupt_ime());
+        }
+        // Snap pointer click/drag cursor positions to extended grapheme-cluster boundaries.
+        if !ime_state.active
+            && let Some(range) = output.state.cursor.char_range()
+        {
+            let snapped = snap_cursor_range(output.galley.text(), range, SnapBias::Right);
+            if snapped != range {
+                output.state.cursor.set_char_range(Some(snapped));
+                output.state.store(ui.ctx(), id);
+            }
+        }
+        store_ime_state(ui.ctx(), id, ime_state);
 
         if let (Some(theme), Some(background)) = (theme, background) {
             let border = if focused || response.hovered() {
@@ -347,6 +871,41 @@ impl Widget for TextInput<'_> {
     }
 }
 
+/// Assign web glyph geometry per extended grapheme cluster so multi-scalar Emoji ZWJ sequences
+/// and combining marks never expose intermediate hit-testing stops inside a cluster.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+fn layout_grapheme_glyphs(
+    line: &str,
+    glyphs: &mut [egui::epaint::text::Glyph],
+    baseline: f32,
+    line_height: f32,
+    mut width_of: impl FnMut(&str) -> f32,
+) -> f32 {
+    let mut previous = 0.0_f32;
+    let mut glyph_idx = 0;
+    for (byte, grapheme) in line.grapheme_indices(true) {
+        let cluster_end = width_of(&line[..byte + grapheme.len()]);
+        let cluster_width = (cluster_end - previous).max(0.0);
+        let scalar_count = grapheme.chars().count();
+        for offset in 0..scalar_count {
+            let Some(glyph) = glyphs.get_mut(glyph_idx) else {
+                break;
+            };
+            if offset == 0 {
+                glyph.pos = pos2(previous, baseline);
+                glyph.advance_width = cluster_width;
+            } else {
+                glyph.pos = pos2(cluster_end, baseline);
+                glyph.advance_width = 0.0;
+            }
+            glyph.line_height = line_height;
+            glyph_idx += 1;
+        }
+        previous = cluster_end;
+    }
+    previous
+}
+
 /// Match the web run widths used for painting, including characters outside egui's font coverage.
 #[cfg(target_arch = "wasm32")]
 fn set_web_geometry(
@@ -384,16 +943,10 @@ fn set_web_geometry(
             let row = Arc::make_mut(&mut placed.row);
             row.glyphs
                 .extend_from_slice(&glyphs[glyph_start_clamped..glyph_end]);
-            let mut previous = 0.0;
-            for ((byte, ch), glyph) in line.char_indices().zip(&mut row.glyphs) {
-                let advance = width_of(&line[..byte + ch.len_utf8()]);
-                glyph.pos = pos2(previous, baseline);
-                glyph.advance_width = advance - previous;
-                glyph.line_height = line_height;
-                previous = advance;
-            }
-            row.size = vec2(previous, line_height);
-            widest = widest.max(previous);
+            let row_width =
+                layout_grapheme_glyphs(line, &mut row.glyphs, baseline, line_height, width_of);
+            row.size = vec2(row_width, line_height);
+            widest = widest.max(row_width);
             galley.rows.push(placed);
             if rest.is_empty() {
                 break;
@@ -403,4 +956,294 @@ fn set_web_geometry(
         }
     }
     galley.rect.max = pos2(widest, top);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Context, Modifiers, OutputCommand, RawInput};
+
+    fn key_press(key: Key) -> Event {
+        Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }
+    }
+
+    fn run_frame(
+        ctx: &Context,
+        id: Id,
+        text: &mut String,
+        events: Vec<Event>,
+        focus: bool,
+    ) -> (Response, Vec<OutputCommand>) {
+        let theme = Theme::default();
+        let mut input = RawInput {
+            events,
+            focused: true,
+            ..Default::default()
+        };
+        input.screen_rect = Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 100.0)));
+        let mut resp = None;
+        let mut output = ctx.run_ui(input, |ui| {
+            if focus {
+                ui.memory_mut(|m| m.request_focus(id));
+            }
+            resp = Some(ui.add(TextInput::singleline(text, &theme).id(id).width(240.0)));
+        });
+        output.textures_delta.clear();
+        (resp.unwrap(), output.platform_output.commands)
+    }
+
+    fn cursor_index(ctx: &Context, id: Id) -> usize {
+        TextEditState::load(ctx, id)
+            .and_then(|s| s.cursor.char_range())
+            .map(|r| r.primary.index.0)
+            .unwrap()
+    }
+
+    #[test]
+    fn grapheme_geometry_keeps_clusters_atomic_for_hit_testing() {
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let style = TextStyle::gui(14.0);
+
+        let text = "a👨‍👩‍👧‍👦e\u{301}مرحبا";
+        ctx.run_ui(RawInput::default(), |ui| {
+            let job = egui::text::LayoutJob::simple_singleline(
+                text.to_owned(),
+                style.egui_id(),
+                Color32::BLACK,
+            );
+            let mut galley = ui.ctx().fonts_mut(|f| f.layout_job(job));
+            let galley_mut = std::sync::Arc::make_mut(&mut galley);
+            let row = std::sync::Arc::make_mut(&mut galley_mut.rows[0].row);
+
+            // Give each grapheme cluster a fixed 10px advance.
+            let total = layout_grapheme_glyphs(text, &mut row.glyphs, 12.0, 16.0, |prefix| {
+                prefix.graphemes(true).count() as f32 * 10.0
+            });
+            row.size = vec2(total, 16.0);
+
+            // Emoji cluster occupies scalars 1..8 at x=10..20.
+            assert_eq!(row.glyphs[1].pos.x, 10.0);
+            assert_eq!(row.glyphs[1].advance_width, 10.0);
+            for g in &row.glyphs[2..8] {
+                assert_eq!(g.pos.x, 20.0);
+                assert_eq!(g.advance_width, 0.0);
+            }
+
+            // Combining accent `e\u{301}` occupies scalars 8..10 at x=20..30.
+            assert_eq!(row.glyphs[8].pos.x, 20.0);
+            assert_eq!(row.glyphs[8].advance_width, 10.0);
+            assert_eq!(row.glyphs[9].pos.x, 30.0);
+            assert_eq!(row.glyphs[9].advance_width, 0.0);
+
+            // Left half of emoji hits start boundary (1); right half snaps cleanly to end boundary (8).
+            let left_hit = row.char_at(12.0).0;
+            let right_hit = row.char_at(18.0).0;
+            assert_eq!(snap_to_grapheme_boundary(text, left_hit, SnapBias::Right), 1);
+            assert_eq!(snap_to_grapheme_boundary(text, right_hit, SnapBias::Right), 8);
+
+            // Left half of `e\u{301}` hits 8; right half snaps to 10.
+            let acc_left = row.char_at(22.0).0;
+            let acc_right = row.char_at(28.0).0;
+            assert_eq!(snap_to_grapheme_boundary(text, acc_left, SnapBias::Right), 8);
+            assert_eq!(snap_to_grapheme_boundary(text, acc_right, SnapBias::Right), 10);
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn grapheme_cursor_navigation_and_deletion_handle_emoji_combining_and_bidi() {
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let id = Id::unique("grapheme_input");
+
+        // 1. ZWJ family emoji: `a👨‍👩‍👧‍👦b` (1 + 7 + 1 = 9 scalars, 3 graphemes).
+        let mut text = String::from("a👨‍👩‍👧‍👦b");
+        run_frame(&ctx, id, &mut text, vec![], true);
+        // Move to start, then ArrowRight across 'a', then ArrowRight over entire emoji in 1 press.
+        run_frame(&ctx, id, &mut text, vec![key_press(Key::Home)], false);
+        assert_eq!(cursor_index(&ctx, id), 0);
+        run_frame(&ctx, id, &mut text, vec![key_press(Key::ArrowRight)], false);
+        assert_eq!(cursor_index(&ctx, id), 1);
+        run_frame(&ctx, id, &mut text, vec![key_press(Key::ArrowRight)], false);
+        assert_eq!(cursor_index(&ctx, id), 8);
+        // ArrowLeft steps back over entire emoji in 1 press.
+        run_frame(&ctx, id, &mut text, vec![key_press(Key::ArrowLeft)], false);
+        assert_eq!(cursor_index(&ctx, id), 1);
+        // Delete removes entire emoji cluster in 1 press.
+        let (resp, _) = run_frame(&ctx, id, &mut text, vec![key_press(Key::Delete)], false);
+        assert!(resp.changed());
+        assert_eq!(text, "ab");
+        assert_eq!(cursor_index(&ctx, id), 1);
+
+        // 2. Combining accent `e\u{301}`: End + Backspace deletes the full 2-scalar cluster.
+        let mut accent_text = String::from("cafe\u{301}");
+        let id2 = Id::unique("accent_input");
+        run_frame(&ctx, id2, &mut accent_text, vec![], true);
+        run_frame(
+            &ctx,
+            id2,
+            &mut accent_text,
+            vec![key_press(Key::End), key_press(Key::Backspace)],
+            false,
+        );
+        assert_eq!(accent_text, "caf");
+        assert_eq!(cursor_index(&ctx, id2), 3);
+
+        // 3. Mixed Arabic + Latin Bidi with Arabic diacritics (fatha `\u{064E}` / sukun `\u{0652}`):
+        // End + Backspace removes the full final Arabic letter+diacritic grapheme cluster (`بَ`).
+        let mut bidi_text = String::from("hi مَرْحَبَ");
+        let id3 = Id::unique("bidi_input");
+        run_frame(&ctx, id3, &mut bidi_text, vec![], true);
+        run_frame(
+            &ctx,
+            id3,
+            &mut bidi_text,
+            vec![key_press(Key::End), key_press(Key::Backspace)],
+            false,
+        );
+        assert_eq!(bidi_text, "hi مَرْحَ");
+        // ArrowLeft steps over `حَ` (2 scalars) and then `رْ` (2 scalars) in one press each.
+        let end_idx = cursor_index(&ctx, id3);
+        run_frame(&ctx, id3, &mut bidi_text, vec![key_press(Key::ArrowLeft)], false);
+        let after_ha = cursor_index(&ctx, id3);
+        assert_eq!(end_idx - after_ha, 2);
+        run_frame(&ctx, id3, &mut bidi_text, vec![key_press(Key::ArrowLeft)], false);
+        let after_ra = cursor_index(&ctx, id3);
+        assert_eq!(after_ha - after_ra, 2);
+    }
+
+    #[test]
+    fn ime_escape_and_cancel_events_preserve_base_text() {
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+
+        // Case 1: Type "base", start IME preedit "てすと", press Escape -> restores "base",
+        // consumes Escape, and keeps focus.
+        let id1 = Id::unique("ime_escape");
+        let mut text1 = String::from("base");
+        run_frame(&ctx, id1, &mut text1, vec![], true);
+        run_frame(&ctx, id1, &mut text1, vec![key_press(Key::End)], false);
+        run_frame(
+            &ctx,
+            id1,
+            &mut text1,
+            vec![Event::Ime(ImeEvent::Preedit {
+                text: "てすと".to_owned(),
+                active_range_chars: Some(3..3),
+            })],
+            false,
+        );
+        assert_eq!(text1, "baseてすと");
+
+        let (resp, _) = run_frame(&ctx, id1, &mut text1, vec![key_press(Key::Escape)], false);
+        assert_eq!(text1, "base");
+        assert!(resp.has_focus());
+        assert_eq!(cursor_index(&ctx, id1), 4);
+        // Escape was consumed by IME cancellation and not left in ctx events.
+        assert!(!ctx.input(|i| i.key_pressed(Key::Escape)));
+
+        // Case 2: Preedit("") cancels composition while preserving "base".
+        let id2 = Id::unique("ime_empty_preedit");
+        let mut text2 = String::from("base");
+        run_frame(&ctx, id2, &mut text2, vec![], true);
+        run_frame(&ctx, id2, &mut text2, vec![key_press(Key::End)], false);
+        run_frame(
+            &ctx,
+            id2,
+            &mut text2,
+            vec![Event::Ime(ImeEvent::Preedit {
+                text: "てすと".to_owned(),
+                active_range_chars: Some(3..3),
+            })],
+            false,
+        );
+        run_frame(
+            &ctx,
+            id2,
+            &mut text2,
+            vec![Event::Ime(ImeEvent::Preedit {
+                text: String::new(),
+                active_range_chars: None,
+            })],
+            false,
+        );
+        assert_eq!(text2, "base");
+        assert_eq!(cursor_index(&ctx, id2), 4);
+
+        // Case 3: ImeEvent::Disabled cancels composition while preserving "base".
+        let id3 = Id::unique("ime_disabled");
+        let mut text3 = String::from("base");
+        run_frame(&ctx, id3, &mut text3, vec![], true);
+        run_frame(&ctx, id3, &mut text3, vec![key_press(Key::End)], false);
+        run_frame(
+            &ctx,
+            id3,
+            &mut text3,
+            vec![Event::Ime(ImeEvent::Preedit {
+                text: "てすと".to_owned(),
+                active_range_chars: Some(3..3),
+            })],
+            false,
+        );
+        #[expect(deprecated)]
+        run_frame(&ctx, id3, &mut text3, vec![Event::Ime(ImeEvent::Disabled)], false);
+        assert_eq!(text3, "base");
+        assert_eq!(cursor_index(&ctx, id3), 4);
+
+        // Case 4: ImeEvent::Commit("テスト") commits cleanly on top of "base",
+        // and ImeEvent::Commit("") cancels cleanly back to "base".
+        let id4 = Id::unique("ime_commit");
+        let mut text4 = String::from("base");
+        run_frame(&ctx, id4, &mut text4, vec![], true);
+        run_frame(&ctx, id4, &mut text4, vec![key_press(Key::End)], false);
+        run_frame(
+            &ctx,
+            id4,
+            &mut text4,
+            vec![Event::Ime(ImeEvent::Preedit {
+                text: "てすと".to_owned(),
+                active_range_chars: Some(3..3),
+            })],
+            false,
+        );
+        run_frame(
+            &ctx,
+            id4,
+            &mut text4,
+            vec![Event::Ime(ImeEvent::Commit("テスト".to_owned()))],
+            false,
+        );
+        assert_eq!(text4, "baseテスト");
+        assert_eq!(cursor_index(&ctx, id4), 7);
+
+        // Case 5: Event::Copy while IME preedit is active copies full buffer ("baseてすと"),
+        // not only the preedit slice ("てすと").
+        let id5 = Id::unique("ime_copy");
+        let mut text5 = String::from("base");
+        run_frame(&ctx, id5, &mut text5, vec![], true);
+        run_frame(&ctx, id5, &mut text5, vec![key_press(Key::End)], false);
+        run_frame(
+            &ctx,
+            id5,
+            &mut text5,
+            vec![Event::Ime(ImeEvent::Preedit {
+                text: "てすと".to_owned(),
+                active_range_chars: Some(3..3),
+            })],
+            false,
+        );
+        let (_, commands) = run_frame(&ctx, id5, &mut text5, vec![Event::Copy], false);
+        let copied = commands.iter().find_map(|cmd| match cmd {
+            OutputCommand::CopyText(s) => Some(s.as_str()),
+            _ => None,
+        });
+        assert_eq!(copied, Some("baseてすと"));
+    }
 }
