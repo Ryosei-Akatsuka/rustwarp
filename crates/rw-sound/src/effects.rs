@@ -22,6 +22,8 @@ pub const PITCH_RATIO: f64 = 1.259_921_049_894_873_2;
 
 pub const ECHO_DELAY_TIME: f64 = 0.25;
 pub const ECHO_TAIL_SECONDS: f64 = 0.75;
+/// Web Audio API render quantum (128 frames): delay feedback cycles add 1 quantum on the back-edge.
+const WEBAUDIO_RENDER_QUANTUM: usize = 128;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Effect {
@@ -142,6 +144,9 @@ pub fn apply(effect: Effect, buffer: &AudioBuffer, trim_start: f64, trim_end: f6
         return None;
     }
     let plan = plan(buffer, effect, trim_start, trim_end);
+    if plan.sample_count == 0 {
+        return None;
+    }
     let rate = buffer.sample_rate as f64;
     let duration = plan.sample_count as f64 / rate;
 
@@ -259,6 +264,7 @@ fn echo(buffer: &AudioBuffer, plan: &Plan) -> Vec<f32> {
     let len = buffer.samples.len();
     let delay_samples = ECHO_DELAY_TIME * rate;
     let mut delay_line = vec![0.0f64; plan.sample_count];
+    let mut feedback_line = vec![0.0f64; plan.sample_count];
     let mut compressor_input = Vec::with_capacity(plan.sample_count);
 
     for n in 0..plan.sample_count {
@@ -272,7 +278,13 @@ fn echo(buffer: &AudioBuffer, plan: &Plan) -> Vec<f32> {
         let read_pos = n as f64 - delay_samples;
         let delayed = if read_pos < 0.0 { 0.0 } else { read_interp(&delay_line, read_pos) };
         compressor_input.push((x + delayed) as f32);
-        delay_line[n] = gate * x + 0.3 * delayed;
+        let feedback = if n >= WEBAUDIO_RENDER_QUANTUM {
+            0.3 * feedback_line[n - WEBAUDIO_RENDER_QUANTUM]
+        } else {
+            0.0
+        };
+        feedback_line[n] = delayed;
+        delay_line[n] = gate * x + feedback;
     }
     Compressor::new(buffer.sample_rate as f32).process(&compressor_input)
 }
@@ -896,6 +908,34 @@ mod tests {
         assert!((s[7999] - 0.13801360).abs() < 1e-7);
         assert!((s[8000] - 0.13801360).abs() < 1e-7);
         assert!((s[9999] - 0.009369976).abs() < 1e-7);
+    }
+
+    #[test]
+    fn echo_feedback_adds_128_frame_webaudio_quantum_delay() {
+        // Impulse at index 1000 @ 16000 Hz (0.25s = 4000 samples, pre-delay = 96 samples):
+        // Direct peak: 1000 + 96 = 1096
+        // 1st echo: 1096 + 4000 = 5096 (forward path, no +128)
+        // 2nd echo: 5096 + 4128 = 9224 (feedback cycle +128)
+        // 3rd echo: 9224 + 4128 = 13352 (feedback cycle +128)
+        let mut samples = vec![0.0f32; 16_000];
+        samples[1000] = 0.5;
+        let buf = buffer(samples, 16_000);
+        let processed = apply(Effect::Echo, &buf, 0.0, 1.0).unwrap();
+        let s = &processed.buffer.samples;
+        for &peak in &[1096usize, 5096, 9224, 13352] {
+            assert!(
+                s[peak].abs() > 0.01,
+                "expected echo peak at {peak}, got {}",
+                s[peak]
+            );
+            assert!(
+                s[peak - 1].abs() < s[peak].abs() * 0.1,
+                "peak at {peak} should be sharp (prev={})",
+                s[peak - 1]
+            );
+        }
+        // Verify no premature 2nd echo at 5096 + 4000 = 9096
+        assert!(s[9096].abs() < 1e-4, "unexpected premature echo at 9096: {}", s[9096]);
     }
 
     #[test]

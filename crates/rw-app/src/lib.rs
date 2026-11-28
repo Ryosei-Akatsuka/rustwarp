@@ -84,6 +84,7 @@ pub struct RustWarpApp {
     addons: rw_addons::Addons,
     backpack: Backpack,
     asset_selection: [Option<(String, usize)>; 2],
+    sound_counts: Option<(String, usize)>,
     pending_block: Option<(String, String)>,
     fullscreen_exit: u32,
     browser_fullscreen: bool,
@@ -128,6 +129,7 @@ impl RustWarpApp {
             addons: Default::default(),
             backpack: Backpack::default(),
             asset_selection: [None, None],
+            sound_counts: None,
             pending_block: None,
             fullscreen_exit: 0,
             browser_fullscreen: false,
@@ -182,6 +184,7 @@ impl RustWarpApp {
             if matches!(ev, rw_core::Event::ProjectLoaded) {
                 self.pending_block = None;
                 self.asset_selection = [None, None];
+                self.sound_counts = None;
                 #[cfg(target_arch = "wasm32")]
                 if let Some(driver) = &mut self.pixel_test {
                     driver.project_loaded();
@@ -198,6 +201,31 @@ impl RustWarpApp {
             self.paint.on_event(&ev);
             self.sound.on_event(&ev);
             self.addons.on_event(&ev);
+            if let rw_core::Event::TargetsUpdate {
+                targets,
+                editing_target,
+            } = &ev
+            {
+                if let Some(target_id) = editing_target.as_ref()
+                    && let Some(target) = targets.iter().find(|t| &t.id == target_id)
+                {
+                    let new_count = target.sounds.len();
+                    if self
+                        .sound_counts
+                        .as_ref()
+                        .is_some_and(|(id, count)| id == target_id && new_count > *count)
+                        && !self.sound.take_skip_auto_select()
+                    {
+                        let idx = new_count - 1;
+                        self.asset_selection[AssetKind::Sounds as usize] =
+                            Some((target_id.clone(), idx));
+                        self.sound.set_selected_index(idx);
+                    }
+                    self.sound_counts = Some((target_id.clone(), new_count));
+                } else {
+                    self.sound_counts = None;
+                }
+            }
         }
     }
 }

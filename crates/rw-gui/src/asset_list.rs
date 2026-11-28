@@ -643,18 +643,20 @@ pub fn show_kind(
     ui.data_mut(|d| d.insert_temp(drag_id, drag));
 
     // 追加ボタン（`.new-buttons { bottom: 0; padding: 0.75rem 0; }`）
-    let main_rect = Rect::from_center_size(
-        Pos2::new(rect.center().x, rect.bottom() - 12.0 - MAIN_BUTTON / 2.0),
-        Vec2::splat(MAIN_BUTTON),
-    );
-    let mut spec = action_spec(kind, is_stage);
-    let asset = match kind {
-        AssetKind::Costumes if is_stage => "backdrop",
-        AssetKind::Costumes => "costume",
-        AssetKind::Sounds => "sound",
-    };
-    action_menu::apply_default(ui.ctx(), asset, &mut spec);
-    action_menu::show(ui, menu_id.with("add"), main_rect, &spec, state, rt, theme);
+    if kind != AssetKind::Sounds || state.audio_supported {
+        let main_rect = Rect::from_center_size(
+            Pos2::new(rect.center().x, rect.bottom() - 12.0 - MAIN_BUTTON / 2.0),
+            Vec2::splat(MAIN_BUTTON),
+        );
+        let mut spec = action_spec(kind, is_stage);
+        let asset = match kind {
+            AssetKind::Costumes if is_stage => "backdrop",
+            AssetKind::Costumes => "costume",
+            AssetKind::Sounds => "sound",
+        };
+        action_menu::apply_default(ui.ctx(), asset, &mut spec);
+        action_menu::show(ui, menu_id.with("add"), main_rect, &spec, state, rt, theme);
+    }
 
     // 削除・選択の反映
     let mut return_selected = Some(selected);

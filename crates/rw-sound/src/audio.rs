@@ -9,6 +9,9 @@ pub const SOUND_BYTE_LIMIT: usize = 10 * 1000 * 1000;
 /// ダウンサンプリング先のサンプルレート（scratch-gui は常に 22050）。
 pub const DOWNSAMPLE_RATE: u32 = 22050;
 
+/// Upper bound matching ~4x SOUND_BYTE_LIMIT samples (prevents hostile-rate OOM).
+const MAX_RESAMPLE_SAMPLES: usize = SOUND_BYTE_LIMIT * 2;
+
 /// モノラルの PCM バッファ。
 #[derive(Clone, Debug, PartialEq)]
 pub struct AudioBuffer {
@@ -31,7 +34,10 @@ impl AudioBuffer {
 
     /// `computeChunkedRMS`。1024 サンプルごとの RMS を scratch-gui と同じ式で返す。
     pub fn chunk_levels(&self, chunk_size: usize) -> Vec<f32> {
-        let mut out = Vec::with_capacity(self.samples.len().div_ceil(chunk_size.max(1)));
+        if chunk_size == 0 || self.samples.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::with_capacity(self.samples.len().div_ceil(chunk_size));
         let mut i = 0;
         while i < self.samples.len() {
             let end = (i + chunk_size).min(self.samples.len());
@@ -46,12 +52,22 @@ impl AudioBuffer {
     /// OfflineAudioContext のレンダリングは線形補間で近似する（ブラウザの実装は
     /// 帯域制限付きリサンプラで、サンプル単位では一致しない）。
     pub fn resample_to(&self, new_rate: u32) -> Self {
-        if new_rate == 0 {
+        if new_rate == 0 || self.sample_rate == 0 || self.samples.is_empty() {
             return Self::new(Vec::new(), new_rate);
         }
-        let ratio = new_rate as f64 / self.sample_rate as f64;
-        let new_len = (ratio * self.samples.len() as f64) as u32 as usize;
-        let step = if ratio > 0.0 { 1.0 / ratio } else { 0.0 };
+        if new_rate == self.sample_rate {
+            return self.clone();
+        }
+        let ratio = f64::from(new_rate) / f64::from(self.sample_rate);
+        let new_len_f = ratio * self.samples.len() as f64;
+        if !new_len_f.is_finite() || new_len_f <= 0.0 || new_len_f > MAX_RESAMPLE_SAMPLES as f64 {
+            return Self::new(Vec::new(), new_rate);
+        }
+        let new_len = new_len_f as usize;
+        if new_len == 0 {
+            return Self::new(Vec::new(), new_rate);
+        }
+        let step = 1.0 / ratio;
         let mut samples = Vec::with_capacity(new_len);
         for n in 0..new_len {
             let pos = n as f64 * step;
@@ -74,7 +90,7 @@ impl AudioBuffer {
 
     /// `downsampleIfNeeded`。5,000,000 サンプル（16bit で 10MB）以上なら 22050Hz へ。
     pub fn downsample_if_needed(self) -> Self {
-        if self.samples.len() * 2 < SOUND_BYTE_LIMIT {
+        if self.sample_rate == 0 || self.samples.is_empty() || self.samples.len() * 2 < SOUND_BYTE_LIMIT {
             return self;
         }
         self.resample_to(DOWNSAMPLE_RATE)
@@ -240,5 +256,25 @@ mod tests {
         let up = buffer.resample_to(44100);
         assert_eq!(up.samples.len(), 4);
         approx(&up.samples, &[0.0, 0.5, 1.0, 0.5]);
+    }
+
+    #[test]
+    fn chunk_levels_zero_chunk_size_returns_empty() {
+        let buffer = AudioBuffer::new(vec![0.5; 128], 44100);
+        assert!(buffer.chunk_levels(0).is_empty());
+    }
+
+    #[test]
+    fn resample_and_downsample_guard_zero_rate_and_oom() {
+        let zero_rate = AudioBuffer::new(vec![0.5; 16], 0);
+        assert!(zero_rate.resample_to(44100).samples.is_empty());
+        assert_eq!(zero_rate.clone().downsample_if_needed(), zero_rate);
+
+        let empty = AudioBuffer::new(Vec::new(), 44100);
+        assert!(empty.resample_to(22050).samples.is_empty());
+        assert!(empty.downsample_if_needed().samples.is_empty());
+
+        let hostile = AudioBuffer::new(vec![0.25; 1024], 1);
+        assert!(hostile.resample_to(u32::MAX).samples.is_empty());
     }
 }
