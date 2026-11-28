@@ -236,7 +236,7 @@ fn show_player_inner(
     rt: &mut dyn Runtime,
     theme: &Theme,
     menu: Rect,
-    mut addons: Option<&mut Addons>,
+    addons: Option<&mut Addons>,
 ) {
     let rtl = rw_i18n::is_rtl();
     let reverse = addons
@@ -268,7 +268,7 @@ fn show_player_inner(
     if stage_button(ui, rect, Icon::Fullscreen, theme, rtl).clicked() {
         state.fullscreen = true;
     }
-    if let Some(addons) = addons.as_deref_mut()
+    if let Some(addons) = addons
         && addons.show_gamepad_button()
     {
         let gp_w = addons.gamepad_button_width();
@@ -328,7 +328,7 @@ fn show_overlay_buttons(
     state: &mut AppState,
     theme: &Theme,
     layout: StageHeaderLayout,
-    mut addons: Option<&mut Addons>,
+    addons: Option<&mut Addons>,
 ) {
     let rtl = rw_i18n::is_rtl();
     let reverse = addons
@@ -369,7 +369,7 @@ fn show_overlay_buttons(
         edge_rect = settings_rect;
     }
 
-    if let Some(addons) = addons.as_deref_mut()
+    if let Some(addons) = addons
         && addons.show_gamepad_button()
     {
         let gp_w = addons.gamepad_button_width();
