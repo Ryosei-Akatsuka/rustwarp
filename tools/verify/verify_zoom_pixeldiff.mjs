@@ -192,37 +192,37 @@ const MAX_ZOOM_SWEEP_FRAME_MS = 2500; // Software SwiftShader hang guard
 const PARITY_TARGET_WORKSPACE_DIFF_PCT = 2.0;
 
 // Ratchet-down upper-bound ceilings for workspace `>16/255` diff percentage per matrix case.
-// Initialized with a tight +1.0% safety margin above the 46128756730 baseline so there are
-// zero false flakes while any visual regression fails CI immediately.
+// Verify run 46135428741 measured all 20 cases with the fixture watermark ready.
+// Each ceiling adds 0.25 percentage points to its measurement and rounds up to 0.01.
 //
 // RATCHET POLICY: Every Pixel Parity PR MUST ratchet these numbers downward after measuring
 // its new CI diff. Passing a ratchet cap means "no regression above the current ceiling",
 // NOT "UI parity achieved".
 const RATCHET_MAX_WORKSPACE_DIFF_PCT = {
-    light_en_zmin: 4.5,
-    light_ja_zmin: 4.5,
-    dark_en_zmin: 4.5,
-    dark_ja_zmin: 4.5,
+    light_en_zmin: 2.34,
+    light_ja_zmin: 2.42,
+    dark_en_zmin: 2.22,
+    dark_ja_zmin: 2.29,
 
-    light_en_zdefault: 6.0,
-    dark_en_zdefault: 6.0,
-    light_ja_zdefault: 7.5,
-    dark_ja_zdefault: 7.5,
+    light_en_zdefault: 3.87,
+    dark_en_zdefault: 3.88,
+    light_ja_zdefault: 4.17,
+    dark_ja_zdefault: 3.92,
 
-    'light_en_z1.0': 14.5,
-    'light_ja_z1.0': 14.5,
-    'dark_en_z1.0': 14.5,
-    'dark_ja_z1.0': 14.5,
+    'light_en_z1.0': 4.41,
+    'light_ja_z1.0': 4.67,
+    'dark_en_z1.0': 5.11,
+    'dark_ja_z1.0': 5.52,
 
-    'light_en_z2.0': 10.0,
-    'light_ja_z2.0': 10.0,
-    'dark_en_z2.0': 10.0,
-    'dark_ja_z2.0': 10.0,
+    'light_en_z2.0': 3.22,
+    'light_ja_z2.0': 3.14,
+    'dark_en_z2.0': 3.31,
+    'dark_ja_z2.0': 3.34,
 
-    light_en_zmax: 6.5,
-    light_ja_zmax: 6.5,
-    dark_en_zmax: 6.5,
-    dark_ja_zmax: 6.5,
+    light_en_zmax: 1.02,
+    light_ja_zmax: 0.79,
+    dark_en_zmax: 1.18,
+    dark_ja_zmax: 1.03,
 };
 
 function getRatchetCeiling(caseId) {
@@ -1848,20 +1848,28 @@ function runSelfTest() {
             throw new Error(`Missing or invalid ratchet ceiling for matrix case "${c.id}": ${cap}`);
         }
     }
-    const rMatch = evaluateRatchetCeiling('light_en_zdefault', 1.25);
+    const lightCase = 'light_en_zdefault';
+    const darkCase = 'dark_en_zdefault';
+    const lightCap = getRatchetCeiling(lightCase);
+    const darkCap = getRatchetCeiling(darkCase);
+    const withinCapPct = (PARITY_TARGET_WORKSPACE_DIFF_PCT + lightCap) / 2;
+    const regressedPct = Math.max(PARITY_TARGET_WORKSPACE_DIFF_PCT, darkCap) + 0.5;
+    const withinCapText = `workspace>16=${withinCapPct.toFixed(2)}% (cap<=${lightCap.toFixed(2)}%)`;
+    const regressedText = `workspace>16=${regressedPct.toFixed(2)}% (cap<=${darkCap.toFixed(2)}%)`;
+    const rMatch = evaluateRatchetCeiling(lightCase, 1.25);
     if (!rMatch || !rMatch.withinCeiling || !rMatch.withinParityTarget || rMatch.status !== 'MATCH') {
         throw new Error(`Expected MATCH below parity target, got ${JSON.stringify(rMatch)}`);
     }
-    const rWithinCap = evaluateRatchetCeiling('light_en_zdefault', 5.2);
+    const rWithinCap = evaluateRatchetCeiling(lightCase, withinCapPct);
     if (!rWithinCap || !rWithinCap.withinCeiling || rWithinCap.withinParityTarget || rWithinCap.status !== 'WITHIN_CAP') {
-        throw new Error(`Expected WITHIN_CAP (not MATCH/PASS) at 5.2%, got ${JSON.stringify(rWithinCap)}`);
+        throw new Error(`Expected WITHIN_CAP at ${withinCapPct}%, got ${JSON.stringify(rWithinCap)}`);
     }
-    const rRegressed = evaluateRatchetCeiling('light_en_zdefault', 6.5);
+    const rRegressed = evaluateRatchetCeiling(darkCase, regressedPct);
     if (!rRegressed || rRegressed.withinCeiling || rRegressed.withinParityTarget || rRegressed.status !== 'REGRESSED') {
-        throw new Error(`Expected REGRESSED above 6.0% ceiling, got ${JSON.stringify(rRegressed)}`);
+        throw new Error(`Expected REGRESSED above ${darkCap}% ceiling, got ${JSON.stringify(rRegressed)}`);
     }
-    const formattedCap = formatWorkspaceDiffWithCap(5.2, rWithinCap);
-    if (formattedCap !== 'workspace>16=5.20% (cap<=6.00%)') {
+    const formattedCap = formatWorkspaceDiffWithCap(withinCapPct, rWithinCap);
+    if (formattedCap !== withinCapText) {
         throw new Error(`Unexpected formatWorkspaceDiffWithCap output: ${formattedCap}`);
     }
 
@@ -1943,9 +1951,9 @@ function runSelfTest() {
         summary: {
             totalCases: 2,
             comparedCases: 2,
-            avgWorkspaceDiffAbove16Pct: 5.85,
-            maxWorkspaceDiffAbove16Pct: 6.5,
-            worstCaseId: 'dark_en_zdefault',
+            avgWorkspaceDiffAbove16Pct: (withinCapPct + regressedPct) / 2,
+            maxWorkspaceDiffAbove16Pct: regressedPct,
+            worstCaseId: darkCase,
             ratchetCheckedCases: 2,
             ratchetWithinCapCases: 1,
             ratchetViolations: 1,
@@ -1959,13 +1967,13 @@ function runSelfTest() {
         },
         cases: [
             {
-                id: 'light_en_zdefault',
+                id: lightCase,
                 theme: 'light',
                 locale: 'en',
                 zoomId: 'default',
                 zoomLabel: 'default (0.675)',
                 diff: {
-                    workspace: { diffAbove16Pct: 5.2, mae: 3.1, rmse: 12.4 },
+                    workspace: { diffAbove16Pct: withinCapPct, mae: 3.1, rmse: 12.4 },
                     flyout: { diffAbove16Pct: 4.8 },
                     full: { diffAbove16Pct: 4.0 },
                 },
@@ -1975,13 +1983,13 @@ function runSelfTest() {
                 shots: null,
             },
             {
-                id: 'dark_en_zdefault',
+                id: darkCase,
                 theme: 'dark',
                 locale: 'en',
                 zoomId: 'default',
                 zoomLabel: 'default (0.675)',
                 diff: {
-                    workspace: { diffAbove16Pct: 6.5, mae: 4.0, rmse: 14.2 },
+                    workspace: { diffAbove16Pct: regressedPct, mae: 4.0, rmse: 14.2 },
                     flyout: { diffAbove16Pct: 5.0 },
                     full: { diffAbove16Pct: 4.5 },
                 },
@@ -1996,8 +2004,8 @@ function runSelfTest() {
 
     const requiredSnippets = [
         'Full Verification Matrix',
-        'workspace>16=5.20% (cap<=6.00%)',
-        'workspace>16=6.50% (cap<=6.00%)',
+        withinCapText,
+        regressedText,
         '`WITHIN_CAP`',
         '`REGRESSED`',
         'Per-Region Pixel Parity Matrix',
@@ -2012,7 +2020,7 @@ function runSelfTest() {
     // Verify multi-percent diff rows are never labeled parity PASS/MATCH/OK
     const lightRow = md.split('\n').find(line => line.startsWith('| `light_en_zdefault` |'));
     if (!lightRow || /\b(PASS|MATCH|OK)\b/.test(lightRow)) {
-        throw new Error(`5.2% diff row must not be labeled PASS/MATCH/OK: ${lightRow}`);
+        throw new Error(`${withinCapPct}% diff row must not be labeled PASS/MATCH/OK: ${lightRow}`);
     }
 
     console.log(
