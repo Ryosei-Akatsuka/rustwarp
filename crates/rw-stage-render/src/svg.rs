@@ -41,30 +41,49 @@ const FONT_FILES: [&[u8]; 7] = [
 ];
 
 /// Built `usvg` options for SVG costume rasterization.
+///
+/// The seven Scratch family names do not exist inside the font files themselves — a browser gets
+/// them from `@font-face { font-family: "Sans Serif"; src: url(NotoSans-Medium.woff2) }`
+/// (`scratch-gui/src/lib/tw-scratch-render-fonts/index.js`). `resvg` has no CSS, so the names are
+/// mapped to face IDs here, exactly like `crates/rw-paint/src/fonts.rs` does for the costume
+/// editor.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn svg_options() -> resvg::usvg::Options<'static> {
     use resvg::usvg;
     use std::sync::{Arc, OnceLock};
 
-    static FONTS: OnceLock<Arc<usvg::fontdb::Database>> = OnceLock::new();
-    let fontdb = Arc::clone(FONTS.get_or_init(|| {
+    struct Fonts {
+        database: Arc<usvg::fontdb::Database>,
+        /// Face for each entry of [`SCRATCH_FAMILIES`], in the same order.
+        ids: [Option<usvg::fontdb::ID>; 7],
+    }
+
+    static FONTS: OnceLock<Fonts> = OnceLock::new();
+    let fonts = FONTS.get_or_init(|| {
         let mut database = usvg::fontdb::Database::new();
-        for bytes in FONT_FILES {
-            database.load_font_source(usvg::fontdb::Source::Binary(Arc::new(bytes)));
-        }
-        // The `Sans Serif`/`Serif` generic families must resolve to the Scratch fonts too, not
-        // to whatever generic fallback `fontdb` would otherwise pick.
+        let ids = FONT_FILES.map(|bytes| {
+            database
+                .load_font_source(usvg::fontdb::Source::Binary(Arc::new(bytes)))
+                .first()
+                .copied()
+        });
+        // The generic `sans-serif`/`serif` families resolve to the Scratch equivalents, matching
+        // the browser fallback in `TextBubbleSkin.js:135`.
         database.set_sans_serif_family(SCRATCH_FAMILIES[0]);
         database.set_serif_family(SCRATCH_FAMILIES[1]);
-        Arc::new(database)
-    }));
+        Fonts {
+            database: Arc::new(database),
+            ids,
+        }
+    });
 
+    let ids = fonts.ids;
+    let default_face = ids[0].or_else(|| ids.iter().flatten().next().copied());
     let mut options = usvg::Options {
         // `usvg::Options::default()` uses "Times New Roman"; Scratch's canvas default is the
-        // first `scratch-render-fonts` entry, and every Scratch text costume names a family
-        // explicitly or inherits this one.
+        // first `scratch-render-fonts` entry.
         font_family: SCRATCH_FAMILIES[0].to_owned(),
-        fontdb,
+        fontdb: Arc::clone(&fonts.database),
         // Scratch/SVG costumes never link to external files: a relative `xlink:href` would make
         // `usvg` read from the filesystem, which a project must never be able to do.
         image_href_resolver: usvg::ImageHrefResolver {
@@ -73,25 +92,31 @@ pub fn svg_options() -> resvg::usvg::Options<'static> {
         },
         ..Default::default()
     };
-    // Unknown families fall back to "Sans Serif" (the browser's `font-family: …, sans-serif`
-    // behaviour used by `TextBubbleSkin.js:135`), then to any loaded face.
-    let sans_serif = options.fontdb.query(&usvg::fontdb::Query {
-        families: &[usvg::fontdb::Family::Name(SCRATCH_FAMILIES[0])],
-        ..Default::default()
-    });
-    let fallback = sans_serif.or_else(|| options.fontdb.faces().next().map(|face| face.id));
     options.font_resolver = usvg::FontResolver {
         // Characters the chosen face lacks (emoji, CJK) fall back to any other registered face
         // instead of rendering tofu boxes.
         select_fallback: usvg::FontResolver::default_fallback_selector(),
         select_font: Box::new(move |font, database| {
-            // `default_font_selector` honours the `Sans Serif`/`Serif` generic families, which
-            // are mapped onto the Scratch faces above, so it already covers most costumes.
-            usvg::FontResolver::default_font_selector()(font, database)
-                // One more chance: the specification carries no family name at all but the
-                // database does hold faces, so render with the Scratch default rather than
-                // dropping the text entirely.
-                .or(fallback)
+            // `font.families()` is the parsed `font-family` list (names and generic keywords), in
+            // priority order. Names are matched against the Scratch families because the font
+            // files themselves carry their real names (Noto Sans, Knewave, …).
+            for family in font.families() {
+                let id = match family {
+                    usvg::FontFamily::Named(name) => SCRATCH_FAMILIES
+                        .iter()
+                        .position(|candidate| candidate.eq_ignore_ascii_case(name.trim()))
+                        .and_then(|slot| ids[slot]),
+                    usvg::FontFamily::SansSerif => ids[0],
+                    usvg::FontFamily::Serif => ids[1],
+                    _ => None,
+                };
+                if id.is_some() {
+                    return id;
+                }
+            }
+            // A family the project invented (e.g. "Arial") behaves like the browser's
+            // `font-family: …, sans-serif`: use the Scratch default face rather than no text.
+            usvg::FontResolver::default_font_selector()(font, database).or(default_face)
         }),
     };
     options
@@ -103,13 +128,17 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn scratch_fonts_are_registered_and_sans_serif_resolves() {
+    fn scratch_fonts_are_registered_and_names_resolve() {
         let options = svg_options();
         let families: Vec<String> = options
             .fontdb
             .faces()
             .flat_map(|face| face.families.iter().map(|(name, _)| name.clone()))
             .collect();
+        assert!(
+            options.fontdb.len() >= SCRATCH_FAMILIES.len(),
+            "expected at least one face per Scratch family, got {families:?}"
+        );
         assert!(
             families.iter().any(|name| name.contains("Noto Sans")),
             "Sans Serif face missing from fontdb: {families:?}"
@@ -118,14 +147,38 @@ mod tests {
             families.iter().any(|name| name.contains("Source Serif")),
             "Serif face missing from fontdb: {families:?}"
         );
+        // The generic family must resolve inside fontdb.
         let query = resvg::usvg::fontdb::Query {
-            families: &[resvg::usvg::fontdb::Family::Name("Sans Serif")],
+            families: &[resvg::usvg::fontdb::Family::SansSerif],
             ..Default::default()
         };
         assert!(
             options.fontdb.query(&query).is_some(),
-            "fontdb cannot resolve the `Sans Serif` family"
+            "fontdb cannot resolve the generic sans-serif family"
         );
+    }
+
+    /// Every Scratch family must rasterize a text costume, because those names only exist as
+    /// `@font-face` rules in the browser and `resvg` has to map them onto the bundled faces.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn every_scratch_font_family_renders_text() {
+        use crate::platform::{NativeSvgRasterizer, SvgRasterizer};
+        let rasterizer = NativeSvgRasterizer;
+        for family in SCRATCH_FAMILIES {
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="90" height="30">
+                    <text x="2" y="24" font-family="{family}" font-size="24" fill="#000000">Ag</text>
+                </svg>"#
+            );
+            let image = rasterizer
+                .rasterize(svg.as_bytes(), 1.0, 2048)
+                .unwrap_or_else(|err| panic!("rasterize `{family}` costume: {err}"));
+            assert!(
+                image.rgba8.chunks_exact(4).any(|px| px[3] != 0),
+                "the `{family}` family rasterized to nothing"
+            );
+        }
     }
 
     #[cfg(not(target_arch = "wasm32"))]
