@@ -205,8 +205,8 @@ pub(crate) fn paint_spinner(
     let radius = (diameter - 3.0) / 2.0;
     painter.circle_stroke(center, radius, egui::Stroke::new(3.0, track));
     let time = painter.ctx().input(|i| i.time);
-    let start = -std::f32::consts::FRAC_PI_4
-        + (time as f32 * std::f32::consts::TAU).rem_euclid(std::f32::consts::TAU);
+    let start = -3.0 * std::f32::consts::FRAC_PI_4
+        + spinner_rotation(time) * std::f32::consts::TAU;
     let arc: Vec<_> = (0..=16)
         .map(|step| {
             let angle = start + std::f32::consts::FRAC_PI_2 * (step as f32 / 16.0);
@@ -215,4 +215,35 @@ pub(crate) fn paint_spinner(
         .collect();
     painter.add(egui::Shape::line(arc, egui::Stroke::new(3.0, highlight)));
     painter.ctx().request_repaint();
+}
+
+fn spinner_rotation(time: f64) -> f32 {
+    // scratch-gui components/spinner/spinner.css:24-30,53-61.
+    // Invert the cubic Bézier's x coordinate to obtain its y at the elapsed fraction.
+    let progress = (time.rem_euclid(1.5) / 1.5) as f32;
+    let mut low = 0.0;
+    let mut high = 1.0;
+    for _ in 0..16 {
+        let t = (low + high) / 2.0;
+        let x = 1.2 * t * (1.0 - t) + t * t * t;
+        if x < progress {
+            low = t;
+        } else {
+            high = t;
+        }
+    }
+    let t = (low + high) / 2.0;
+    0.3 * t * (1.0 - t).powi(2) + 3.0 * t * t * (1.0 - t) + t * t * t
+}
+
+#[cfg(test)]
+mod spinner_tests {
+    use super::spinner_rotation;
+
+    #[test]
+    fn spinner_advances_and_repeats_at_the_css_period() {
+        assert!(spinner_rotation(0.15) < spinner_rotation(0.40));
+        assert!(spinner_rotation(0.75) > 0.5);
+        assert!((spinner_rotation(0.40) - spinner_rotation(1.90)).abs() < 0.001);
+    }
 }

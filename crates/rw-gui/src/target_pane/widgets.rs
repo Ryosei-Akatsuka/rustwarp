@@ -54,11 +54,6 @@ pub fn extensions_primary(theme: &Theme) -> Color32 {
     }
 }
 
-/// `$data-primary` / `$error-primary`。
-pub fn data_primary() -> Color32 {
-    Color32::from_rgb(0xFF, 0x8C, 0x1A)
-}
-
 // `$input-background` と `$assets-background` はライトテーマでは白。
 
 /// CSS の `filter: grayscale(100%)`（Rec.601）。
@@ -358,9 +353,13 @@ pub fn buffered_input(
         && currently_focused
         && ui.input(|i| i.pointer.primary_pressed())
         && !ui.rect_contains_pointer(rect);
-    let tab_blur = !disabled
-        && currently_focused
-        && ui.input(|i| i.key_pressed(Key::Tab));
+    // scratch-gui components/forms/buffered-input-hoc.jsx:23-35,46-48.
+    // Enter submits and blurs. Tab and Shift+Tab submit the field giving up focus.
+    let (entered, tab_blur) = if !disabled && currently_focused {
+        ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Tab)))
+    } else {
+        (false, false)
+    };
 
     let mut input = TextInput::singleline(&mut state.value, theme);
     if style.centered {
@@ -393,8 +392,6 @@ pub fn buffered_input(
         response.request_focus();
     }
 
-    let key_enter = ui.input(|i| i.key_pressed(Key::Enter));
-    let entered = !disabled && (response.has_focus() || response.lost_focus()) && key_enter;
     if (entered || clicked_outside) && response.has_focus() {
         response.surrender_focus();
     }
@@ -415,7 +412,7 @@ pub fn buffered_input(
         state.value = expected_display.to_owned();
         state.last_display = state.value.clone();
     }
-    state.was_focused = response.has_focus() && !entered && !clicked_outside && !tab_blur;
+    state.was_focused = response.has_focus();
     ui.data_mut(|d| d.insert_temp(id, state));
 
     InputEvents {
@@ -466,7 +463,6 @@ pub fn label_width(ui: &Ui, text: &str, secondary: bool) -> f32 {
 
 pub struct ToggleButton {
     /// ブラウザの `title` 属性相当（スクリーンリーダー / ツールチップ用）。
-    #[allow(dead_code)]
     pub title: String,
     pub icon: ImageSource<'static>,
     pub selected: bool,
@@ -500,9 +496,14 @@ pub fn toggle_buttons(
                 Sense::click()
             },
         );
-        if response.hovered() && !disabled {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-        }
+        // scratch-gui components/toggle-buttons/toggle-buttons.jsx:19-26 (title).
+        let response = if disabled {
+            response
+        } else {
+            response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(&button.title)
+        };
         let last = i + 1 == buttons.len();
         let corner_radius = CornerRadius {
             nw: if i == 0 { 4 } else { 0 },
@@ -667,24 +668,37 @@ fn show_context_menu_inner(
     let ctx = ui.ctx().clone();
     let mut selected: Option<MenuResult> = None;
     let rtl = rw_i18n::is_rtl();
-    // `.context-menu { min-width: 130px; }`, `.sa-folders-contextmenu-item { max-width: 250px; }`.
-    let text_width = menu
+    // scratch-gui components/context-menu/context-menu.css:5-14,20-22,32-37.
+    let style = TextStyle::gui(13.6);
+    let item_padding = Vec2::new(12.0, 8.0);
+    let border = 1.0;
+    let menu_padding = 5.0;
+    let items: Vec<_> = menu
         .items
         .iter()
-        .map(|item| text::measure(&ctx, &item.label, TextStyle::gui(13.6)).x)
+        .map(|item| {
+            let layout = text::layout(&ctx, &item.label, style, Overflow::Ellipsis(250.0 - 24.0));
+            let height = layout.size.y + item_padding.y * 2.0 + f32::from(u8::from(item.bordered));
+            (item, layout, height)
+        })
+        .collect();
+    let text_width = items
+        .iter()
+        .map(|(_, layout, _)| layout.size.x)
         .fold(0.0_f32, f32::max);
-    let width = (text_width + 24.0).clamp(130.0, 250.0);
-    let est_height = menu.items.len() as f32 * 32.0 + 10.0;
+    let width = (text_width + item_padding.x * 2.0).max(130.0 - border * 2.0);
+    let height = items.iter().map(|(_, _, height)| height).sum::<f32>()
+        + 2.0 * (menu_padding + border);
     let screen = ctx.content_rect();
     let clamped_x = menu
         .pos
         .x
         .min((screen.right() - width - 4.0).max(screen.left() + 4.0))
         .max(screen.left() + 4.0);
-    let clamped_y = if menu.pos.y + est_height + 4.0 > screen.bottom() {
-        (menu.pos.y - est_height - 4.0).max(screen.top() + 4.0)
+    let clamped_y = if menu.pos.y + height > screen.bottom() {
+        (menu.pos.y - height).max(screen.top())
     } else {
-        menu.pos.y.max(screen.top() + 4.0)
+        menu.pos.y.max(screen.top())
     };
     let area = egui::Area::new(id.with("area"))
         .order(egui::Order::Foreground)
@@ -698,7 +712,7 @@ fn show_context_menu_inner(
                     offset: [0, 0],
                     blur: 5,
                     spread: 1,
-                    color: theme.ui_black_transparent,
+                    color: theme.shadow,
                 })
                 .corner_radius(4.0)
                 .inner_margin(Margin {
@@ -709,42 +723,35 @@ fn show_context_menu_inner(
                 })
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    for item in &menu.items {
+                    for (item, layout, height) in &items {
                         let (rect, response) =
-                            ui.allocate_exact_size(Vec2::new(width, 32.0), Sense::click());
-                        if item.bordered {
-                            ui.painter().line_segment(
-                                [rect.left_top(), rect.right_top()],
-                                Stroke::new(1.0, black_transparent(theme)),
-                            );
-                        }
+                            ui.allocate_exact_size(Vec2::new(width, *height), Sense::click());
                         if response.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             let bg = if item.dangerous {
-                                data_primary()
+                                theme.error_primary
                             } else {
                                 theme.looks_secondary
                             };
                             ui.painter().rect_filled(rect, 0.0, bg);
+                        }
+                        if item.bordered {
+                            let y = rect.top() + border / 2.0;
+                            ui.painter().line_segment(
+                                [Pos2::new(rect.left(), y), Pos2::new(rect.right(), y)],
+                                Stroke::new(border, black_transparent(theme)),
+                            );
                         }
                         let color = if response.hovered() {
                             Color32::WHITE
                         } else {
                             theme.text_primary
                         };
-                        let layout = text::layout(
-                            ui.ctx(),
-                            &item.label,
-                            TextStyle::gui(13.6),
-                            Overflow::Ellipsis((width - 24.0).max(20.0)),
-                        );
+                        let y = rect.top() + item_padding.y + if item.bordered { border } else { 0.0 };
                         let pos = if rtl {
-                            Pos2::new(
-                                (rect.right() - 12.0 - layout.size.x).max(rect.left() + 12.0),
-                                rect.center().y - layout.size.y * 0.5,
-                            )
+                            Pos2::new(rect.right() - item_padding.x - layout.size.x, y)
                         } else {
-                            Pos2::new(rect.left() + 12.0, rect.center().y - layout.size.y * 0.5)
+                            Pos2::new(rect.left() + item_padding.x, y)
                         };
                         layout.paint(ui.painter(), pos, color);
                         if response.clicked() {
@@ -1258,7 +1265,7 @@ mod tests {
         let id = egui::Id::unique("test_buffered_x");
         let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(48.0, 32.0));
 
-        let run = |input: egui::RawInput, display: &str| -> InputEvents {
+        let run = |id, input: egui::RawInput, display: &str| -> InputEvents {
             let mut ev = None;
             ctx.run_ui(input, |ui| {
                 ev = Some(buffered_input(
@@ -1285,7 +1292,7 @@ mod tests {
             pressed: true,
             modifiers: egui::Modifiers::NONE,
         });
-        run(focus_in, "0");
+        run(id, focus_in, "0");
         let mut up_in = egui::RawInput::default();
         up_in.events.push(egui::Event::PointerMoved(rect.center()));
         up_in.events.push(egui::Event::PointerButton {
@@ -1294,7 +1301,7 @@ mod tests {
             pressed: false,
             modifiers: egui::Modifiers::NONE,
         });
-        run(up_in, "0");
+        run(id, up_in, "0");
         let mut type_42 = egui::RawInput::default();
         type_42.events.push(egui::Event::Key {
             key: Key::Backspace,
@@ -1304,7 +1311,7 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         });
         type_42.events.push(egui::Event::Text("42".into()));
-        run(type_42, "0");
+        run(id, type_42, "0");
 
         // Click outside at (450, 300) without pressing Enter -> must submit "42".
         let outside = Pos2::new(450.0, 300.0);
@@ -1316,50 +1323,50 @@ mod tests {
             pressed: true,
             modifiers: egui::Modifiers::NONE,
         });
-        let ev1 = run(click_out, "0");
-        let ev2 = run(egui::RawInput::default(), "0");
+        let ev1 = run(id, click_out, "0");
+        let ev2 = run(id, egui::RawInput::default(), "0");
         assert_eq!(
             ev1.submitted.or(ev2.submitted).as_deref(),
             Some("42"),
             "buffered_input must commit on click-outside blur"
         );
 
-        // 2. Focus again, type "-33", press Shift+Tab -> must submit "-33".
-        let mut focus_in2 = egui::RawInput::default();
-        focus_in2.events.push(egui::Event::PointerMoved(rect.center()));
-        focus_in2.events.push(egui::Event::PointerButton {
-            pos: rect.center(),
-            button: egui::PointerButton::Primary,
-            pressed: true,
-            modifiers: egui::Modifiers::NONE,
-        });
-        run(focus_in2, "0");
-        let mut type_neg = egui::RawInput::default();
-        type_neg.events.push(egui::Event::Key {
-            key: Key::Backspace,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::NONE,
-        });
-        type_neg.events.push(egui::Event::Text("-33".into()));
-        run(type_neg, "0");
-
-        let mut shift_tab = egui::RawInput::default();
-        shift_tab.events.push(egui::Event::Key {
-            key: Key::Tab,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::SHIFT,
-        });
-        let ev3 = run(shift_tab, "0");
-        let ev4 = run(egui::RawInput::default(), "0");
-        assert_eq!(
-            ev3.submitted.or(ev4.submitted).as_deref(),
-            Some("-33"),
-            "buffered_input must commit on Shift+Tab"
-        );
+        // 2. Each keyboard submission flushes once. Tab's direction comes from the key event.
+        for (index, (key, modifiers)) in [
+            (Key::Tab, egui::Modifiers::SHIFT),
+            (Key::Tab, egui::Modifiers::NONE),
+            (Key::Enter, egui::Modifiers::NONE),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let field = id.with(index);
+            ctx.memory_mut(|mem| mem.request_focus(field));
+            run(
+                field,
+                egui::RawInput {
+                    events: vec![egui::Event::Text("-33".into())],
+                    ..Default::default()
+                },
+                "",
+            );
+            let submitted = run(
+                field,
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                },
+                "",
+            );
+            assert_eq!(submitted.submitted.as_deref(), Some("-33"), "{key:?} {modifiers:?}");
+            assert_eq!(run(field, egui::RawInput::default(), "-33").submitted, None);
+        }
     }
 
     #[test]

@@ -337,9 +337,13 @@ async function check1_LightBlueAndThemeTokens(baseUrl, browser) {
             // Active Code tab label accent color (x=45..95, y=62..86)
             const tabExact = scanRegion(png, { x: 10, y: 58, w: 95, h: 30 }, (r, g, b) => r === 76 && g === 151 && b === 255);
 
-            // Backpack top border row (y=694, x=120..520): should composite over #ffffff -> #d9d9d9 (217,217,217),
-            // NOT over #e5f0ff -> #c3ccd9 (195,204,217)
-            const bpBorderPx = getPixel(png, 200, 694);
+            // scratch-gui components/backpack/backpack.css:9-16 sizes the header around
+            // the font's normal line box, which varies with the browser's installed fonts.
+            // At x=200, scan from the 8px margin into the header to find its first painted row.
+            const whiteHeaderRow = Array.from({ length: 40 }, (_, i) => png.height - 1 - i)
+                .findLast(y => getPixel(png, 200, y).slice(0, 3).every(channel => channel >= 250));
+            const bpBorderY = (whiteHeaderRow ?? png.height) - 1;
+            const bpBorderPx = getPixel(png, 200, bpBorderY);
             const bpBorderOverWhite = Math.abs(bpBorderPx[0] - 217) <= 5 && Math.abs(bpBorderPx[1] - 217) <= 5 && Math.abs(bpBorderPx[2] - 217) <= 5;
 
             const cssVars = await readRootCssVars(page);
@@ -358,6 +362,7 @@ async function check1_LightBlueAndThemeTokens(baseUrl, browser) {
                 controlsExactBlue: extExact.matches >= 400 && spriteExact.matches >= 400,
                 backpackTopBorderRgb: bpBorderPx.slice(0, 3),
                 backpackTopBorderHex: toHex(...bpBorderPx),
+                backpackTopBorderY: bpBorderY,
                 bpBorderOverWhite,
                 cssLooksSecondary: cssVars['--looks-secondary'],
                 cssUiPrimary: cssVars['--ui-primary'],
@@ -369,7 +374,7 @@ async function check1_LightBlueAndThemeTokens(baseUrl, browser) {
                 failures.push(`light-blue controls not exact #4c97ff (extBtn=${extExact.matches} exact vs ${extOffByOne.matches} #4d97ff; spriteFooter=${spriteExact.matches} exact vs ${spriteOffByOne.matches} #4d97ff)`);
             }
             if (!cssLooksExactBlue) failures.push(`light-blue --looks-secondary CSS var missing/wrong (${JSON.stringify(cssVars['--looks-secondary'])})`);
-            if (!bpBorderOverWhite) failures.push(`light backpack top border y=694 is ${toHex(...bpBorderPx)} (over #e5f0ff), expected #d9d9d9 (border-box over #ffffff)`);
+            if (!bpBorderOverWhite) failures.push(`light backpack top border y=${bpBorderY} is ${toHex(...bpBorderPx)}, expected #d9d9d9 (border-box over #ffffff)`);
         } finally {
             await context.close();
         }
@@ -552,30 +557,30 @@ async function check1_LightBlueAndThemeTokens(baseUrl, browser) {
                 textRgb && textRgb[0] === 0 && textRgb[1] === 0 && textRgb[2] === 0 &&
                 motionRgb && rgbDist(motionRgb, [128, 181, 255]) <= 8
             );
-            // In HC Motion flyout, "turn ↻ 15 degrees" & "turn ↺ 15 degrees" sit at y=170..265, x=68..250,
-            // and "go to [random position v]" dropdown sits around y=275..340, x=68..260.
-            // On pastel blue (#80b5ff), pre-B12 renders WHITE turn arrows & WHITE dropdown chevron.
-            // Post-B12 wires HC SVGs & black chevron, so inside the turn-arrow icon area (around x=104..132, y=184..250)
-            // there must be dark/black pixels (r<40, g<40, b<40) and NOT pure white pixels (r>245,g>245,b>245)!
-            const turnArrowZone = { x: 100, y: 185, w: 34, h: 72 };
-            const turnWhitePx = scanRegion(png, turnArrowZone, (r, g, b) => r > 245 && g > 245 && b > 245);
-            const turnDarkPx = scanRegion(png, turnArrowZone, (r, g, b) => r < 45 && g < 45 && b < 45);
-            // Dropdown chevron in "go to [random position v]" (inside darker HC dropdown #4280d7 or #4c97ff pill, y=280..350)
-            // Scan all HC Motion flyout blocks for bright white icon pixels (excluding input ovals which have white fill #ffffff):
-            // Specifically check the turn arrow icon band where there are NO text inputs!
-            const hcTurnArrowsDark = turnDarkPx.matches >= 40 && turnWhitePx.matches < 20;
+            // scratch-blocks blocks_vertical/motion.js:51-95 gives each arrow a 24px image
+            // before the degrees input. At default zoom these crops cover the two glyphs
+            // visible in the reference screenshot, excluding the white inputs and the row gap.
+            const arrowZones = [{ x: 98, y: 192, w: 20, h: 17 }, { x: 98, y: 239, w: 20, h: 15 }];
+            const arrows = arrowZones.map(zone => ({
+                white: scanRegion(png, zone, (r, g, b) => r > 245 && g > 245 && b > 245).matches,
+                dark: scanRegion(png, zone, (r, g, b) => r < 45 && g < 45 && b < 45).matches,
+            }));
+            const turnWhitePx = arrows.reduce((sum, arrow) => sum + arrow.white, 0);
+            const turnDarkPx = arrows.reduce((sum, arrow) => sum + arrow.dark, 0);
+            const hcTurnArrowsDark = arrows.every(arrow => arrow.dark >= 20) && turnWhitePx < 20;
 
             details.lightHighContrast = {
                 cssStageBlockText: cssVars['--stage-block-text'],
                 cssStageBlockMotion: cssVars['--stage-block-motion'],
                 hcVarsOk,
-                turnArrowDarkPx: turnDarkPx.matches,
-                turnArrowWhitePx: turnWhitePx.matches,
+                turnArrowDarkPx: turnDarkPx,
+                turnArrowWhitePx: turnWhitePx,
+                arrows,
                 hcTurnArrowsDark,
                 pageErrors,
             };
             if (!hcVarsOk) failures.push(`light-hc CSS vars missing/wrong (text=${JSON.stringify(cssVars['--stage-block-text'])}, motion=${JSON.stringify(cssVars['--stage-block-motion'])})`);
-            if (!hcTurnArrowsDark) failures.push(`light-hc flyout turn arrows still white instead of HC black (darkPx=${turnDarkPx.matches}, whitePx=${turnWhitePx.matches})`);
+            if (!hcTurnArrowsDark) failures.push(`light-hc flyout turn arrows lack black glyphs (darkPx=${turnDarkPx}, whitePx=${turnWhitePx})`);
         } finally {
             await context.close();
         }
@@ -925,8 +930,9 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
             const addExt = await probeTooltipOutsideButton(page, 30, 680, { x: 64, y: 610, w: 220, h: 110 }, 'c3_tooltip_add_ext');
             const showToggle = await probeTooltipOutsideButton(page, 855, 534, { x: 785, y: 554, w: 220, h: 70 }, 'c3_tooltip_show_toggle');
 
-            // 4. Sound tab: add a tiny deterministic WAV sound so the full Sound Editor renders,
-            //    then check "Sound" label ink color (P1-16: #575e75 text_primary, NOT pure #000000) & Play cursor
+            // 4. Sound tab: add a tiny deterministic WAV sound so the full Sound Editor renders.
+            // scratch-gui components/sound-editor/sound-editor.jsx:179-195 uses Label, whose
+            // forms/label.css:20-38 inherits CanvasText from lib/themes/global-styles.css:6-8.
             await page.evaluate(async () => {
                 const sampleRate = 22050;
                 const numSamples = 4410;
@@ -965,7 +971,7 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
             const soundLabelRect = { x: 130, y: 108, w: 75, h: 48 };
             const pureBlackPx = scanRegion(soundLightPng, soundLabelRect, (r, g, b) => r <= 24 && g <= 24 && b <= 24);
             const slatePrimaryPx = scanRegion(soundLightPng, soundLabelRect, (r, g, b) => r >= 68 && r <= 130 && b - r >= 16);
-            const soundLabelUsesTextPrimaryLight = slatePrimaryPx.matches >= 12 && pureBlackPx.matches < 8;
+            const soundLabelUsesCanvasTextLight = pureBlackPx.matches >= 12 && slatePrimaryPx.matches < 8;
             // Locate Sound Play button (accent circle at bottom-left of sound editor, x=140..250, y=340..490)
             const playBtnScan = scanRegion(soundLightPng, { x: 130, y: 330, w: 120, h: 160 }, (r, g, b) => r > 210 && g < 110 && b < 110);
             const soundPlayCursor = playBtnScan.bbox
@@ -989,7 +995,7 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
                 soundLight: {
                     pureBlackPx: pureBlackPx.matches,
                     slatePrimaryPx: slatePrimaryPx.matches,
-                    soundLabelUsesTextPrimaryLight,
+                    soundLabelUsesCanvasTextLight,
                     playBtnBbox: playBtnScan.bbox,
                     soundPlayCursor,
                 },
@@ -1010,8 +1016,8 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
             }
             if (!addExt.tooltipShown) failures.push(`Add Extension tooltip missing (diffPx=${addExt.diffChangedPx} P1-32)`);
             if (!showToggle.tooltipShown) failures.push(`Target Pane Show/Hide tooltip missing (diffPx=${showToggle.diffChangedPx} P1-31)`);
-            if (!soundLabelUsesTextPrimaryLight) {
-                failures.push(`Sound editor "Sound" label uses pure black instead of theme.text_primary #575e75 (blackPx=${pureBlackPx.matches}, slatePx=${slatePrimaryPx.matches} P1-16)`);
+            if (!soundLabelUsesCanvasTextLight) {
+                failures.push(`Sound editor "Sound" label should inherit black CanvasText in light mode (blackPx=${pureBlackPx.matches}, slatePx=${slatePrimaryPx.matches})`);
             }
             if (soundPlayCursor !== 'pointer') {
                 failures.push(`Sound editor Play button cursor=${soundPlayCursor} (expected pointer)`);
@@ -1022,7 +1028,7 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
     }
 
     // 3B: Dark Mode pass — Global Tooltip Frame Styling (style.rs: popover #1e1e1e + menu_margin + 1px perimeter border),
-    //     Direction Popover background (#1e1e1e P1-11) & dial handle DRAG cursor (grabbing P1-28),
+    //     Direction Popover background (#1e1e1e P1-11) & dial handle cursor and rotation,
     //     Paint dark icon brightness (P1-01), Fill color picker popover (#1e1e1e P1-13) & swap cursor (P2-15)
     {
         const { context, page, pageErrors } = await openEditor(browser, baseUrl, {
@@ -1038,6 +1044,8 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
             let dirPopoverBgRgb = null;
             let dirHandleHoverCursor = null;
             let dirHandleDragCursor = null;
+            const directionBefore = await page.evaluate(() => window.vm.editingTarget.direction);
+            let directionAfter = directionBefore;
             if (dirDiff.bbox) {
                 dirPopoverBgRgb = getPixel(dirPng, dirDiff.bbox.x + 8, dirDiff.bbox.y + 8).slice(0, 3);
                 const cx = Math.round(dirDiff.bbox.x + dirDiff.bbox.w / 2);
@@ -1045,7 +1053,8 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
                 // Handle sits at 90deg -> right edge of dial circle (+56px from center)
                 const hx = cx + 52;
                 dirHandleHoverCursor = await readCanvasCursor(page, hx, cy, 4);
-                // Drag handle slightly and verify cursor switches to 'grabbing' (P1-28)
+                // scratch-gui components/direction-picker/dial.css:28-34 uses cursor:pointer.
+                // dial.jsx:69-90 tracks the mouse on window while the handle is held.
                 await page.mouse.down();
                 await page.mouse.move(cx + 35, cy + 35, { steps: 4 });
                 await waitForFrames(page, 4);
@@ -1055,12 +1064,13 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
                 });
                 await page.mouse.up();
                 await waitForFrames(page, 4);
+                directionAfter = await page.evaluate(() => window.vm.editingTarget.direction);
             }
             const dirPopoverIsSurface1E = Boolean(
                 dirPopoverBgRgb && dirPopoverBgRgb[0] >= 25 && dirPopoverBgRgb[0] <= 38 &&
                 dirPopoverBgRgb[1] >= 25 && dirPopoverBgRgb[1] <= 38
             );
-            const dirHandleGrabbingOk = dirHandleHoverCursor === 'grab' && dirHandleDragCursor === 'grabbing';
+            const dirHandleDragOk = dirHandleHoverCursor === 'pointer' && Math.abs(directionAfter - directionBefore) >= 10;
             await page.mouse.click(500, 300);
             await waitForFrames(page, 4);
 
@@ -1168,7 +1178,9 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
                     isSurface1E: dirPopoverIsSurface1E,
                     handleHoverCursor: dirHandleHoverCursor,
                     handleDragCursor: dirHandleDragCursor,
-                    handleGrabbingOk: dirHandleGrabbingOk,
+                    directionBefore,
+                    directionAfter,
+                    handleDragOk: dirHandleDragOk,
                 },
                 paintDarkIcons: {
                     peakLuma: paintIconPeakLuma,
@@ -1194,7 +1206,7 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
             };
 
             if (!dirPopoverIsSurface1E) failures.push(`Dark Direction popover bg=${details.darkPass.directionPopover.bgHex} (expected #1e1e1e popover_background P1-11)`);
-            if (!dirHandleGrabbingOk) failures.push(`Direction dial handle drag cursor wrong (hover=${dirHandleHoverCursor}, drag=${dirHandleDragCursor}, expected grab/grabbing P1-28)`);
+            if (!dirHandleDragOk) failures.push(`Direction dial expected a pointer cursor and rotation (hover=${dirHandleHoverCursor}, drag=${dirHandleDragCursor}, direction=${directionBefore} to ${directionAfter})`);
             if (!paintDarkIconsBright) failures.push(`Dark Paint tool icons too dim (peakLuma=${paintIconPeakLuma} < 140, missing brightness(1.7) P1-01)`);
             if (!globalTooltipStyledDark) {
                 failures.push(`Global dark tooltip missing popover #1e1e1e + padding + 1px border (shown=${zoomProbe.tooltipShown}, bg=${JSON.stringify(tooltipBgRgb)}, h=${tooltipHeight}, border=${tooltipHasPerimeterBorder})`);
