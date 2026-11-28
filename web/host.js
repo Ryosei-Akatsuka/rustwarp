@@ -1480,6 +1480,44 @@ export function createHost(editorCanvas) {
     return {
         vm,
         start() {
+            // `WildcardRouter.onhashchange` (tw-state-manager-hoc.jsx:160-172): a legacy
+            // `#<id>` URL sets the project and is rewritten to the wildcard path with
+            // `history.replaceState`. Run it before the initial project is read so the
+            // id, the hash `?token=` and the mode all come from the rewritten URL.
+            if (!isEmbedded && !isPixelTest) {
+                const canonical = canonicalizeHashRoute({
+                    pathname: location.pathname,
+                    search: location.search,
+                    hash: location.hash,
+                    protocol: location.protocol,
+                });
+                if (canonical !== null) {
+                    try {
+                        history.replaceState(history.state, '', canonical);
+                    } catch {
+                        // Ignore restricted history APIs (e.g. sandboxed iframes).
+                    }
+                }
+            }
+            // `WildcardRouter.onhashchange` (tw-state-manager-hoc.jsx:160-172): a legacy
+            // `#<id>` URL sets the project and is rewritten to the wildcard path with
+            // `history.replaceState`. Run it before the initial project is read so the
+            // id, the hash `?token=` and the mode all come from the rewritten URL.
+            if (!isEmbedded && !isPixelTest) {
+                const canonical = canonicalizeHashRoute({
+                    pathname: location.pathname,
+                    search: location.search,
+                    hash: location.hash,
+                    protocol: location.protocol,
+                });
+                if (canonical !== null) {
+                    try {
+                        history.replaceState(history.state, '', canonical);
+                    } catch {
+                        // Ignore restricted history APIs (e.g. sandboxed iframes).
+                    }
+                }
+            }
             const loadByIdWithMeta = async (rawInput, nextId, {updateHistory = false} = {}) => {
                 let fetchedMeta = null;
                 let loadFinished = false;
@@ -1563,25 +1601,6 @@ export function createHost(editorCanvas) {
                     }, 'Load project ID');
                 }
             };
-
-            // `WildcardRouter.onhashchange` (tw-state-manager-hoc.jsx:160-172): a legacy
-            // `#<id>` URL loads that project and is then rewritten to the wildcard path with
-            // `history.replaceState`, so the address bar stops showing the hash.
-            if (!isEmbedded && !isPixelTest) {
-                const canonical = canonicalizeHashRoute({
-                    pathname: location.pathname,
-                    search: location.search,
-                    hash: location.hash,
-                    protocol: location.protocol,
-                });
-                if (canonical !== null) {
-                    try {
-                        history.replaceState(history.state, '', canonical);
-                    } catch {
-                        // Ignore restricted history APIs (e.g. sandboxed iframes).
-                    }
-                }
-            }
 
             window.addEventListener('popstate', applyBrowserRoute);
             window.addEventListener('hashchange', applyBrowserRoute);

@@ -1175,12 +1175,16 @@ impl eframe::App for RustWarpApp {
             });
         }
         if !state.embedded && !state.pixel_test_mode {
+            // `tw-state-manager-hoc.jsx:384-399` pushes on project-id, player-only and
+            // fullscreen changes alike, and `generateURL` encodes fullscreen as the
+            // `/fullscreen` suffix in both the player and the editor
+            // (containers/stage-header.jsx:101-102 dispatch `setFullScreen`).
             let route_state = (state.player_only, state.fullscreen);
             if self.last_route_state != Some(route_state) {
                 self.last_route_state = Some(route_state);
                 rt.send(rw_core::Command::Raw {
                     method: "tw.syncRoute".into(),
-                    args_json: format!("[{},{}]", state.player_only, state.fullscreen),
+                    args_json: format!("[{},{}]", route_state.0, route_state.1),
                 });
             }
         }
