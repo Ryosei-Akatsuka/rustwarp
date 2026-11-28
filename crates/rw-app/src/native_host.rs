@@ -25,6 +25,7 @@ use rw_host_core::{
     SecurityDecision, SecurityPolicy,
 };
 use rw_native_extensions::BuiltinExtensionId;
+use rw_native_audio::AudioBackend as _;
 use rw_native_runtime::{NativeError, NativeRuntime};
 use rw_stage_render::GpuStageRenderer;
 use serde_json::{Value, json};
@@ -46,6 +47,10 @@ const V8_RAW_METHODS: &[&str] = &[
     "renameSprite",
     "postSpriteInfo",
     "setTargetPosition",
+    "goToFront",
+    "startDrag",
+    "stopDrag",
+    "clearDragTarget",
     "keyDown",
     "keyUp",
     "postIOData",
@@ -68,6 +73,44 @@ const V8_RAW_METHODS: &[&str] = &[
     "setStageMonitorValue",
     "editStageMonitorList",
 ];
+
+/// What a native upload dialog is for, mirroring `web/asset-actions.js` `picker` handlers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UploadKind {
+    Sprite,
+    Costume,
+    Backdrop,
+    Sound,
+}
+
+/// A pending file-picker request (opened on the next tick so the click frame can finish).
+#[derive(Clone, Debug)]
+pub struct UploadRequest {
+    pub kind: UploadKind,
+    /// HD upload fitting (`better-img-uploads` addon): `None` for a normal upload.
+    pub hd_fitting: Option<String>,
+    /// Explicit target; `None` uses the editing target.
+    pub target: Option<String>,
+}
+
+/// A list monitor import waiting for the column prompt answer.
+#[derive(Clone, Debug)]
+pub struct ListImportRequest {
+    pub monitor_id: String,
+    pub text: String,
+    pub columns: usize,
+    /// Egui prompt id once the window shell opens the column question.
+    pub prompt_id: Option<u64>,
+}
+
+/// Result of converting an OS drop into project changes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DropSummary {
+    pub costumes: usize,
+    pub sounds: usize,
+    pub sprites: usize,
+    pub failed: usize,
+}
 
 /// Summary returned by [`run_smoke_sb3`] for headless verification & CI smoke tests.
 #[derive(Clone, Debug)]
@@ -122,6 +165,29 @@ pub struct DesktopRuntimeState {
     open_dialog_pending: bool,
     save_dialog_pending: bool,
     save_target_override: Option<PathBuf>,
+    /// Libraries: CDN downloads with a disk cache.
+    library_assets: crate::native_library::LibraryAssets,
+    /// Stage drag state for the editor (`containers/stage.jsx`).
+    stage_drag: crate::native_stage_input::StageDrag,
+    /// A pending native file picker for an upload action.
+    upload_pending: Option<UploadRequest>,
+    /// List monitor import waiting for the column prompt.
+    list_import_pending: Option<ListImportRequest>,
+    /// VM commands waiting for their library assets to download.
+    library_pending: Vec<PendingLibraryCommand>,
+    /// Voice id of a library sound preview (native mixer).
+    sound_preview: Option<rw_native_audio::VoiceId>,
+    /// Library sound whose bytes are still downloading for a preview.
+    sound_preview_pending: Option<String>,
+}
+
+/// A `scratch-vm` command that needs library assets cached in storage first.
+#[derive(Clone, Debug)]
+pub struct PendingLibraryCommand {
+    pub method: String,
+    pub args_json: String,
+    pub assets: Vec<String>,
+    frames_waited: u32,
 }
 
 struct RemoteLoadJob {
@@ -251,6 +317,13 @@ impl DesktopRuntimeState {
             open_dialog_pending: false,
             save_dialog_pending: false,
             save_target_override: None,
+            library_assets: crate::native_library::LibraryAssets::default(),
+            stage_drag: crate::native_stage_input::StageDrag::default(),
+            upload_pending: None,
+            list_import_pending: None,
+            library_pending: Vec::new(),
+            sound_preview: None,
+            sound_preview_pending: None,
         })
     }
 
@@ -508,6 +581,8 @@ impl DesktopRuntimeState {
             let override_path = self.save_target_override.take();
             self.save_with_dialog(override_path);
         }
+        self.pump_library_assets();
+        self.pump_upload_queue();
 
         let interval = self.frame_interval();
         if let Some(prev) = self.last_step_at {
@@ -600,6 +675,19 @@ impl DesktopRuntimeState {
         canvas_w: f64,
         canvas_h: f64,
     ) {
+        self.post_pointer_with(x, y, is_down, canvas_w, canvas_h, false);
+    }
+
+    /// `scratch-vm/src/io/mouse.js:95`: `wasDragged` suppresses click hats at the end of a drag.
+    fn post_pointer_with(
+        &mut self,
+        x: f64,
+        y: f64,
+        is_down: Option<bool>,
+        canvas_w: f64,
+        canvas_h: f64,
+        was_dragged: bool,
+    ) {
         let mut payload = serde_json::Map::new();
         payload.insert("x".into(), json!(x));
         payload.insert("y".into(), json!(y));
@@ -608,8 +696,163 @@ impl DesktopRuntimeState {
         if let Some(down) = is_down {
             payload.insert("isDown".into(), json!(down));
         }
+        if was_dragged {
+            payload.insert("wasDragged".into(), json!(true));
+        }
         self.vm
             .send_raw("postIOData", json!(["mouse", Value::Object(payload)]));
+    }
+
+    // -----------------------------------------------------------------------
+    // Sprite dragging (containers/stage.jsx)
+    // -----------------------------------------------------------------------
+
+    /// Advance the press/drag state machine. Returns whether a sprite drag is active, so the
+    /// caller does not start a second press.
+    #[allow(clippy::too_many_arguments)]
+    fn update_stage_drag(
+        &mut self,
+        local_x: f32,
+        local_y: f32,
+        stage: [f32; 2],
+        dt: f64,
+        primary_down: bool,
+        primary_pressed: bool,
+        inside: bool,
+        ctx: &egui::Context,
+    ) -> bool {
+        if self.input_blocked || egui::Popup::is_any_open(ctx) {
+            self.cancel_stage_drag();
+            return false;
+        }
+        if primary_pressed || !primary_down {
+            return self.stage_drag.is_dragging();
+        }
+        let Some(press) = self.stage_drag.press().cloned() else {
+            return self.stage_drag.is_dragging();
+        };
+        if self.stage_drag.is_dragging() {
+            let native = self.native_stage_size();
+            let scratch = crate::native_stage_input::scratch_coords(
+                [local_x, local_y],
+                stage,
+                native,
+            );
+            if let Some([x, y]) = self.stage_drag.update_drag(scratch) {
+                // The native stage has no separate drag-preview canvas, so the sprite follows
+                // the pointer live (the `useEditorDragStyle: false` path of stage.jsx).
+                self.vm.send_raw(
+                    "postSpriteInfo",
+                    json!([crate::native_stage_input::post_sprite_info(x, y, true)]),
+                );
+            }
+            return true;
+        }
+        // Start on the 3px threshold or the 400ms hold.
+        let crossed = self.stage_drag.update_pointer([local_x, local_y], dt);
+        if !(crossed || press.timed_out()) {
+            return false;
+        }
+        let Some(picked) = self.pick_stage_target(press.origin) else {
+            self.stage_drag.cancel_press();
+            return false;
+        };
+        let draggable = self
+            .vm
+            .eval_json(&format!(
+                "vm.runtime.getTargetById({})?.draggable ?? false",
+                serde_json::to_string(&picked.target).unwrap_or_default()
+            ))
+            .ok()
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        let editor_drag_style = self.monitor_editor_controls;
+        if !crate::native_stage_input::StageDrag::should_start(
+            Some(&picked),
+            draggable,
+            editor_drag_style,
+        ) {
+            self.stage_drag.cancel_press();
+            return false;
+        }
+        let native = self.native_stage_size();
+        let scratch = crate::native_stage_input::scratch_coords(press.origin, stage, native);
+        let sprite = self
+            .vm
+            .eval_json(&format!(
+                "(() => {{ const t = vm.runtime.getTargetById({}); return t ? [t.x, t.y] : null; }})()",
+                serde_json::to_string(&picked.target).unwrap_or_default()
+            ))
+            .ok()
+            .and_then(|value| {
+                let values = value.as_array()?;
+                Some([values.first()?.as_f64()?, values.get(1)?.as_f64()?])
+            })
+            .unwrap_or([0.0, 0.0]);
+        // Dragging brings the target to the front (`containers/stage.jsx:390`)
+        // and stops blocks from moving it while the pointer owns its position.
+        self.vm
+            .send_raw("goToFront", json!([picked.target.as_str()]));
+        self.vm
+            .send_raw("startDrag", json!([picked.target.as_str()]));
+        let _ = inside;
+        let _ = editor_drag_style;
+        self.stage_drag.start(picked, sprite, scratch, false);
+        true
+    }
+
+    /// Finish the drag, returning whether it moved the sprite (for `wasDragged`).
+    fn finish_stage_drag(&mut self, released: bool, inside: bool) -> bool {
+        let was_dragging = self.stage_drag.is_dragging();
+        self.stage_drag.cancel_press();
+        let Some(drag) = self.stage_drag.finish() else {
+            return false;
+        };
+        let still_exists = self
+            .vm
+            .eval_json(&format!(
+                "Boolean(vm.runtime.getTargetById({}))",
+                serde_json::to_string(&drag.target).unwrap_or_default()
+            ))
+            .ok()
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false);
+        if still_exists {
+            if drag.preview {
+                // Editor drag style: put the sprite back at the final pointer position.
+                self.vm
+                    .send_raw("postSpriteInfo", json!([{"visible": true}]));
+            }
+            self.vm
+                .send_raw("stopDrag", json!([drag.target.as_str()]));
+        } else {
+            // The VM keeps `_dragTarget` when a sprite is deleted mid-drag (`web/stage.js`).
+            self.vm.send_raw("clearDragTarget", json!([]));
+        }
+        let _ = (released, inside);
+        let _ = was_dragging;
+        true
+    }
+
+    fn cancel_stage_drag(&mut self) {
+        if self.stage_drag.is_dragging() {
+            self.finish_stage_drag(false, false);
+        } else {
+            self.stage_drag.cancel_press();
+        }
+    }
+
+    fn native_stage_size(&self) -> [f64; 2] {
+        let [w, h] = self.vm.stage_renderer().native_size();
+        [f64::from(w), f64::from(h)]
+    }
+
+    fn pick_stage_target(&mut self, position: [f32; 2]) -> Option<crate::native_stage_input::PickedTarget> {
+        let target = self.vm.pick_target(f64::from(position[0]), f64::from(position[1])).ok()??;
+        Some(crate::native_stage_input::PickedTarget {
+            target,
+            drawable_id: -1,
+        })
     }
 
     /// Evaluate a TurboWarp security capability against the host [`SecurityPolicy`].
@@ -1061,6 +1304,176 @@ impl DesktopRuntimeState {
                     self.send_command(Command::SetFramerate { fps: fps as u32 });
                 }
             }
+            // Asset uploads (web/asset-actions.js `picker`). The native dialog opens on the next
+            // tick so the click frame can finish first, like rfd's blocking pickers upstream.
+            "uploadSprite" | "uploadHdSprite" => {
+                let hd = method == "uploadHdSprite";
+                self.queue_upload(UploadRequest {
+                    kind: UploadKind::Sprite,
+                    hd_fitting: hd.then(|| {
+                        args.get(0)
+                            .and_then(Value::as_str)
+                            .unwrap_or("fit")
+                            .to_owned()
+                    }),
+                    target: None,
+                });
+            }
+            "uploadCostume" | "uploadHdCostume" => {
+                let hd = method == "uploadHdCostume";
+                self.queue_upload(UploadRequest {
+                    kind: UploadKind::Costume,
+                    hd_fitting: hd.then(|| {
+                        args.get(0)
+                            .and_then(Value::as_str)
+                            .unwrap_or("fit")
+                            .to_owned()
+                    }),
+                    target: None,
+                });
+            }
+            "uploadBackdrop" | "uploadHdBackdrop" => {
+                let hd = method == "uploadHdBackdrop";
+                let stage = self
+                    .vm
+                    .eval_json("vm.runtime.getTargetForStage()?.id ?? null")
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_owned));
+                self.queue_upload(UploadRequest {
+                    kind: UploadKind::Backdrop,
+                    hd_fitting: hd.then(|| {
+                        args.get(0)
+                            .and_then(Value::as_str)
+                            .unwrap_or("fit")
+                            .to_owned()
+                    }),
+                    target: stage,
+                });
+            }
+            "uploadSound" => self.queue_upload(UploadRequest {
+                kind: UploadKind::Sound,
+                hd_fitting: None,
+                target: None,
+            }),
+            // Library selections: the modal only knows the descriptor, so the asset bytes come
+            // from the CDN (with the disk cache) before `addCostumeFromLibrary`/`addSprite` run.
+            "addCostumeFromLibrary" | "addBackdrop" | "addSound" => {
+                let md5ext = args
+                    .get(0)
+                    .and_then(|value| value.as_str().or_else(|| value.get("md5").and_then(Value::as_str)))
+                    .map(str::to_owned);
+                match md5ext {
+                    Some(md5ext) => {
+                        self.library_assets.request(&md5ext);
+                        self.library_pending.push(PendingLibraryCommand {
+                            method: method.to_owned(),
+                            args_json: args_json.to_owned(),
+                            assets: vec![md5ext],
+                            frames_waited: 0,
+                        });
+                    }
+                    None => {
+                        log::warn!("[rw-native-host] {method} without an asset id: {args_json}");
+                    }
+                }
+            }
+            "addSprite" => {
+                let Some(sprite_json) = args.get(0).and_then(Value::as_str) else {
+                    log::warn!("[rw-native-host] addSprite without a sprite object");
+                    return;
+                };
+                let Ok(sprite) = serde_json::from_str::<Value>(sprite_json) else {
+                    log::warn!("[rw-native-host] addSprite received invalid JSON");
+                    return;
+                };
+                let assets = sprite_asset_ids(&sprite);
+                if assets.is_empty() {
+                    self.vm.send(Command::Raw {
+                        method: method.to_owned(),
+                        args_json: args_json.to_owned(),
+                    });
+                    return;
+                }
+                self.library_assets.request_many(assets.iter().cloned());
+                self.library_pending.push(PendingLibraryCommand {
+                    method: method.to_owned(),
+                    args_json: args_json.to_owned(),
+                    assets,
+                    frames_waited: 0,
+                });
+            }
+            "listImport" => {
+                if let Some(id) = args.get(0).and_then(Value::as_str) {
+                    self.begin_list_import(id);
+                }
+            }
+            "listExport" => {
+                let name = args
+                    .get(1)
+                    .and_then(Value::as_str)
+                    .unwrap_or("list")
+                    .to_owned();
+                if let Some(values) = args.get(2) {
+                    self.export_list(&name, values);
+                }
+            }
+            // OS drag-and-drop (`web/asset-actions.js` dropFiles). Files arrive base64-encoded
+            // because `rw-gui`/`rw-app/drop_zones.rs` names the zone before the runtime sees them.
+            "dropFiles" => {
+                let zone = args.get(0).and_then(Value::as_str).unwrap_or("");
+                let hd = args.get(2).and_then(Value::as_bool).unwrap_or(false);
+                let fitting = args.get(3).and_then(Value::as_str).unwrap_or("fit");
+                let kind = match zone {
+                    "sprite" => Some(UploadKind::Sprite),
+                    "stage" => Some(UploadKind::Backdrop),
+                    "sound" => Some(UploadKind::Sound),
+                    "costume" => Some(UploadKind::Costume),
+                    _ => None,
+                };
+                if let (Some(kind), Some(files)) =
+                    (kind, args.get(1).and_then(Value::as_array))
+                {
+                    let fitting = hd.then_some(fitting);
+                    let target = if kind == UploadKind::Backdrop {
+                        self.vm
+                            .eval_json("vm.runtime.getTargetForStage()?.id ?? null")
+                            .ok()
+                            .and_then(|value| value.as_str().map(str::to_owned))
+                    } else {
+                        self.resolve_target(None)
+                    };
+                    for file in files {
+                        let Some(name) = file.get("name").and_then(Value::as_str) else {
+                            continue;
+                        };
+                        let Some(bytes) = file
+                            .get("bytes")
+                            .and_then(Value::as_str)
+                            .and_then(|b64| {
+                                use base64::Engine;
+                                base64::engine::general_purpose::STANDARD.decode(b64).ok()
+                            })
+                        else {
+                            continue;
+                        };
+                        let (stem, format) = crate::native_assets::split_filename(name);
+                        if let Err(message) = self.import_bytes(
+                            kind,
+                            &stem,
+                            &format,
+                            &bytes,
+                            fitting,
+                            target.as_deref(),
+                        ) {
+                            log::warn!("[rw-native-host] drop '{name}' failed: {message}");
+                            self.pending_events.push(Event::Error {
+                                message,
+                                operation: Some("Drop".into()),
+                            });
+                        }
+                    }
+                }
+            }
             "restorePoints.list" => self.emit_restore_points_updated(),
             "restorePoints.create" => self.create_restore_point(RestorePointKind::Manual),
             "restorePoints.delete" => {
@@ -1167,11 +1580,16 @@ impl DesktopRuntimeState {
             | "tw.syncRoute"
             | "setPaintEyedropper"
             | "tw.setWindowFullscreen"
-            | "tw.fetchFeaturedProjects"
-            | "stopSoundPreview"
-            | "playSoundPreview" => {
+            | "tw.fetchFeaturedProjects" => {
                 log::debug!("[rw-native-host] ignoring web-only raw command: {method}");
             }
+            // Library sound hover/play preview (`components/library/library.jsx` play button).
+            "playSoundPreview" => {
+                if let Some(md5ext) = args.get(0).and_then(Value::as_str) {
+                    self.start_sound_preview(md5ext);
+                }
+            }
+            "stopSoundPreview" => self.stop_sound_preview(),
             other => {
                 log::debug!("[rw-native-host] unhandled native raw command: {other} ({args_json})");
             }
@@ -1317,6 +1735,426 @@ impl DesktopRuntimeState {
         self.popup_rects
             .iter()
             .any(|&[px, py, pw, ph]| x >= px && x <= px + pw && y >= py && y <= py + ph)
+    }
+
+    // -----------------------------------------------------------------------
+    // Libraries: CDN downloads with the disk cache (native_library)
+    // -----------------------------------------------------------------------
+
+    /// Collect finished library downloads and hand the bytes to the VM's storage.
+    fn pump_library_assets(&mut self) {
+        let update = self.library_assets.pump();
+        for (md5ext, bytes) in update.loaded {
+            if self.sound_preview_pending.as_deref() == Some(md5ext.as_str()) {
+                self.sound_preview_pending = None;
+                self.play_sound_preview_bytes(&md5ext, &bytes);
+            }
+            if let Err(err) = self.vm.cache_asset(&md5ext, &bytes) {
+                log::warn!("[rw-native-host] could not cache library asset {md5ext}: {err}");
+            }
+        }
+        let failed = update.failed;
+        if self.library_pending.is_empty() {
+            return;
+        }
+        let mut still_pending = Vec::with_capacity(self.library_pending.len());
+        for pending in std::mem::take(&mut self.library_pending) {
+            let missing: Vec<String> = pending
+                .assets
+                .iter()
+                .filter(|asset| self.library_assets.get(asset).is_none())
+                .cloned()
+                .collect();
+            if missing.is_empty() {
+                self.vm.send(Command::Raw {
+                    method: pending.method,
+                    args_json: pending.args_json,
+                });
+                continue;
+            }
+            let failed_asset = missing
+                .iter()
+                .find(|asset| failed.iter().any(|failed| **failed == **asset));
+            let mut pending = pending;
+            if let Some(asset) = failed_asset {
+                self.pending_events.push(Event::Error {
+                    message: format!("Could not download library asset {asset}"),
+                    operation: Some(pending.method),
+                });
+            } else {
+                // Give up after ~15 s of frames so a stalled download cannot wedge the UI.
+                pending.frames_waited = pending.frames_waited.saturating_add(1);
+                if pending.frames_waited > 900 {
+                    self.pending_events.push(Event::Error {
+                        message: "Timed out downloading library assets".into(),
+                        operation: Some(pending.method),
+                    });
+                } else {
+                    still_pending.push(pending);
+                }
+            }
+        }
+        self.library_pending = still_pending;
+    }
+
+    /// Ask the library prefetcher for an asset needed by a selection.
+    pub fn prefetch_library_asset(&mut self, md5ext: &str) {
+        self.library_assets.request(md5ext);
+    }
+
+    // -----------------------------------------------------------------------
+    // Library sound preview (web/editor-audio.js playSoundPreview)
+    // -----------------------------------------------------------------------
+
+    /// Decode a library sound and play it through the native mixer.
+    ///
+    /// Mirrors `web/editor-audio.js` `playSoundPreview`: the preview is independent of sprite
+    /// volumes and is stopped by the next hover or by closing the library.
+    fn start_sound_preview(&mut self, md5ext: &str) {
+        self.stop_sound_preview();
+        let Some(bytes) = self.library_assets.get(md5ext).map(<[u8]>::to_vec) else {
+            // Not downloaded yet: fetch it and play once the bytes land (`pump_library_assets`).
+            self.library_assets.request(md5ext);
+            self.sound_preview_pending = Some(md5ext.to_owned());
+            return;
+        };
+        self.play_sound_preview_bytes(md5ext, &bytes);
+    }
+
+    fn play_sound_preview_bytes(&mut self, md5ext: &str, bytes: &[u8]) {
+        let format = md5ext.rsplit_once('.').map(|(_, ext)| ext);
+        let sample_rate = self.vm.audio_engine().sample_rate();
+        let sound = rw_native_audio::decode::decode_audio_or_empty(bytes, format, sample_rate);
+        if sound.frame_count() == 0 {
+            return;
+        }
+        const PREVIEW_ID: &str = "\0library-preview";
+        let audio = self.vm.audio_engine_mut();
+        audio.register_decoded_sound(PREVIEW_ID, sound);
+        let voice = audio.play_sound(PREVIEW_ID, PREVIEW_ID).ok();
+        audio.unload_sound(PREVIEW_ID);
+        self.sound_preview = voice;
+    }
+
+    fn stop_sound_preview(&mut self) {
+        self.sound_preview_pending = None;
+        if let Some(voice) = self.sound_preview.take() {
+            self.vm.audio_engine_mut().stop_voice(voice);
+            self.pending_events.push(Event::SoundPreviewEnded);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // Uploads: picker dialogs, OS drops (web/asset-actions.js)
+    // -----------------------------------------------------------------------
+
+    fn pump_upload_queue(&mut self) {
+        let Some(request) = self.upload_pending.take() else {
+            return;
+        };
+        self.run_upload_picker(request);
+    }
+
+    /// Queue an upload picker for the next tick (`picker` in `web/asset-actions.js`).
+    fn queue_upload(&mut self, request: UploadRequest) {
+        self.upload_pending = Some(request);
+    }
+
+    fn run_upload_picker(&mut self, request: UploadRequest) {
+        if !self.interactive_dialogs {
+            return;
+        }
+        // Accept filters from `web/asset-actions.js` picker calls.
+        let filters: &[&str] = match request.kind {
+            UploadKind::Sprite => &[
+                "svg", "png", "bmp", "jpg", "jpeg", "jfif", "webp", "gif", "sprite", "sprite2",
+                "sprite3",
+            ],
+            UploadKind::Costume | UploadKind::Backdrop => &[
+                "svg", "png", "bmp", "jpg", "jpeg", "jfif", "webp", "gif",
+            ],
+            UploadKind::Sound => &["wav", "mp3", "ogg", "flac", "aac", "m4a"],
+        };
+        let picked = rfd::FileDialog::new()
+            .add_filter("Supported files", filters)
+            .add_filter("All Files", &["*"])
+            .pick_files();
+        let Some(paths) = picked else {
+            return;
+        };
+        for path in paths {
+            if let Err(message) = self.upload_file(&request, &path) {
+                log::error!("[rw-native-host] upload '{}' failed: {message}", path.display());
+                self.pending_events.push(Event::Error {
+                    message,
+                    operation: Some("upload".into()),
+                });
+            }
+        }
+    }
+
+    /// Convert and add one file exactly like `loadImage` / `importSoundFile` /
+    /// `importSpriteFile` do on the Web.
+    fn upload_file(&mut self, request: &UploadRequest, path: &Path) -> Result<(), String> {
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| format!("Invalid file name: {}", path.display()))?;
+        let bytes = std::fs::read(path)
+            .map_err(|error| format!("Failed to read '{}': {error}", path.display()))?;
+        let (stem, format) = crate::native_assets::split_filename(name);
+        let target = self.resolve_target(request.target.as_deref());
+        self.import_bytes(request.kind, &stem, &format, &bytes, request.hd_fitting.as_deref(), target.as_deref())
+    }
+
+    fn resolve_target(&mut self, requested: Option<&str>) -> Option<String> {
+        if let Some(id) = requested {
+            return Some(id.to_owned());
+        }
+        self.vm
+            .eval_json("vm.editingTarget?.id ?? null")
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+    }
+
+    /// Shared import path for pickers and OS drops.
+    ///
+    /// Mirrors `web/asset-actions.js`:
+    /// - `sprite`: `.sprite3` archives go to `vm.addSprite`, images become a new sprite,
+    /// - `stage`: images become backdrops,
+    /// - `costume`/`backdrop`: images become costumes on `target` (or the stage),
+    /// - `sound`: sounds are added to `target`.
+    pub fn import_bytes(
+        &mut self,
+        kind: UploadKind,
+        stem: &str,
+        format: &str,
+        bytes: &[u8],
+        hd_fitting: Option<&str>,
+        target: Option<&str>,
+    ) -> Result<(), String> {
+        use crate::native_assets as assets;
+        match kind {
+            UploadKind::Sound => {
+                let sound = assets::prepare_sound(stem, bytes, format)?;
+                self.add_sound_asset(&sound, target)?;
+            }
+            UploadKind::Sprite => {
+                if assets::looks_like_zip(bytes) || (!is_image(format) && assets::has_sprite_magic(bytes))
+                {
+                    let args = json!({ "bytes": base64_strict(bytes) });
+                    self.vm.send(Command::Raw {
+                        method: "nativeAddSpriteFile".into(),
+                        args_json: args.to_string(),
+                    });
+                } else {
+                    let costumes = assets::prepare_image_costumes(stem, bytes, format, hd_fitting)?;
+                    let sprite = json!({
+                        "name": stem,
+                        "isStage": false,
+                        "visible": true,
+                        "size": 100,
+                        "direction": 90,
+                        "draggable": false,
+                        "rotationStyle": "all around",
+                        "currentCostume": 0,
+                        "blocks": {},
+                        "variables": {},
+                        "lists": {},
+                        "broadcasts": {},
+                        "comments": {},
+                        "sounds": [],
+                    });
+                    let costumes: Vec<_> = costumes
+                        .iter()
+                        .map(|costume| {
+                            json!({
+                                "name": costume.name,
+                                "dataFormat": costume.data_format,
+                                "bitmapResolution": costume.bitmap_resolution.unwrap_or(1),
+                                "rotationCenterX": costume.rotation_center.map(|center| center[0]),
+                                "rotationCenterY": costume.rotation_center.map(|center| center[1]),
+                                "bytes": base64_strict(&costume.bytes),
+                            })
+                        })
+                        .collect();
+                    self.vm.send(Command::Raw {
+                        method: "nativeAddSprite".into(),
+                        args_json: json!({ "sprite": sprite, "costumes": costumes }).to_string(),
+                    });
+                }
+            }
+            UploadKind::Costume | UploadKind::Backdrop => {
+                let costumes = assets::prepare_image_costumes(stem, bytes, format, hd_fitting)?;
+                // `web/asset-actions.js` `dropFiles('costume')` switches to backdrop when the
+                // editing target is the stage; `uploadBackdrop` always targets the stage.
+                let is_stage = kind == UploadKind::Backdrop
+                    || target
+                        .map(|target| {
+                            self.vm
+                                .eval_json(&format!(
+                                    "vm.runtime.getTargetById({})?.isStage ?? false",
+                                    serde_json::to_string(target).unwrap_or_default()
+                                ))
+                                .ok()
+                                .and_then(|value| value.as_bool())
+                                .unwrap_or(false)
+                        })
+                        .unwrap_or(false);
+                for costume in &costumes {
+                    let args = json!({
+                        "name": costume.name,
+                        "dataFormat": costume.data_format,
+                        "bytes": base64_strict(&costume.bytes),
+                        "rotationCenterX": costume.rotation_center.map(|center| center[0]),
+                        "rotationCenterY": costume.rotation_center.map(|center| center[1]),
+                        "bitmapResolution": costume.bitmap_resolution.unwrap_or(1),
+                        "target": target,
+                        "isStage": is_stage,
+                    });
+                    self.vm.send(Command::Raw {
+                        method: "nativeAddCostume".into(),
+                        args_json: args.to_string(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn add_sound_asset(
+        &mut self,
+        sound: &crate::native_assets::PreparedSound,
+        target: Option<&str>,
+    ) -> Result<(), String> {
+        let args = json!({
+            "name": sound.name,
+            "dataFormat": sound.data_format,
+            "bytes": base64_strict(&sound.bytes),
+            "target": target,
+        });
+        self.vm.send(Command::Raw {
+            method: "nativeAddSound".into(),
+            args_json: args.to_string(),
+        });
+        // scratch-vm loads the sound asynchronously through the audio engine.
+        let _ = self.vm.pump();
+        Ok(())
+    }
+
+    // -----------------------------------------------------------------------
+    // List monitor import / export (containers/monitor.jsx)
+    // -----------------------------------------------------------------------
+
+    /// Open the CSV/TXT picker for a list monitor (`handleImport`).
+    fn begin_list_import(&mut self, monitor_id: &str) {
+        if !self.interactive_dialogs {
+            return;
+        }
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("List text", &["csv", "tsv", "txt"])
+            .add_filter("All Files", &["*"])
+            .pick_file()
+        else {
+            return;
+        };
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                self.pending_events.push(Event::Error {
+                    message: format!("Cannot read file: {error}"),
+                    operation: Some("Import list".into()),
+                });
+                return;
+            }
+        };
+        let columns = crate::native_assets::list_column_count(&text);
+        let request = ListImportRequest {
+            monitor_id: monitor_id.to_owned(),
+            text,
+            columns,
+            prompt_id: None,
+        };
+        if columns > 1 {
+            // `containers/monitor.jsx` asks which column to use. The window shell owns the
+            // egui prompt modal, so hold the import until it answers (`ColumnPromptRequest`).
+            self.list_import_pending = Some(request);
+        } else {
+            self.apply_list_import(&request, None);
+        }
+    }
+
+    fn apply_list_import(&mut self, request: &ListImportRequest, column: Option<usize>) {
+        let values = crate::native_assets::import_list_values(&request.text, column);
+        let owner = self
+            .vm
+            .eval_json(&format!(
+                "vm.runtime.getMonitorState().get({})?.targetId ?? null",
+                serde_json::to_string(&request.monitor_id).unwrap_or_default()
+            ))
+            .ok()
+            .filter(|value| !value.is_null());
+        self.vm.send(Command::Raw {
+            method: "setListMonitorValue".into(),
+            args_json: json!([owner, request.monitor_id, values]).to_string(),
+        });
+        let _ = self.vm.pump();
+    }
+
+    fn export_list(&mut self, list_name: &str, values: &Value) {
+        if !self.interactive_dialogs {
+            return;
+        }
+        let items: Vec<String> = crate::native_assets::monitor_list_values(&json!({
+            "value": values
+        }));
+        let text = crate::native_assets::export_list_text(&items);
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter("Text", &["txt"])
+            .set_file_name(format!("{list_name}.txt"))
+            .save_file()
+        else {
+            return;
+        };
+        if let Err(error) = std::fs::write(&path, text) {
+            self.pending_events.push(Event::Error {
+                message: format!("Failed to write '{}': {error}", path.display()),
+                operation: Some("Export list".into()),
+            });
+        }
+    }
+
+    /// Answer a pending list import column prompt (called by the window shell after its prompt).
+    pub fn apply_pending_list_import(&mut self, column: Option<usize>) {
+        let Some(request) = self.list_import_pending.take() else {
+            return;
+        };
+        self.apply_list_import(&request, column);
+    }
+
+    /// Whether a pending list import still needs the column prompt shown.
+    pub fn list_import_needs_prompt(&self) -> Option<usize> {
+        self.list_import_pending
+            .as_ref()
+            .filter(|request| request.columns > 1 && request.prompt_id.is_none())
+            .map(|request| request.columns)
+    }
+
+    /// The egui prompt id created for the pending column question.
+    pub fn list_import_prompt(&self) -> Option<(u64, usize)> {
+        self.list_import_pending
+            .as_ref()
+            .and_then(|request| Some((request.prompt_id?, request.columns)))
+    }
+
+    pub fn set_list_import_prompt(&mut self, prompt_id: u64) {
+        if let Some(request) = self.list_import_pending.as_mut() {
+            request.prompt_id = Some(prompt_id);
+        }
+    }
+
+    pub fn clear_list_import_prompt(&mut self) {
+        self.list_import_pending = None;
     }
 }
 
@@ -1520,6 +2358,28 @@ impl DesktopRuntimeHandle {
         self.inner.borrow_mut().load_sb3_file(path)
     }
 
+    /// List monitor column prompt plumbing for the window shell (`containers/monitor.jsx`
+    /// `handleImport` asks which column to use).
+    pub fn list_import_needs_prompt(&self) -> Option<usize> {
+        self.inner.borrow().list_import_needs_prompt()
+    }
+
+    pub fn list_import_prompt(&self) -> Option<(u64, usize)> {
+        self.inner.borrow().list_import_prompt()
+    }
+
+    pub fn set_list_import_prompt(&self, prompt_id: u64) {
+        self.inner.borrow_mut().set_list_import_prompt(prompt_id);
+    }
+
+    pub fn apply_pending_list_import(&self, column: Option<usize>) {
+        self.inner.borrow_mut().apply_pending_list_import(column);
+    }
+
+    pub fn clear_list_import_prompt(&self) {
+        self.inner.borrow_mut().clear_list_import_prompt();
+    }
+
     pub fn begin_remote_load(&self, input: &str) {
         self.inner.borrow_mut().begin_remote_load(input);
     }
@@ -1560,13 +2420,86 @@ impl DesktopRuntimeHandle {
         } = &mut *state;
         let (shapes, commands) = monitors.show(ui, stage_rect, monitor_layout, blocked, editor);
         for command in commands {
-            state.vm.send_raw(command.method, command.args);
+            match command.method {
+                // containers/monitor.jsx handleImport/handleExport run host-side: they need the
+                // native picker and the list values rather than a scratch-vm method.
+                "listImport" => {
+                    if let Some(id) = command.args.get(0).and_then(Value::as_str) {
+                        state.begin_list_import(id);
+                    }
+                }
+                "listExport" => {
+                    let name = command
+                        .args
+                        .get(1)
+                        .and_then(Value::as_str)
+                        .unwrap_or("list");
+                    if let Some(values) = command.args.get(2) {
+                        state.export_list(name, values);
+                    }
+                }
+                method => state.vm.send_raw(method, command.args),
+            }
         }
         shapes
     }
 
     pub fn stage_rect(&self) -> Option<[f32; 4]> {
         self.inner.borrow().stage_rect
+    }
+
+    /// Handle OS file drops onto the window (`web/asset-actions.js` `dropFiles`).
+    ///
+    /// `zone` is one of `"sprite"`, `"stage"`, `"costume"` or `"sound"`; `hd` mirrors the
+    /// `better-img-uploads` drag-drop setting.
+    pub fn drop_files(
+        &self,
+        zone: &str,
+        files: &[(String, Vec<u8>)],
+        hd: bool,
+        hd_fitting: &str,
+    ) -> crate::native_host::DropSummary {
+        let mut state = self.inner.borrow_mut();
+        let mut summary = DropSummary::default();
+        let kind = match zone {
+            "sprite" => UploadKind::Sprite,
+            "stage" => UploadKind::Backdrop,
+            "sound" => UploadKind::Sound,
+            _ => UploadKind::Costume,
+        };
+        let hd_fitting = hd.then_some(hd_fitting);
+        let target = match kind {
+            UploadKind::Backdrop => state
+                .vm
+                .eval_json("vm.runtime.getTargetForStage()?.id ?? null")
+                .ok()
+                .and_then(|value| value.as_str().map(str::to_owned)),
+            _ => state.resolve_target(None),
+        };
+        for (name, bytes) in files {
+            let (stem, format) = crate::native_assets::split_filename(name);
+            match state.import_bytes(kind, &stem, &format, bytes, hd_fitting, target.as_deref()) {
+                Ok(()) => match kind {
+                    UploadKind::Sound => summary.sounds += 1,
+                    UploadKind::Sprite => summary.sprites += 1,
+                    _ => summary.costumes += 1,
+                },
+                Err(message) => {
+                    log::warn!("[rw-native-host] drop '{name}' failed: {message}");
+                    state.pending_events.push(Event::Error {
+                        message,
+                        operation: Some("Drop".into()),
+                    });
+                    summary.failed += 1;
+                }
+            }
+        }
+        summary
+    }
+
+    /// Pick the topmost sprite under stage CSS coordinates (used by double-click to edit a sprite).
+    pub fn pick_target_at(&self, x: f64, y: f64) -> Option<String> {
+        self.inner.borrow_mut().vm.pick_target(x, y).ok().flatten()
     }
 
     pub fn forward_egui_input(&self, ctx: &egui::Context) {
@@ -1618,6 +2551,7 @@ impl DesktopRuntimeHandle {
             && sw > 0.0
             && sh > 0.0
         {
+            let dt = ctx.input(|input| input.stable_dt) as f64;
             if let Some(pos) = pointer_pos {
                 let over_monitor = st.monitors.contains(pos);
                 if primary_pressed {
@@ -1636,16 +2570,39 @@ impl DesktopRuntimeHandle {
                 if inside || st.pointer_down_on_stage {
                     let local_x = (pos.x - sx).clamp(0.0, sw) as f64;
                     let local_y = (pos.y - sy).clamp(0.0, sh) as f64;
+                    // `containers/stage.jsx`: the press starts a drag timer and moving past
+                    // the 3px threshold starts the drag immediately.
+                    let drag_active = st.update_stage_drag(
+                        local_x as f32,
+                        local_y as f32,
+                        [sw, sh],
+                        dt,
+                        primary_down,
+                        primary_pressed,
+                        inside,
+                        ctx,
+                    );
                     let is_down = if primary_pressed && inside {
                         st.pointer_down_on_stage = true;
+                        if !drag_active {
+                            st.stage_drag.begin_press([local_x as f32, local_y as f32]);
+                        }
                         Some(true)
                     } else if primary_released || !primary_down {
                         if st.pointer_down_on_stage {
                             st.pointer_down_on_stage = false;
-                            Some(false)
-                        } else {
-                            None
+                            let was_dragged = st.finish_stage_drag(primary_released, inside);
+                            st.post_pointer_with(
+                                local_x,
+                                local_y,
+                                Some(false),
+                                sw as f64,
+                                sh as f64,
+                                was_dragged,
+                            );
+                            return;
                         }
+                        None
                     } else {
                         None
                     };
@@ -1653,10 +2610,12 @@ impl DesktopRuntimeHandle {
                 }
             } else if st.pointer_down_on_stage && !primary_down {
                 st.pointer_down_on_stage = false;
+                st.finish_stage_drag(false, false);
                 st.post_pointer(0.0, 0.0, Some(false), sw as f64, sh as f64);
             }
         } else if st.pointer_down_on_stage {
             st.pointer_down_on_stage = false;
+            st.finish_stage_drag(false, false);
             st.post_pointer(0.0, 0.0, Some(false), 1.0, 1.0);
         }
     }
@@ -1976,6 +2935,47 @@ pub fn run_smoke_sb3(path: Option<&Path>, realtime_audio: bool) -> Result<SmokeR
         audio_mode,
         stopped,
     })
+}
+
+/// Base64 for the Rust -> V8 asset transport (`host.js` `base64Bytes`).
+fn base64_strict(bytes: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+/// `md5ext` ids referenced by a sprite JSON object from the library (`vm.addSprite` input).
+fn sprite_asset_ids(sprite: &Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(costumes) = sprite.get("costumes").and_then(Value::as_array) {
+        ids.extend(
+            costumes
+                .iter()
+                .filter_map(|costume| costume.get("md5ext").and_then(Value::as_str))
+                .map(str::to_owned),
+        );
+    }
+    if let Some(sounds) = sprite.get("sounds").and_then(Value::as_array) {
+        ids.extend(
+            sounds
+                .iter()
+                .filter_map(|sound| {
+                    sound
+                        .get("md5ext")
+                        .or_else(|| sound.get("md5"))
+                        .and_then(Value::as_str)
+                })
+                .map(str::to_owned),
+        );
+    }
+    ids
+}
+
+/// The image formats `web/asset-actions.js` treats as costumes.
+fn is_image(format: &str) -> bool {
+    matches!(
+        format,
+        "svg" | "png" | "bmp" | "jpg" | "jpeg" | "jfif" | "webp" | "gif"
+    )
 }
 
 fn vm_send_username(vm: &mut NativeRuntime, username: &str) {

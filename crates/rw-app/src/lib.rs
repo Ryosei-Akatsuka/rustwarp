@@ -39,9 +39,13 @@ mod web_assets;
 // (`src/main.rs`), the `paper_minecraft` example harness, and integration tests all drive exactly
 // the same code path the desktop editor uses.
 #[cfg(not(target_arch = "wasm32"))]
+pub mod native_assets;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod native_cloud;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native_host;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_library;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native_media;
 #[cfg(not(target_arch = "wasm32"))]
@@ -54,6 +58,8 @@ pub mod native_restore;
 pub mod native_settings;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod native_smoke_fixture;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_stage_input;
 
 use rw_gui::asset_list::{self, AssetKind};
 use rw_gui::backpack::{self, Backpack, Kind as BackpackKind};
@@ -137,6 +143,15 @@ impl RustWarpApp {
         play: impl Fn(&[f32], u32) -> Option<Box<dyn FnOnce()>> + 'static,
     ) {
         self.sound.set_native_preview(play);
+    }
+
+    /// Mutable editor state for the desktop window shell.
+    ///
+    /// The native shell needs this to run host-side dialogs that must live in the egui modal
+    /// stack (the list monitor column prompt in `native_host.rs`). The Web build keeps those
+    /// flows entirely inside the JS host.
+    pub fn state_mut(&mut self) -> &mut AppState {
+        &mut self.state
     }
 }
 
@@ -796,7 +811,11 @@ impl eframe::App for RustWarpApp {
         if state.tab != EditorTab::Sounds || state.fullscreen {
             self.sound.hide();
         }
-        if state.tab != EditorTab::Costumes || state.fullscreen || state.player_only || state.embedded {
+        let show_paint = state.tab == EditorTab::Costumes
+            && !state.fullscreen && !state.player_only && !state.embedded;
+        #[cfg(target_arch = "wasm32")]
+        web_assets::set_paint_visible(show_paint);
+        if !show_paint {
             self.paint.hide(rt);
         }
 
@@ -1302,7 +1321,28 @@ fn handle_file_drops(
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = (zone_name, want, hd, fitting, rt);
+        use base64::Engine as _;
+        let files: Vec<serde_json::Value> = dropped
+            .iter()
+            .filter(|f| {
+                let (name, mime) = dropped_file_meta(f);
+                settings.file_drop(&name, &mime).is_some_and(want)
+            })
+            .filter_map(|f| {
+                let (name, _) = dropped_file_meta(f);
+                let bytes = f.bytes().ok()?;
+                Some(serde_json::json!({
+                    "name": name,
+                    "bytes": base64::engine::general_purpose::STANDARD.encode(bytes),
+                }))
+            })
+            .collect();
+        if !files.is_empty() {
+            rt.send(rw_core::Command::Raw {
+                method: "dropFiles".into(),
+                args_json: serde_json::json!([zone_name, files, hd, fitting]).to_string(),
+            });
+        }
     }
 }
 

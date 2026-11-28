@@ -53,7 +53,8 @@ build() {
     profile=debug
     if [ "${1:-}" = --release ]; then
         profile=release
-        RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext" \
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
+            RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext" \
             cargo build --locked --target wasm32-unknown-unknown -p rw-app --lib --release $feature_args || return $?
     else
         # Keep Cargo's debug dependencies, but remove DWARF from the final app
