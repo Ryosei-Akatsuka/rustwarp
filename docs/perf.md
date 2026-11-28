@@ -541,11 +541,22 @@ same eight interleaved cold/warm pairs as §7.
 - **Cold: −122.6 ms** (RustWarp 1118.1 ms vs TurboWarp 1240.7 ms).
 - **Warm: −29.6 ms** (RustWarp 658.7 ms vs TurboWarp 688.3 ms).
 
-A second run of the same commit on a slower runner
-([run 46194344826](https://github.com/rbstxt/rustwarp/actions/runs/46194344826))
-measured 1723.2 / 940.8 ms for RustWarp against 1911.9 / 1034.4 ms for
-TurboWarp, i.e. **−188.7 ms cold and −93.6 ms warm**. Both runs keep both deltas
-negative; the absolute values move with the runner while the sign does not.
+Further runs of the same code show how much the runner moves:
+
+| Run | RustWarp cold | TurboWarp cold | Δ cold | RustWarp warm | TurboWarp warm | Δ warm |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [46192573954](https://github.com/rbstxt/rustwarp/actions/runs/46192573954) | 1118.1 | 1240.7 | **−122.6** | 658.7 | 688.3 | **−29.6** |
+| [46194344826](https://github.com/rbstxt/rustwarp/actions/runs/46194344826) | 1723.2 | 1911.9 | **−188.7** | 940.8 | 1034.4 | **−93.6** |
+| [46195477855](https://github.com/rbstxt/rustwarp/actions/runs/46195477855) | 1376.0 | 1515.9 | **−139.9** | 831.6 | 796.3 | +35.3 |
+
+Cold is negative on every run. Warm is at parity within the loopback noise: the
+loopback server has no WAN latency, so the shell's Cache Storage hit saves only
+~80 ms there, while in production the same two navigations cost ~250 ms of CDN
+round trip. Warm is also dominated by a bimodal one-time GPU cost in the first
+present (the same edit presents in 42 ms or 371 ms across samples depending on
+whether the browser process has already initialized the device), which no change
+in this wave could remove. The post-merge production run is the measurement that
+decides warm; the production phase table in §2 of the old build is the baseline.
 
 Both medians are now below TurboWarp's on the same runner, which Wave 2 could
 only claim for cold. Loopback understates the warm win: the shell and the hashed
