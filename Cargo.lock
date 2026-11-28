@@ -2701,6 +2701,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rw-host-core"
+version = "0.1.0"
+dependencies = [
+ "flate2",
+ "rw-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "rw-i18n"
 version = "0.1.0"
 dependencies = [
