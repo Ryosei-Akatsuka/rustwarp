@@ -228,7 +228,10 @@ impl DesktopRuntimeState {
             .filter(|s| !s.is_empty())
             .unwrap_or("Project")
             .to_owned();
-        let file_name = path.file_name().and_then(|s| s.to_str()).map(str::to_owned);
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(str::to_owned);
 
         self.project_title = title;
         self.current_file_path = Some(path.to_path_buf());
@@ -286,8 +289,7 @@ impl DesktopRuntimeState {
             std::thread::sleep(Duration::from_millis(5));
         }
 
-        let bytes =
-            raw_saved.ok_or_else(|| "Timed out waiting for scratch-vm saveProject".to_owned())?;
+        let bytes = raw_saved.ok_or_else(|| "Timed out waiting for scratch-vm saveProject".to_owned())?;
         // Round-trip validate via rw-host-core's pure-Rust ZIP reader/writer so saved files are
         // deterministic and guaranteed to have valid CRC32 + project.json.
         let project = Sb3Project::from_zip_bytes(&bytes)
@@ -303,7 +305,10 @@ impl DesktopRuntimeState {
         std::fs::write(path, &bytes)
             .map_err(|err| format!("Failed to write '{}': {err}", path.display()))?;
         self.current_file_path = Some(path.to_path_buf());
-        let file_name = path.file_name().and_then(|s| s.to_str()).map(str::to_owned);
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(str::to_owned);
         self.pending_events.push(Event::FileSystemAccessChanged {
             available: true,
             handle_name: file_name,
@@ -324,10 +329,7 @@ impl DesktopRuntimeState {
             return;
         };
         if let Err(err) = self.load_sb3_file(&path) {
-            log::error!(
-                "[rw-native-host] failed to load '{}': {err}",
-                path.display()
-            );
+            log::error!("[rw-native-host] failed to load '{}': {err}", path.display());
             self.pending_events.push(Event::ProjectLoadError {
                 kind: ProjectLoadErrorKind::Invalid,
                 message: err,
@@ -378,8 +380,7 @@ impl DesktopRuntimeState {
         });
         match self.save_sb3_to_file(&path) {
             Ok(_) => {
-                self.pending_events
-                    .push(Event::ProjectSaved { bytes: Vec::new() });
+                self.pending_events.push(Event::ProjectSaved { bytes: Vec::new() });
             }
             Err(message) => {
                 log::error!("[rw-native-host] save failed: {message}");
@@ -489,8 +490,8 @@ impl DesktopRuntimeState {
                     .iter()
                     .map(|(k, v)| (k.clone(), v.len()))
                     .collect();
-                let project_size =
-                    serde_json::to_vec(&parsed.project_json).map_or(bytes.len(), |v| v.len());
+                let project_size = serde_json::to_vec(&parsed.project_json)
+                    .map_or(bytes.len(), |v| v.len());
                 let [w, h] = self.vm.stage_renderer().native_size();
                 let (id, evicted) = self.restore_points.add_snapshot(
                     RestorePointInput {
@@ -867,11 +868,7 @@ impl Runtime for DesktopNativeRuntime {
 
 impl DesktopRuntimeHandle {
     pub fn play_editor_preview(&self, samples: &[f32], rate: u32) -> Option<Box<dyn FnOnce()>> {
-        let voice = self
-            .inner
-            .borrow_mut()
-            .vm
-            .play_editor_preview(samples, rate)?;
+        let voice = self.inner.borrow_mut().vm.play_editor_preview(samples, rate)?;
         let inner = Rc::downgrade(&self.inner);
         Some(Box::new(move || {
             if let Some(inner) = inner.upgrade() {
@@ -1256,10 +1253,7 @@ pub fn run_smoke_sb3(path: Option<&Path>, realtime_audio: bool) -> Result<SmokeR
     let pixels = rgba.as_chunks::<4>().0;
     let non_white_pixels = pixels.iter().filter(|pixel| pixel[..3] != [255; 3]).count();
     // The default bubble's text color from scratch-render/src/TextBubbleSkin.js.
-    let bubble_text_pixels = pixels
-        .iter()
-        .filter(|pixel| pixel[..3] == [0x57, 0x5e, 0x75])
-        .count();
+    let bubble_text_pixels = pixels.iter().filter(|pixel| pixel[..3] == [0x57, 0x5e, 0x75]).count();
     let bitmap_visible = pixels.iter().any(|pixel| pixel[..3] == [180, 30, 215]);
     let (audio_mode, nonzero_mix_samples) = rt.with_state_mut(|st| {
         let audio = st.vm.audio_engine_mut();
@@ -1427,9 +1421,7 @@ mod tests {
         rt.load_sb3_bytes(&sb3).expect("load pen motion sb3");
         let load_events = rt.poll();
         assert!(
-            load_events
-                .iter()
-                .any(|e| matches!(e, Event::ProjectLoaded)),
+            load_events.iter().any(|e| matches!(e, Event::ProjectLoaded)),
             "expected Event::ProjectLoaded, got {load_events:?}"
         );
 
@@ -1455,8 +1447,10 @@ mod tests {
     #[test]
     fn headless_sb3_roundtrip_and_cli_smoke_runner_succeed() {
         let sb3 = build_svg_sprite_sb3();
-        let tmp_path =
-            std::env::temp_dir().join(format!("rustwarp_stage6_smoke_{}.sb3", std::process::id()));
+        let tmp_path = std::env::temp_dir().join(format!(
+            "rustwarp_stage6_smoke_{}.sb3",
+            std::process::id()
+        ));
         std::fs::write(&tmp_path, &sb3).expect("write temp sb3");
 
         let report = run_smoke_sb3(Some(&tmp_path), false).expect("run_smoke_sb3");
@@ -1958,9 +1952,7 @@ mod tests {
         }
         let startup_events = rt.poll();
         assert!(
-            !startup_events
-                .iter()
-                .any(|e| matches!(e, Event::Error { .. })),
+            !startup_events.iter().any(|e| matches!(e, Event::Error { .. })),
             "startup UI commands must not emit errors: {startup_events:?}"
         );
 
@@ -1972,9 +1964,7 @@ mod tests {
         let _ = rt.poll();
         rt.with_state_mut(|st| {
             assert_eq!(st.monitor_layout.stage_size(), (640.0, 360.0));
-            let rect = st
-                .monitor_layout
-                .place_and_add_monitor("score", (100.0, 24.0));
+            let rect = st.monitor_layout.place_and_add_monitor("score", (100.0, 24.0));
             assert_eq!(rect, MonitorRect::new(5.0, 5.0, 100.0, 24.0));
         });
 

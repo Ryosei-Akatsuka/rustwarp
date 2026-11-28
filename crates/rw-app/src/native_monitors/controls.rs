@@ -132,7 +132,7 @@ impl MonitorUi {
             return;
         }
         let response = ui
-            .interact(rect, ui.id().with("header"), Sense::click_and_drag())
+            .interact(rect, ui.scope_id().with("header"), Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::Grab);
         self.drag(
             &response,
@@ -350,7 +350,7 @@ impl ListUi<'_, '_> {
             if editable
                 && self
                     .ui
-                    .interact(add_rect, self.ui.id().with("add"), Sense::click())
+                    .interact(add_rect, self.ui.scope_id().with("add"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .clicked()
             {
@@ -361,7 +361,11 @@ impl ListUi<'_, '_> {
             if editable {
                 let resize = self
                     .ui
-                    .interact(resize_rect, self.ui.id().with("resize"), Sense::drag())
+                    .interact(
+                        resize_rect,
+                        self.ui.scope_id().with("resize"),
+                        Sense::drag(),
+                    )
                     .on_hover_cursor(CursorIcon::ResizeNwSe);
                 // The footer uses the current model value while the list is resized.
                 view.drag(
@@ -489,7 +493,11 @@ impl ListUi<'_, '_> {
                             );
                             if editable
                                 && ui
-                                    .interact(value, ui.id().with(("item", index)), Sense::click())
+                                    .interact(
+                                        value,
+                                        ui.scope_id().with(("item", index)),
+                                        Sense::click(),
+                                    )
                                     .clicked()
                             {
                                 if let Some(edit) = &view.edit {
@@ -501,7 +509,7 @@ impl ListUi<'_, '_> {
                         }
                     }
                 });
-        view.scroll_offset = Some(output.state.offset.y);
+        view.scroll_offset = Some(output.state.offset().y);
     }
 
     fn edit_row(
@@ -520,10 +528,18 @@ impl ListUi<'_, '_> {
             rect.max,
         );
         let input = Rect::from_min_max(rect.min, pos2(remove.left(), rect.bottom()));
-        let input_id = ui.id().with(("list_edit", edit.index));
-        let just_focused = std::mem::replace(&mut edit.focus, false);
+        let input_id = ui.scope_id().with(("list_edit", edit.index));
+        let just_focused = std::mem::take(&mut edit.focus);
         if just_focused {
             ui.memory_mut(|memory| memory.request_focus(input_id));
+            let mut state = egui::TextEdit::load_state(ui.ctx(), input_id).unwrap_or_default();
+            state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(edit.text.chars().count()),
+                )));
+            state.store(ui.ctx(), input_id);
         }
         ui.painter()
             .rect_filled(rect, RADIUS as u8, self.surface.theme.ui_primary);
@@ -536,7 +552,7 @@ impl ListUi<'_, '_> {
                 .margin(egui::Margin::ZERO)
                 .font(font.clone())
                 .text_color(text_color)
-                .frame(false),
+                .frame(egui::Frame::NONE),
         );
         ui.painter().text(
             remove.center(),
@@ -546,7 +562,11 @@ impl ListUi<'_, '_> {
             text_color,
         );
         let remove_response = ui
-            .interact(remove, ui.id().with(("remove", edit.index)), Sense::click())
+            .interact(
+                remove,
+                ui.scope_id().with(("remove", edit.index)),
+                Sense::click(),
+            )
             .on_hover_cursor(CursorIcon::PointingHand);
         if remove_response.is_pointer_button_down_on()
             && ui.input(|input| input.pointer.primary_pressed())
