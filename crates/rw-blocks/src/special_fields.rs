@@ -3,9 +3,29 @@
 
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 
+// THUMBNAIL_SIZE(26) + ARROW_SIZE(12) + DROPDOWN_ARROW_PADDING(8) * 1.5 = 50 (scratch-blocks/core/field_matrix.js:211-212)
 pub(crate) const MATRIX_WIDTH: f32 = 50.0;
-const GRID_X: usize = 5;
+const GRID_X: usize = 5; // scratch-blocks/core/field_matrix.js:225
 const CELL_COUNT: usize = GRID_X * GRID_X;
+const MATRIX_NODE_SIZE: f32 = 18.0; // scratch-blocks/core/field_matrix.js:167
+const MATRIX_NODE_RADIUS: f32 = 4.0; // scratch-blocks/core/field_matrix.js:174
+const MATRIX_NODE_PAD: f32 = 5.0; // scratch-blocks/core/field_matrix.js:181
+const MATRIX_STAGE_SIZE: f32 = 5.0 * (MATRIX_NODE_SIZE + MATRIX_NODE_PAD) + MATRIX_NODE_PAD; // 120px
+const ANGLE_HALF: f32 = 60.0; // scratch-blocks/core/field_angle.js:80 (120 / 2)
+const ANGLE_HANDLE_RADIUS: f32 = 10.0; // scratch-blocks/core/field_angle.js:114
+const ANGLE_HANDLE_GLOW_WIDTH: f32 = 3.0; // scratch-blocks/core/field_angle.js:125
+const ANGLE_RADIUS: f32 = ANGLE_HALF - ANGLE_HANDLE_RADIUS - ANGLE_HANDLE_GLOW_WIDTH; // 47px (scratch-blocks/core/field_angle.js:131-132)
+const ANGLE_CENTER_RADIUS: f32 = 2.0; // scratch-blocks/core/field_angle.js:137
+const ANGLE_ROUND_STEP: f32 = 15.0; // scratch-blocks/core/field_angle.js:75
+const NOTE_TOP_MENU_HEIGHT: f32 = 27.0; // 32 - INSET(5) (scratch-blocks/core/field_note.js:172,179)
+const NOTE_WHITE_KEY_HEIGHT: f32 = 72.0; // scratch-blocks/core/field_note.js:249
+const NOTE_BLACK_KEY_COLOR: Color32 = Color32::from_rgb(0x32, 0x31, 0x33); // scratch-blocks/core/field_note.js:221 (#323133)
+const NOTE_BLACK_KEY_STROKE: Color32 = Color32::from_rgb(0x55, 0x55, 0x55); // scratch-blocks/core/field_note.js:228 (#555555)
+const NOTE_KEY_SELECTED_COLOR: Color32 = Color32::from_rgb(0xB0, 0xD6, 0xFF); // scratch-blocks/core/field_note.js:235 (#b0d6ff)
+const NUMPAD_DROPDOWN_WIDTH: f32 = 168.0; // scratch-blocks/core/field_number.js:82
+const NUMPAD_BUTTON_SIZE: f32 = 48.0; // scratch-blocks/core/css.js:306-307
+const NUMPAD_BUTTON_MARGIN: f32 = 4.0; // scratch-blocks/core/css.js:308
+const NUMPAD_BUTTON_RADIUS: f32 = 4.0; // scratch-blocks/core/css.js:309
 
 pub(crate) fn matrix(value: &str) -> [bool; CELL_COUNT] {
     let mut cells = [false; CELL_COUNT];
@@ -26,20 +46,22 @@ pub(crate) fn edit_matrix(
     off: Color32,
 ) {
     let mut cells = matrix(value);
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(120.0), Sense::click_and_drag());
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::splat(MATRIX_STAGE_SIZE), Sense::click_and_drag());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let pressed = ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary));
     let down = ui.input(|input| input.pointer.primary_down());
     if !down {
         *painting = None;
     }
+    let pitch = MATRIX_NODE_SIZE + MATRIX_NODE_PAD;
     if let Some(pointer) = response
         .interact_pointer_pos()
-        .filter(|point| rect.shrink(2.5).contains(*point))
+        .filter(|point| rect.shrink(MATRIX_NODE_PAD * 0.5).contains(*point))
     {
-        let at = pointer - rect.min - Vec2::splat(2.5);
-        let col = ((at.x / 23.0) as usize).min(GRID_X - 1);
-        let row = ((at.y / 23.0) as usize).min(GRID_X - 1);
+        let at = pointer - rect.min - Vec2::splat(MATRIX_NODE_PAD * 0.5);
+        let col = ((at.x / pitch) as usize).min(GRID_X - 1);
+        let row = ((at.y / pitch) as usize).min(GRID_X - 1);
         let index = row * GRID_X + col;
         if pressed || response.drag_started() && painting.is_none() {
             *painting = Some(!cells[index]);
@@ -49,9 +71,15 @@ pub(crate) fn edit_matrix(
         }
     }
     for (index, lit) in cells.iter().enumerate() {
-        let cell = Rect::from_min_size(rect.min + cell_origin(index, 18.0, 5.0), Vec2::splat(18.0));
-        ui.painter()
-            .rect_filled(cell, 4.0, if *lit { Color32::WHITE } else { off });
+        let cell = Rect::from_min_size(
+            rect.min + cell_origin(index, MATRIX_NODE_SIZE, MATRIX_NODE_PAD),
+            Vec2::splat(MATRIX_NODE_SIZE),
+        );
+        ui.painter().rect_filled(
+            cell,
+            MATRIX_NODE_RADIUS,
+            if *lit { Color32::WHITE } else { off },
+        );
     }
     ui.horizontal(|ui| {
         if ui
@@ -82,20 +110,24 @@ pub(crate) fn edit_angle(
 ) -> bool {
     let mut changed = false;
     let angle_deg = value.trim().parse::<f32>().unwrap_or(90.0);
-    let (rect, dial) = ui.allocate_exact_size(vec2(120.0, 120.0), Sense::click_and_drag());
+    let (rect, dial) = ui.allocate_exact_size(
+        Vec2::splat(ANGLE_HALF * 2.0), // 120x120 (scratch-blocks/core/field_angle.js:197-198)
+        Sense::click_and_drag(),
+    );
     if dial.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     } else if dial.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
     }
     let center = rect.center();
-    let radius = 47.0_f32;
+    let radius = ANGLE_RADIUS;
     let painter = ui.painter();
 
-    // Base dial circle in colourSecondary with 1px colourTertiary border.
+    // Base dial circle in colourSecondary with 1px colourTertiary border (field_angle.js:200-206).
     painter.circle(center, radius, colors[1], Stroke::new(1.0, colors[2]));
 
     // Swept wedge gauge from 0 deg (12 o'clock, clockwise positive) to current angle.
+    // .blocklyAngleGauge { fill: #fff; fill-opacity: 0.20; } (scratch-blocks/core/css.js:827-830)
     let norm = ((angle_deg + 180.0).rem_euclid(360.0)) - 180.0;
     let sweep_deg = if (norm + 180.0).abs() < 1e-4 { 180.0 } else { norm };
     if sweep_deg.abs() > 0.5 {
@@ -113,19 +145,19 @@ pub(crate) fn edit_angle(
         ));
     }
 
-    // 24 tick marks around circumference every 15 deg (major ticks at 0/90/180/-90).
+    // 24 tick marks around circumference every 15 deg, x1=HALF+RADIUS-13..x2=HALF+RADIUS-7
+    // (scratch-blocks/core/field_angle.js:225-235; .blocklyAngleMarks stroke-opacity: 0.5, css.js:821-825).
     for i in 0..24 {
-        let deg = i as f32 * 15.0;
+        let deg = i as f32 * ANGLE_ROUND_STEP;
         let rad = deg.to_radians();
         let dir = vec2(rad.sin(), -rad.cos());
-        let len = if i % 6 == 0 { 6.0 } else { 3.0 };
         painter.line_segment(
-            [center + dir * (radius - len), center + dir * radius],
-            Stroke::new(1.0, Color32::from_white_alpha(170)),
+            [center + dir * (radius - 13.0), center + dir * (radius - 7.0)],
+            Stroke::new(1.0, Color32::from_white_alpha(128)),
         );
     }
 
-    // Dashed 0 deg vertical reference line from center to top.
+    // Fixed 0 deg vertical reference line from center to top (field_angle.js:216-223).
     for step in (0..((radius - 4.0) as i32)).step_by(6) {
         let y0 = center.y - step as f32;
         let y1 = (y0 - 3.0).max(center.y - radius);
@@ -135,18 +167,22 @@ pub(crate) fn edit_angle(
         );
     }
 
-    // Solid moving radius line and center dot.
+    // Solid moving radius line and center dot (field_angle.js:210-214,237-241).
     let rad = sweep_deg.to_radians();
     let dir = vec2(rad.sin(), -rad.cos());
     let handle_pos = center + dir * radius;
     painter.line_segment([center, handle_pos], Stroke::new(1.5, Color32::WHITE));
-    painter.circle_filled(center, 2.0, Color32::WHITE);
+    painter.circle_filled(center, ANGLE_CENTER_RADIUS, Color32::WHITE);
 
-    // Draggable white handle (r = 10) with 3px soft shadow + rotated direction arrow.
-    painter.circle_filled(handle_pos, 13.0, Color32::from_black_alpha(38));
+    // Draggable white handle (HANDLE_RADIUS=10, HANDLE_GLOW_WIDTH=3; field_angle.js:114,125).
+    painter.circle_filled(
+        handle_pos,
+        ANGLE_HANDLE_RADIUS + ANGLE_HANDLE_GLOW_WIDTH,
+        Color32::from_black_alpha(38),
+    );
     painter.circle(
         handle_pos,
-        10.0,
+        ANGLE_HANDLE_RADIUS,
         Color32::WHITE,
         Stroke::new(1.0, colors[2]),
     );
@@ -164,7 +200,7 @@ pub(crate) fn edit_angle(
     {
         let delta = at - center;
         let raw_deg = delta.x.atan2(-delta.y).to_degrees();
-        let mut snapped = (raw_deg / 15.0).round() * 15.0;
+        let mut snapped = (raw_deg / ANGLE_ROUND_STEP).round() * ANGLE_ROUND_STEP;
         if snapped <= -180.0 {
             snapped = 180.0;
         } else if snapped == 0.0 {
@@ -218,7 +254,7 @@ pub(crate) fn edit_note(
             .clamp(0.0, MAX)
             .floor() as i32;
         ui.add_sized(
-            [width - 68.0, 27.0],
+            [width - 68.0, NOTE_TOP_MENU_HEIGHT],
             egui::Label::new(format!("{} ({cur_pitch})", PITCH[cur_pitch as usize % 12])),
         );
         if ui
@@ -238,7 +274,8 @@ pub(crate) fn edit_note(
     });
     *displayed_octave = Some(next_octave);
     let base = next_octave * 12;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 72.0), Sense::click_and_drag());
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(width, NOTE_WHITE_KEY_HEIGHT), Sense::click_and_drag());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let key_width = width / 8.0;
     let whites = [0, 2, 4, 5, 7, 9, 11, 12];
@@ -249,7 +286,7 @@ pub(crate) fn edit_note(
             (
                 Rect::from_min_size(
                     rect.min + vec2(index as f32 * key_width, 0.0),
-                    vec2(key_width, 72.0),
+                    vec2(key_width, NOTE_WHITE_KEY_HEIGHT),
                 ),
                 base + pitch,
             )
@@ -292,20 +329,26 @@ pub(crate) fn edit_note(
         .clamp(0.0, MAX)
         .floor() as i32;
     for (index, (key, pitch)) in white_keys.iter().chain(&black_keys).enumerate() {
+        let is_white = index < whites.len();
         let color = if *pitch > MAX_I {
             Color32::GRAY
         } else if active_pitch == *pitch {
-            Color32::from_rgb(218, 181, 255)
-        } else if index < whites.len() {
+            NOTE_KEY_SELECTED_COLOR
+        } else if is_white {
             Color32::WHITE
         } else {
-            Color32::from_gray(40)
+            NOTE_BLACK_KEY_COLOR
+        };
+        let stroke_color = if is_white {
+            Color32::BLACK
+        } else {
+            NOTE_BLACK_KEY_STROKE
         };
         ui.painter().rect(
             *key,
             6.0,
             color,
-            Stroke::new(1.0, Color32::BLACK),
+            Stroke::new(1.0, stroke_color),
             StrokeKind::Inside,
         );
         if (index == 0 || index == 7) && *pitch <= MAX_I {
@@ -335,7 +378,11 @@ pub(crate) fn edit_keypad(
     let negative = arg.min.is_none_or(|min| min < 0.0);
     let decimal = arg.precision.is_none_or(|precision| precision < 1.0);
     let rows = if negative { 5.0 } else { 4.0 };
-    let (board, _) = ui.allocate_exact_size(vec2(168.0, rows * 56.0), Sense::hover());
+    let cell_pitch = NUMPAD_BUTTON_SIZE + NUMPAD_BUTTON_MARGIN * 2.0; // 48 + 2*4 = 56px (scratch-blocks/core/css.js:306-308)
+    let (board, _) = ui.allocate_exact_size(
+        vec2(NUMPAD_DROPDOWN_WIDTH, rows * cell_pitch),
+        Sense::hover(),
+    );
     for (index, label) in [
         "7", "8", "9", "4", "5", "6", "1", "2", "3", ".", "0", "-", "", "⌫",
     ]
@@ -353,10 +400,10 @@ pub(crate) fn edit_keypad(
         let rect = Rect::from_min_size(
             board.min
                 + vec2(
-                    (slot % 3) as f32 * 56.0 + 4.0,
-                    (slot / 3) as f32 * 56.0 + 4.0,
+                    (slot % 3) as f32 * cell_pitch + NUMPAD_BUTTON_MARGIN,
+                    (slot / 3) as f32 * cell_pitch + NUMPAD_BUTTON_MARGIN,
                 ),
-            Vec2::splat(48.0),
+            Vec2::splat(NUMPAD_BUTTON_SIZE),
         );
         let response = ui
             .interact(rect, text_id.with(("key", label)), Sense::click())
@@ -368,7 +415,7 @@ pub(crate) fn edit_keypad(
         };
         ui.painter().rect(
             rect,
-            4.0,
+            NUMPAD_BUTTON_RADIUS,
             fill,
             Stroke::new(1.0, colors[2]),
             StrokeKind::Inside,
@@ -398,7 +445,8 @@ pub(crate) fn edit_keypad(
                 rect.center(),
                 Align2::CENTER_CENTER,
                 label,
-                rw_theme::text::TextStyle::gui(16.0).weight(rw_theme::text::Weight::SemiBold),
+                rw_theme::text::TextStyle::gui(crate::geometry::FIELD_TEXT_FONT_SIZE)
+                    .weight(rw_theme::text::Weight::SemiBold),
                 text_color,
             );
         }

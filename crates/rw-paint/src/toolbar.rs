@@ -25,10 +25,50 @@ macro_rules! asset {
     };
 }
 
-const LABELED_HEIGHT: f32 = 46.0;
-const OPTIONS_HEIGHT: f32 = 48.0;
-const SMALL_BUTTON: f32 = 32.1875;
-const MIN_EDITOR_WIDTH: f32 = 524.0;
+const GRID_UNIT: f32 = 4.0; // scratch-paint css/units.css:12 ($grid-unit: .25rem)
+const FULL_SIZE_PAINT: f32 = 1256.0; // scratch-paint css/units.css:26 ($full-size-paint: 1256px)
+const FULL_SIZE_EDITOR_MIN_WIDTH: f32 = 1274.0; // scratch-paint lib/layout-constants.js:2 (fullSizeEditorMinWidth: 1274)
+const BORDER_RADIUS: f32 = 4.0; // scratch-paint components/paint-editor/paint-editor.css:49, components/fixed-tools/fixed-tools.css:28, components/tool-select-base/tool-select-base.css:5 (0.25rem)
+const LABELED_HEIGHT: f32 = 46.0; // scratch-paint components/paint-editor/paint-editor.css:46 (2.85rem), components/labeled-icon-button/labeled-icon-button.css:10,20,31-32
+const OPTIONS_HEIGHT: f32 = 48.0; // scratch-paint components/mode-tools/mode-tools.css:7 (min-height: 3rem)
+const SMALL_BUTTON: f32 = 32.1875; // scratch-paint components/paint-editor/paint-editor.css:53-56,104-106, components/fixed-tools/fixed-tools.css:32-35,83-86 (padding .35rem + icon 1.25rem + border 1px)
+const SMALL_BUTTON_ICON: f32 = 20.0; // scratch-paint components/paint-editor/paint-editor.css:105-106, components/fixed-tools/fixed-tools.css:84-85 (1.25rem)
+const MIN_EDITOR_WIDTH: f32 = 524.0; // scratch-paint components/paint-editor/paint-editor.css:29 (min-width: 524px)
+const MODE_SELECTOR_WIDE: f32 = 120.0; // scratch-paint components/paint-editor/paint-editor.css:144 (max-width: 7.5rem)
+const MODE_BUTTON_SIZE: f32 = 40.0; // scratch-paint components/tool-select-base/tool-select-base.css:14,28-29 (padding 4px + icon 2rem)
+const CANVAS_CONTROLS_HEIGHT: f32 = 36.0; // scratch-paint components/paint-editor/paint-editor.css:168 (height: 36px)
+const BITMAP_BUTTON_RADIUS: f32 = 5.0; // scratch-paint components/paint-editor/paint-editor.css:175 (border-radius: 5px)
+const COSTUME_INPUT_WIDTH: f32 = 128.0; // scratch-paint components/fixed-tools/fixed-tools.css:11 (width: 8rem)
+const INPUT_HEIGHT: f32 = 32.0; // scratch-paint components/forms/input.css:13 (height: 2rem)
+const INPUT_RADIUS: u8 = 16; // scratch-paint components/forms/input.css:25 (border-radius: 2rem -> pill radius height/2 = 16px)
+const INPUT_SMALL_RANGE_WIDTH: f32 = 64.0; // scratch-paint components/forms/input.css:58 (width: 4rem)
+const COLOR_BUTTON_WIDTH: f32 = 48.0; // scratch-paint components/color-button/color-button.css:5 (width: 3rem)
+const COLOR_SWATCH_WIDTH: f32 = 32.0; // scratch-paint components/color-button/color-button.css:13 (flex-basis: 2rem)
+const FONT_DROPDOWN_WIDTH: f32 = 136.0; // scratch-paint components/font-dropdown/font-dropdown.css:11,44 (width: 8.5rem)
+const DROPDOWN_RADIUS: f32 = 5.0; // scratch-paint components/dropdown/dropdown.css:7 (border-radius: 5px)
+const DROPDOWN_CARET_SIZE: f32 = 8.0; // scratch-paint components/dropdown/dropdown.css:19-20 (0.5rem)
+const SLIDER_WIDTH: f32 = 150.0; // scratch-paint components/forms/slider.css:4, components/forms/slider.jsx:9 (150px)
+const SLIDER_HEIGHT: f32 = 22.0; // scratch-paint components/forms/slider.css:3 (22px)
+const SLIDER_RADIUS: f32 = 11.0; // scratch-paint components/forms/slider.css:7 (border-radius: 11px)
+const SLIDER_HANDLE_WIDTH: f32 = 26.0; // scratch-paint components/forms/slider.css:17-18, components/forms/slider.jsx:10 (26px)
+const SLIDER_HANDLE_RADIUS: f32 = SLIDER_HANDLE_WIDTH / 2.0; // 13px
+const SLIDER_HANDLE_SHADOW_SPREAD: f32 = 4.0; // scratch-paint components/forms/slider.css:23 (box-shadow: 0 0 0 4px rgba(0, 0, 0, 0.15))
+const SLIDER_HANDLE_SHADOW_ALPHA: u8 = 38; // scratch-paint components/forms/slider.css:23 (rgba(0, 0, 0, 0.15))
+const POPOVER_INNER_WIDTH: f32 = SLIDER_WIDTH + 2.0 * (2.0 * GRID_UNIT); // scratch-paint components/forms/slider.css:2,4 (150px + 8px*2 margin = 166px)
+const SWATCH_OUTER_SIZE: f32 = 26.0; // scratch-paint components/color-picker/color-picker.css:66-70 (1.5rem + 1px*2 content-box border)
+const LARGE_SWATCH_SIZE: f32 = 32.0; // scratch-paint components/color-picker/color-picker.css:81-82 (2rem)
+const ACTIVE_SWATCH_RING: f32 = 3.0; // scratch-paint components/color-picker/color-picker.css:87 (box-shadow: 0 0 0 3px $looks-transparent)
+const COLOR_READOUT_WIDTH: f32 = 54.0; // scratch-paint components/tw-color-readout/tw-color-readout.css:2 (28px) + components/forms/input.css:14,22 (padding 12px*2 + border 1px*2)
+const COLOR_READOUT_HEIGHT: f32 = 18.0; // scratch-paint components/tw-color-readout/tw-color-readout.css:3 (16px) + components/forms/input.css:22 (border 1px*2)
+const COLOR_READOUT_MARGIN: f32 = 10.0; // scratch-paint components/tw-color-readout/tw-color-readout.css:10 (margin-left: 10px)
+const DISABLED_BUTTON_ALPHA: u8 = 128; // scratch-paint components/button/button.css:16 (.mod-disabled opacity: .5)
+const DISABLED_INPUT_GROUP_OPACITY: f32 = 0.3; // scratch-paint components/input-group/input-group.css:18 (.disabled opacity: 0.3)
+const MAX_STROKE_WIDTH: f64 = 100.0; // scratch-paint reducers/stroke-width.js:6 (MAX_STROKE_WIDTH = 100)
+const FONT_SIZE_LABEL: f32 = 10.0; // scratch-paint components/forms/label.css:10, components/labeled-icon-button/labeled-icon-button.css:32 (0.625rem)
+const FONT_SIZE_PICKER_HEADER: f32 = 10.4; // scratch-paint components/color-picker/color-picker.css:43 (0.65rem)
+const FONT_SIZE_INPUT: f32 = 12.0; // scratch-paint components/forms/input.css:17, components/paint-editor/paint-editor.css:179 (0.75rem)
+const FONT_SIZE_DROPDOWN: f32 = 12.8; // scratch-paint components/font-dropdown/font-dropdown.css:33 (.8rem)
+const FONT_SIZE_MENU_ITEM: f32 = 16.0; // scratch-paint components/font-dropdown/font-dropdown.css:42 (1rem)
 pub(crate) const FORMAT_ROW_DELTA: f32 = LABELED_HEIGHT - (SMALL_BUTTON + 1.0);
 const CARET: Icon = asset!("dropdown/dropdown-caret.svg");
 const UNDO: Icon = asset!("fixed-tools/icons/undo.svg");
@@ -217,10 +257,11 @@ fn show_inner(
     mut addons: Option<(&rw_addons::SettingsStore, &mut rw_addons::paint::PaintAddons)>,
     rtl: bool,
 ) {
-    let wide_modes = ui.ctx().content_rect().width() > 1256.0;
-    let wide_fixed = ui.ctx().content_rect().width() >= 1274.0;
-    let pad = if wide_modes { 12.0 } else { 4.0 };
-    let editor_rect = content.shrink2(vec2(pad, 12.0));
+    let wide_modes = ui.ctx().content_rect().width() > FULL_SIZE_PAINT;
+    let wide_fixed = ui.ctx().content_rect().width() >= FULL_SIZE_EDITOR_MIN_WIDTH;
+    // scratch-paint components/paint-editor/paint-editor.css:10,195 (padding: calc(3 * $grid-unit), narrow horizontal $grid-unit)
+    let pad = if wide_modes { 3.0 * GRID_UNIT } else { GRID_UNIT };
+    let editor_rect = content.shrink2(vec2(pad, 3.0 * GRID_UNIT));
     let mut body = ui.new_child(egui::UiBuilder::new().max_rect(editor_rect));
     body.set_clip_rect(clip);
     body.spacing_mut().item_spacing = Vec2::ZERO;
@@ -230,11 +271,13 @@ fn show_inner(
         LABELED_HEIGHT
     };
     let first = Rect::from_min_size(editor_rect.min, vec2(editor_rect.width(), fixed_height));
+    // scratch-paint components/paint-editor/paint-editor.css:33 (.row + .row margin-top: calc(2 * $grid-unit) = 8px)
     let second = Rect::from_min_size(
-        first.left_bottom() + vec2(0.0, 8.0),
+        first.left_bottom() + vec2(0.0, 2.0 * GRID_UNIT),
         vec2(editor_rect.width(), OPTIONS_HEIGHT),
     );
-    let rule_y = second.bottom() + 8.5;
+    // scratch-paint components/paint-editor/paint-editor.css:20-21 (padding-bottom: 8px + 1px dashed border)
+    let rule_y = second.bottom() + 2.0 * GRID_UNIT + 0.5;
     fixed(editor, &mut body, first, theme, wide_fixed, rtl);
     options(editor, &mut body, second, theme, wide_modes, rtl);
     dashed(
@@ -243,9 +286,15 @@ fn show_inner(
         pos2(editor_rect.right(), rule_y),
         theme,
     );
-    let y = rule_y + 20.5;
-    let tools = if wide_modes { 120.0 } else { 40.0 };
-    let gap = if wide_modes { 8.0 } else { 4.0 };
+    // scratch-paint components/paint-editor/paint-editor.css:28 (.top-align-row padding-top: calc(5 * $grid-unit) = 20px)
+    let y = rule_y + 5.0 * GRID_UNIT + 0.5;
+    let tools = if wide_modes {
+        MODE_SELECTOR_WIDE
+    } else {
+        MODE_BUTTON_SIZE
+    };
+    // scratch-paint components/paint-editor/paint-editor.css:128-129,204-205 (wide 2*$grid-unit = 8px, narrow $grid-unit = 4px)
+    let gap = if wide_modes { 2.0 * GRID_UNIT } else { GRID_UNIT };
     let modes_x = if rtl {
         editor_rect.right() - tools
     } else {
@@ -262,10 +311,15 @@ fn show_inner(
         let r = (editor_rect.right() - gap).max(l + 1.0);
         (l, r)
     };
-    let bottom = (editor_rect.bottom() - 40.0).max(y + 1.0);
+    // scratch-paint components/paint-editor/paint-editor.css:168-169 (.canvas-controls height: 36px + margin-top: 4px = 40px)
+    let controls_total_h = CANVAS_CONTROLS_HEIGHT + GRID_UNIT;
+    let bottom = (editor_rect.bottom() - controls_total_h).max(y + 1.0);
     let canvas_rect = Rect::from_min_max(pos2(left, y), pos2(right, bottom));
     if canvas_rect.width() > 3.0 {
-        let controls = Rect::from_min_max(pos2(left, bottom + 4.0), pos2(right, bottom + 40.0));
+        let controls = Rect::from_min_max(
+            pos2(left, bottom + GRID_UNIT),
+            pos2(right, bottom + controls_total_h),
+        );
         let snap_on = addons
             .as_ref()
             .is_some_and(|(settings, _)| settings.enabled("paint-snap"));
@@ -371,7 +425,8 @@ fn button(ui: &Ui, rect: Rect, spec: &ButtonSpec, theme: &Theme) -> Response {
         },
     );
     if spec.selected || (spec.enabled && response.is_pointer_button_down_on()) {
-        ui.painter().rect_filled(rect, 4.0, theme.looks_transparent);
+        ui.painter()
+            .rect_filled(rect, BORDER_RADIUS, theme.looks_transparent);
     }
     if spec.enabled {
         response.on_hover_cursor(CursorIcon::PointingHand)
@@ -454,12 +509,16 @@ fn group(
                 );
             }
         }
+        // scratch-paint components/paint-editor/paint-editor.css:55,105-106 (padding: .35rem = 5.6px; +1px left border on first button)
         let icon_left = rect.left() + if is_first { 6.59375 } else { 5.59375 };
         spec.icon.paint_ex_themed(
             ui,
-            Rect::from_min_size(pos2(icon_left, rect.center().y - 10.0), Vec2::splat(20.0)),
+            Rect::from_min_size(
+                pos2(icon_left, rect.center().y - SMALL_BUTTON_ICON / 2.0),
+                Vec2::splat(SMALL_BUTTON_ICON),
+            ),
             recolor.then_some(theme.looks_secondary),
-            if spec.enabled { 255 } else { 128 },
+            if spec.enabled { 255 } else { DISABLED_BUTTON_ALPHA },
             spec.flip_x,
             theme,
         );
@@ -472,7 +531,8 @@ fn group(
 }
 
 fn labeled_width(ui: &Ui, label: &str) -> f32 {
-    let style = TextStyle::gui(10.0).line_height(12.0);
+    // scratch-paint components/labeled-icon-button/labeled-icon-button.css:10,13,32 (padding-x .325rem*2 = 10.4px, min-width: 3rem = 48px, font-size: .625rem = 10px)
+    let style = TextStyle::gui(FONT_SIZE_LABEL).line_height(12.0);
     (text::measure(ui.ctx(), label, style).x + 10.4).max(48.0)
 }
 
@@ -540,6 +600,7 @@ fn labeled_fitted(
             line_y += line.height;
         }
     } else {
+        // scratch-paint components/labeled-icon-button/labeled-icon-button.css:10,19-20,31-32 (pad-top 4px + icon 24px + margin-top 2px + 10px label)
         spec.icon.paint_ex_themed(
             ui,
             Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0), Vec2::splat(24.0)),
@@ -561,23 +622,28 @@ fn labeled_fitted(
 }
 
 fn more_button_width(ui: &Ui, label: &str) -> f32 {
-    (text::measure(ui.ctx(), label, TextStyle::gui(12.8)).x + 36.0).max(65.0)
+    // scratch-paint components/dropdown/dropdown.css:6-27 (padding .5rem*2 + caret .5rem + margin .5rem + borders)
+    (text::measure(ui.ctx(), label, TextStyle::gui(FONT_SIZE_DROPDOWN)).x + 36.0).max(65.0)
 }
 
 fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool, rtl: bool) {
     let mut cur = RowCursor::new(row, rtl);
     if wide {
         let title = t("paint.paintEditor.costume", "Costume");
-        let w = text::measure(ui.ctx(), &title, TextStyle::gui(10.0).bold()).x;
+        let w = text::measure(ui.ctx(), &title, TextStyle::gui(FONT_SIZE_LABEL).bold()).x;
         let x = cur.take(w);
-        bold_label(ui, pos2(x, row.center().y), &title, theme, 10.0);
-        cur.skip(8.0);
+        bold_label(ui, pos2(x, row.center().y), &title, theme, FONT_SIZE_LABEL);
+        cur.skip(2.0 * GRID_UNIT); // scratch-paint components/forms/label.css:16,20 (calc(2 * $grid-unit))
     }
-    let name_x = cur.take(128.0);
-    let name = Rect::from_min_size(pos2(name_x, row.center().y - 16.0), vec2(128.0, 32.0));
+    let name_x = cur.take(COSTUME_INPUT_WIDTH);
+    let name = Rect::from_min_size(
+        pos2(name_x, row.center().y - INPUT_HEIGHT / 2.0),
+        vec2(COSTUME_INPUT_WIDTH, INPUT_HEIGHT),
+    );
     if editor.ready() {
         input(ui, name, name_id(), &mut editor.name, theme, false);
     }
+    // scratch-paint components/input-group/input-group.css:10 (8px) + components/button-group/button-group.css:6 ($space = 8px) = 16px
     cur.skip(16.0);
     let undo = ButtonSpec::new(UNDO, t("paint.paintEditor.undo", "Undo"))
         .enabled(editor.can(Action::Undo))
@@ -815,8 +881,11 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
             rtl,
         );
         cur.skip(8.0);
-        let nx = cur.take(64.0);
-        let rect = Rect::from_min_size(pos2(nx, field_y(row, wide_colors)), vec2(64.0, 32.0));
+        let nx = cur.take(INPUT_SMALL_RANGE_WIDTH);
+        let rect = Rect::from_min_size(
+            pos2(nx, field_y(row, wide_colors)),
+            vec2(INPUT_SMALL_RANGE_WIDTH, INPUT_HEIGHT),
+        );
         if let Some(width) = number(
             ui,
             rect,
@@ -961,6 +1030,7 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
         Mode::Brush | Mode::Eraser | Mode::Line if bitmap || editor.mode != Mode::Line => {
             let eraser = editor.mode == Mode::Eraser;
             let icon = tool_icon(editor.mode, bitmap);
+            // scratch-paint components/mode-tools/mode-tools.css:11-15 (width/height: 2rem = 32px, margin-right: 8px)
             let icon_x = cur.take(32.0);
             icon.paint_themed(
                 ui,
@@ -969,8 +1039,8 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                 255,
                 theme,
             );
-            cur.skip(8.0);
-            let num_x = cur.take(64.0);
+            cur.skip(2.0 * GRID_UNIT);
+            let num_x = cur.take(INPUT_SMALL_RANGE_WIDTH);
             let value = match (bitmap, eraser) {
                 (false, false) => &mut editor.vector_brush,
                 (false, true) => &mut editor.vector_eraser,
@@ -979,7 +1049,7 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
             };
             if let Some(next) = number(
                 ui,
-                Rect::from_min_size(pos2(num_x, center), vec2(64.0, 32.0)),
+                Rect::from_min_size(pos2(num_x, center), vec2(INPUT_SMALL_RANGE_WIDTH, INPUT_HEIGHT)),
                 "paint-brush-width",
                 *value,
                 1.0,
@@ -1034,9 +1104,12 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
         }
         Mode::Text => {
             let title = crate::fonts::display_name(&editor.font, &editor.project_fonts).to_owned();
-            let button_style = costume_font_style(&editor.font, 12.8);
-            let dd_x = cur.take(136.0);
-            let dd_rect = Rect::from_min_size(pos2(dd_x, center), vec2(136.0, 32.0));
+            let button_style = costume_font_style(&editor.font, FONT_SIZE_DROPDOWN);
+            let dd_x = cur.take(FONT_DROPDOWN_WIDTH);
+            let dd_rect = Rect::from_min_size(
+                pos2(dd_x, center),
+                vec2(FONT_DROPDOWN_WIDTH, INPUT_HEIGHT),
+            );
             let response = dropdown_styled(
                 ui,
                 dd_rect,
@@ -1058,7 +1131,10 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                         for font in rw_theme::text::CostumeFont::ALL {
                             let label =
                                 crate::fonts::display_name(font.name(), &editor.project_fonts);
-                            let style = TextStyle::new(rw_theme::text::Font::Costume(font), 16.0);
+                            let style = TextStyle::new(
+                                rw_theme::text::Font::Costume(font),
+                                FONT_SIZE_MENU_ITEM,
+                            );
                             let (clicked, hovered) =
                                 font_menu_row(ui, label, theme, style, rtl);
                             if hovered {
@@ -1069,7 +1145,7 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                             }
                         }
                         for (label, family) in crate::fonts::CJK_FAMILIES {
-                            let style = TextStyle::custom_family(family, 16.0);
+                            let style = TextStyle::custom_family(family, FONT_SIZE_MENU_ITEM);
                             let (clicked, hovered) =
                                 font_menu_row(ui, label, theme, style, rtl);
                             if hovered {
@@ -1080,7 +1156,7 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                             }
                         }
                         for (name, family) in &editor.project_fonts.options {
-                            let style = TextStyle::custom_family(family, 16.0);
+                            let style = TextStyle::custom_family(family, FONT_SIZE_MENU_ITEM);
                             let (clicked, hovered) =
                                 font_menu_row(ui, name, theme, style, rtl);
                             if hovered {
@@ -1091,15 +1167,21 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                             }
                         }
                         // Divider + "Add more fonts" action (opens `tw-fonts-modal`).
-                        let (sep, _) = ui.allocate_exact_size(vec2(136.0, 1.0), Sense::hover());
+                        let (sep, _) =
+                            ui.allocate_exact_size(vec2(FONT_DROPDOWN_WIDTH, 1.0), Sense::hover());
                         ui.painter().hline(
                             sep.x_range(),
                             sep.center().y,
                             Stroke::new(1.0, theme.ui_black_transparent),
                         );
                         let add_label = t("paint.fontDropdown.addMore", "Add more fonts");
-                        let (clicked, _) =
-                            font_menu_row(ui, &add_label, theme, TextStyle::gui(12.8).bold(), rtl);
+                        let (clicked, _) = font_menu_row(
+                            ui,
+                            &add_label,
+                            theme,
+                            TextStyle::gui(FONT_SIZE_DROPDOWN).bold(),
+                            rtl,
+                        );
                         if clicked {
                             open_fonts_modal = true;
                         }
@@ -1176,16 +1258,29 @@ fn modes(editor: &mut Editor, ui: &Ui, start: Pos2, theme: &Theme, wide: bool, r
         ]
     };
     for (index, &mode) in order.iter().enumerate() {
+        // scratch-paint components/tool-select-base/tool-select-base.css:9,14,28-29,42 & components/paint-editor/paint-editor.css:144,149
+        // Wide: 4px margin + 40px button + justify-content: space-between in 120px -> cols at 4px and 76px, row stride 48px.
+        // Narrow: 0px margin -> 40px button, row stride 40px.
         let (column, row, stride, offset) = if wide {
             let col = index % 2;
-            (if rtl { 1 - col } else { col }, index / 2, 48.0, 4.0)
+            (
+                if rtl { 1 - col } else { col },
+                index / 2,
+                MODE_BUTTON_SIZE + 2.0 * GRID_UNIT,
+                GRID_UNIT,
+            )
         } else {
-            (0, index, 40.0, 0.0)
+            (0, index, MODE_BUTTON_SIZE, 0.0)
         };
-        let x = start.x + if column == 0 { offset } else { 76.0 };
+        let x = start.x
+            + if column == 0 {
+                offset
+            } else {
+                MODE_SELECTOR_WIDE - GRID_UNIT - MODE_BUTTON_SIZE
+            };
         let rect = Rect::from_min_size(
             pos2(x, start.y + offset + row as f32 * stride),
-            Vec2::splat(40.0),
+            Vec2::splat(MODE_BUTTON_SIZE),
         );
         let icon = tool_icon(mode, bitmap);
         let text = match mode {
@@ -1212,11 +1307,12 @@ fn modes(editor: &mut Editor, ui: &Ui, start: Pos2, theme: &Theme, wide: bool, r
         }
         let selected = editor.mode == mode;
         if selected {
-            ui.painter().rect_filled(rect, 4.0, theme.looks_secondary);
+            ui.painter()
+                .rect_filled(rect, BORDER_RADIUS, theme.looks_secondary);
         }
         icon.paint_themed(
             ui,
-            rect.shrink(4.0),
+            rect.shrink(GRID_UNIT),
             selected.then_some(Color32::WHITE),
             255,
             theme,
@@ -1252,7 +1348,7 @@ fn canvas_controls(
     } else {
         rect.right() - zoom_w
     };
-    let y = rect.top() + (36.0 - SMALL_BUTTON - 1.0) / 2.0;
+    let y = rect.top() + (CANVAS_CONTROLS_HEIGHT - SMALL_BUTTON - 1.0) / 2.0;
     if let Some(index) = group(ui, pos2(zoom_x, y), &buttons, theme, false) {
         canvas::zoom(editor, index as i8 - 1);
     }
@@ -1260,10 +1356,11 @@ fn canvas_controls(
         asset!("paint-editor/icons/theme.svg"),
         t("paint.paintEditor.changeTheme", "Change theme"),
     );
+    // scratch-paint components/button-group/button-group.css:6 (margin-left: $space = 8px)
     let theme_x = if rtl {
-        zoom_x + zoom_w + 8.0
+        zoom_x + zoom_w + 2.0 * GRID_UNIT
     } else {
-        zoom_x - 9.0 - SMALL_BUTTON
+        zoom_x - (2.0 * GRID_UNIT + 1.0) - SMALL_BUTTON
     };
     if group(ui, pos2(theme_x, y), &[theme_button], theme, false).is_some() {
         let dark = editor.dark.unwrap_or(theme.mode == rw_theme::Mode::Dark);
@@ -1275,10 +1372,11 @@ fn canvas_controls(
     } else {
         t("paint.paintEditor.bitmap", "Convert to Bitmap")
     };
-    let style = TextStyle::gui(12.0).bold().line_height(24.0);
+    // scratch-paint components/paint-editor/paint-editor.css:173-191 (font-size: 12px bold, line-height: 1.5rem = 24px, padding: 8px, icon 20px + 8px gap -> 44px chrome)
+    let style = TextStyle::gui(FONT_SIZE_INPUT).bold().line_height(24.0);
     // Reserve space for zoom + theme + any enabled bottom-bar addon controls (onion-skinning / paint-snap).
     let right_reserved = 4.0 * SMALL_BUTTON + 16.0 + addon_reserve_w + 8.0;
-    let max_convert_w = (rect.width() - right_reserved).max(36.0);
+    let max_convert_w = (rect.width() - right_reserved).max(CANVAS_CONTROLS_HEIGHT);
     let natural_convert_w = text::measure(ui.ctx(), &text, style).x + 44.0;
     let convert_w = natural_convert_w.min(max_convert_w);
     let convert_x = if rtl {
@@ -1286,7 +1384,10 @@ fn canvas_controls(
     } else {
         rect.left()
     };
-    let convert = Rect::from_min_size(pos2(convert_x, rect.top()), vec2(convert_w, 36.0));
+    let convert = Rect::from_min_size(
+        pos2(convert_x, rect.top()),
+        vec2(convert_w, CANVAS_CONTROLS_HEIGHT),
+    );
     let response = button(
         ui,
         convert,
@@ -1295,7 +1396,7 @@ fn canvas_controls(
     )
     .on_hover_text(&text);
     ui.painter()
-        .rect_filled(convert, 5.0, theme.looks_secondary);
+        .rect_filled(convert, BITMAP_BUTTON_RADIUS, theme.looks_secondary);
     let label_max_w = (convert_w - 44.0).max(0.0);
     if rtl {
         icon.paint(
@@ -1383,35 +1484,38 @@ fn color_indicator(
     };
     let y = field_y(row, wide);
     let label_style = if !outline || wide {
-        TextStyle::gui(10.0).bold()
+        TextStyle::gui(FONT_SIZE_LABEL).bold()
     } else {
-        TextStyle::gui(10.0)
+        TextStyle::gui(FONT_SIZE_LABEL)
     };
     let label_w = text::measure(ui.ctx(), &title, label_style).x;
     let group_start = cur.x;
     let rect = if wide {
         let lx = cur.take(label_w);
         paint_label(ui, pos2(lx, row.center().y), &title, theme, label_style);
-        cur.skip(8.0);
-        let sx = cur.take(48.0);
-        Rect::from_min_size(pos2(sx, y), vec2(48.0, 32.0))
+        cur.skip(2.0 * GRID_UNIT); // scratch-paint components/forms/label.css:16,20
+        let sx = cur.take(COLOR_BUTTON_WIDTH);
+        Rect::from_min_size(pos2(sx, y), vec2(COLOR_BUTTON_WIDTH, INPUT_HEIGHT))
     } else {
-        let sx = cur.take(48.0);
-        let rect = Rect::from_min_size(pos2(sx, y), vec2(48.0, 32.0));
+        let sx = cur.take(COLOR_BUTTON_WIDTH);
+        let rect = Rect::from_min_size(pos2(sx, y), vec2(COLOR_BUTTON_WIDTH, INPUT_HEIGHT));
         let lx = if rtl {
             rect.right() - label_w
         } else {
             rect.left()
         };
-        paint_label(ui, pos2(lx, y - 8.0), &title, theme, label_style);
+        paint_label(ui, pos2(lx, y - 2.0 * GRID_UNIT), &title, theme, label_style);
         rect
     };
     let group_center_x = (group_start + cur.x) / 2.0;
 
     let swatch = if rtl {
-        Rect::from_min_size(pos2(rect.right() - 32.0, rect.top()), vec2(32.0, 32.0))
+        Rect::from_min_size(
+            pos2(rect.right() - COLOR_SWATCH_WIDTH, rect.top()),
+            vec2(COLOR_SWATCH_WIDTH, INPUT_HEIGHT),
+        )
     } else {
-        Rect::from_min_size(rect.min, vec2(32.0, 32.0))
+        Rect::from_min_size(rect.min, vec2(COLOR_SWATCH_WIDTH, INPUT_HEIGHT))
     };
     let paint = if outline { editor.stroke } else { editor.fill };
     let mixed = if outline {
@@ -1419,7 +1523,11 @@ fn color_indicator(
     } else {
         editor.fill_mixed
     };
-    let opacity = if enabled { 1.0 } else { 0.3 };
+    let opacity = if enabled {
+        1.0
+    } else {
+        DISABLED_INPUT_GROUP_OPACITY
+    };
     let id = ui.scope_id().with(if outline {
         "paint-stroke"
     } else {
@@ -1437,7 +1545,8 @@ fn color_indicator(
     if enabled {
         response.clone().on_hover_cursor(CursorIcon::PointingHand);
     }
-    ui.painter().rect_filled(rect, 4.0, theme.ui_white);
+    ui.painter()
+        .rect_filled(rect, BORDER_RADIUS, theme.ui_white);
     let swatch_radius = if rtl {
         CornerRadius {
             nw: 0,
@@ -1457,15 +1566,17 @@ fn color_indicator(
         swatch_paint(ui, swatch, paint, swatch_radius, opacity);
     }
     if outline && (mixed || paint.colors[0].is_some()) {
+        // scratch-paint components/color-button/color-button.css:65-75 (0.75rem = 12px inner + 1px*2 border = 14px, background: white, border: 1px solid rgba(0, 0, 0, 0.25))
         ui.painter().rect(
             Rect::from_center_size(swatch.center(), Vec2::splat(14.0)),
             0.0,
-            theme.ui_white,
-            Stroke::new(1.0, theme.ui_black_transparent),
+            Color32::WHITE,
+            Stroke::new(1.0, Color32::from_black_alpha(64)),
             StrokeKind::Inside,
         );
     }
     if mixed {
+        // scratch-paint components/color-button/color-button.css:59 (.swatch-icon width: 1.75rem = 28px -> 32px.shrink(2))
         asset!("color-button/mixed-fill.svg").paint(
             ui,
             swatch.shrink(2.0),
@@ -1477,7 +1588,7 @@ fn color_indicator(
     }
     ui.painter().rect_stroke(
         rect,
-        4.0,
+        BORDER_RADIUS,
         Stroke::new(1.0, theme.ui_black_transparent.gamma_multiply(opacity)),
         StrokeKind::Inside,
     );
@@ -1515,7 +1626,7 @@ fn color_indicator(
             .anchor(egui::Rect::from_min_max(anchor, anchor))
             .align(egui::RectAlign::BOTTOM)
             .gap(11.0)
-            .width(166.0);
+            .width(POPOVER_INNER_WIDTH);
         if editor.capture_picker == Some(field) {
             pop = pop.open(true);
         }
@@ -1606,12 +1717,13 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
     let mut stop = ui
         .ctx()
         .data(|data| data.get_temp::<usize>(id).unwrap_or(0));
-    let left = ui.cursor().min.x + 8.0;
-    let top = ui.cursor().min.y + 8.0;
-    ui.set_width(166.0);
+    let left = ui.cursor().min.x + 2.0 * GRID_UNIT; // scratch-paint components/color-picker/color-picker.css:44,53,62,108 (margin: 8px)
+    let top = ui.cursor().min.y + 2.0 * GRID_UNIT;
+    ui.set_width(POPOVER_INNER_WIDTH);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let border_color = composite_over(theme.ui_black_transparent, theme.paint_popover_background);
-    let tip = pos2(left + 75.0, top - 13.0);
+    // scratch-paint components/color-picker/color-picker.css:26-29 (Popover-tipShape, default react-popover tipSize = 7px)
+    let tip = pos2(left + SLIDER_WIDTH / 2.0, top - 13.0);
     // Overlap the popover top border by 1px with popover fill so there is no seam at the base.
     ui.painter().add(egui::Shape::convex_polygon(
         vec![
@@ -1664,6 +1776,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         .into_iter()
         .enumerate()
         {
+            // scratch-paint components/color-picker/color-picker.jsx:103-104 (20x20), color-picker.css:107,113 (8px gap; 4*20 + 3*8 = 104 centered in 150 -> 23px)
             let rect =
                 Rect::from_min_size(pos2(left + 23.0 + i as f32 * 28.0, y), Vec2::splat(20.0));
             icon.paint(
@@ -1693,29 +1806,33 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                 discrete_commit = true;
             }
         }
+        // scratch-paint components/color-picker/color-picker.css:51-54 (.divider border-top: 1px solid; margin: 8px)
         ui.painter().hline(
-            left..=left + 150.0,
+            left..=left + SLIDER_WIDTH,
             y + 28.5,
             Stroke::new(1.0, theme.ui_black_transparent),
         );
         y += 37.0;
         if paint.gradient != Gradient::Solid {
             for (i, x) in [left + 26.0, left + 90.0].into_iter().enumerate() {
-                let rect = Rect::from_min_size(pos2(x, y), Vec2::splat(32.0));
+                let rect = Rect::from_min_size(pos2(x, y), Vec2::splat(LARGE_SWATCH_SIZE));
                 if stop == i {
-                    ui.painter()
-                        .rect_filled(rect.expand(3.0), 7.0, theme.looks_transparent);
+                    ui.painter().rect_filled(
+                        rect.expand(ACTIVE_SWATCH_RING),
+                        BORDER_RADIUS + ACTIVE_SWATCH_RING,
+                        theme.looks_transparent,
+                    );
                 }
                 swatch_paint(
                     ui,
                     rect,
                     Paint::solid(paint.colors[i]),
-                    CornerRadius::same(4),
+                    CornerRadius::same(BORDER_RADIUS as u8),
                     1.0,
                 );
                 ui.painter().rect_stroke(
                     rect,
-                    4.0,
+                    BORDER_RADIUS,
                     Stroke::new(
                         1.0,
                         if stop == i {
@@ -1727,6 +1844,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                     StrokeKind::Inside,
                 );
                 if paint.colors[i].is_none() {
+                    // scratch-paint components/color-picker/color-picker.css:76 (.large-swatch-icon width: 1.75rem = 28px -> 32.shrink(2))
                     TRANSPARENT.paint(ui, rect.shrink(2.0), None, 255);
                 }
                 if ui
@@ -1801,8 +1919,11 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
             continue;
         }
         let value = [hsv.h, hsv.s, hsv.v, hsv.a][i];
-        let width = bold_label(ui, pos2(left, y + 9.0), &title, theme, 10.4);
-        let readout = Rect::from_min_size(pos2(left + width + 10.0, y), vec2(54.0, 18.0));
+        let width = bold_label(ui, pos2(left, y + 9.0), &title, theme, FONT_SIZE_PICKER_HEADER);
+        let readout = Rect::from_min_size(
+            pos2(left + width + COLOR_READOUT_MARGIN, y),
+            vec2(COLOR_READOUT_WIDTH, COLOR_READOUT_HEIGHT),
+        );
         let readout_id = id.with(("readout", i));
         let formatted = format!("{:.1}", value * 100.0);
         let formatted = formatted.trim_end_matches(".0");
@@ -1813,7 +1934,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
             .unwrap_or_else(|| formatted.to_owned());
         ui.painter().rect_stroke(
             readout,
-            9.0,
+            COLOR_READOUT_HEIGHT / 2.0,
             Stroke::new(1.0, theme.ui_black_transparent),
             StrokeKind::Inside,
         );
@@ -1823,7 +1944,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                 TextInput::unframed(
                     &mut draft,
                     readout.translate(vec2(0.0, -0.5)),
-                    TextStyle::gui(10.4).bold(),
+                    TextStyle::gui(FONT_SIZE_PICKER_HEADER).bold(),
                     theme.text_primary,
                 )
                 .centered(true)
@@ -1845,7 +1966,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                 discrete_commit = true;
             }
         }
-        let rect = Rect::from_min_size(pos2(left, y + 26.0), vec2(150.0, 22.0));
+        let rect = Rect::from_min_size(pos2(left, y + 26.0), vec2(SLIDER_WIDTH, SLIDER_HEIGHT));
         let response = ui
             .interact(rect, id.with(("slider", i)), Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -1854,16 +1975,22 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         }
         paint_slider_track(ui, rect, hsv, i);
         let handle = pos2(
-            rect.left() + 13.0 + value * (rect.width() - 26.0),
+            rect.left() + SLIDER_HANDLE_RADIUS + value * (rect.width() - SLIDER_HANDLE_WIDTH),
             rect.center().y,
         );
+        ui.painter().circle_filled(
+            handle,
+            SLIDER_HANDLE_RADIUS + SLIDER_HANDLE_SHADOW_SPREAD,
+            Color32::from_black_alpha(SLIDER_HANDLE_SHADOW_ALPHA),
+        );
         ui.painter()
-            .circle_filled(handle, 17.0, Color32::from_black_alpha(38));
-        ui.painter().circle_filled(handle, 13.0, Color32::WHITE);
+            .circle_filled(handle, SLIDER_HANDLE_RADIUS, Color32::WHITE);
         if (response.clicked() || response.dragged() || response.is_pointer_button_down_on())
             && let Some(pointer) = response.interact_pointer_pos()
         {
-            let value = ((pointer.x - rect.left() - 13.0) / (rect.width() - 26.0)).clamp(0.0, 1.0);
+            let value = ((pointer.x - rect.left() - SLIDER_HANDLE_RADIUS)
+                / (rect.width() - SLIDER_HANDLE_WIDTH))
+                .clamp(0.0, 1.0);
             apply_slider_value(&mut hsv, i, value, &mut paint.colors[stop]);
         }
         if response.dragged() || (response.is_pointer_button_down_on() && !response.clicked()) {
@@ -1872,8 +1999,10 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         if response.drag_stopped() || response.clicked() {
             discrete_commit = true;
         }
+        // scratch-paint components/forms/slider.css:2-8 (18px header + 8px top + 22px track + 16px bottom = 64px)
         y += 64.0;
     }
+    // scratch-paint components/forms/slider.css:11-13 (.last margin-bottom: 4px) + components/color-picker/color-picker.css:127 (margin-top: 12px)
     let hex_y = y - 4.0;
     let show_transparent = !(editor.document.is_bitmap()
         && matches!(
@@ -1901,16 +2030,19 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
             continue;
         }
         let rect = Rect::from_min_size(
-            pos2(left + i as f32 * 124.0, hex_y + 48.0),
-            Vec2::splat(26.0),
+            pos2(left + i as f32 * (SLIDER_WIDTH - SWATCH_OUTER_SIZE), hex_y + 48.0),
+            Vec2::splat(SWATCH_OUTER_SIZE),
         );
         if active_swatch {
-            ui.painter()
-                .rect_filled(rect.expand(3.0), 7.0, theme.looks_transparent);
+            ui.painter().rect_filled(
+                rect.expand(ACTIVE_SWATCH_RING),
+                BORDER_RADIUS + ACTIVE_SWATCH_RING,
+                theme.looks_transparent,
+            );
         }
         ui.painter().rect_stroke(
             rect,
-            4.0,
+            BORDER_RADIUS,
             Stroke::new(
                 1.0,
                 if active_swatch {
@@ -2131,6 +2263,7 @@ fn apply_slider_value(hsv: &mut Hsva, channel: usize, value: f32, target: &mut O
 }
 
 fn paint_slider_track(ui: &Ui, rect: Rect, hsv: Hsva, channel: usize) {
+    // scratch-paint components/color-picker/color-picker.jsx:49-78 (11 stops, inner span = CONTAINER_WIDTH - HANDLE_WIDTH = 124px)
     let stops: [[u8; 4]; 11] = std::array::from_fn(|k| {
         let value = k as f32 / 10.0;
         let mut next = hsv;
@@ -2145,8 +2278,9 @@ fn paint_slider_track(ui: &Ui, rect: Rect, hsv: Hsva, channel: usize) {
         }
         picker_color(next).to_srgba_unmultiplied()
     });
+    let span = SLIDER_WIDTH - SLIDER_HANDLE_WIDTH;
     let sample = |x: f32| -> Color32 {
-        let u = ((x - rect.left() - 13.0) / 124.0).clamp(0.0, 1.0);
+        let u = ((x - rect.left() - SLIDER_HANDLE_RADIUS) / span).clamp(0.0, 1.0);
         let scaled = u * 10.0;
         let index = (scaled.floor() as usize).min(9);
         let frac = scaled - index as f32;
@@ -2167,19 +2301,20 @@ fn paint_slider_track(ui: &Ui, rect: Rect, hsv: Hsva, channel: usize) {
         xs.push(rect.left() + i as f32);
     }
     for k in 0..=10 {
-        xs.push(rect.left() + 13.0 + k as f32 * 12.4);
+        xs.push(rect.left() + SLIDER_HANDLE_RADIUS + k as f32 * (span / 10.0));
     }
     for i in 0..=11 {
-        xs.push(rect.right() - 11.0 + i as f32);
+        xs.push(rect.right() - SLIDER_RADIUS + i as f32);
     }
     xs.sort_by(|a, b| a.total_cmp(b));
     xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
 
     let mut mesh = egui::Mesh::default();
+    let r2 = SLIDER_RADIUS * SLIDER_RADIUS;
     for (step, &x) in xs.iter().enumerate() {
         let to_edge = (x - rect.left()).min(rect.right() - x);
-        let dx = (11.0 - to_edge).max(0.0);
-        let inset = 11.0 - (121.0 - dx * dx).max(0.0).sqrt();
+        let dx = (SLIDER_RADIUS - to_edge).max(0.0);
+        let inset = SLIDER_RADIUS - (r2 - dx * dx).max(0.0).sqrt();
         let color = sample(x);
         mesh.colored_vertex(pos2(x, rect.top() + inset), color);
         mesh.colored_vertex(pos2(x, rect.bottom() - inset), color);
@@ -2193,37 +2328,38 @@ fn paint_slider_track(ui: &Ui, rect: Rect, hsv: Hsva, channel: usize) {
 }
 
 fn alpha_checker(ui: &Ui, rect: Rect) {
-    ui.painter().rect_filled(rect, 11.0, Color32::WHITE);
+    // scratch-paint components/forms/slider.css:7 (border-radius: 11px), components/color-picker/alpha.png (22x22 tile -> 11px cells)
+    ui.painter().rect_filled(rect, SLIDER_RADIUS, Color32::WHITE);
     let painter = ui.painter();
     let shade = Color32::from_gray(160);
     for column in 0..14 {
-        let start = column as f32 * 11.0;
-        let end = (start + 11.0).min(rect.width());
+        let start = column as f32 * SLIDER_RADIUS;
+        let end = (start + SLIDER_RADIUS).min(rect.width());
         let x = rect.left() + start;
         if column == 0 || end == rect.width() {
             let center = pos2(
                 if column == 0 {
-                    rect.left() + 11.0
+                    rect.left() + SLIDER_RADIUS
                 } else {
-                    rect.right() - 11.0
+                    rect.right() - SLIDER_RADIUS
                 },
                 rect.center().y,
             );
             let y_dir = if column % 2 == 0 { 1.0 } else { -1.0 };
             let clip = Rect::from_min_max(
-                pos2(x, rect.top() + if y_dir > 0.0 { 11.0 } else { 0.0 }),
+                pos2(x, rect.top() + if y_dir > 0.0 { SLIDER_RADIUS } else { 0.0 }),
                 pos2(
                     rect.left() + end,
-                    rect.bottom() - if y_dir < 0.0 { 11.0 } else { 0.0 },
+                    rect.bottom() - if y_dir < 0.0 { SLIDER_RADIUS } else { 0.0 },
                 ),
             );
             painter
                 .with_clip_rect(clip)
-                .circle_filled(center, 11.0, shade);
+                .circle_filled(center, SLIDER_RADIUS, shade);
         } else {
-            let y = rect.top() + if column % 2 == 0 { 11.0 } else { 0.0 };
+            let y = rect.top() + if column % 2 == 0 { SLIDER_RADIUS } else { 0.0 };
             painter.rect_filled(
-                Rect::from_min_size(pos2(x, y), vec2(end - start, 11.0)),
+                Rect::from_min_size(pos2(x, y), vec2(end - start, SLIDER_RADIUS)),
                 0.0,
                 shade,
             );
@@ -2255,6 +2391,8 @@ fn set_channel(hsv: &mut Hsva, channel: usize, value: f32) {
 }
 
 fn secondary_color(first: Option<Color32>) -> Color32 {
+    // scratch-paint helper/style-path.js:56-69, reducers/fill-style.js:7
+    // (DEFAULT_COLOR = #9966FF, desaturated <= 0.15, brightness <= 0.4 -> <0.55 ? 1.0 : 0.1, hue -= 72deg = 0.2)
     let Some(first) = first.filter(|color| color.a() != 0) else {
         return Color32::from_rgb(153, 102, 255);
     };
@@ -2272,8 +2410,12 @@ fn secondary_color(first: Option<Color32>) -> Color32 {
 fn input_frame(ui: &Ui, rect: Rect, id: Id, theme: &Theme, radius: CornerRadius) {
     let focused = ui.memory(|memory| memory.focused()) == Some(id);
     if focused {
-        ui.painter()
-            .rect_filled(rect.expand(4.0), 20.0, theme.looks_transparent);
+        // scratch-paint components/forms/input.css:49 (box-shadow: 0 0 0 $grid-unit $looks-transparent)
+        ui.painter().rect_filled(
+            rect.expand(GRID_UNIT),
+            f32::from(INPUT_RADIUS) + GRID_UNIT,
+            theme.looks_transparent,
+        );
     }
     ui.painter().rect(
         rect,
@@ -2299,7 +2441,7 @@ fn input(
     theme: &Theme,
     centered: bool,
 ) -> Response {
-    input_frame(ui, rect, id, theme, CornerRadius::same(16));
+    input_frame(ui, rect, id, theme, CornerRadius::same(INPUT_RADIUS));
     input_text(ui, rect, id, value, theme, centered)
 }
 
@@ -2311,13 +2453,14 @@ fn input_text(
     theme: &Theme,
     centered: bool,
 ) -> Response {
-    let margin = if centered { 8.0 } else { 13.0 };
+    // scratch-paint components/forms/input.css:14,22 (padding: 0 0.75rem = 12px + 1px border = 13px)
+    let margin = if centered { 2.0 * GRID_UNIT } else { 13.0 };
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     child.add(
         TextInput::unframed(
             value,
             rect.shrink2(vec2(margin, 0.0)),
-            TextStyle::gui(12.0).bold(),
+            TextStyle::gui(FONT_SIZE_INPUT).bold(),
             theme.text_primary,
         )
         .centered(centered)
@@ -2342,9 +2485,14 @@ fn number(
     if !enabled {
         ui.painter().rect(
             rect,
-            16.0,
+            f32::from(INPUT_RADIUS),
             theme.paint_input_background,
-            Stroke::new(1.0, theme.ui_black_transparent.gamma_multiply(0.3)),
+            Stroke::new(
+                1.0,
+                theme
+                    .ui_black_transparent
+                    .gamma_multiply(DISABLED_INPUT_GROUP_OPACITY),
+            ),
             StrokeKind::Inside,
         );
         text::paint_aligned(
@@ -2352,8 +2500,10 @@ fn number(
             text_rect.center(),
             Align2::CENTER_CENTER,
             format!("{value:.0}"),
-            TextStyle::gui(12.0).bold(),
-            theme.text_primary.gamma_multiply(0.3),
+            TextStyle::gui(FONT_SIZE_INPUT).bold(),
+            theme
+                .text_primary
+                .gamma_multiply(DISABLED_INPUT_GROUP_OPACITY),
         );
 
         return None;
@@ -2376,7 +2526,7 @@ fn number(
         if let Ok(parsed) = text.trim().parse::<f64>()
             && parsed.is_finite()
         {
-            let clamped = parsed.clamp(minimum, 100.0);
+            let clamped = parsed.clamp(minimum, MAX_STROKE_WIDTH);
             if (clamped - clamped.round()).abs() < 1e-6 {
                 text = format!("{clamped:.0}");
             } else {
@@ -2394,13 +2544,13 @@ fn number(
         }
         ui.ctx().request_repaint();
     }
-    input_frame(ui, rect, id, theme, CornerRadius::same(16));
+    input_frame(ui, rect, id, theme, CornerRadius::same(INPUT_RADIUS));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     let response = child.add(
         TextInput::unframed(
             &mut text,
             text_rect,
-            TextStyle::gui(12.0).bold(),
+            TextStyle::gui(FONT_SIZE_INPUT).bold(),
             theme.text_primary,
         )
         .centered(true)
@@ -2413,7 +2563,7 @@ fn number(
             .parse::<f64>()
             .ok()
             .filter(|value| value.is_finite())
-            .map(|value| value.clamp(minimum, 100.0));
+            .map(|value| value.clamp(minimum, MAX_STROKE_WIDTH));
     }
     None
 }
@@ -2439,6 +2589,7 @@ fn paint_label(ui: &Ui, center_left: Pos2, value: &str, theme: &Theme, style: Te
 }
 
 fn divider_cur(ui: &Ui, row: Rect, cur: &mut RowCursor, theme: &Theme) {
+    // scratch-paint components/fixed-tools/fixed-tools.css:15-16 (8px padding + 1px dashed) + components/input-group/input-group.css:10 (8px margin) = 17px
     let x = cur.take(17.0);
     dashed(
         ui.painter(),
@@ -2449,6 +2600,7 @@ fn divider_cur(ui: &Ui, row: Rect, cur: &mut RowCursor, theme: &Theme) {
 }
 
 fn mode_divider_cur(ui: &Ui, row: Rect, cur: &mut RowCursor, theme: &Theme) {
+    // scratch-paint components/mode-tools/mode-tools.css:19-20 (12px padding + 1px dashed) + components/input-group/input-group.css:10 (8px margin) = 21px
     let x = cur.take(21.0);
     let line_x = if cur.rtl { x + 8.5 } else { x + 12.5 };
     dashed(
@@ -2499,7 +2651,15 @@ fn costume_font_style(family: &str, size: f32) -> TextStyle {
 }
 
 fn dropdown(ui: &Ui, rect: Rect, key: &str, title: &str, theme: &Theme, rtl: bool) -> Response {
-    dropdown_styled(ui, rect, key, title, TextStyle::gui(12.8), theme, rtl)
+    dropdown_styled(
+        ui,
+        rect,
+        key,
+        title,
+        TextStyle::gui(FONT_SIZE_DROPDOWN),
+        theme,
+        rtl,
+    )
 }
 
 fn dropdown_styled(
@@ -2514,9 +2674,10 @@ fn dropdown_styled(
     let mut response = ui
         .interact(rect, ui.scope_id().with(key), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    // scratch-paint components/dropdown/dropdown.css:6-11 (border: 1px solid, border-radius: 5px, padding: .5rem)
     ui.painter().rect_stroke(
         rect,
-        5.0,
+        DROPDOWN_RADIUS,
         Stroke::new(1.0, theme.ui_black_transparent),
         StrokeKind::Inside,
     );
@@ -2537,7 +2698,10 @@ fn dropdown_styled(
         layout.paint(&ui.painter().with_clip_rect(label_clip), pos, theme.text_primary);
         CARET.paint(
             ui,
-            Rect::from_center_size(rect.left_center() + vec2(13.0, 0.0), Vec2::splat(8.0)),
+            Rect::from_center_size(
+                rect.left_center() + vec2(13.0, 0.0),
+                Vec2::splat(DROPDOWN_CARET_SIZE),
+            ),
             Some(theme.looks_secondary),
             255,
         );
@@ -2550,7 +2714,10 @@ fn dropdown_styled(
         layout.paint(&ui.painter().with_clip_rect(label_clip), pos, theme.text_primary);
         CARET.paint(
             ui,
-            Rect::from_center_size(rect.right_center() - vec2(13.0, 0.0), Vec2::splat(8.0)),
+            Rect::from_center_size(
+                rect.right_center() - vec2(13.0, 0.0),
+                Vec2::splat(DROPDOWN_CARET_SIZE),
+            ),
             Some(theme.looks_secondary),
             255,
         );
@@ -2565,7 +2732,9 @@ fn font_menu_row(
     style: TextStyle,
     rtl: bool,
 ) -> (bool, bool) {
-    let (rect, mut response) = ui.allocate_exact_size(vec2(136.0, 36.0), Sense::click());
+    // scratch-paint components/font-dropdown/font-dropdown.css:8-11 (width: 8.5rem = 136px, padding: 8px 12px)
+    let (rect, mut response) =
+        ui.allocate_exact_size(vec2(FONT_DROPDOWN_WIDTH, 36.0), Sense::click());
     let hovered = response.hovered();
     if hovered {
         ui.painter().rect_filled(rect, 0.0, theme.looks_secondary);
@@ -2578,11 +2747,14 @@ fn font_menu_row(
     let clip = rect.shrink2(vec2(10.0, 0.0));
     let pos = if rtl {
         pos2(
-            rect.right() - 12.0 - layout.size.x,
+            rect.right() - 3.0 * GRID_UNIT - layout.size.x,
             rect.center().y - layout.size.y / 2.0,
         )
     } else {
-        pos2(rect.left() + 12.0, rect.center().y - layout.size.y / 2.0)
+        pos2(
+            rect.left() + 3.0 * GRID_UNIT,
+            rect.center().y - layout.size.y / 2.0,
+        )
     };
     layout.paint(
         &ui.painter().with_clip_rect(clip),
@@ -2612,10 +2784,11 @@ fn triangle(ui: &Ui, pos: Pos2, color: Color32) {
 }
 
 fn popup<'a>(response: &Response, theme: &Theme, keep_open: bool) -> egui::Popup<'a> {
+    // scratch-paint components/color-picker/color-picker.css:16-24 (padding: 4px, border-radius: 4px, border: 1px, box-shadow: 0 0 8px 1px)
     let border = composite_over(theme.ui_black_transparent, theme.paint_popover_background);
     let frame = egui::Frame::new()
-        .inner_margin(4)
-        .corner_radius(CornerRadius::same(4))
+        .inner_margin(GRID_UNIT as i8)
+        .corner_radius(CornerRadius::same(BORDER_RADIUS as u8))
         .fill(theme.paint_popover_background)
         .stroke(Stroke::new(1.0, border))
         .shadow(egui::Shadow {
@@ -2644,6 +2817,7 @@ fn menu_row_sized(
     width: f32,
     rtl: bool,
 ) -> bool {
+    // scratch-paint components/fixed-tools/fixed-tools.css:102-135 (padding: calc(3 * $grid-unit) = 12px, icon 20x20 + 8px gap)
     let (rect, mut response) = ui.allocate_exact_size(
         vec2(width, 36.0),
         if enabled {
@@ -2661,16 +2835,21 @@ fn menu_row_sized(
     let color = theme
         .text_primary
         .gamma_multiply(if enabled { 1.0 } else { 0.5 });
+    let pad = 3.0 * GRID_UNIT;
+    let icon_step = SMALL_BUTTON_ICON + 2.0 * GRID_UNIT;
     if rtl {
-        let mut right = rect.right() - 8.0;
+        let mut right = rect.right() - pad;
         if let Some(icon) = icon {
             icon.paint(
                 ui,
-                Rect::from_center_size(pos2(right - 10.0, rect.center().y), Vec2::splat(20.0)),
+                Rect::from_center_size(
+                    pos2(right - SMALL_BUTTON_ICON / 2.0, rect.center().y),
+                    Vec2::splat(SMALL_BUTTON_ICON),
+                ),
                 Some(theme.looks_secondary),
-                if enabled { 255 } else { 128 },
+                if enabled { 255 } else { DISABLED_BUTTON_ALPHA },
             );
-            right -= 28.0;
+            right -= icon_step;
         }
         text::paint_aligned(
             ui.painter(),
@@ -2681,15 +2860,18 @@ fn menu_row_sized(
             color,
         );
     } else {
-        let mut left = rect.left() + 8.0;
+        let mut left = rect.left() + pad;
         if let Some(icon) = icon {
             icon.paint(
                 ui,
-                Rect::from_center_size(pos2(left + 10.0, rect.center().y), Vec2::splat(20.0)),
+                Rect::from_center_size(
+                    pos2(left + SMALL_BUTTON_ICON / 2.0, rect.center().y),
+                    Vec2::splat(SMALL_BUTTON_ICON),
+                ),
                 Some(theme.looks_secondary),
-                if enabled { 255 } else { 128 },
+                if enabled { 255 } else { DISABLED_BUTTON_ALPHA },
             );
-            left += 28.0;
+            left += icon_step;
         }
         text::paint_aligned(
             ui.painter(),

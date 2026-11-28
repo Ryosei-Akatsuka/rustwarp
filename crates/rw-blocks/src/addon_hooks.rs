@@ -29,10 +29,11 @@ impl Editor {
         let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
 
         if let Some(zoom) = settings.custom_zoom() {
+            // scratch-gui/src/addons/addons/custom-zoom/userscript.js:21-24
             self.options.min_zoom = zoom.min;
             self.options.max_zoom = zoom.max;
             self.options.start_zoom = zoom.start;
-            self.options.zoom_step = 1.0 + 0.2 * zoom.speed_multiplier;
+            self.options.zoom_step = 1.0 + (DEFAULT_ZOOM_STEP - 1.0) * zoom.speed_multiplier;
             self.zoom_speed_multiplier = zoom.speed_multiplier;
             if !self.zoom_initialized {
                 self.zoom = zoom.start;
