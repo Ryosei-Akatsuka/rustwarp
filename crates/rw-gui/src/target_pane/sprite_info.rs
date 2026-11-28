@@ -404,6 +404,8 @@ fn draw_above_label(
     // scratch-gui components/forms/label.css:20-38 & components/sprite-info/sprite-info.css:9
     // Both `.input-label` and `.input-label-secondary` inherit opaque `$text-primary` (opacity: 1).
     let color = theme.text_primary;
+    let style = TextStyle::gui(10.0);
+    let style = if secondary { style } else { style.bold() };
     let (pos, align) = if rtl {
         (
             Pos2::new(input_rect.right(), input_rect.top() - LABEL_ABOVE_GAP),
@@ -415,6 +417,24 @@ fn draw_above_label(
             Align2::LEFT_BOTTOM,
         )
     };
+    // The label is drawn on the opaque `.sprite-info` panel (`sprite-info.css:6` `$ui-white`).
+    #[cfg(target_arch = "wasm32")]
+    {
+        let layout = text::layout(painter.ctx(), text, style, text::Overflow::Visible);
+        let min = align.anchor_size(pos, layout.size).min;
+        if text::paint_opaque(
+            painter,
+            Rect::from_min_size(min, layout.size),
+            &layout,
+            style,
+            color,
+            theme.ui_white,
+        )
+        .is_some()
+        {
+            return;
+        }
+    }
     draw_text(painter, pos, align, text, 10.0, color, !secondary);
 }
 

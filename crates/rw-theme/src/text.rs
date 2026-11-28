@@ -44,6 +44,11 @@ mod web;
 #[cfg(target_arch = "wasm32")]
 pub(crate) use web::register_fonts as register_web_fonts;
 
+#[cfg(target_arch = "wasm32")]
+mod opaque;
+#[cfg(target_arch = "wasm32")]
+pub use opaque::paint_opaque;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextStyle {
     pub font: Font,
