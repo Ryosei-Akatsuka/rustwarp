@@ -844,7 +844,8 @@ async function runBatch2(baseUrl, browser) {
             }
             await capturePng(page, shot('b2_myblocks_flyout'));
 
-            // Click "Make a Block" button in the flyout (below My Blocks heading; x=145, y=150).
+            // Click "Make a Block" button in the flyout (below My Blocks heading; x=145, y=150;
+            // the button band is ~137..164 at the default 0.675 flyout scale, so y=150 is inside).
             // Retries must re-click that button: the dialog is a 700px-wide centered egui::Modal
             // (x=290..990) that closes on a backdrop click, so the old fallback clicks at x=145
             // dismissed the dialog they were meant to open. Telemetry is cleared first so the
@@ -2090,12 +2091,16 @@ async function runBatch4(baseUrl, browser) {
             await waitForEditorReady(page);
 
             // Open My Blocks category (30, 483) then click "Make a Block" (145, 150).
-            // Both steps poll painted output on the wall clock instead of counting rAF ticks: one
-            // SwiftShader egui frame in CI has measured 153ms average / 417ms p95 (~100ms per
-            // 6 rAF), so the old "waitForFrames + 200ms" window could end before the frame that
-            // paints the flyout or the dialog, and the old fallback loop then clicked x=145 —
-            // outside the 700px-wide centered egui::Modal (x=290..990) — dismissing the dialog it
-            // was trying to open.
+            //
+            // Root cause of the old b4 failures: selecting a category eases the flyout scroll
+            // toward it (`+= remaining * 0.3` per egui frame in crates/rw-blocks/src/input.rs), and
+            // a press inside the flyout cancelled that pending scroll, freezing the flyout
+            // mid-slide. The check only waited 8 rAF ticks + 300ms (~1-3 SwiftShader frames, which
+            // measure 153ms average / 417ms p95 in CI), so it clicked during the jump, froze the
+            // flyout short of My Blocks, and then the x=145 "fallback" clicks — outside the
+            // 700px-wide centered egui::Modal (x=290..990) — dismissed any dialog that did open.
+            // `rw-blocks` now snaps a pending category scroll on press, and this check polls
+            // painted text on the wall clock and only ever re-clicks the flyout button.
             await clearTextTelemetry(page);
             let flyoutReady = false;
             let categoryAttempts = 0;

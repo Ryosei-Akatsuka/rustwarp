@@ -234,7 +234,15 @@ impl Editor {
             self.press = None;
         }
         if pressed && inside {
-            self.flyout_scroll_target = None;
+            // Finish a pending category jump before hit-testing. `select_category` eases
+            // `flyout_scroll` toward the selected category (`+= remaining * 0.3` above), so the
+            // flyout can be caught mid-slide, and this press used to cancel the target and freeze
+            // it halfway between categories. scratch-blocks lays a category's flyout content out
+            // in place when the category is selected (core/flyout_vertical.js, no transition), so a
+            // press during the jump must act on the settled flyout.
+            if let Some(target) = self.flyout_scroll_target.take() {
+                self.flyout_scroll = target.min(self.flyout_limit(flyout));
+            }
             response.request_focus();
             if self
                 .report_copy_rect
