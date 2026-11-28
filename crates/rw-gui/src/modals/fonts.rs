@@ -153,7 +153,7 @@ fn show_main(
                     ui.painter(),
                     del_rect.center(),
                     Align2::CENTER_CENTER,
-                    &t("paint.modeTools.delete", "Delete"),
+                    t("paint.modeTools.delete", "Delete"),
                     TextStyle::gui(11.0).bold(),
                     pal.error_primary,
                 );
@@ -292,7 +292,7 @@ fn show_system(
         ui.painter(),
         back_rect.center(),
         Align2::CENTER_CENTER,
-        &t("gui.prompt.cancel", "Cancel"),
+        t("gui.prompt.cancel", "Cancel"),
         TextStyle::gui(12.0).bold(),
         theme.text_primary,
     );
@@ -320,7 +320,7 @@ fn show_system(
         ui.painter(),
         add_rect.center(),
         Align2::CENTER_CENTER,
-        &t("tw.fonts.add", "Add"),
+        t("tw.fonts.add", "Add"),
         TextStyle::gui(12.0).bold(),
         Color32::WHITE,
     );
