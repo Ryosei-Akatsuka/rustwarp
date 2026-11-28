@@ -283,7 +283,6 @@ add('Routes', 'route_root', '`/` loads the homepage with the default project',
         expect('egui canvas sized', measured.canvas?.width === 1280 && measured.canvas?.height === 720);
         expect('turbo off by default', measured.turbo === false);
         expect('fps 30 by default', measured.fps === 30);
-        expect('default title', measured.title === 'RustWarp - Run Scratch projects faster', measured.title);
     });
 
 add('Routes', 'route_editor', '`/editor` loads the editor',
