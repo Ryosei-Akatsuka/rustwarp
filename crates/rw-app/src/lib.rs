@@ -863,6 +863,22 @@ impl eframe::App for RustWarpApp {
                     paint_stage_surround(ui, layout.body, layout.stage_frame, theme.ui_primary, stage_radius);
                 }
 
+                // Sync active editor tab to the JS addon runtime (for editor-devtools shortcuts).
+                self.addons.set_editor_tab(match state.tab {
+                    EditorTab::Code => 0,
+                    EditorTab::Costumes => 1,
+                    EditorTab::Sounds => 2,
+                    EditorTab::Variables => 3,
+                });
+
+                // Consume Escape for an active Find Bar BEFORE tab editors (paint / sound) run so
+                // they cannot steal 1st Escape from Find Bar's two-stage Escape handling.
+                {
+                    let allow_find = !state.modals.blocks_input();
+                    let (settings, tools) = self.addons.blocks();
+                    tools.pre_handle_find_escape(&ctx, settings, allow_find);
+                }
+
                 // タブパネル（ブロック / コスチューム / 音）
                 let strip = self.backpack.layout(&ctx, layout.tab_panel, self.addons.active(), self.addons.show_backpack());
                 let tab_panel = Rect::from_min_max(layout.tab_panel.min, strip.right_top());
@@ -956,32 +972,6 @@ impl eframe::App for RustWarpApp {
                                 self.sound.set_folders_enabled(self.addons.active().enabled("folders"));
                                 self.sound.set_hide_labels(compact.hide_labels);
                                 self.sound.show(&mut child, state, rt, &theme);
-                            }
-                        }
-                        if kind == AssetKind::Costumes
-                            && self.addons.active().enabled("editor-devtools")
-                            && !ctx.text_edit_focused()
-                            && !state.modals.blocks_input()
-                            && let Some(target) = state.editing()
-                            && target.costumes.len() > 1
-                        {
-                            let len = target.costumes.len();
-                            let cur = selected.unwrap_or(target.current_costume).min(len - 1);
-                            let next = ctx.input_mut(|i| {
-                                if i.consume_key(egui::Modifiers::COMMAND, egui::Key::ArrowLeft) {
-                                    Some((cur + len - 1) % len)
-                                } else if i.consume_key(egui::Modifiers::COMMAND, egui::Key::ArrowRight) {
-                                    Some((cur + 1) % len)
-                                } else {
-                                    None
-                                }
-                            });
-                            if let Some(next_idx) = next {
-                                rt.send(rw_core::Command::Raw {
-                                    method: "setCostume".into(),
-                                    args_json: format!("[{next_idx}]"),
-                                });
-                                *selection = state.editing_target.clone().zip(Some(next_idx));
                             }
                         }
                     }
@@ -2149,6 +2139,9 @@ fn tokenize_description_line(line: &str) -> Vec<InlineRun> {
     runs
 }
 
+/// A laid-out inline token: x, y, width, text, and the action it triggers when clicked.
+type InlineToken = (f32, f32, f32, String, Option<InlineAction>);
+
 /// Split plain text into word-and-whitespace pieces while keeping clickable links intact as single tokens.
 fn layout_inline_tokens(
     ctx: &egui::Context,
@@ -2157,7 +2150,7 @@ fn layout_inline_tokens(
     plain_style: TextStyle,
     link_style: TextStyle,
     line_h: f32,
-) -> (Vec<(f32, f32, f32, String, Option<InlineAction>)>, f32) {
+) -> (Vec<InlineToken>, f32) {
     let mut out = Vec::new();
     let mut x = 0.0_f32;
     let mut y = 0.0_f32;

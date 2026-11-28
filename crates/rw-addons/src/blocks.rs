@@ -173,6 +173,7 @@ pub struct BlockAddons {
     find_was_focused: bool,
     focus_find: bool,
     select_all_find: bool,
+    pending_escape_stage: u8,
     selected_find: Option<usize>,
     carousel: Option<FindCarousel>,
     history: Vec<Location>,
@@ -180,6 +181,10 @@ pub struct BlockAddons {
     insert: Option<InsertPopup>,
     insert_gen: u64,
     generation: u32,
+}
+
+fn find_input_id() -> Id {
+    Id::unique("addon-find")
 }
 
 struct InsertPopup {
@@ -703,6 +708,40 @@ impl BlockAddons {
         }
     }
 
+    pub fn pre_handle_find_escape(
+        &mut self,
+        ctx: &Context,
+        settings: &SettingsStore,
+        allow_shortcuts: bool,
+    ) {
+        self.pending_escape_stage = 0;
+        if !allow_shortcuts || !settings.enabled("find-bar") {
+            return;
+        }
+        let id = find_input_id();
+        let had_focus = ctx.memory(|m| m.has_focus(id)) || self.find_was_focused;
+        if !(had_focus || self.show_find_results) {
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+            if !self.find_query.is_empty() {
+                self.find_query.clear();
+                self.selected_find = None;
+                self.carousel = None;
+                self.show_find_results = true;
+                self.focus_find = true;
+                self.pending_escape_stage = 1;
+            } else {
+                self.show_find_results = false;
+                self.selected_find = None;
+                self.carousel = None;
+                self.find_was_focused = false;
+                ctx.memory_mut(|m| m.surrender_focus(id));
+                self.pending_escape_stage = 2;
+            }
+        }
+    }
+
     pub fn show_find(
         &mut self,
         ui: &mut Ui,
@@ -763,7 +802,7 @@ impl BlockAddons {
             return None;
         }
 
-        let id = ui.make_persistent_id("addon-find");
+        let id = find_input_id();
         let rtl = rw_i18n::is_rtl();
         let wrapper_rect = ui.max_rect();
 
@@ -772,7 +811,10 @@ impl BlockAddons {
         let had_focus = ui.memory(|m| m.has_focus(id)) || self.find_was_focused;
         // Stage 1: non-empty query -> clear query, keep focus & dropdown open (shows full list).
         // Stage 2: empty query -> close dropdown & surrender focus.
-        let escape_stage = if allow_shortcuts
+        let pre_escape = std::mem::take(&mut self.pending_escape_stage);
+        let escape_stage = if pre_escape != 0 {
+            pre_escape
+        } else if allow_shortcuts
             && (had_focus || self.show_find_results)
             && ui.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape))
         {
@@ -2884,5 +2926,73 @@ mod tests {
             reopened_rect.height(),
             initial_rect.height()
         );
+    }
+
+    #[test]
+    fn find_bar_escape_is_not_stolen_by_paint_or_sound_before_show_find() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut settings = SettingsStore::default();
+        settings.force_enabled("find-bar");
+        let items: Vec<FindItem> = (1..=8)
+            .map(|i| dummy_item(&format!("extra_costume_{i}"), &format!("#{i}"), FindKind::Costume))
+            .collect();
+        let mut addons = BlockAddons::default();
+        let area = Rect::from_min_size(pos2(320.0, 54.0), vec2(204.8, 32.0));
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+
+        // Open Find Bar with narrow query matching 1 of 8 costumes.
+        addons.show_find_results = true;
+        addons.find_was_focused = true;
+        addons.find_query = "extra_costume_1".into();
+
+        let run_frame = |addons: &mut BlockAddons, send_escape: bool| -> Option<Rect> {
+            rw_theme::begin_frame_popups(&ctx, false);
+            let mut raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            if send_escape {
+                raw.events.push(egui::Event::Key {
+                    key: Key::Escape,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+            ctx.run_ui(raw, |ui| {
+                // Step 1: App pre-handles Find Bar Escape before tab editors run.
+                addons.pre_handle_find_escape(ui.ctx(), &settings, true);
+                // Step 2: Simulate Paint/Sound editor eagerly consuming Escape if still present.
+                let _ = ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+                // Step 3: Find Bar renders later in the frame.
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                addons.show_find_themed(&mut child, &settings, &theme, &items, true);
+            })
+            .drop_without_applying_deltas();
+            rw_theme::foreground_popups(&ctx)
+                .into_iter()
+                .next()
+                .map(|[x, y, w, h]| Rect::from_min_size(pos2(x, y), vec2(w, h)))
+        };
+
+        let narrow_rect = run_frame(&mut addons, false).expect("narrow card");
+        assert!(narrow_rect.height() < 90.0, "expected 1-row card, got {narrow_rect:?}");
+
+        // 1st Escape: must clear query and restore all 8 costume rows (> 200px tall).
+        let restored_rect = run_frame(&mut addons, true).expect("restored card");
+        assert!(addons.find_query.is_empty(), "1st Escape must clear find_query");
+        assert!(addons.show_find_results, "1st Escape must keep dropdown open");
+        assert!(
+            restored_rect.height() > 200.0,
+            "1st Escape must restore full 8-item height, got {restored_rect:?}"
+        );
+
+        // 2nd Escape: closes dropdown cleanly.
+        let after_second = run_frame(&mut addons, true);
+        assert!(!addons.show_find_results, "2nd Escape must close dropdown");
+        assert!(after_second.is_none());
     }
 }

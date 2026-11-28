@@ -43,6 +43,7 @@ pub struct Addons {
     stage: stage::StageAddons,
     variables: variable_manager::VariableManager,
     page: settings_ui::SettingsPage,
+    last_editor_tab: Option<usize>,
 }
 
 impl Default for Addons {
@@ -56,6 +57,7 @@ impl Default for Addons {
             platform,
             reload_required: false,
             page: settings_ui::SettingsPage::default(),
+            last_editor_tab: None,
             dirty: BTreeSet::new(),
             blocks: blocks::BlockAddons::default(),
             paint: paint::PaintAddons::default(),
@@ -111,6 +113,14 @@ impl Addons {
 
     pub fn runtime(&self) -> &RuntimeState {
         &self.runtime
+    }
+
+    pub fn set_editor_tab(&mut self, tab: usize) {
+        if self.last_editor_tab == Some(tab) {
+            return;
+        }
+        self.last_editor_tab = Some(tab);
+        let _ = self.invoke("setEditorTab", &serde_json::json!({ "tab": tab }));
     }
 
     pub fn reload_required(&self) -> bool {

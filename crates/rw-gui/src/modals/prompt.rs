@@ -35,6 +35,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
         return;
     };
     let spec = frame::ModalSpec::new(request.title.clone()).width(WIDTH - 2.0 * frame::BORDER);
+    // scratch-gui containers/blocks.jsx:602 gates the cloud option on `props.canUseCloud`, which is
+    // false when the cloud host is unavailable or cloud variables are disabled. The
+    // `tw-disable-cloud-variables` addon clears both flags in `Addons::before_frame_settings`
+    // (`crates/rw-addons/src/lib.rs`), so this also hides the checkbox for that addon.
+    let cloud_disabled = !state.can_use_cloud_variables || !state.cloud_variables_enabled;
 
     let mut ok = false;
     let mut cancel = false;
@@ -235,7 +240,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             }
                         }
 
-                        if *show_cloud_option {
+                        if cloud_disabled {
+                            request.cloud_selected = false;
+                        }
+                        if *show_cloud_option && !cloud_disabled {
                             for dash in egui::Shape::dashed_line(
                                 &[pos2(content.left(), y + 0.5), pos2(content.right(), y + 0.5)],
                                 Stroke::new(1.0, pal.ui_black_transparent),
@@ -430,7 +438,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
 fn info_message(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f32 {
     let galley = text::layout(
         ui.ctx(),
-        &text,
+        text,
         TextStyle::gui(INFO_FONT_SIZE),
         Overflow::Wrap(content.width()),
     );
@@ -457,5 +465,120 @@ fn radio(ui: &Ui, center: egui::Pos2, selected: bool, enabled: bool, pal: &Palet
         .circle(center, 6.5, pal.input_background, Stroke::new(1.0, outline));
     if selected {
         ui.painter().circle_filled(center, 3.5, accent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rw_bridge::NullRuntime;
+    use rw_core::PromptRequest;
+
+    fn make_variable_prompt(cloud_selected: bool) -> PromptRequest {
+        PromptRequest {
+            id: 1,
+            title: "New Variable".into(),
+            label: "New variable name:".into(),
+            default_value: String::new(),
+            value: String::new(),
+            global_selected: true,
+            cloud_selected,
+            kind: PromptKind::Variable {
+                show_variable_options: true,
+                is_stage: false,
+                show_list_message: false,
+                show_cloud_option: true,
+                can_add_cloud_variable: true,
+                is_adding_cloud_variable_scratch_safe: true,
+            },
+        }
+    }
+
+    #[test]
+    fn cloud_option_only_renders_when_cloud_variables_are_usable() {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
+
+        fn count_dashes(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::Path(_) | egui::Shape::LineSegment { .. } => 1,
+                egui::Shape::Vec(v) => v.iter().map(count_dashes).sum(),
+                _ => 0,
+            }
+        }
+        let count_line_segments =
+            |shapes: &[egui::epaint::ClippedShape]| -> usize {
+                shapes.iter().map(|cs| count_dashes(&cs.shape)).sum()
+            };
+
+        let run_prompt = |can_use: bool, enabled: bool| -> (bool, usize, f32) {
+            let ctx = egui::Context::default();
+            let theme = Theme::default();
+            theme.install(&ctx);
+            let mut rt = NullRuntime::default();
+            let mut state = AppState {
+                can_use_cloud_variables: can_use,
+                cloud_variables_enabled: enabled,
+                ..Default::default()
+            };
+            state.modals.prompt = Some(make_variable_prompt(true));
+            state.modals.open(rw_core::ModalKind::Prompt);
+            let mut dashes = 0;
+            // Run 2 frames so anchored egui::Modal completes its sizing pass and paints.
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        show(ui.ctx(), &mut state, &mut rt, &theme);
+                    },
+                );
+                dashes = count_line_segments(&out.shapes);
+                out.textures_delta.clear();
+            }
+            let height = ctx
+                .memory(|m| m.area_rect(egui::Id::unique("prompt-modal")))
+                .map_or(0.0, |r| r.height());
+            let cloud_selected = state.modals.prompt.as_ref().unwrap().cloud_selected;
+            (cloud_selected, dashes, height)
+        };
+
+        // Cloud variables usable: checkbox section renders and keeps the selection.
+        let (on_selected, on_dashes, on_height) = run_prompt(true, true);
+        assert!(on_selected, "cloud_selected must survive when cloud variables are usable");
+        assert!(
+            on_dashes > 10,
+            "cloud section dashed divider must render when cloud variables are usable (dashes={on_dashes})"
+        );
+
+        // `can_use_cloud_variables == false` (e.g. tw-disable-cloud-variables addon).
+        let (unavailable_selected, unavailable_dashes, unavailable_height) = run_prompt(false, true);
+        assert!(
+            !unavailable_selected,
+            "hidden cloud option must force cloud_selected = false"
+        );
+        assert!(
+            on_dashes >= unavailable_dashes + 30,
+            "cloud section must be omitted when cloud variables are unavailable \
+             (on={on_dashes}, off={unavailable_dashes})"
+        );
+        assert!(
+            unavailable_height + 40.0 < on_height,
+            "modal must shrink when the cloud section is omitted \
+             (on={unavailable_height}, off={on_height})"
+        );
+
+        // `cloud_variables_enabled == false` (user disabled cloud variables in the Edit menu).
+        let (disabled_selected, disabled_dashes, _) = run_prompt(true, false);
+        assert!(
+            !disabled_selected,
+            "disabled cloud variables must force cloud_selected = false"
+        );
+        assert!(
+            on_dashes >= disabled_dashes + 30,
+            "cloud section must be omitted when cloud variables are disabled \
+             (on={on_dashes}, off={disabled_dashes})"
+        );
     }
 }

@@ -37,6 +37,25 @@ struct VarEntry {
     value: serde_json::Value,
 }
 
+#[derive(Debug, Deserialize)]
+struct VariablesPayload {
+    #[serde(default)]
+    local: Vec<VarEntry>,
+    #[serde(default)]
+    global: Vec<VarEntry>,
+}
+
+fn parse_variables_payload(value: serde_json::Value) -> Option<Vec<VarEntry>> {
+    if value.is_object() {
+        let mut payload: VariablesPayload = serde_json::from_value(value).ok()?;
+        let mut rows = Vec::with_capacity(payload.local.len() + payload.global.len());
+        rows.append(&mut payload.local);
+        rows.append(&mut payload.global);
+        return Some(rows);
+    }
+    serde_json::from_value::<Vec<VarEntry>>(value).ok()
+}
+
 enum EditingCell {
     Name {
         key: String,
@@ -86,7 +105,7 @@ impl Addons {
             || now >= self.variables.refresh_at;
         if needs_poll {
             if let Some(value) = self.invoke("getVariables", &json!({}))
-                && let Ok(parsed) = serde_json::from_value::<Vec<VarEntry>>(value)
+                && let Some(parsed) = parse_variables_payload(value)
             {
                 self.variables.rows = parsed;
             }
@@ -450,5 +469,54 @@ fn format_var_value(value: &serde_json::Value, is_list: bool) -> String {
             serde_json::Value::Null => String::new(),
             other => other.to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_variables_payload_accepts_object_and_flat_array() {
+        let obj = json!({
+            "local": [{
+                "id": "v1",
+                "name": "local_var",
+                "type": "",
+                "isCloud": false,
+                "isLocal": true,
+                "targetId": "sprite1",
+                "value": 42
+            }],
+            "global": [{
+                "id": "v2",
+                "name": "my variable",
+                "type": "",
+                "isCloud": false,
+                "isLocal": false,
+                "targetId": "stage",
+                "value": 0
+            }]
+        });
+        let rows = parse_variables_payload(obj).expect("object payload must parse");
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].is_local);
+        assert_eq!(rows[0].name, "local_var");
+        assert!(!rows[1].is_local);
+        assert_eq!(rows[1].name, "my variable");
+
+        let flat = json!([{
+            "id": "v3",
+            "name": "legacy",
+            "type": "list",
+            "isCloud": false,
+            "isLocal": false,
+            "targetId": "stage",
+            "value": ["a", "b"]
+        }]);
+        let rows = parse_variables_payload(flat).expect("flat array fallback must parse");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "legacy");
+        assert_eq!(rows[0].kind, "list");
     }
 }
