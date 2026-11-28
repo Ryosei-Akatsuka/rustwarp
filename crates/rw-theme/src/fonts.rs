@@ -124,6 +124,9 @@ macro_rules! costume_fonts {
                 }
             }
 
+            // Only egui's native text engine consumes the decoded tables; the web
+            // build rasterizes with Canvas2D from the WOFF2 faces above.
+            #[cfg(not(target_arch = "wasm32"))]
             pub const fn sfnt(self) -> &'static [u8] {
                 match self {
                     $(Self::$variant => include_bytes!(concat!(env!("OUT_DIR"), "/", $file, ".sfnt"))),+
