@@ -1028,7 +1028,7 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
     }
 
     // 3B: Dark Mode pass — Global Tooltip Frame Styling (style.rs: popover #1e1e1e + menu_margin + 1px perimeter border),
-    //     Direction Popover background (#1e1e1e P1-11) & dial handle DRAG cursor (grabbing P1-28),
+    //     Direction Popover background (#1e1e1e P1-11) & dial handle cursor and rotation,
     //     Paint dark icon brightness (P1-01), Fill color picker popover (#1e1e1e P1-13) & swap cursor (P2-15)
     {
         const { context, page, pageErrors } = await openEditor(browser, baseUrl, {
@@ -1044,6 +1044,8 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
             let dirPopoverBgRgb = null;
             let dirHandleHoverCursor = null;
             let dirHandleDragCursor = null;
+            const directionBefore = await page.evaluate(() => window.vm.editingTarget.direction);
+            let directionAfter = directionBefore;
             if (dirDiff.bbox) {
                 dirPopoverBgRgb = getPixel(dirPng, dirDiff.bbox.x + 8, dirDiff.bbox.y + 8).slice(0, 3);
                 const cx = Math.round(dirDiff.bbox.x + dirDiff.bbox.w / 2);
@@ -1051,7 +1053,8 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
                 // Handle sits at 90deg -> right edge of dial circle (+56px from center)
                 const hx = cx + 52;
                 dirHandleHoverCursor = await readCanvasCursor(page, hx, cy, 4);
-                // Drag handle slightly and verify cursor switches to 'grabbing' (P1-28)
+                // scratch-gui components/direction-picker/dial.css:28-34 uses cursor:pointer.
+                // dial.jsx:69-90 tracks the mouse on window while the handle is held.
                 await page.mouse.down();
                 await page.mouse.move(cx + 35, cy + 35, { steps: 4 });
                 await waitForFrames(page, 4);
@@ -1061,12 +1064,13 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
                 });
                 await page.mouse.up();
                 await waitForFrames(page, 4);
+                directionAfter = await page.evaluate(() => window.vm.editingTarget.direction);
             }
             const dirPopoverIsSurface1E = Boolean(
                 dirPopoverBgRgb && dirPopoverBgRgb[0] >= 25 && dirPopoverBgRgb[0] <= 38 &&
                 dirPopoverBgRgb[1] >= 25 && dirPopoverBgRgb[1] <= 38
             );
-            const dirHandleGrabbingOk = dirHandleHoverCursor === 'grab' && dirHandleDragCursor === 'grabbing';
+            const dirHandleDragOk = dirHandleHoverCursor === 'pointer' && Math.abs(directionAfter - directionBefore) >= 10;
             await page.mouse.click(500, 300);
             await waitForFrames(page, 4);
 
@@ -1174,7 +1178,9 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
                     isSurface1E: dirPopoverIsSurface1E,
                     handleHoverCursor: dirHandleHoverCursor,
                     handleDragCursor: dirHandleDragCursor,
-                    handleGrabbingOk: dirHandleGrabbingOk,
+                    directionBefore,
+                    directionAfter,
+                    handleDragOk: dirHandleDragOk,
                 },
                 paintDarkIcons: {
                     peakLuma: paintIconPeakLuma,
@@ -1200,7 +1206,7 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
             };
 
             if (!dirPopoverIsSurface1E) failures.push(`Dark Direction popover bg=${details.darkPass.directionPopover.bgHex} (expected #1e1e1e popover_background P1-11)`);
-            if (!dirHandleGrabbingOk) failures.push(`Direction dial handle drag cursor wrong (hover=${dirHandleHoverCursor}, drag=${dirHandleDragCursor}, expected grab/grabbing P1-28)`);
+            if (!dirHandleDragOk) failures.push(`Direction dial expected a pointer cursor and rotation (hover=${dirHandleHoverCursor}, drag=${dirHandleDragCursor}, direction=${directionBefore} to ${directionAfter})`);
             if (!paintDarkIconsBright) failures.push(`Dark Paint tool icons too dim (peakLuma=${paintIconPeakLuma} < 140, missing brightness(1.7) P1-01)`);
             if (!globalTooltipStyledDark) {
                 failures.push(`Global dark tooltip missing popover #1e1e1e + padding + 1px border (shown=${zoomProbe.tooltipShown}, bg=${JSON.stringify(tooltipBgRgb)}, h=${tooltipHeight}, border=${tooltipHasPerimeterBorder})`);

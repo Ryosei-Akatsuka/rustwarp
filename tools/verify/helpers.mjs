@@ -260,7 +260,7 @@ export async function scanSmallSpriteInfoRow(page, png, stage, cardTop) {
         context.font = 'bold 10px "Helvetica Neue", Helvetica, Arial, sans-serif';
         return ['x', 'y'].map(label => Math.ceil(context.measureText(label).width));
     });
-    // scratch-gui components/sprite-selector/sprite-selector.css and stage-selector/stage-selector.css.
+    // scratch-gui components/target-pane/target-pane.css:10-18 and css/units.css:4,15.
     const cardWidth = stage.width - 72 - 8;
     const groupWidths = labelWidths.map(width => width + 8 + 48);
     const xEnd = Math.ceil(stage.x + 12 + groupWidths[0]);

@@ -1142,10 +1142,9 @@ fn draw_dial(
     if response.drag_stopped() {
         state.drag_offset = None;
     }
-    if response.dragged() || response.is_pointer_button_down_on() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-    } else if response.hovered() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    // scratch-gui components/direction-picker/dial.css:26-35.
+    if response.hovered() || (response.dragged() && response.container_contains_pointer()) {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
     let source = widgets::recolored_svg(
         include_bytes!("../../../../assets/gui/components/direction-picker/icon--handle.svg"),
