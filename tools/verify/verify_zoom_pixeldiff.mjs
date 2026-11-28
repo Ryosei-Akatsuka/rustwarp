@@ -111,9 +111,10 @@ const RW_ZOOM_BUTTONS_CSS = {
     reset: { x: 742, y: 646 },
 };
 
-// Pivot inside workspace (strictly past flyout.max.x = 311 and rect.min.y = 93)
-// so ctrlKey+wheel pinch zoom stays inside `workspace.contains(pointer)` (input.rs:172).
-const RW_ZOOM_PIVOT_CSS = { x: 312, y: 94 };
+// Strictly interior workspace pivot (24px past flyout.max.x = 311 and 20px past workspace.min.y = 93)
+// so ctrlKey+wheel pinch zoom stays safely inside `workspace.contains(pointer)` (input.rs:174)
+// while keeping Script 1's hat block well inside the viewport even at max zoom (3.0x).
+const RW_ZOOM_PIVOT_CSS = { x: 335, y: 113 };
 
 // eframe 0.37 web wheel-to-zoom constant (eframe-0.37.0/src/web/events.rs:843):
 // zoom_factor = exp(0.01 * (-event.deltaY)) when ctrlKey === true.
@@ -1302,16 +1303,66 @@ function zoomButtonStepsFor(targetScale) {
     return Math.round(Math.log(targetScale / START_ZOOM) / Math.log(ZOOM_STEP));
 }
 
+// Compute exact workspace pan after zooming from (START_ZOOM, pan=(0,0)) around `pivot`.
+// Math invariant (crates/rw-blocks/src/lib.rs:1283-1313 & eframe-0.37.0/src/web/events.rs:843-845):
+//   dx = pivot.x - workspace.min.x, dy = pivot.y - workspace.min.y
+//   world(pivot) = (dx / START_ZOOM, dy / START_ZOOM) stays fixed under any sequence of zooms
+//   around `pivot`, so pan = (dx * (1 - z / START_ZOOM), dy * (1 - z / START_ZOOM)).
+function wheelPanForScale(targetScale, pivot = RW_ZOOM_PIVOT_CSS) {
+    const dx = pivot.x - REGIONS_CSS.workspace.x;
+    const dy = pivot.y - REGIONS_CSS.workspace.y;
+    const factor = 1.0 - targetScale / START_ZOOM;
+    const x = dx * factor;
+    const y = dy * factor;
+    return {
+        x: Math.abs(x) < 1e-9 ? 0 : x,
+        y: Math.abs(y) < 1e-9 ? 0 : y,
+    };
+}
+
+async function captureWorkspaceContentSample(page) {
+    const r = REGIONS_CSS.workspaceContent;
+    const buf = await page.screenshot({
+        type: 'png',
+        scale: 'css',
+        clip: { x: r.x, y: r.y, width: r.w, height: r.h },
+    });
+    return PNG.sync.read(buf);
+}
+
+async function applyRustWarpButtonZoom(page, targetScale, { settleMs = RW_ATLAS_SETTLE_MS, parkCursor = true } = {}) {
+    await page.mouse.click(RW_ZOOM_BUTTONS_CSS.reset.x, RW_ZOOM_BUTTONS_CSS.reset.y);
+    await waitForFrames(page, 3);
+    const steps = zoomButtonStepsFor(targetScale);
+    const btn = steps >= 0 ? RW_ZOOM_BUTTONS_CSS.in : RW_ZOOM_BUTTONS_CSS.out;
+    for (let i = 0; i < Math.abs(steps); i++) {
+        await page.mouse.click(btn.x, btn.y);
+        await waitForFrames(page, 2);
+    }
+    const effectiveScale = Math.max(0.3, Math.min(3.0, START_ZOOM * Math.pow(ZOOM_STEP, steps)));
+    if (parkCursor) await page.mouse.move(1279, 719);
+    if (settleMs > 0) await page.waitForTimeout(settleMs);
+    await waitForFrames(page, settleMs > 0 ? 6 : 2);
+    return {
+        method: 'buttons',
+        scale: effectiveScale,
+        pan: { x: 0, y: 0 },
+        buttonSteps: steps,
+    };
+}
+
 // Apply zoom to RustWarp using:
 //   1. `window.rustwarpPixelTest?.setZoom` or `window.rustwarpTest?.setZoom` if available
 //   2. Exact eframe ctrlKey WheelEvent pinch-zoom at RW_ZOOM_PIVOT_CSS (hits exact float zoom in 1 event!)
-//   3. Fallback zoom control buttons (`--zoom-method=buttons`)
+//      Note: eframe's wheel listener queues Event::Zoom for the next rAF without running logic()
+//      synchronously, so we MUST waitForFrames BEFORE parking the cursor outside the workspace.
+//   3. Fallback zoom control buttons (`--zoom-method=buttons`, or auto-fallback if wheel shows no pixel delta)
 async function setRustWarpZoom(
     page,
     targetScale,
     currentZoom,
     zoomMethod = 'auto',
-    { settleMs = RW_ATLAS_SETTLE_MS, parkCursor = true } = {}
+    { settleMs = RW_ATLAS_SETTLE_MS, parkCursor = true, verifyChange = zoomMethod === 'auto' } = {}
 ) {
     // Strategy 1: Programmatic API hook if present
     if (zoomMethod === 'auto' || zoomMethod === 'api') {
@@ -1343,33 +1394,19 @@ async function setRustWarpZoom(
 
     // Strategy 2: Zoom button clicks fallback
     if (zoomMethod === 'buttons') {
-        await page.mouse.click(RW_ZOOM_BUTTONS_CSS.reset.x, RW_ZOOM_BUTTONS_CSS.reset.y);
-        await waitForFrames(page, 3);
-        const steps = zoomButtonStepsFor(targetScale);
-        const btn = steps >= 0 ? RW_ZOOM_BUTTONS_CSS.in : RW_ZOOM_BUTTONS_CSS.out;
-        for (let i = 0; i < Math.abs(steps); i++) {
-            await page.mouse.click(btn.x, btn.y);
-            await waitForFrames(page, 2);
-        }
-        const effectiveScale = Math.max(0.3, Math.min(3.0, START_ZOOM * Math.pow(ZOOM_STEP, steps)));
-        if (parkCursor) await page.mouse.move(1279, 719);
-        if (settleMs > 0) await page.waitForTimeout(settleMs);
-        await waitForFrames(page, settleMs > 0 ? 6 : 2);
-        return {
-            method: 'buttons',
-            scale: effectiveScale,
-            pan: { x: 0, y: 0 },
-            buttonSteps: steps,
-        };
+        return applyRustWarpButtonZoom(page, targetScale, { settleMs, parkCursor });
     }
 
     // Strategy 3 (default in auto when no JS setZoom hook exists):
-    // Exact eframe ctrlKey WheelEvent pinch zoom at RW_ZOOM_PIVOT_CSS (312, 94).
-    // Math invariant (crates/rw-blocks/src/lib.rs:1088-1091 & eframe/src/web/events.rs:843):
-    //   dx = pivot.x - workspace.min.x = 1, dy = pivot.y - workspace.min.y = 1
-    //   Starting from (z0=0.675, pan=(0,0)), world(pivot) = (1/0.675, 1/0.675) is invariant
-    //   under any sequence of zooms around `pivot`, so pan = (1 - z/0.675, 1 - z/0.675).
+    // Exact eframe ctrlKey WheelEvent pinch zoom at RW_ZOOM_PIVOT_CSS (335, 113).
     const ratio = targetScale / currentZoom;
+    const shouldCheckDelta =
+        zoomMethod === 'auto' && verifyChange && Math.abs(targetScale - currentZoom) > 0.1;
+    let beforeSample = null;
+    if (shouldCheckDelta) {
+        beforeSample = await captureWorkspaceContentSample(page);
+    }
+
     if (Math.abs(ratio - 1.0) > 1e-6) {
         await page.mouse.move(RW_ZOOM_PIVOT_CSS.x, RW_ZOOM_PIVOT_CSS.y);
         await waitForFrames(page, 2);
@@ -1389,16 +1426,37 @@ async function setRustWarpZoom(
             });
             canvas.dispatchEvent(ev);
         }, { x: RW_ZOOM_PIVOT_CSS.x, y: RW_ZOOM_PIVOT_CSS.y, dy: deltaY });
+        // CRITICAL: Let eframe process Event::Zoom on rAF while the pointer is still at
+        // RW_ZOOM_PIVOT_CSS inside the workspace; parking the cursor before this rAF
+        // overwrites egui's pointer interact_pos in the same frame and drops the zoom event.
+        await waitForFrames(page, 3);
     }
 
-    const offset = 1.0 - targetScale / START_ZOOM;
     if (parkCursor) await page.mouse.move(1279, 719);
     if (settleMs > 0) await page.waitForTimeout(settleMs);
     await waitForFrames(page, settleMs > 0 ? 6 : 2);
+
+    if (beforeSample) {
+        const afterSample = await captureWorkspaceContentSample(page);
+        const delta = compareRegion(beforeSample, afterSample, {
+            x: 0,
+            y: 0,
+            w: beforeSample.width,
+            h: beforeSample.height,
+        });
+        if (delta.diffAbove16Pct < 0.05) {
+            console.warn(
+                `[warn] wheel zoom (${currentZoom.toFixed(3)} -> ${targetScale.toFixed(3)}) ` +
+                `did not change workspace pixels (diff>16=${delta.diffAbove16Pct}%); falling back to buttons`
+            );
+            return applyRustWarpButtonZoom(page, targetScale, { settleMs, parkCursor });
+        }
+    }
+
     return {
         method: 'wheel',
         scale: targetScale,
-        pan: { x: offset, y: offset },
+        pan: wheelPanForScale(targetScale),
         buttonSteps: null,
     };
 }
@@ -1424,6 +1482,7 @@ async function measureRustWarpZoomPerfSweep(page, currentZoom, zoomMethod) {
         const applied = await setRustWarpZoom(page, next, z, zoomMethod, {
             settleMs: 0,
             parkCursor: false,
+            verifyChange: false,
         });
         z = applied.scale;
     }
@@ -1608,6 +1667,25 @@ function runSelfTest() {
         throw new Error(`Expected 20 matrix cases, got ${matrix.length}`);
     }
 
+    // Verify wheel pan math invariant for RW_ZOOM_PIVOT_CSS
+    const panDefault = wheelPanForScale(START_ZOOM);
+    if (panDefault.x !== 0 || panDefault.y !== 0) {
+        throw new Error(`Expected zero pan at START_ZOOM, got ${JSON.stringify(panDefault)}`);
+    }
+    const panMax = wheelPanForScale(3.0);
+    const expectedFactor = 1.0 - 3.0 / START_ZOOM;
+    const expectedDx = RW_ZOOM_PIVOT_CSS.x - REGIONS_CSS.workspace.x;
+    const expectedDy = RW_ZOOM_PIVOT_CSS.y - REGIONS_CSS.workspace.y;
+    if (
+        Math.abs(panMax.x - expectedDx * expectedFactor) > 1e-6 ||
+        Math.abs(panMax.y - expectedDy * expectedFactor) > 1e-6
+    ) {
+        throw new Error(`Unexpected wheelPanForScale(3.0): ${JSON.stringify(panMax)}`);
+    }
+    if (zoomButtonStepsFor(START_ZOOM) !== 0 || zoomButtonStepsFor(0.3) >= 0 || zoomButtonStepsFor(3.0) <= 0) {
+        throw new Error('zoomButtonStepsFor returned unexpected step counts');
+    }
+
     // Synthetic 64x64 PNG diff check
     const makeSolid = (w, h, [r, g, b]) => {
         const p = new PNG({ width: w, height: h });
@@ -1749,6 +1827,7 @@ async function runSuite(cli) {
                 }
 
                 let currentRwZoom = START_ZOOM;
+                let activeZoomMethod = cli.zoomMethod;
 
                 for (const item of items) {
                     const caseDir = join(cli.shotsDir, item.id);
@@ -1756,9 +1835,12 @@ async function runSuite(cli) {
                         rwPage,
                         item.zoom.scale,
                         currentRwZoom,
-                        cli.zoomMethod
+                        activeZoomMethod
                     );
                     currentRwZoom = appliedRw.scale;
+                    if (activeZoomMethod === 'auto' && appliedRw.method === 'buttons') {
+                        activeZoomMethod = 'buttons';
+                    }
 
                     const rwShotPath = cli.saveShots ? join(caseDir, 'rw.png') : null;
                     const rwPng = await captureDevicePng(rwPage, rwShotPath);
@@ -1805,20 +1887,25 @@ async function runSuite(cli) {
                             shots.sideBySide = sbsShotPath;
                         }
 
+                        const effectivePan =
+                            appliedRw.buttonSteps != null && refState
+                                ? { x: refState.scrollX, y: refState.scrollY }
+                                : appliedRw.pan;
+
                         // Dedicated P0 Sanity Checks:
                         if (item.zoom.scale >= 2.0) {
                             p0Check = analyzeHighZoomTextAtlas(refPng, rwPng, {
                                 scale: appliedRw.scale,
                                 dpr: cli.dpr,
                                 themeId: theme.id,
-                                pan: appliedRw.pan,
+                                pan: effectivePan,
                             });
                         } else if (item.zoom.scale <= 0.35) {
                             p0Check = analyzeMinZoomStrokeScaling(refPng, rwPng, {
                                 scale: appliedRw.scale,
                                 dpr: cli.dpr,
                                 themeId: theme.id,
-                                pan: appliedRw.pan,
+                                pan: effectivePan,
                             });
                         }
                     }
@@ -1853,7 +1940,7 @@ async function runSuite(cli) {
                     group.key === 'dark_ja' ||
                     (cli.filter && perfSweeps.length === 0);
                 if (runPerfHere) {
-                    const sweep = await measureRustWarpZoomPerfSweep(rwPage, currentRwZoom, cli.zoomMethod);
+                    const sweep = await measureRustWarpZoomPerfSweep(rwPage, currentRwZoom, activeZoomMethod);
                     const sweepPass = sweep.pass && rwDiag.panics.length === 0 && !rwDiag.crashed;
                     perfSweeps.push({
                         profile: group.key,
