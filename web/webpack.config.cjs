@@ -92,7 +92,11 @@ module.exports = (_env, argv = {}) => ({
                 type: 'asset/resource',
                 generator: {filename: 'rw_app_bg.[contenthash].wasm.gz'},
             },
-            {test: /\.wasm$/, type: 'asset/resource'},
+            {
+                test: /rw_app_bg\.wasm$/,
+                type: 'asset/resource',
+                generator: {filename: 'rw_app_bg.[contenthash].wasm'},
+            },
             {test: /\.svg$/, resourceQuery: /url/, type: 'asset/resource'},
         ],
     },
@@ -114,6 +118,11 @@ module.exports = (_env, argv = {}) => ({
             filename,
             chunks: ['early-preload', 'external-assets', 'main'],
             chunksSortMode: 'manual',
+            templateParameters(compilation, assets) {
+                const wasm = compilation.getAssets().find(({name}) => /^rw_app_bg\.[a-f0-9]+\.wasm$/.test(name));
+                if (!wasm) throw new Error('Missing editor Wasm asset');
+                return {wasmUrl: assets.publicPath + wasm.name};
+            },
         })),
         new EmitStaticAssetsPlugin(),
     ],

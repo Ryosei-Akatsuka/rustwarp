@@ -1,5 +1,6 @@
 //! TurboWarp's local Backpack. The browser host owns IndexedDB and Scratch VM assets.
 
+mod label_text;
 mod platform;
 
 use std::collections::HashSet;
@@ -354,11 +355,12 @@ impl Backpack {
                 Stroke::new(HEADER_BORDER, theme.ui_black_transparent),
                 StrokeKind::Inside,
             );
-            draw_status(
+            draw_header_label(
                 ui,
                 header,
                 &t("gui.backpack.header", "Backpack"),
                 theme.text_primary,
+                theme.ui_white,
             );
             let list = self.list_rect(&ctx, strip);
             if self.expanded && list.is_positive() {
@@ -963,6 +965,44 @@ fn draw_status(ui: &Ui, rect: Rect, label: &str, color: Color32) {
         Align2::CENTER_CENTER,
         label,
         TextStyle::gui(FONT_SIZE),
+        color,
+    );
+}
+
+/// `.backpack-header` label: HTML text on the opaque `$ui-white` fill, so the browser
+/// rasterizes it with LCD subpixel antialiasing (scratch-gui
+/// components/backpack/backpack.css:11-15). Falls back to the shared text path when
+/// the opaque-canvas tile is unavailable.
+fn draw_header_label(ui: &Ui, rect: Rect, label: &str, color: Color32, background: Color32) {
+    let style = TextStyle::gui(FONT_SIZE); // backpack.css:15 (font-size: 0.85rem = 13.6px)
+    #[cfg(target_arch = "wasm32")]
+    {
+        // `.backpack-header` draws its 1px border inside the box (backpack.css:11), so the
+        // opaque label tile must stay within that border's inner edge.
+        let header_interior = rect.shrink(HEADER_BORDER);
+        let layout = text::layout(ui.ctx(), label, style, text::Overflow::Visible);
+        if label_text::paint_opaque_centered(
+            ui.painter(),
+            rect.center(),
+            header_interior,
+            &layout,
+            style,
+            color,
+            background,
+        )
+        .is_some()
+        {
+            return;
+        }
+    }
+    let _ = background;
+    // Keep the shared path (including its CSS-pixel rounding) on native and as a fallback.
+    text::paint_aligned(
+        ui.painter(),
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        style,
         color,
     );
 }

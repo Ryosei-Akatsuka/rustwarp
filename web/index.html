@@ -3,9 +3,18 @@
 <head>
     <meta charset="utf-8">
     <script>
-        if (new URLSearchParams(location.search).get('perf') === '1') {
-            performance.mark('rustwarp:html');
-        }
+        (() => {
+            const params = new URLSearchParams(location.search);
+            const perf = params.get('perf') === '1';
+            if (perf) performance.mark('rustwarp:html');
+            const mode = perf ? params.get('wasm') : null;
+            if ((mode === null || mode === 'raw-early') &&
+                typeof WebAssembly !== 'undefined' && typeof WebAssembly.instantiateStreaming === 'function') {
+                const source = fetch(<%= JSON.stringify(wasmUrl) %>);
+                source.catch(() => {}); // main.js surfaces a failed startup.
+                window.__rustwarpWasmSource = {source};
+            }
+        })();
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="google" value="notranslate">
