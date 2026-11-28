@@ -37,7 +37,7 @@ import wasmUrl from './pkg/rw_app_bg.wasm';
         source.catch(() => {}); // main.js handles a failed fetch when it consumes the promise.
         window.__rustwarpWasmSource = {source, compile};
     }
-    if (location.pathname.endsWith('/addons.html')) return;
+    if (/\/addons(\.html)?\/?$/i.test(location.pathname)) return; // also the /addons pretty URL
 
     const CACHE_NAME = 'rustwarp-md5-assets-v1';
     const PROJECT_HOST = 'https://projects.scratch.mit.edu';

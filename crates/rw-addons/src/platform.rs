@@ -267,7 +267,7 @@ mod web {
                 window
                     .location()
                     .pathname()
-                    .is_ok_and(|path| path.ends_with("/addons.html"))
+                    .is_ok_and(|path| super::is_addons_settings_path(&path))
             })
         }
 
@@ -387,7 +387,7 @@ mod web {
                 if window
                     .location()
                     .pathname()
-                    .is_ok_and(|path| path.ends_with("/addons.html"))
+                    .is_ok_and(|path| super::is_addons_settings_path(&path))
                 {
                     return self.reload.is_some();
                 }
@@ -588,5 +588,30 @@ mod web {
             }
             *self.context.borrow_mut() = None;
         }
+    }
+}
+
+/// Whether `pathname` is the standalone addon settings page.
+///
+/// Cloudflare Pages serves `addons.html` at the pretty URL `/addons` (it answers
+/// `/addons.html` with a 308 redirect to `/addons`), so both forms must match.
+pub fn is_addons_settings_path(pathname: &str) -> bool {
+    let path = pathname.trim_end_matches('/').to_ascii_lowercase();
+    path.ends_with("/addons") || path.ends_with("/addons.html")
+}
+
+#[cfg(test)]
+mod addons_path_tests {
+    use super::is_addons_settings_path;
+
+    #[test]
+    fn matches_html_and_pretty_urls() {
+        assert!(is_addons_settings_path("/addons.html"));
+        assert!(is_addons_settings_path("/addons"));
+        assert!(is_addons_settings_path("/addons/"));
+        assert!(is_addons_settings_path("/sub/Addons.html"));
+        assert!(!is_addons_settings_path("/"));
+        assert!(!is_addons_settings_path("/editor"));
+        assert!(!is_addons_settings_path("/myaddons"));
     }
 }
