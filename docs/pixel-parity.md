@@ -261,3 +261,10 @@ Two scenarios were also checked against the existing DPR 2 and Japanese referenc
 | `accent-blue` | 8.05% | 3.73% | 18.57% | 13.71% |
 | `accent-rainbow` | 13.48% | 3.70% | 18.21% | 11.37% |
 | `addon-pause` | 7.99% | 5.57% | 12.79% | 10.52% |
+
+## Verification coverage for user-reported regressions
+
+The per-bug-class coverage table (input fields, dropdowns, card colours, custom block definitions,
+find bar, locales, zoom) and the screenshot-timeout root cause live in
+[verify-coverage.md](verify-coverage.md). New functional checks run in the `Verify Extras (vreg)`
+job (`tools/verify/extras/verify_user_regressions.mjs`).

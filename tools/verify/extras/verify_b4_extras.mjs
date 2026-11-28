@@ -11,6 +11,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { withStaticSite } from '../../pixeldiff/static-site.mjs';
 import {
+    capturePngSafe,
     DEFAULT_BUILD_DIR,
     DEFAULT_OUT_DIR,
     DEFAULT_REF_BUILD_DIR,
@@ -21,6 +22,11 @@ import {
 
 const VIEWPORT = { width: 1280, height: 720 };
 const PAINT_CLIP = { x: 294, y: 238, w: 465, h: 393 };
+// Check 3a only inspects the paint canvas and the Advanced Settings header pixel
+// (640,125). Capturing that 540x540 crop instead of the full 1280x720 surface keeps the
+// SwiftShader readback small enough that the selected-shape stall (Verify 46147554222)
+// no longer hits the 15s capture timeout.
+const CHECK3_CLIP = { x: 240, y: 92, w: 540, h: 540 };
 
 function parseCliArgs(argv) {
     const args = {
@@ -873,13 +879,8 @@ async function getTextTelemetry(page) {
     }));
 }
 
-async function captureCssPng(page, savePath = null) {
-    const buf = await page.screenshot({ type: 'png', scale: 'css' });
-    if (savePath) {
-        await mkdir(dirname(savePath), { recursive: true });
-        await writeFile(savePath, buf);
-    }
-    return PNG.sync.read(buf);
+async function captureCssPng(page, savePath = null, options = {}) {
+    return capturePngSafe(page, { savePath, ...options });
 }
 
 function scanRegion(png, rect, predicate) {
@@ -1312,11 +1313,11 @@ async function runCheck3(browser, rwUrl, shot) {
                     svg: c.asset?.decodeText?.() ?? '',
                 };
             });
-            const beforeModalPng = await captureCssPng(page, shot('c3a_costumes_selected_before_modal'));
+            const beforeModalPng = await captureCssPng(page, shot('c3a_costumes_selected_before_modal'), { clip: CHECK3_CLIP });
 
             // Open Advanced Settings modal
             const settingsOpened = await openAdvancedSettingsModal(page);
-            const modalOpenPng = await captureCssPng(page, shot('c3a_settings_over_costumes'));
+            const modalOpenPng = await captureCssPng(page, shot('c3a_settings_over_costumes'), { clip: CHECK3_CLIP });
 
             // Press Backspace while Advanced Settings is open!
             await page.keyboard.press('Backspace');
@@ -1342,15 +1343,28 @@ async function runCheck3(browser, rwUrl, shot) {
             await clearTextTelemetry(page);
             await page.mouse.move(640, 360);
             await waitForFrames(page, 6);
-            const afterEscPng = await captureCssPng(page, shot('c3a_after_settings_escape'));
+            const afterEscPng = await captureCssPng(page, shot('c3a_after_settings_escape'), { clip: CHECK3_CLIP });
             const afterEscTexts = await getTextTelemetry(page);
 
             // Check modal header pixel (640, 125): when Settings is open, header is red #ff4c4c (r>220, g<110, b<110).
-            const openHdrPx = getPixel(modalOpenPng, 640, 125);
-            const escHdrPx = getPixel(afterEscPng, 640, 125);
+            // Captures use CHECK3_CLIP, so translate page coordinates into the crop.
+            const hdrX = 640 - CHECK3_CLIP.x;
+            const hdrY = 125 - CHECK3_CLIP.y;
+            const openHdrPx = getPixel(modalOpenPng, hdrX, hdrY);
+            const escHdrPx = getPixel(afterEscPng, hdrX, hdrY);
             const modalOverlayStillRed = escHdrPx[0] > 210 && escHdrPx[1] < 120 && escHdrPx[2] < 120;
             const modalTitleStillPainted = afterEscTexts.fillTexts.some(t => t.includes('Advanced Settings'));
-            const paintPixelDiff = diffRegion(beforeModalPng, afterEscPng, PAINT_CLIP, 20);
+            const paintPixelDiff = diffRegion(
+                beforeModalPng,
+                afterEscPng,
+                {
+                    x: PAINT_CLIP.x - CHECK3_CLIP.x,
+                    y: PAINT_CLIP.y - CHECK3_CLIP.y,
+                    w: PAINT_CLIP.w,
+                    h: PAINT_CLIP.h,
+                },
+                20
+            );
             const settingsClosedByEscape = settingsOpened && !modalOverlayStillRed && !modalTitleStillPainted;
 
             part3a = {
@@ -1995,7 +2009,25 @@ async function main() {
         for (const [id, fn] of plan) {
             if (!shouldRun(id)) continue;
             const t0 = Date.now();
-            const res = await fn();
+            let res;
+            try {
+                res = await fn();
+            } catch (err) {
+                // A stalled screenshot (or any single-check throw) must fail only this check,
+                // never abort the remaining plan (on integration dde28c3 the whole file died here).
+                res = checkResult(
+                    id,
+                    id,
+                    false,
+                    {
+                        error: String(err?.message || err),
+                        screenshotDiagnostics: err?.diagnostics ?? null,
+                        screenshotAttempts: err?.attempts ?? null,
+                        screenshotClip: err?.clip ?? null,
+                    },
+                    String(err?.message || err)
+                );
+            }
             res.durationMs = Date.now() - t0;
             checks.push(res);
             const badge = res.pass ? 'PASS' : 'FAIL';

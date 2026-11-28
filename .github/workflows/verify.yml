@@ -216,6 +216,9 @@ jobs:
           - id: w4
             needs_ref: false
             cmd: node tools/verify/extras/verify_w4_extras.mjs --out tools/verify/out/extras/w4.json --no-shots
+          - id: vreg
+            needs_ref: true
+            cmd: node tools/verify/extras/verify_user_regressions.mjs --out=tools/verify/out/extras/vreg.json --shots
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -252,7 +255,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: verify-extras-${{ matrix.extra.id }}
-          path: tools/verify/out/extras/${{ matrix.extra.id }}.json
+          path: |
+            tools/verify/out/extras/${{ matrix.extra.id }}.json
+            tools/verify/out/extras/user-regressions-shots
           if-no-files-found: ignore
           retention-days: 7
 

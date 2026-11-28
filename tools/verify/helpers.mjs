@@ -128,7 +128,7 @@ export function installTelemetryScript({ disableWebGPU = false, localStorageInit
         const origFillText = CanvasRenderingContext2D.prototype.fillText;
         CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
             if (typeof text === 'string' && text.length > 0 && state.fillTexts.length < 4000) {
-                state.fillTexts.push({ text, font: this.font, t: performance.now() });
+                state.fillTexts.push({ text, font: this.font, x, y, t: performance.now() });
             }
             return origFillText.call(this, text, x, y, ...rest);
         };
@@ -236,13 +236,176 @@ export async function waitForAddonsCanvasReady(page, timeout = 15000) {
     await page.waitForTimeout(350);
 }
 
-export async function capturePng(page, savePath = null) {
-    const buf = await page.screenshot({ type: 'png', scale: 'css' });
+// ---------------------------------------------------------------------------
+// Screenshot capture that survives a stalled compositor.
+//
+// On integration dde28c3 (Verify 46147554222) `Verify Extras (b4)` died fatally at
+// `verify_b4_extras.mjs` check 3a with `page.screenshot: Timeout 30000ms exceeded`
+// ("waiting for fonts to load... fonts loaded"): the paint editor had a selected
+// vector shape, and Chromium's full-surface copy never completed under SwiftShader.
+// The same stall is reproducible across runs (46145461120, 46145697964,
+// 46146574926) and batch9 `b9_settings_modal_dark_and_uploads` hit it too.
+//
+// The capture path here:
+//   1. Playwright `page.screenshot` with CSS animations disabled and a short timeout.
+//   2. One retry through CDP `Page.captureScreenshot` (same clip / surface).
+//   3. On total failure, collect frame/canvas diagnostics and throw a
+//      `ScreenshotTimeoutError` so the *check* fails instead of the whole file.
+// Callers that only inspect a sub-rect should pass `clip` so the readback stays
+// small (the stall scales with the surface area copied).
+// ---------------------------------------------------------------------------
+export class ScreenshotTimeoutError extends Error {
+    constructor(message, { diagnostics = null, attempts = [], clip = null } = {}) {
+        super(message);
+        this.name = 'ScreenshotTimeoutError';
+        this.diagnostics = diagnostics;
+        this.attempts = attempts;
+        this.clip = clip;
+    }
+}
+
+function withHardTimeout(promise, ms, label) {
+    let timer = null;
+    return Promise.race([
+        promise,
+        new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+        }),
+    ]).finally(() => {
+        if (timer !== null) clearTimeout(timer);
+    });
+}
+
+export async function collectFrameDiagnostics(page, { sampleMs = 300 } = {}) {
+    const base = { url: page.url() };
+    try {
+        const frame = await withHardTimeout(
+            page.evaluate(async ms => {
+                const times = [];
+                const start = performance.now();
+                await new Promise(resolve => {
+                    let done = false;
+                    const finish = () => {
+                        if (!done) {
+                            done = true;
+                            resolve();
+                        }
+                    };
+                    const step = now => {
+                        times.push(now);
+                        if (now - start >= ms) finish();
+                        else requestAnimationFrame(step);
+                    };
+                    requestAnimationFrame(step);
+                    // If rAF itself is stalled, resolve late rather than hang the probe.
+                    setTimeout(finish, ms + 750);
+                });
+                let maxGap = 0;
+                for (let i = 1; i < times.length; i++) {
+                    maxGap = Math.max(maxGap, times[i] - times[i - 1]);
+                }
+                const elapsed = times.length > 1 ? (times[times.length - 1] - times[0]) / 1000 : 0;
+                const canvas = document.getElementById('rustwarp-canvas');
+                return {
+                    rafFrames: Math.max(0, times.length - 1),
+                    rafFps: elapsed > 0 ? (times.length - 1) / elapsed : 0,
+                    rafMaxGapMs: maxGap,
+                    visibility: document.visibilityState,
+                    fontsStatus: document.fonts?.status ?? null,
+                    rustwarpCanvas: canvas
+                        ? { width: canvas.width, height: canvas.height, cssWidth: canvas.clientWidth, cssHeight: canvas.clientHeight }
+                        : null,
+                    canvases: [...document.querySelectorAll('canvas')].map(c => ({
+                        id: c.id,
+                        width: c.width,
+                        height: c.height,
+                        cssWidth: c.clientWidth,
+                        cssHeight: c.clientHeight,
+                    })),
+                    contextLost: window.__rwVerify?.contextLost ?? null,
+                    contextTypes: window.__rwVerify?.contextTypes ?? {},
+                };
+            }, sampleMs),
+            4000,
+            'frame diagnostics'
+        );
+        return { ...base, ...frame };
+    } catch (err) {
+        return { ...base, error: String(err?.message || err) };
+    }
+}
+
+async function cdpScreenshot(page, { clip = null, timeout = 15000 } = {}) {
+    const client = await page.context().newCDPSession(page);
+    try {
+        const params = {
+            format: 'png',
+            fromSurface: true,
+            captureBeyondViewport: false,
+        };
+        if (clip) {
+            params.clip = {
+                x: clip.x,
+                y: clip.y,
+                width: clip.w,
+                height: clip.h,
+                scale: 1,
+            };
+        }
+        const result = await withHardTimeout(
+            client.send('Page.captureScreenshot', params),
+            timeout,
+            'Page.captureScreenshot'
+        );
+        return Buffer.from(result.data, 'base64');
+    } finally {
+        await client.detach().catch(() => {});
+    }
+}
+
+export async function capturePngSafe(
+    page,
+    { savePath = null, clip = null, timeout = 15000, scale = 'css', animations = 'disabled', retries = 1 } = {}
+) {
+    const attempts = [];
+    let buf = null;
+    for (let attempt = 0; attempt <= retries && !buf; attempt++) {
+        const t0 = Date.now();
+        const method = attempt === 0 ? 'playwright' : 'cdp';
+        try {
+            if (attempt === 0) {
+                buf = await page.screenshot({
+                    type: 'png',
+                    scale,
+                    animations,
+                    caret: 'hide',
+                    timeout,
+                    ...(clip ? { clip } : {}),
+                });
+            } else {
+                buf = await cdpScreenshot(page, { clip, timeout });
+            }
+            attempts.push({ method, ok: true, ms: Date.now() - t0 });
+        } catch (err) {
+            attempts.push({ method, ok: false, ms: Date.now() - t0, error: String(err?.message || err) });
+            if (attempt === retries) {
+                const diagnostics = await collectFrameDiagnostics(page);
+                throw new ScreenshotTimeoutError(
+                    `screenshot failed after ${attempts.length} attempt(s): ${err?.message || err}`,
+                    { diagnostics, attempts, clip }
+                );
+            }
+        }
+    }
     if (savePath) {
         await mkdir(join(savePath, '..'), { recursive: true });
         await writeFile(savePath, buf);
     }
     return PNG.sync.read(buf);
+}
+
+export async function capturePng(page, savePath = null, options = {}) {
+    return capturePngSafe(page, { savePath, ...options });
 }
 
 export function getPixel(png, x, y) {

@@ -8,6 +8,7 @@ import {mkdir, writeFile} from 'node:fs/promises';
 import {dirname, join, resolve} from 'node:path';
 import {withStaticSite} from '../../pixeldiff/static-site.mjs';
 import {
+    capturePngSafe,
     DEFAULT_BUILD_DIR as DEFAULT_BUILD,
     DEFAULT_OUT_DIR,
     PNG,
@@ -302,12 +303,8 @@ function avgColor(png, rect) {
 }
 
 async function capturePng(page, name = null) {
-    const buf = await page.screenshot({type: 'png', scale: 'css'});
-    if (name && OPTS.shots) {
-        await mkdir(SHOTS_DIR, {recursive: true});
-        await writeFile(join(SHOTS_DIR, `${name}.png`), buf);
-    }
-    return PNG.sync.read(buf);
+    const savePath = name && OPTS.shots ? join(SHOTS_DIR, `${name}.png`) : null;
+    return capturePngSafe(page, {savePath});
 }
 
 async function waitFrames(page, n = 6) {

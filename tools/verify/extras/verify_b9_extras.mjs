@@ -10,7 +10,7 @@ import { parseArgs } from 'node:util';
 import { deflateRawSync } from 'node:zlib';
 
 import { withStaticSite } from '../../pixeldiff/static-site.mjs';
-import { DEFAULT_BUILD_DIR, PNG, chromium, getChromiumLaunchOptions } from '../helpers.mjs';
+import { DEFAULT_BUILD_DIR, PNG, capturePngSafe, chromium, getChromiumLaunchOptions } from '../helpers.mjs';
 
 const { values: cli } = parseArgs({
     options: {
@@ -489,12 +489,8 @@ async function getAllTelemetryStrings(page) {
 }
 
 async function capturePng(page, name = null) {
-    const buf = await page.screenshot({ type: 'png', scale: 'css' });
-    if (name && cli.screenshots) {
-        await mkdir(cli.screenshots, { recursive: true });
-        await writeFile(join(cli.screenshots, `${name}.png`), buf);
-    }
-    return PNG.sync.read(buf);
+    const savePath = name && cli.screenshots ? join(cli.screenshots, `${name}.png`) : null;
+    return capturePngSafe(page, { savePath });
 }
 
 function getPixel(png, x, y) {

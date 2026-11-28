@@ -41,6 +41,7 @@ import { parseArgs } from 'node:util';
 
 import { withStaticSite } from '../../pixeldiff/static-site.mjs';
 import {
+    capturePngSafe,
     DEFAULT_BUILD_DIR,
     DEFAULT_OUT_DIR,
     PNG,
@@ -220,12 +221,7 @@ function allTexts(tel) {
 }
 
 async function capturePng(page, savePath = null) {
-    const buf = await page.screenshot({ type: 'png', scale: 'css' });
-    if (savePath) {
-        await mkdir(dirname(savePath), { recursive: true });
-        await writeFile(savePath, buf);
-    }
-    return PNG.sync.read(buf);
+    return capturePngSafe(page, { savePath });
 }
 
 function getPixel(png, x, y) {
