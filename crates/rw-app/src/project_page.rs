@@ -1984,7 +1984,9 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(plain, "Controls ▶ WASD 日本語 ");
+        // Each link is preceded by its own plain space, so the concatenated plain runs
+        // keep all three ("… 日本語 " + " " + " "), exactly as `decorate` leaves them.
+        assert_eq!(plain, "Controls ▶ WASD 日本語   ");
 
         // A URL immediately followed by a multi-byte character must not split it.
         let runs = tokenize_description_line("https://example.com▶▶ next");
