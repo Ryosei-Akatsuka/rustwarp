@@ -81,19 +81,16 @@ pub fn svg_options() -> resvg::usvg::Options<'static> {
     });
     let fallback = sans_serif.or_else(|| options.fontdb.faces().next().map(|face| face.id));
     options.font_resolver = usvg::FontResolver {
+        // Characters the chosen face lacks (emoji, CJK) fall back to any other registered face
+        // instead of rendering tofu boxes.
+        select_fallback: usvg::FontResolver::default_fallback_selector(),
         select_font: Box::new(move |font, database| {
             // `default_font_selector` honours the `Sans Serif`/`Serif` generic families, which
             // are mapped onto the Scratch faces above, so it already covers most costumes.
             usvg::FontResolver::default_font_selector()(font, database)
-                .or_else(|| {
-                    // One more chance: the parameters carry no resolvable family name but the
-                    // database does hold faces, so render with the Scratch default rather than
-                    // dropping the text entirely.
-                    font.families()
-                        .is_empty()
-                        .then_some(fallback)
-                        .flatten()
-                })
+                // One more chance: the specification carries no family name at all but the
+                // database does hold faces, so render with the Scratch default rather than
+                // dropping the text entirely.
                 .or(fallback)
         }),
     };
@@ -138,9 +135,9 @@ mod tests {
         let rasterizer = NativeSvgRasterizer;
 
         // A text costume: `<text font-family="Sans Serif">` must produce visible pixels.
-        let text_svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="30">
+        let text_svg = br##"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="30">
             <text x="2" y="22" font-family="Sans Serif" font-size="20" fill="#000000">Hi</text>
-        </svg>"#;
+        </svg>"##;
         let image = rasterizer
             .rasterize(text_svg, 1.0, 2048)
             .expect("rasterize text costume");
