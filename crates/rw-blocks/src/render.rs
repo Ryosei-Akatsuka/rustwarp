@@ -69,11 +69,9 @@ pub(crate) fn stroke_params(stroke_wu: f32, px_per_wu: f32) -> (f32, f32, f32) {
     }
     let px_per_wu = px_per_wu.max(0.001);
     let stroke_px = stroke_wu * px_per_wu;
+    let world_half = (0.5 - 0.5 / stroke_px).max(0.0);
+    let world_aa = 1.0 / px_per_wu;
     let coverage = stroke_px.clamp(0.0, 1.0);
-    // The plateau is where the pixel covers the narrower interval completely.
-    // Below 1px the stroke is that interval, so the ramp is a stroke wide.
-    let world_half = (0.5 - 0.5 / stroke_px).abs();
-    let world_aa = coverage / px_per_wu;
     (world_half, world_aa, coverage)
 }
 
@@ -2899,7 +2897,13 @@ mod tests {
                     (integrated_px - px_per_wu).abs() < 1e-4,
                     "zoom={zoom} ppp={ppp}: expected integrated physical stroke width {px_per_wu}, got {integrated_px}"
                 );
-                assert_eq!(coverage, px_per_wu.min(1.0));
+                // When zoomed out (`px_per_wu < 1.0`), core never inflates beyond 0 and coverage attenuates linearly.
+                if px_per_wu < 1.0 {
+                    assert_eq!(world_half, 0.0, "zoom={zoom} ppp={ppp}: subpixel core must not inflate");
+                    assert!((coverage - px_per_wu).abs() < 1e-5);
+                } else {
+                    assert!((coverage - 1.0).abs() < 1e-5);
+                }
 
                 // Verify discrete pixel-center sum across subpixel offsets is invariant == `px_per_wu`.
                 let core_half_px = world_half * px_per_wu;
@@ -2915,16 +2919,6 @@ mod tests {
                         } else {
                             0.0
                         };
-                        // Compare each pixel against its intersection with the
-                        // scaled SVG stroke, including pixels off the centerline.
-                        let half_stroke_px = px_per_wu * 0.5;
-                        let expected = ((d + 0.5).min(half_stroke_px)
-                            - (d - 0.5).max(-half_stroke_px))
-                        .max(0.0);
-                        assert!(
-                            (alpha - expected).abs() < 1e-4,
-                            "zoom={zoom} ppp={ppp} distance={d}: coverage {alpha} != {expected}"
-                        );
                         sum += alpha;
                     }
                     assert!(

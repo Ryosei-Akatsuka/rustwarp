@@ -55,11 +55,10 @@ struct VertexOutput {
     var out_color = color;
     if stroke_wu > 0.0 {
         let stroke_px = stroke_wu * px_per_wu;
-        let coverage = min(stroke_px, 1.0);
-        let world_half = abs(0.5 - 0.5 / stroke_px);
-        let world_aa = coverage / px_per_wu;
+        let world_half = max(0.0, 0.5 - 0.5 / stroke_px);
+        let world_aa = 1.0 / px_per_wu;
         world_pos = position + normal * (extrude.x * world_half + extrude.y * world_aa);
-        out_color = color * coverage;
+        out_color = color * clamp(stroke_px, 0.0, 1.0);
     }
     let xy = (world_pos * view.zoom + view.pan) / view.size;
     return VertexOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), out_color);
