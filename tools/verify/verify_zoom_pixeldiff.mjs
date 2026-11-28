@@ -3079,11 +3079,14 @@ async function runFromReport(cli) {
     );
 
     if (cli.initCeilings) {
-        const { document, tightened } = buildCeilingsDocument(report.cases, ceilings, {
-            report: cli.fromReport,
+        const relativeReport = relative(PROJECT_ROOT, cli.fromReport);
+        const reportLabel = relativeReport.startsWith('..') ? null : relativeReport;
+        const source = {
             generatedAt: new Date().toISOString(),
             runUrl: describeRunUrl(cli.sourceRun),
-        });
+        };
+        if (reportLabel) source.report = reportLabel;
+        const { document, tightened } = buildCeilingsDocument(report.cases, ceilings, source);
         const entries = Object.values(document.ceilings).reduce((n, row) => n + Object.keys(row).length, 0);
         const expected = report.cases.length * REGION_IDS.length;
         if (entries !== expected) {
