@@ -452,9 +452,11 @@ export function createHost(editorCanvas) {
 
     /**
      * `WildcardRouter.generateURL` + the `history.pushState` in
-     * `tw-state-manager-hoc.jsx:384-399`: the pathname carries the project id and
-     * mode, `location.search` is preserved verbatim, and the hash is only kept for
-     * the url-parameter documentation links.
+     * `tw-state-manager-hoc.jsx:384-399`, which fires whenever the project id,
+     * player-only or fullscreen state changes: the pathname carries the project id
+     * and mode, and `location.search` / `location.hash` are preserved verbatim.
+     * The router also refreshes `link[rel=canonical]` to `<origin>/<id>`, exactly
+     * like `WildcardRouter.generateURL` (tw-state-manager-hoc.jsx:227-228).
      */
     const buildRouteUrl = ({pid, isPlayer, isFullscreen}) => {
         const path = generateRoutePath({
@@ -463,16 +465,14 @@ export function createHost(editorCanvas) {
             fullscreen: isFullscreen,
         });
         const canonical = canonicalProjectUrl({projectId: pid, origin: location.origin});
-        const link = document.querySelector('link[rel=canonical]');
-        if (link) {
-            link.href = canonical;
-        } else {
-            const element = document.createElement('link');
-            element.rel = 'canonical';
-            element.href = canonical;
-            document.head.append(element);
+        let link = document.querySelector('link[rel=canonical]');
+        if (!link) {
+            link = document.createElement('link');
+            link.rel = 'canonical';
+            document.head.append(link);
         }
-        return `${path}${location.search}`;
+        link.href = canonical;
+        return `${path}${location.search}${location.hash}`;
     };
 
     /**
