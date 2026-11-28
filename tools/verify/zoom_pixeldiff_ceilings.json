@@ -48,8 +48,8 @@
         "ceilingPct": 1.53
       },
       "stage_selector": {
-        "measuredPct": 2.376,
-        "ceilingPct": 2.63
+        "measuredPct": 0.309,
+        "ceilingPct": 0.56
       },
       "full": {
         "measuredPct": 1.894,
@@ -98,8 +98,8 @@
         "ceilingPct": 1.53
       },
       "stage_selector": {
-        "measuredPct": 2.376,
-        "ceilingPct": 2.63
+        "measuredPct": 0.309,
+        "ceilingPct": 0.56
       },
       "full": {
         "measuredPct": 2.165,
@@ -148,8 +148,8 @@
         "ceilingPct": 1.53
       },
       "stage_selector": {
-        "measuredPct": 2.376,
-        "ceilingPct": 2.63
+        "measuredPct": 0.309,
+        "ceilingPct": 0.56
       },
       "full": {
         "measuredPct": 1.641,
@@ -198,7 +198,7 @@
         "ceilingPct": 1.42
       },
       "stage_selector": {
-        "measuredPct": 0.678,
+        "measuredPct": 0.673,
         "ceilingPct": 0.93
       },
       "full": {
@@ -248,7 +248,7 @@
         "ceilingPct": 1.42
       },
       "stage_selector": {
-        "measuredPct": 0.678,
+        "measuredPct": 0.673,
         "ceilingPct": 0.93
       },
       "full": {
@@ -298,8 +298,8 @@
         "ceilingPct": 1.96
       },
       "stage_selector": {
-        "measuredPct": 1.552,
-        "ceilingPct": 1.81
+        "measuredPct": 0.309,
+        "ceilingPct": 0.56
       },
       "full": {
         "measuredPct": 1.979,
@@ -348,8 +348,8 @@
         "ceilingPct": 1.96
       },
       "stage_selector": {
-        "measuredPct": 1.552,
-        "ceilingPct": 1.81
+        "measuredPct": 0.309,
+        "ceilingPct": 0.56
       },
       "full": {
         "measuredPct": 2.33,
@@ -398,8 +398,8 @@
         "ceilingPct": 1.96
       },
       "stage_selector": {
-        "measuredPct": 1.552,
-        "ceilingPct": 1.81
+        "measuredPct": 0.309,
+        "ceilingPct": 0.56
       },
       "full": {
         "measuredPct": 1.646,
@@ -448,7 +448,7 @@
         "ceilingPct": 1.58
       },
       "stage_selector": {
-        "measuredPct": 0.499,
+        "measuredPct": 0.494,
         "ceilingPct": 0.75
       },
       "full": {
@@ -498,7 +498,7 @@
         "ceilingPct": 1.58
       },
       "stage_selector": {
-        "measuredPct": 0.499,
+        "measuredPct": 0.494,
         "ceilingPct": 0.75
       },
       "full": {
@@ -548,8 +548,8 @@
         "ceilingPct": 1.6
       },
       "stage_selector": {
-        "measuredPct": 2.837,
-        "ceilingPct": 3.09
+        "measuredPct": 0.342,
+        "ceilingPct": 0.6
       },
       "full": {
         "measuredPct": 1.888,
@@ -598,8 +598,8 @@
         "ceilingPct": 1.6
       },
       "stage_selector": {
-        "measuredPct": 2.837,
-        "ceilingPct": 3.09
+        "measuredPct": 0.342,
+        "ceilingPct": 0.6
       },
       "full": {
         "measuredPct": 2.195,
@@ -648,8 +648,8 @@
         "ceilingPct": 1.6
       },
       "stage_selector": {
-        "measuredPct": 2.837,
-        "ceilingPct": 3.09
+        "measuredPct": 0.342,
+        "ceilingPct": 0.6
       },
       "full": {
         "measuredPct": 1.882,
@@ -698,8 +698,8 @@
         "ceilingPct": 1.5
       },
       "stage_selector": {
-        "measuredPct": 0.949,
-        "ceilingPct": 1.2
+        "measuredPct": 0.732,
+        "ceilingPct": 0.99
       },
       "full": {
         "measuredPct": 1.437,
@@ -748,8 +748,8 @@
         "ceilingPct": 1.5
       },
       "stage_selector": {
-        "measuredPct": 0.949,
-        "ceilingPct": 1.2
+        "measuredPct": 0.732,
+        "ceilingPct": 0.99
       },
       "full": {
         "measuredPct": 1.49,
@@ -798,8 +798,8 @@
         "ceilingPct": 2.07
       },
       "stage_selector": {
-        "measuredPct": 2.035,
-        "ceilingPct": 2.29
+        "measuredPct": 0.342,
+        "ceilingPct": 0.6
       },
       "full": {
         "measuredPct": 2.16,
@@ -848,8 +848,8 @@
         "ceilingPct": 2.07
       },
       "stage_selector": {
-        "measuredPct": 2.035,
-        "ceilingPct": 2.29
+        "measuredPct": 0.342,
+        "ceilingPct": 0.6
       },
       "full": {
         "measuredPct": 2.479,
@@ -898,8 +898,8 @@
         "ceilingPct": 2.07
       },
       "stage_selector": {
-        "measuredPct": 2.035,
-        "ceilingPct": 2.29
+        "measuredPct": 0.342,
+        "ceilingPct": 0.6
       },
       "full": {
         "measuredPct": 2.134,
@@ -948,8 +948,8 @@
         "ceilingPct": 1.67
       },
       "stage_selector": {
-        "measuredPct": 0.792,
-        "ceilingPct": 1.05
+        "measuredPct": 0.575,
+        "ceilingPct": 0.83
       },
       "full": {
         "measuredPct": 1.695,
@@ -998,13 +998,18 @@
         "ceilingPct": 1.67
       },
       "stage_selector": {
-        "measuredPct": 0.792,
-        "ceilingPct": 1.05
+        "measuredPct": 0.575,
+        "ceilingPct": 0.83
       },
       "full": {
         "measuredPct": 1.717,
         "ceilingPct": 1.97
       }
     }
+  },
+  "stageSelectorSource": {
+    "generatedAt": "2026-11-28T20:18:27.734Z",
+    "runUrl": "https://github.com/rbstxt/rustwarp/actions/runs/46182074675",
+    "note": "Only the stage_selector entries above are from this run; every other region keeps the source below."
   }
 }
