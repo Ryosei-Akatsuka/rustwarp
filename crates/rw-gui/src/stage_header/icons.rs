@@ -4,7 +4,7 @@
 //! アセットは `assets/gui/` のマスター（scratch-gui の `#855cd6` = looks-secondary）を
 //! そのまま埋め込み、アクセント色やグレーは描画時に SVG の色コードを書き換えて作る。
 
-use egui::{Color32, Rect, Ui, vec2};
+use egui::{Color32, Rect, Ui};
 
 /// 使用するアイコン。パスは `assets/gui/` からの相対パス。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,37 +194,9 @@ fn source(icon: Icon, filter: Filter, accent: Color32) -> egui::ImageSource<'sta
     }
 }
 
-/// SVG の `viewBox` の縦横比（幅 / 高さ）。
-fn aspect(icon: Icon) -> f32 {
-    match icon {
-        // assets/gui/components/green-flag/icon--green-flag.svg:1 (viewBox="0 0 16.63 17.5")
-        Icon::GreenFlag => 16.63 / 17.5,
-        // ほかは正方形の viewBox (20×20, 14×14, 16×16, 48×48, 28×28)。
-        _ => 1.0,
-    }
-}
-
-/// SVG の既定 `preserveAspectRatio="xMidYMid meet"` と同じく、縦横比を保ったまま
-/// `rect` の中央に収まる矩形を返す。
-///
-/// ブラウザは `<img>` の箱と viewBox の縦横比が違うとき、内容を引き伸ばさず
-/// レターボックスして中央に置く。`.green-flag` の内容ボックスは 20×20 だが
-/// `icon--green-flag.svg` の viewBox は 16.63×17.5 なので 19.0057×20 になり、
-/// egui の `Image::paint_at`（`maintain_aspect_ratio: false`）の引き伸ばしと差が出る。
-// scratch-gui components/green-flag/green-flag.css:3-9
-pub fn contain(icon: Icon, rect: Rect) -> Rect {
-    let a = aspect(icon);
-    let size = if rect.width() / rect.height() > a {
-        vec2(rect.height() * a, rect.height())
-    } else {
-        vec2(rect.width(), rect.width() / a)
-    };
-    Rect::from_center_size(rect.center(), size)
-}
-
 /// `rect` にアイコンを描く。
 pub fn paint(ui: &Ui, icon: Icon, filter: Filter, accent: Color32, rect: Rect) {
-    egui::Image::new(source(icon, filter, accent)).paint_at(ui, contain(icon, rect));
+    egui::Image::new(source(icon, filter, accent)).paint_at(ui, rect);
 }
 
 /// `rect` にアイコンを左右反転して描く（`[dir="rtl"] ... { transform: scaleX(-1) }`）。
