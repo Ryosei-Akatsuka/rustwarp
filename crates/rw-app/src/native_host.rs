@@ -24,6 +24,7 @@ use rw_host_core::{
     SecurityDecision, SecurityPolicy,
 };
 use rw_native_extensions::BuiltinExtensionId;
+use rw_native_audio::AudioBackend as _;
 use rw_native_runtime::{NativeError, NativeRuntime};
 use rw_stage_render::GpuStageRenderer;
 use serde_json::{Value, json};
@@ -159,6 +160,8 @@ pub struct DesktopRuntimeState {
     library_pending: Vec<PendingLibraryCommand>,
     /// Voice id of a library sound preview (native mixer).
     sound_preview: Option<rw_native_audio::VoiceId>,
+    /// Library sound whose bytes are still downloading for a preview.
+    sound_preview_pending: Option<String>,
 }
 
 /// A `scratch-vm` command that needs library assets cached in storage first.
@@ -230,6 +233,7 @@ impl DesktopRuntimeState {
             list_import_pending: None,
             library_pending: Vec::new(),
             sound_preview: None,
+            sound_preview_pending: None,
         })
     }
 
@@ -1166,6 +1170,10 @@ impl DesktopRuntimeState {
     fn pump_library_assets(&mut self) {
         let update = self.library_assets.pump();
         for (md5ext, bytes) in update.loaded {
+            if self.sound_preview_pending.as_deref() == Some(md5ext.as_str()) {
+                self.sound_preview_pending = None;
+                self.play_sound_preview_bytes(&md5ext, &bytes);
+            }
             if let Err(err) = self.vm.cache_asset(&md5ext, &bytes) {
                 log::warn!("[rw-native-host] could not cache library asset {md5ext}: {err}");
             }
@@ -1227,13 +1235,18 @@ impl DesktopRuntimeState {
     fn start_sound_preview(&mut self, md5ext: &str) {
         self.stop_sound_preview();
         let Some(bytes) = self.library_assets.get(md5ext).map(<[u8]>::to_vec) else {
-            // Not downloaded yet: fetch it, the next hover will pick it up from the cache.
+            // Not downloaded yet: fetch it and play once the bytes land (`pump_library_assets`).
             self.library_assets.request(md5ext);
+            self.sound_preview_pending = Some(md5ext.to_owned());
             return;
         };
+        self.play_sound_preview_bytes(md5ext, &bytes);
+    }
+
+    fn play_sound_preview_bytes(&mut self, md5ext: &str, bytes: &[u8]) {
         let format = md5ext.rsplit_once('.').map(|(_, ext)| ext);
         let sample_rate = self.vm.audio_engine().sample_rate();
-        let sound = rw_native_audio::decode::decode_audio_or_empty(&bytes, format, sample_rate);
+        let sound = rw_native_audio::decode::decode_audio_or_empty(bytes, format, sample_rate);
         if sound.frame_count() == 0 {
             return;
         }
@@ -1246,6 +1259,7 @@ impl DesktopRuntimeState {
     }
 
     fn stop_sound_preview(&mut self) {
+        self.sound_preview_pending = None;
         if let Some(voice) = self.sound_preview.take() {
             self.vm.audio_engine_mut().stop_voice(voice);
             self.pending_events.push(Event::SoundPreviewEnded);

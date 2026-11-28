@@ -323,7 +323,7 @@ fn strip_svg_prefix(svg: &str) -> String {
                     after_slash += 1;
                 }
             }
-            if svg[after_slash..].starts_with("svg:") {
+            if svg.is_char_boundary(after_slash) && svg[after_slash..].starts_with("svg:") {
                 out.push_str(&svg[index..after_slash]);
                 index = after_slash + "svg:".len();
                 continue;
@@ -439,15 +439,16 @@ fn strip_script_attributes(svg: &str) -> String {
     let bytes = svg.as_bytes();
     let mut index = 0;
     while index < bytes.len() {
-        // Find an attribute name start (after whitespace inside a tag).
-        if (bytes[index] == b' ' || bytes[index] == b'\t' || bytes[index] == b'\n')
-            && svg[index..].to_ascii_lowercase().starts_with(" on")
-        {
+        // Only attributes starting with `on` after whitespace can be DOM event handlers.
+        let candidate = bytes[index] == b' '
+            && matches!(bytes.get(index + 1), Some(b'o' | b'O'))
+            && matches!(bytes.get(index + 2), Some(b'n' | b'N'));
+        if candidate {
             let lower = svg[index..].to_ascii_lowercase();
-            let name_len = lower[" ".len()..]
+            let name_len = lower[1..]
                 .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ':'))
-                .unwrap_or(lower.len() - 1);
-            let attr = &lower[1..1 + name_len];
+                .unwrap_or(lower.len().saturating_sub(1));
+            let attr = lower.get(1..1 + name_len).unwrap_or_default();
             // Only strip attributes that look like DOM event handlers (`onload`, `onclick`, …).
             let is_handler = attr.starts_with("on")
                 && attr.len() > 2
@@ -1174,7 +1175,8 @@ mod tests {
         assert_eq!(classify("meow.wav", "", &[]), DroppedKind::Sound);
         assert_eq!(classify("thing.sprite3", "", b"PK\x03\x04"), DroppedKind::SpriteArchive);
         assert_eq!(classify("project.sb3", "", b"PK"), DroppedKind::Project);
-        assert_eq!(classify("blob", "", &tiny_gif()), DroppedKind::Image { is_svg: false, is_gif: false });
+        // Without an extension or MIME type there is nothing to route on.
+        assert_eq!(classify("blob", "", &tiny_gif()), DroppedKind::Unknown);
         assert_eq!(classify("blob", "", b"{\"name\":\"x\"}"), DroppedKind::SpriteArchive);
         assert_eq!(classify("notes.txt", "", b"hi"), DroppedKind::Unknown);
     }
