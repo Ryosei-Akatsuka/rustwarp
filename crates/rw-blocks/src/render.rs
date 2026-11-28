@@ -57,6 +57,7 @@ pub(crate) fn draw(
     slot: egui::Id,
     grid: Option<GridSpec>,
     skip_script: Option<usize>,
+    glow_solid: Option<Arc<SolidBatch>>,
 ) {
     let clip = painter.clip_rect().intersect(rect);
     if !clip.is_positive() {
@@ -64,6 +65,23 @@ pub(crate) fn draw(
     }
     let painter = painter.with_clip_rect(clip);
     let world = Rect::from_min_max(view.world(clip.min), view.world(clip.max)).expand(2.0);
+    let now = painter.ctx().input(|i| i.time);
+
+    // Schedule a repaint after the 120 ms atlas debounce window whenever zoom changes on wasm32.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let zoom_q = (view.zoom * painter.pixels_per_point() * 1000.0).round() as u32;
+        let zoom_key = slot.with("rw_zoom_q");
+        let prev = painter.ctx().data(|d| d.get_temp::<u32>(zoom_key));
+        if prev != Some(zoom_q) {
+            painter.ctx().data_mut(|d| d.insert_temp(zoom_key, zoom_q));
+            if prev.is_some() {
+                painter
+                    .ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(135));
+            }
+        }
+    }
 
     // Coalesce visible script index ranges into minimal draw ranges (1 range when zoomed out!).
     // Also detect overlapping visible scripts so back-to-front solid+text layering preserves
@@ -74,7 +92,9 @@ pub(crate) fn draw(
         if skip_script == Some(idx) || !script.bounds.intersects(world) {
             continue;
         }
-        let range = layout.solid.script_index_ranges[idx].clone();
+        let Some(range) = layout.solid.script_index_ranges.get(idx).cloned() else {
+            continue;
+        };
         if range.is_empty() {
             continue;
         }
@@ -88,6 +108,7 @@ pub(crate) fn draw(
         }
     }
 
+    let visible_script_ids: Vec<usize> = visible_scripts.iter().map(|&(idx, _)| idx).collect();
     let mut overlap_layers: Vec<DrawLayer> = Vec::new();
     if visible_scripts.len() > 1 {
         let mut current_bounds: Vec<Rect> = Vec::new();
@@ -103,13 +124,17 @@ pub(crate) fn draw(
                 }
             }
             current_bounds.push(bounds);
-            layers.last_mut().expect("layer pushed").push(idx);
+            if let Some(layer) = layers.last_mut() {
+                layer.push(idx);
+            }
         }
         if layers.len() > 1 {
             for scripts in layers {
                 let mut solid_ranges: Vec<Range<u32>> = Vec::new();
                 for &idx in &scripts {
-                    let range = layout.solid.script_index_ranges[idx].clone();
+                    let Some(range) = layout.solid.script_index_ranges.get(idx).cloned() else {
+                        continue;
+                    };
                     if range.is_empty() {
                         continue;
                     }
@@ -138,16 +163,18 @@ pub(crate) fn draw(
                 clip,
                 PaintWorkspace {
                     solid: Arc::clone(&layout.solid),
+                    glow_solid,
                     visible_ranges,
+                    visible_script_ids,
                     overlap_layers,
                     text: Arc::clone(&layout.text),
                     draw_text: has_text && cfg!(target_arch = "wasm32"),
-                    skip_script,
                     view,
                     rect: clip,
                     format,
                     slot,
                     grid,
+                    now,
                 },
             ));
         }
@@ -162,11 +189,18 @@ pub(crate) fn draw(
         if let Some(g) = grid {
             draw_grid_fallback(&painter, clip, g.view, g);
         }
-        if !visible_ranges.is_empty() {
+        let px_per_wu = (view.zoom * painter.pixels_per_point()).max(0.001);
+        let world_half = 0.5_f32.max(0.5 / px_per_wu);
+        let world_aa = 0.75 / px_per_wu;
+        let emit_solid_mesh = |batch: &SolidBatch, ranges: &[Range<u32>]| {
             let mut mesh = egui::Mesh::default();
-            mesh.vertices.reserve(layout.solid.vertices.len());
-            for v in &layout.solid.vertices {
-                let p = view.point(pos2(v.pos[0], v.pos[1]));
+            mesh.vertices.reserve(batch.vertices.len());
+            for v in &batch.vertices {
+                let offset = v.extrude[0] * world_half + v.extrude[1] * world_aa;
+                let p = view.point(pos2(
+                    v.pos[0] + v.normal[0] * offset,
+                    v.pos[1] + v.normal[1] * offset,
+                ));
                 mesh.vertices.push(egui::epaint::Vertex {
                     pos: p,
                     uv: egui::epaint::WHITE_UV,
@@ -178,12 +212,23 @@ pub(crate) fn draw(
                     ),
                 });
             }
-            for range in &visible_ranges {
-                mesh.indices.extend_from_slice(
-                    &layout.solid.indices[range.start as usize..range.end as usize],
-                );
+            for range in ranges {
+                let start = range.start as usize;
+                let end = (range.end as usize).min(batch.indices.len());
+                if start < end {
+                    mesh.indices.extend_from_slice(&batch.indices[start..end]);
+                }
             }
-            painter.add(Shape::mesh(mesh));
+            mesh
+        };
+        if !visible_ranges.is_empty() {
+            painter.add(Shape::mesh(emit_solid_mesh(&layout.solid, &visible_ranges)));
+            if let Some(glow) = &glow_solid
+                && !glow.indices.is_empty()
+            {
+                let range = 0..glow.indices.len() as u32;
+                painter.add(Shape::mesh(emit_solid_mesh(glow, &[range])));
+            }
             draw_text_fallback(&painter, layout, world, view, skip_script);
         }
     }
@@ -198,9 +243,9 @@ pub(crate) fn draw(
         if img.opacity < 1.0 {
             let mut p = painter.clone();
             p.multiply_opacity(img.opacity);
-            paint_media(&p, &img.source, view.rect(img.rect));
+            paint_media_flipped(&p, &img.source, view.rect(img.rect), img.flip_x);
         } else {
-            paint_media(&painter, &img.source, view.rect(img.rect));
+            paint_media_flipped(&painter, &img.source, view.rect(img.rect), img.flip_x);
         }
     }
 }
@@ -314,6 +359,7 @@ macro_rules! media_files {
 }
 
 pub(crate) fn media(file: &str) -> Option<egui::ImageSource<'static>> {
+    let file = file.strip_prefix("media://").unwrap_or(file);
     media_files!(file;
         "comment-arrow-down.svg", "comment-arrow-up.svg", "delete-x.svg", "dropdown-arrow-dark.svg",
         "dropdown-arrow.svg", "eyedropper.svg", "green-flag.svg", "repeat.svg", "rotate-left.svg",
@@ -349,8 +395,16 @@ struct TextVertex {
 
 struct GpuSolidBatch {
     source: Weak<SolidBatch>,
+    uploaded_revision: u64,
+    vertex_len: usize,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
+}
+
+struct GpuGlowOverlay {
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    index_count: u32,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -403,9 +457,14 @@ struct GpuTextBatch {
     source: Weak<TextScene>,
     atlas_generation: u64,
     built_scale: f32,
+    uploaded_revision: u64,
+    last_requested_scale: f32,
+    scale_changed_at: f64,
+    cpu_verts: Vec<TextVertex>,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
+    script_vertex_ranges: Vec<Range<usize>>,
     script_index_ranges: Vec<Range<u32>>,
 }
 
@@ -432,6 +491,7 @@ struct Uniforms {
 struct Gpu {
     pipelines: FxHashMap<wgpu::TextureFormat, Pipelines>,
     solid_batches: FxHashMap<usize, GpuSolidBatch>,
+    glow_overlays: FxHashMap<egui::Id, GpuGlowOverlay>,
     uniforms: FxHashMap<(egui::Id, wgpu::TextureFormat), Uniforms>,
     #[cfg(target_arch = "wasm32")]
     atlas: Option<GpuTextAtlas>,
@@ -447,19 +507,22 @@ struct DrawLayer {
 
 struct PaintWorkspace {
     solid: Arc<SolidBatch>,
+    glow_solid: Option<Arc<SolidBatch>>,
     visible_ranges: Vec<Range<u32>>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    visible_script_ids: Vec<usize>,
     overlap_layers: Vec<DrawLayer>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     text: Arc<TextScene>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     draw_text: bool,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    skip_script: Option<usize>,
     view: View,
     rect: Rect,
     format: wgpu::TextureFormat,
     slot: egui::Id,
     grid: Option<GridSpec>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    now: f64,
 }
 
 impl CallbackTrait for PaintWorkspace {
@@ -491,22 +554,91 @@ impl CallbackTrait for PaintWorkspace {
             .entry(self.format)
             .or_insert_with(|| create_pipelines(device, self.format));
 
-        // 1. Upload unified solid geometry ONCE per Layout.
+        // 1. Upload unified solid geometry ONCE per Layout, and apply surgical script
+        // translations via partial `queue.write_buffer` when `Layout::translate_script` ran.
         if !self.solid.indices.is_empty() {
             let key = Arc::as_ptr(&self.solid) as usize;
-            gpu.solid_batches.entry(key).or_insert_with(|| GpuSolidBatch {
-                source: Arc::downgrade(&self.solid),
-                vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("RustWarp workspace solid vertices"),
-                    contents: bytemuck::cast_slice(&self.solid.vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                }),
-                indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("RustWarp workspace solid indices"),
-                    contents: bytemuck::cast_slice(&self.solid.indices),
-                    usage: wgpu::BufferUsages::INDEX,
-                }),
-            });
+            let need_recreate = gpu
+                .solid_batches
+                .get(&key)
+                .is_none_or(|b| b.vertex_len != self.solid.vertices.len());
+            if need_recreate {
+                gpu.solid_batches.insert(
+                    key,
+                    GpuSolidBatch {
+                        source: Arc::downgrade(&self.solid),
+                        uploaded_revision: self.solid.revision,
+                        vertex_len: self.solid.vertices.len(),
+                        vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("RustWarp workspace solid vertices"),
+                            contents: bytemuck::cast_slice(&self.solid.vertices),
+                            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        }),
+                        indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("RustWarp workspace solid indices"),
+                            contents: bytemuck::cast_slice(&self.solid.indices),
+                            usage: wgpu::BufferUsages::INDEX,
+                        }),
+                    },
+                );
+            } else if let Some(batch) = gpu.solid_batches.get_mut(&key)
+                && batch.uploaded_revision != self.solid.revision
+            {
+                let first_logged = self
+                    .solid
+                    .translated_scripts
+                    .first()
+                    .map_or(u64::MAX, |&(rev, _)| rev);
+                if batch.uploaded_revision.wrapping_add(1) >= first_logged {
+                    for &(rev, script_idx) in &self.solid.translated_scripts {
+                        if rev <= batch.uploaded_revision {
+                            continue;
+                        }
+                        if let Some(v_range) = self.solid.script_vertex_ranges.get(script_idx)
+                            && v_range.start < v_range.end
+                            && v_range.end <= self.solid.vertices.len()
+                        {
+                            let byte_offset = (v_range.start * size_of::<SolidVertex>()) as u64;
+                            queue.write_buffer(
+                                &batch.vertices,
+                                byte_offset,
+                                bytemuck::cast_slice(&self.solid.vertices[v_range.clone()]),
+                            );
+                        }
+                    }
+                } else {
+                    queue.write_buffer(
+                        &batch.vertices,
+                        0,
+                        bytemuck::cast_slice(&self.solid.vertices),
+                    );
+                }
+                batch.uploaded_revision = self.solid.revision;
+            }
+        }
+
+        // 1b. Optional transient BlockGlow overlay (`colourSecondary` fill drawn under Pass 3 text).
+        if let Some(glow) = &self.glow_solid
+            && !glow.indices.is_empty()
+        {
+            gpu.glow_overlays.insert(
+                self.slot,
+                GpuGlowOverlay {
+                    vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("RustWarp block glow vertices"),
+                        contents: bytemuck::cast_slice(&glow.vertices),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    }),
+                    indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("RustWarp block glow indices"),
+                        contents: bytemuck::cast_slice(&glow.indices),
+                        usage: wgpu::BufferUsages::INDEX,
+                    }),
+                    index_count: glow.indices.len() as u32,
+                },
+            );
+        } else {
+            gpu.glow_overlays.remove(&self.slot);
         }
 
         // 2. On wasm32, prepare/cache the world-space GPU Text Atlas & single quad buffer!
@@ -527,25 +659,71 @@ impl CallbackTrait for PaintWorkspace {
             let effective_scale = (self.view.zoom * ppp).max(0.1);
             let batch_key = (Arc::as_ptr(&self.text) as usize, self.slot);
 
-            // Check if we already have a cached GPU text vertex buffer whose scale is close enough.
-            // During panning: effective_scale is IDENTICAL -> 100% cache hit, ZERO work!
-            // During continuous zoom-out: mipmaps handle scaling down cleanly with ZERO rebuilds!
-            // Rebuild ONLY if zooming IN significantly (> 1.45x higher than built scale) or first time.
-            let needs_build = match gpu.text_batches.get(&batch_key) {
-                Some(existing)
-                    if existing.atlas_generation == atlas.generation
-                        && effective_scale <= existing.built_scale * 1.45
-                        && effective_scale >= existing.built_scale * 0.25 =>
-                {
-                    false
+            // Apply surgical script translations directly to cached GPU text vertices.
+            let mut text_rev_desync = false;
+            if let Some(existing) = gpu.text_batches.get_mut(&batch_key)
+                && existing.atlas_generation == atlas.generation
+                && existing.uploaded_revision != self.text.revision
+            {
+                let first_logged = self
+                    .text
+                    .translated_scripts
+                    .first()
+                    .map_or(u64::MAX, |&(rev, _, _)| rev);
+                if existing.uploaded_revision.wrapping_add(1) >= first_logged {
+                    for &(rev, script_idx, delta) in &self.text.translated_scripts {
+                        if rev <= existing.uploaded_revision {
+                            continue;
+                        }
+                        if let Some(v_range) = existing.script_vertex_ranges.get(script_idx).cloned()
+                            && v_range.start < v_range.end
+                            && v_range.end <= existing.cpu_verts.len()
+                        {
+                            for v in &mut existing.cpu_verts[v_range.clone()] {
+                                v.pos[0] += delta.x;
+                                v.pos[1] += delta.y;
+                            }
+                            let byte_offset = (v_range.start * size_of::<TextVertex>()) as u64;
+                            queue.write_buffer(
+                                &existing.vertices,
+                                byte_offset,
+                                bytemuck::cast_slice(&existing.cpu_verts[v_range]),
+                            );
+                        }
+                    }
+                    existing.uploaded_revision = self.text.revision;
+                } else {
+                    text_rev_desync = true;
                 }
-                _ => true,
+            }
+
+            // Debounce atlas re-rasterization during continuous wheel/pinch zoom:
+            // keep mipmapped cached text for 120 ms unless zoom jumped > 2.0x / < 0.5x.
+            let needs_build = if text_rev_desync {
+                true
+            } else {
+                match gpu.text_batches.get_mut(&batch_key) {
+                    Some(existing) if existing.atlas_generation == atlas.generation => {
+                        let ratio = effective_scale / existing.built_scale.max(0.001);
+                        if ratio <= 1.45 && ratio >= 0.25 {
+                            existing.last_requested_scale = effective_scale;
+                            existing.scale_changed_at = self.now;
+                            false
+                        } else if ratio > 2.0 || ratio < 0.5 {
+                            true
+                        } else if (effective_scale - existing.last_requested_scale).abs() > 0.005 {
+                            existing.last_requested_scale = effective_scale;
+                            existing.scale_changed_at = self.now;
+                            false
+                        } else {
+                            self.now - existing.scale_changed_at >= 0.12
+                        }
+                    }
+                    _ => true,
+                }
             };
 
             if needs_build {
-                // Clamp rasterization scale to a crisp range [0.5, 3.0]:
-                // At canonical START_SCALE (0.675 * dpr), rasterizes at exact native pixel size!
-                // When zoomed way out (< 0.5), rasterizes at 0.675 and relies on GPU mipmaps!
                 let build_scale = if effective_scale < 0.5 {
                     crate::toolbox::START_SCALE * ppp
                 } else {
@@ -560,6 +738,7 @@ impl CallbackTrait for PaintWorkspace {
                     mip_bgl,
                     &self.text,
                     build_scale,
+                    self.now,
                 ) {
                     gpu.text_batches.insert(batch_key, batch);
                 }
@@ -674,7 +853,7 @@ impl CallbackTrait for PaintWorkspace {
             } else {
                 None
             };
-            for layer in &self.overlap_layers {
+            for (layer_idx, layer) in self.overlap_layers.iter().enumerate() {
                 if !layer.solid_ranges.is_empty()
                     && let Some(batch) = solid_batch
                 {
@@ -685,6 +864,15 @@ impl CallbackTrait for PaintWorkspace {
                     for range in &layer.solid_ranges {
                         pass.draw_indexed(range.clone(), 0, 0..1);
                     }
+                }
+                if layer_idx + 1 == self.overlap_layers.len()
+                    && let Some(glow) = gpu.glow_overlays.get(&self.slot)
+                {
+                    pass.set_pipeline(&pipelines.solid);
+                    pass.set_bind_group(0, &draw.binding, &[]);
+                    pass.set_vertex_buffer(0, glow.vertices.slice(..));
+                    pass.set_index_buffer(glow.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..glow.index_count, 0, 0..1);
                 }
                 #[cfg(target_arch = "wasm32")]
                 if let Some((atlas, tbatch)) = text_ready {
@@ -732,7 +920,16 @@ impl CallbackTrait for PaintWorkspace {
             }
         }
 
-        // Pass 3: World-space GPU Text Atlas (1 draw call for ALL 25,000+ block labels!)
+        // Pass 2.5: Optional BlockGlow `colourSecondary` fill overlay (drawn under Pass 3 text).
+        if let Some(glow) = gpu.glow_overlays.get(&self.slot) {
+            pass.set_pipeline(&pipelines.solid);
+            pass.set_bind_group(0, &draw.binding, &[]);
+            pass.set_vertex_buffer(0, glow.vertices.slice(..));
+            pass.set_index_buffer(glow.indices.slice(..), wgpu::IndexFormat::Uint32);
+            pass.draw_indexed(0..glow.index_count, 0, 0..1);
+        }
+
+        // Pass 3: World-space GPU Text Atlas (frustum-culled to visible scripts!)
         #[cfg(target_arch = "wasm32")]
         if self.draw_text
             && 16.0 * self.view.zoom >= 1.8
@@ -742,24 +939,31 @@ impl CallbackTrait for PaintWorkspace {
                 .get(&(Arc::as_ptr(&self.text) as usize, self.slot))
             && batch.index_count > 0
         {
-            pass.set_pipeline(&pipelines.text);
-            pass.set_bind_group(0, &draw.binding, &[]);
-            pass.set_bind_group(1, &atlas.bind_group, &[]);
-            pass.set_vertex_buffer(0, batch.vertices.slice(..));
-            pass.set_index_buffer(batch.indices.slice(..), wgpu::IndexFormat::Uint32);
-            if let Some(skip_range) = self
-                .skip_script
-                .and_then(|s| batch.script_index_ranges.get(s))
-                .filter(|r| !r.is_empty())
-            {
-                if skip_range.start > 0 {
-                    pass.draw_indexed(0..skip_range.start, 0, 0..1);
+            let mut text_ranges: Vec<Range<u32>> = Vec::new();
+            for &script_idx in &self.visible_script_ids {
+                let Some(range) = batch.script_index_ranges.get(script_idx) else {
+                    continue;
+                };
+                if range.is_empty() {
+                    continue;
                 }
-                if skip_range.end < batch.index_count {
-                    pass.draw_indexed(skip_range.end..batch.index_count, 0, 0..1);
+                if let Some(last) = text_ranges.last_mut()
+                    && last.end == range.start
+                {
+                    last.end = range.end;
+                } else {
+                    text_ranges.push(range.clone());
                 }
-            } else {
-                pass.draw_indexed(0..batch.index_count, 0, 0..1);
+            }
+            if !text_ranges.is_empty() {
+                pass.set_pipeline(&pipelines.text);
+                pass.set_bind_group(0, &draw.binding, &[]);
+                pass.set_bind_group(1, &atlas.bind_group, &[]);
+                pass.set_vertex_buffer(0, batch.vertices.slice(..));
+                pass.set_index_buffer(batch.indices.slice(..), wgpu::IndexFormat::Uint32);
+                for range in &text_ranges {
+                    pass.draw_indexed(range.clone(), 0, 0..1);
+                }
             }
         }
     }
@@ -925,22 +1129,203 @@ fn build_text_batch(
     mip_bgl: &wgpu::BindGroupLayout,
     scene: &Arc<TextScene>,
     build_scale: f32,
+    now: f64,
 ) -> Option<GpuTextBatch> {
     let scale_q = (build_scale * 1000.0).round().max(1.0) as u32;
-    let scale_f64 = f64::from(build_scale);
+    let atlas_w = atlas.width;
+    let atlas_h = atlas.height;
+    let max_chunk_w = f64::from(atlas_w.saturating_sub(16).max(64));
+    let max_chunk_h = f64::from(STRIP_MAX_HEIGHT.min(atlas_h).saturating_sub(8).max(32));
 
-    // 1. Collect unique (string_id, world_size) pairs needed by this TextScene.
-    let mut needed: Vec<(u32, u32)> = Vec::new();
-    let mut seen_pair: FxHashMap<(u32, u32), ()> = FxHashMap::default();
-    for run in &scene.runs {
-        let pair = (run.string_id, run.world_size.to_bits());
-        if seen_pair.insert(pair, ()).is_none() {
-            needed.push(pair);
-        }
+    // 1. Collect unique (string_id, world_size) pairs and tile oversized strings into chunks
+    // so arbitrarily long labels render continuously instead of being dropped.
+    struct ChunkInfo {
+        key: AtlasKey,
+        x_offset_wu: f32,
+        raster_scale: f32,
+    }
+    struct PackItem {
+        key: AtlasKey,
+        style: TextStyle,
+        raster_scale: f32,
+        ink: text::TextInk,
+        left: i32,
+        top: i32,
+        w: u32,
+        h: u32,
     }
 
-    // 2. Identify missing entries and pack directly into horizontal atlas bands so each flush
-    // uploads in 1–2 `queue.write_texture` calls instead of one call per glyph.
+    let mut chunk_map: FxHashMap<(u32, u32), Vec<ChunkInfo>> = FxHashMap::default();
+    let mut to_pack: Vec<PackItem> = Vec::new();
+    let mut seen_pack: FxHashMap<AtlasKey, ()> = FxHashMap::default();
+
+    let push_chunk = |chunk_text: &str,
+                      x_offset_wu: f32,
+                      world_size: f32,
+                      size_bits: u32,
+                      chunks: &mut Vec<ChunkInfo>,
+                      to_pack: &mut Vec<PackItem>,
+                      seen_pack: &mut FxHashMap<AtlasKey, ()>| {
+        if chunk_text.is_empty() {
+            return;
+        }
+        let base_style =
+            TextStyle::new(Font::Blocks, world_size * build_scale).weight(scene.weight);
+        let Some(mut ink) = text::measure_ink(chunk_text, base_style) else {
+            return;
+        };
+        if !ink.ink_left.is_finite()
+            || !ink.ink_right.is_finite()
+            || !ink.ink_ascent.is_finite()
+            || !ink.ink_descent.is_finite()
+            || !ink.line_height.is_finite()
+            || !ink.baseline.is_finite()
+        {
+            return;
+        }
+        let mut raster_scale = 1.0_f32;
+        let raw_h = ink.ink_ascent + ink.ink_descent + 4.0;
+        let mut style = base_style;
+        if raw_h > max_chunk_h && raw_h > 0.0 {
+            raster_scale = (max_chunk_h / raw_h).clamp(0.1, 1.0) as f32;
+            style = TextStyle::new(Font::Blocks, world_size * build_scale * raster_scale)
+                .weight(scene.weight);
+            let Some(scaled_ink) = text::measure_ink(chunk_text, style) else {
+                return;
+            };
+            ink = scaled_ink;
+        }
+        if ink.ink_left + ink.ink_right <= 0.0 || ink.ink_ascent + ink.ink_descent <= 0.0 {
+            return;
+        }
+        let left = (-ink.ink_left).floor() as i32 - 1;
+        let right = ink.ink_right.ceil() as i32 + 1;
+        let top = (-ink.ink_ascent).floor() as i32 - 1;
+        let bottom = ink.ink_descent.ceil() as i32 + 1;
+        let Some(w) = right
+            .checked_sub(left)
+            .and_then(|d| u32::try_from(d).ok())
+            .filter(|&v| v > 0 && v <= atlas_w.saturating_sub(4))
+        else {
+            return;
+        };
+        let Some(h) = bottom
+            .checked_sub(top)
+            .and_then(|d| u32::try_from(d).ok())
+            .filter(|&v| v > 0 && v <= STRIP_MAX_HEIGHT.min(atlas_h).saturating_sub(4))
+        else {
+            return;
+        };
+        let key_scale_q = (build_scale * raster_scale * 1000.0).round().max(1.0) as u32;
+        let key = AtlasKey {
+            text: chunk_text.to_owned(),
+            weight: scene.weight,
+            scale_q: key_scale_q,
+            font_size_bits: size_bits,
+        };
+        if seen_pack.insert(key.clone(), ()).is_none() {
+            to_pack.push(PackItem {
+                key: key.clone(),
+                style,
+                raster_scale,
+                ink,
+                left,
+                top,
+                w,
+                h,
+            });
+        }
+        chunks.push(ChunkInfo {
+            key,
+            x_offset_wu,
+            raster_scale,
+        });
+    };
+
+    for run in &scene.runs {
+        let pair = (run.string_id, run.world_size.to_bits());
+        if chunk_map.contains_key(&pair) {
+            continue;
+        }
+        let Some(full_text) = scene.unique_strings.get(run.string_id as usize) else {
+            continue;
+        };
+        if full_text.is_empty() {
+            chunk_map.insert(pair, Vec::new());
+            continue;
+        }
+        let world_size = run.world_size;
+        let style = TextStyle::new(Font::Blocks, world_size * build_scale).weight(scene.weight);
+        let mut chunks = Vec::new();
+        let fits_single = text::measure_ink(full_text, style).is_some_and(|ink| {
+            ink.ink_left.is_finite()
+                && ink.ink_right.is_finite()
+                && (ink.ink_left + ink.ink_right + 4.0) <= max_chunk_w
+        });
+        if fits_single {
+            push_chunk(
+                full_text,
+                0.0,
+                world_size,
+                pair.1,
+                &mut chunks,
+                &mut to_pack,
+                &mut seen_pack,
+            );
+        } else {
+            // Greedy binary split along char boundaries so each chunk fits in `max_chunk_w`.
+            let char_starts: Vec<usize> = full_text
+                .char_indices()
+                .map(|(i, _)| i)
+                .chain(std::iter::once(full_text.len()))
+                .collect();
+            let mut idx = 0usize;
+            let mut x_offset_wu = 0.0_f32;
+            while idx + 1 < char_starts.len() {
+                let start_byte = char_starts[idx];
+                let mut lo = idx + 1;
+                let mut hi = char_starts.len() - 1;
+                let mut best = idx + 1;
+                while lo <= hi {
+                    let mid = (lo + hi) / 2;
+                    let slice = &full_text[start_byte..char_starts[mid]];
+                    let fits = text::measure_ink(slice, style).is_some_and(|ink| {
+                        ink.ink_left.is_finite()
+                            && ink.ink_right.is_finite()
+                            && (ink.ink_left + ink.ink_right + 4.0) <= max_chunk_w
+                    });
+                    if fits {
+                        best = mid;
+                        lo = mid + 1;
+                    } else if mid == idx + 1 {
+                        best = mid;
+                        break;
+                    } else {
+                        hi = mid - 1;
+                    }
+                }
+                let slice = &full_text[start_byte..char_starts[best]];
+                push_chunk(
+                    slice,
+                    x_offset_wu,
+                    world_size,
+                    pair.1,
+                    &mut chunks,
+                    &mut to_pack,
+                    &mut seen_pack,
+                );
+                let advance_px = text::measure_ink(slice, style)
+                    .map(|ink| ink.width)
+                    .filter(|a| a.is_finite() && *a > 0.0)
+                    .unwrap_or(0.0);
+                x_offset_wu += advance_px / build_scale.max(0.001);
+                idx = best;
+            }
+        }
+        chunk_map.insert(pair, chunks);
+    }
+
+    // 2. Pack missing entries directly into horizontal atlas bands; restart cleanly on reset.
     struct PendingUpload {
         key: AtlasKey,
         style: TextStyle,
@@ -959,10 +1344,9 @@ fn build_text_batch(
     let mut band_max_x = 0u32;
     let mut band_max_y = 0u32;
     let mut uploaded_any = false;
-    let atlas_w = atlas.width;
-    let atlas_h = atlas.height;
     let inv_w = 1.0 / atlas_w as f32;
     let inv_h = 1.0 / atlas_h as f32;
+    let use_external_copy = device.limits().max_compute_workgroups_per_dimension > 0;
 
     let flush_band = |pending: &mut Vec<PendingUpload>,
                       band_y0: &mut u32,
@@ -977,110 +1361,134 @@ fn build_text_batch(
         let y0 = *band_y0;
         let first_x0 = *band_first_x0;
         let bw = (*band_max_x).clamp(1, atlas_w);
-        let bh = band_max_y.saturating_sub(y0).clamp(1, STRIP_MAX_HEIGHT);
+        let bh = band_max_y
+            .saturating_sub(y0)
+            .clamp(1, STRIP_MAX_HEIGHT.min(atlas_h.saturating_sub(y0).max(1)));
         let draws: Vec<text::AtlasDraw<'_>> = pending
             .iter()
             .map(|p| text::AtlasDraw {
                 text: &p.key.text,
                 style: p.style,
                 origin_x: f64::from(p.atlas_x) - f64::from(p.ink_left),
-                origin_y: f64::from(p.atlas_y - y0) - f64::from(p.ink_top),
+                origin_y: f64::from(p.atlas_y.saturating_sub(y0)) - f64::from(p.ink_top),
                 scale: 1.0,
             })
             .collect();
-        if let Some(rgba) = text::rasterize_atlas_batch(bw, bh, &draws) {
-            let row_bytes = bw * 4;
-            if first_x0 == 0 {
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
+
+        let mut copy_regions: Vec<(u32, u32, u32, u32, u32, u32)> = Vec::new();
+        if first_x0 == 0 {
+            if y0 + bh <= atlas_h {
+                copy_regions.push((0, 0, 0, y0, bw, bh));
+            }
+        } else {
+            let mut first_max_x = first_x0;
+            let mut first_h = 0u32;
+            let mut rest_y0 = u32::MAX;
+            let mut rest_max_x = 0u32;
+            for p in pending.iter() {
+                if p.atlas_y == y0 {
+                    first_max_x = first_max_x.max(p.atlas_x.saturating_add(p.w));
+                    first_h = first_h.max(p.h);
+                } else {
+                    rest_y0 = rest_y0.min(p.atlas_y);
+                    rest_max_x = rest_max_x.max(p.atlas_x.saturating_add(p.w));
+                }
+            }
+            let first_w = first_max_x.saturating_sub(first_x0).min(bw.saturating_sub(first_x0));
+            let first_h = first_h.min(bh).min(atlas_h.saturating_sub(y0));
+            if first_w > 0 && first_h > 0 && first_x0 + first_w <= atlas_w {
+                copy_regions.push((first_x0, 0, first_x0, y0, first_w, first_h));
+            }
+            if rest_y0 < u32::MAX
+                && let Some(rel_y) = rest_y0.checked_sub(y0)
+            {
+                let rest_w = rest_max_x.min(bw).min(atlas_w);
+                let rest_h = (*band_max_y)
+                    .saturating_sub(rest_y0)
+                    .min(bh.saturating_sub(rel_y))
+                    .min(atlas_h.saturating_sub(rest_y0));
+                if rest_w > 0 && rest_h > 0 {
+                    copy_regions.push((0, rel_y, 0, rest_y0, rest_w, rest_h));
+                }
+            }
+        }
+
+        let mut ok = false;
+        if use_external_copy
+            && let Some(canvas) = text::rasterize_atlas_canvas(bw, bh, &draws)
+        {
+            for &(src_x, src_y, dst_x, dst_y, copy_w, copy_h) in &copy_regions {
+                queue.copy_external_image_to_texture(
+                    &wgpu::CopyExternalImageSourceInfo {
+                        source: wgpu::ExternalImageSource::HTMLCanvasElement(canvas.clone()),
+                        origin: wgpu::Origin2d { x: src_x, y: src_y },
+                        flip_y: false,
+                    },
+                    wgpu::CopyExternalImageDestInfo {
                         texture: &atlas.texture,
                         mip_level: 0,
-                        origin: wgpu::Origin3d { x: 0, y: y0, z: 0 },
+                        origin: wgpu::Origin3d {
+                            x: dst_x,
+                            y: dst_y,
+                            z: 0,
+                        },
                         aspect: wgpu::TextureAspect::All,
-                    },
-                    &rgba,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(row_bytes),
-                        rows_per_image: None,
+                        color_space: wgpu::PredefinedColorSpace::Srgb,
+                        premultiplied_alpha: true,
                     },
                     wgpu::Extent3d {
-                        width: bw,
-                        height: bh,
+                        width: copy_w,
+                        height: copy_h,
                         depth_or_array_layers: 1,
                     },
                 );
-            } else {
-                let mut first_max_x = first_x0;
-                let mut first_h = 0u32;
-                let mut rest_y0 = u32::MAX;
-                let mut rest_max_x = 0u32;
-                for p in pending.iter() {
-                    if p.atlas_y == y0 {
-                        first_max_x = first_max_x.max(p.atlas_x + p.w);
-                        first_h = first_h.max(p.h);
-                    } else {
-                        rest_y0 = rest_y0.min(p.atlas_y);
-                        rest_max_x = rest_max_x.max(p.atlas_x + p.w);
-                    }
-                }
-                let first_w = first_max_x.saturating_sub(first_x0);
-                if first_w > 0 && first_h > 0 {
+            }
+            ok = true;
+        } else if let Some(rgba) = text::rasterize_atlas_batch(bw, bh, &draws) {
+            let row_bytes = bw.saturating_mul(4);
+            for &(src_x, src_y, dst_x, dst_y, copy_w, copy_h) in &copy_regions {
+                let Some(start) = src_y
+                    .checked_mul(bw)
+                    .and_then(|p| p.checked_add(src_x))
+                    .and_then(|p| p.checked_mul(4))
+                    .map(|b| b as usize)
+                else {
+                    continue;
+                };
+                let needed_bytes = (copy_h.saturating_sub(1) as usize)
+                    .saturating_mul(row_bytes as usize)
+                    .saturating_add(copy_w.saturating_mul(4) as usize);
+                if let Some(slice) = rgba.get(start..)
+                    && slice.len() >= needed_bytes
+                {
                     queue.write_texture(
                         wgpu::TexelCopyTextureInfo {
                             texture: &atlas.texture,
                             mip_level: 0,
                             origin: wgpu::Origin3d {
-                                x: first_x0,
-                                y: y0,
+                                x: dst_x,
+                                y: dst_y,
                                 z: 0,
                             },
                             aspect: wgpu::TextureAspect::All,
                         },
-                        &rgba[(first_x0 as usize * 4)..],
+                        slice,
                         wgpu::TexelCopyBufferLayout {
                             offset: 0,
                             bytes_per_row: Some(row_bytes),
                             rows_per_image: None,
                         },
                         wgpu::Extent3d {
-                            width: first_w,
-                            height: first_h,
+                            width: copy_w,
+                            height: copy_h,
                             depth_or_array_layers: 1,
                         },
                     );
                 }
-                if rest_y0 < u32::MAX && rest_max_x > 0 {
-                    let rel_y = rest_y0 - y0;
-                    let rest_h = (*band_max_y).saturating_sub(rest_y0);
-                    if rest_h > 0 {
-                        let start = (rel_y * bw) as usize * 4;
-                        queue.write_texture(
-                            wgpu::TexelCopyTextureInfo {
-                                texture: &atlas.texture,
-                                mip_level: 0,
-                                origin: wgpu::Origin3d {
-                                    x: 0,
-                                    y: rest_y0,
-                                    z: 0,
-                                },
-                                aspect: wgpu::TextureAspect::All,
-                            },
-                            &rgba[start..],
-                            wgpu::TexelCopyBufferLayout {
-                                offset: 0,
-                                bytes_per_row: Some(row_bytes),
-                                rows_per_image: None,
-                            },
-                            wgpu::Extent3d {
-                                width: rest_max_x,
-                                height: rest_h,
-                                depth_or_array_layers: 1,
-                            },
-                        );
-                    }
-                }
             }
+            ok = true;
+        }
+        if ok {
             for p in pending.drain(..) {
                 atlas.entries.insert(p.key, p.glyph);
             }
@@ -1094,112 +1502,90 @@ fn build_text_batch(
         *band_max_y = 0;
     };
 
-    for &(sid, size_bits) in &needed {
-        let text = &scene.unique_strings[sid as usize];
-        if text.is_empty() {
-            continue;
-        }
-        let world_size = f32::from_bits(size_bits);
-        let key = AtlasKey {
-            text: text.clone(),
-            weight: scene.weight,
-            scale_q,
-            font_size_bits: size_bits,
-        };
-        if atlas.entries.contains_key(&key) {
-            continue;
-        }
-        // Measure at exact rasterized pixel size (world_size * build_scale) with scale = 1.0
-        // so Canvas2D hints glyphs identically to direct screen rendering!
-        let style = TextStyle::new(Font::Blocks, world_size * build_scale).weight(scene.weight);
-        let Some(ink) = text::measure_ink(text, style) else {
-            continue;
-        };
-        if ink.ink_left + ink.ink_right <= 0.0 || ink.ink_ascent + ink.ink_descent <= 0.0 {
-            continue;
-        }
-        let left = (-ink.ink_left).floor() as i32 - 1;
-        let right = ink.ink_right.ceil() as i32 + 1;
-        let top = (-ink.ink_ascent).floor() as i32 - 1;
-        let bottom = ink.ink_descent.ceil() as i32 + 1;
-        let w = u32::try_from(right - left).ok().filter(|&v| v > 0)?;
-        let h = u32::try_from(bottom - top).ok().filter(|&v| v > 0)?;
-        if w > atlas_w - 4 || h > STRIP_MAX_HEIGHT - 4 || h > atlas_h - 4 {
-            continue;
-        }
+    let mut did_reset = false;
+    'pack: loop {
+        for item in &to_pack {
+            if atlas.entries.contains_key(&item.key) {
+                continue;
+            }
+            let w = item.w;
+            let h = item.h;
 
-        // Flush before allocating if the next glyph would push the current band past STRIP_MAX_HEIGHT.
-        if !pending.is_empty() {
-            let next_y = if atlas.cursor_x + w + 2 > atlas_w {
-                atlas.cursor_y + atlas.shelf_h + 2
-            } else {
-                atlas.cursor_y
+            // Flush before allocating if the next glyph would push the current band past STRIP_MAX_HEIGHT.
+            if !pending.is_empty() {
+                let next_y = if atlas.cursor_x + w + 2 > atlas_w {
+                    atlas.cursor_y + atlas.shelf_h + 2
+                } else {
+                    atlas.cursor_y
+                };
+                if next_y + h > band_y0 + STRIP_MAX_HEIGHT {
+                    flush_band(
+                        &mut pending,
+                        &mut band_y0,
+                        &mut band_first_x0,
+                        &mut band_max_x,
+                        &mut band_max_y,
+                        atlas,
+                        &mut uploaded_any,
+                    );
+                }
+            }
+
+            let prev_x = atlas.cursor_x;
+            let prev_y = atlas.cursor_y;
+            let (ax, ay) = match atlas.alloc(w, h) {
+                Some(pos) => pos,
+                None => {
+                    if did_reset {
+                        // Atlas genuinely cannot fit more unique strings in a single build; stop safely.
+                        break 'pack;
+                    }
+                    // Restart full `to_pack` from scratch after resetting so earlier entries are preserved!
+                    atlas.reset();
+                    pending.clear();
+                    band_y0 = 0;
+                    band_first_x0 = 0;
+                    band_max_x = 0;
+                    band_max_y = 0;
+                    did_reset = true;
+                    continue 'pack;
+                }
             };
-            if next_y + h > band_y0 + STRIP_MAX_HEIGHT {
-                flush_band(
-                    &mut pending,
-                    &mut band_y0,
-                    &mut band_first_x0,
-                    &mut band_max_x,
-                    &mut band_max_y,
-                    atlas,
-                    &mut uploaded_any,
-                );
+
+            if pending.is_empty() {
+                band_y0 = ay;
+                band_first_x0 = if ay == prev_y && prev_x > 1 { ax } else { 0 };
+                band_max_x = ax + w;
+                band_max_y = ay + h;
+            } else {
+                band_max_x = band_max_x.max(ax + w);
+                band_max_y = band_max_y.max(ay + h);
             }
+
+            let baseline_from_center = item.ink.baseline - item.ink.line_height * 0.5;
+            let inv_scale = 1.0 / (build_scale * item.raster_scale).max(0.001);
+            let glyph = AtlasGlyph {
+                uv_min: [ax as f32 * inv_w, ay as f32 * inv_h],
+                uv_max: [(ax + w) as f32 * inv_w, (ay + h) as f32 * inv_h],
+                offset_min: [
+                    item.left as f32 * inv_scale,
+                    (baseline_from_center + item.top as f32) * inv_scale,
+                ],
+                size: [w as f32 * inv_scale, h as f32 * inv_scale],
+            };
+            pending.push(PendingUpload {
+                key: item.key.clone(),
+                style: item.style,
+                atlas_x: ax,
+                atlas_y: ay,
+                w,
+                h,
+                ink_left: item.left,
+                ink_top: item.top,
+                glyph,
+            });
         }
-
-        let prev_x = atlas.cursor_x;
-        let prev_y = atlas.cursor_y;
-        let (ax, ay) = match atlas.alloc(w, h) {
-            Some(pos) => pos,
-            None => {
-                // Atlas full: reset and re-allocate cleanly from top.
-                atlas.reset();
-                pending.clear();
-                band_y0 = 0;
-                band_first_x0 = 0;
-                band_max_x = 0;
-                band_max_y = 0;
-                atlas.alloc(w, h)?
-            }
-        };
-
-        if pending.is_empty() {
-            band_y0 = ay;
-            band_first_x0 = if ay == prev_y && prev_x > 1 { ax } else { 0 };
-            band_max_x = ax + w;
-            band_max_y = ay + h;
-        } else {
-            band_max_x = band_max_x.max(ax + w);
-            band_max_y = band_max_y.max(ay + h);
-        }
-
-        // Baseline vertical offset from Align2::LEFT_CENTER:
-        // box_top = center_y - line_height / 2, baseline_y = box_top + baseline
-        // => glyph top-left relative to left-center anchor in raster pixels:
-        // dx_px = left, dy_px = (baseline - line_height * 0.5) + top
-        let baseline_from_center = ink.baseline - ink.line_height * 0.5;
-        let inv_scale = 1.0 / build_scale;
-        let glyph = AtlasGlyph {
-            uv_min: [ax as f32 * inv_w, ay as f32 * inv_h],
-            uv_max: [(ax + w) as f32 * inv_w, (ay + h) as f32 * inv_h],
-            offset_min: [
-                left as f32 * inv_scale,
-                (baseline_from_center + top as f32) * inv_scale,
-            ],
-            size: [w as f32 * inv_scale, h as f32 * inv_scale],
-        };
-        pending.push(PendingUpload {
-            key,
-            style,
-            atlas_x: ax,
-            atlas_y: ay,
-            w,
-            h,
-            ink_left: left,
-            ink_top: top,
-            glyph,
-        });
+        break 'pack;
     }
 
     flush_band(
@@ -1212,10 +1598,9 @@ fn build_text_batch(
         &mut uploaded_any,
     );
     if uploaded_any {
-        // Generate smooth GPU mipmaps right after uploading new atlas regions!
         atlas.generate_mipmaps(device, encoder, mip_pipeline, mip_bgl);
     }
-    let _ = scale_f64;
+    let _ = scale_q;
 
     // 3. Emit ALL world-space text quads into ONE static GPU vertex + index buffer!
     let quad_mult = if scene.shadow { 2 } else { 1 };
@@ -1223,61 +1608,93 @@ fn build_text_batch(
     let mut idxs: Vec<u32> = Vec::with_capacity(scene.runs.len() * 6 * quad_mult);
 
     let shadow_col = Color32::from_black_alpha(102).to_array();
-    let mut lookup_key = AtlasKey {
-        text: String::new(),
-        weight: scene.weight,
-        scale_q,
-        font_size_bits: 0,
-    };
-
+    let mut script_vertex_ranges = Vec::with_capacity(scene.script_run_ranges.len());
     let mut script_index_ranges = Vec::with_capacity(scene.script_run_ranges.len());
     for run_range in &scene.script_run_ranges {
+        let v_start = verts.len();
         let i_start = idxs.len() as u32;
-        for run in &scene.runs[run_range.clone()] {
-            let text = &scene.unique_strings[run.string_id as usize];
-            if text.is_empty() {
-                continue;
-            }
-            lookup_key.text.clear();
-            lookup_key.text.push_str(text);
-            lookup_key.font_size_bits = run.world_size.to_bits();
-            let Some(&g) = atlas.entries.get(&lookup_key) else {
+        let Some(runs_slice) = scene.runs.get(run_range.clone()) else {
+            script_vertex_ranges.push(v_start..v_start);
+            script_index_ranges.push(i_start..i_start);
+            continue;
+        };
+        for run in runs_slice {
+            let pair = (run.string_id, run.world_size.to_bits());
+            let Some(chunks) = chunk_map.get(&pair) else {
                 continue;
             };
+            for chunk in chunks {
+                let _ = chunk.raster_scale;
+                let Some(&g) = atlas.entries.get(&chunk.key) else {
+                    continue;
+                };
+                let x0 = run.world_pos.x + chunk.x_offset_wu + g.offset_min[0];
+                let y0 = run.world_pos.y + g.offset_min[1];
+                let x1 = x0 + g.size[0];
+                let y1 = y0 + g.size[1];
 
-            let x0 = run.world_pos.x + g.offset_min[0];
-            let y0 = run.world_pos.y + g.offset_min[1];
-            let x1 = x0 + g.size[0];
-            let y1 = y0 + g.size[1];
+                if scene.shadow {
+                    let base = verts.len() as u32;
+                    verts.extend_from_slice(&[
+                        TextVertex {
+                            pos: [x0 + 1.0, y0 + 1.0],
+                            uv: [g.uv_min[0], g.uv_min[1]],
+                            color: shadow_col,
+                        },
+                        TextVertex {
+                            pos: [x1 + 1.0, y0 + 1.0],
+                            uv: [g.uv_max[0], g.uv_min[1]],
+                            color: shadow_col,
+                        },
+                        TextVertex {
+                            pos: [x1 + 1.0, y1 + 1.0],
+                            uv: [g.uv_max[0], g.uv_max[1]],
+                            color: shadow_col,
+                        },
+                        TextVertex {
+                            pos: [x0 + 1.0, y1 + 1.0],
+                            uv: [g.uv_min[0], g.uv_max[1]],
+                            color: shadow_col,
+                        },
+                    ]);
+                    idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+                }
 
-            if scene.shadow {
+                let col = run.color.to_array();
                 let base = verts.len() as u32;
                 verts.extend_from_slice(&[
-                    TextVertex { pos: [x0 + 1.0, y0 + 1.0], uv: [g.uv_min[0], g.uv_min[1]], color: shadow_col },
-                    TextVertex { pos: [x1 + 1.0, y0 + 1.0], uv: [g.uv_max[0], g.uv_min[1]], color: shadow_col },
-                    TextVertex { pos: [x1 + 1.0, y1 + 1.0], uv: [g.uv_max[0], g.uv_max[1]], color: shadow_col },
-                    TextVertex { pos: [x0 + 1.0, y1 + 1.0], uv: [g.uv_min[0], g.uv_max[1]], color: shadow_col },
+                    TextVertex {
+                        pos: [x0, y0],
+                        uv: [g.uv_min[0], g.uv_min[1]],
+                        color: col,
+                    },
+                    TextVertex {
+                        pos: [x1, y0],
+                        uv: [g.uv_max[0], g.uv_min[1]],
+                        color: col,
+                    },
+                    TextVertex {
+                        pos: [x1, y1],
+                        uv: [g.uv_max[0], g.uv_max[1]],
+                        color: col,
+                    },
+                    TextVertex {
+                        pos: [x0, y1],
+                        uv: [g.uv_min[0], g.uv_max[1]],
+                        color: col,
+                    },
                 ]);
                 idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
             }
-
-            let col = run.color.to_array();
-            let base = verts.len() as u32;
-            verts.extend_from_slice(&[
-                TextVertex { pos: [x0, y0], uv: [g.uv_min[0], g.uv_min[1]], color: col },
-                TextVertex { pos: [x1, y0], uv: [g.uv_max[0], g.uv_min[1]], color: col },
-                TextVertex { pos: [x1, y1], uv: [g.uv_max[0], g.uv_max[1]], color: col },
-                TextVertex { pos: [x0, y1], uv: [g.uv_min[0], g.uv_max[1]], color: col },
-            ]);
-            idxs.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
+        script_vertex_ranges.push(v_start..verts.len());
         script_index_ranges.push(i_start..idxs.len() as u32);
     }
 
     let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("RustWarp workspace text vertices"),
         contents: bytemuck::cast_slice(&verts),
-        usage: wgpu::BufferUsages::VERTEX,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
     });
     let indices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("RustWarp workspace text indices"),
@@ -1288,9 +1705,14 @@ fn build_text_batch(
         source: Arc::downgrade(scene),
         atlas_generation: atlas.generation,
         built_scale: build_scale,
+        uploaded_revision: scene.revision,
+        last_requested_scale: build_scale,
+        scale_changed_at: now,
+        cpu_verts: verts,
         vertices,
         indices,
         index_count: idxs.len() as u32,
+        script_vertex_ranges,
         script_index_ranges,
     })
 }
@@ -1357,7 +1779,12 @@ fn create_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipel
             buffers: &[Some(wgpu::VertexBufferLayout {
                 array_stride: size_of::<SolidVertex>() as u64,
                 step_mode: wgpu::VertexStepMode::Vertex,
-                attributes: &wgpu::vertex_attr_array![0 => Float32x2, 1 => Unorm8x4],
+                attributes: &wgpu::vertex_attr_array![
+                    0 => Float32x2,
+                    1 => Float32x2,
+                    2 => Float32x2,
+                    3 => Unorm8x4
+                ],
             })],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
@@ -1503,18 +1930,25 @@ fn create_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipel
 }
 
 pub(crate) fn paint_media(painter: &Painter, source: &str, rect: Rect) {
+    paint_media_flipped(painter, source, rect, false);
+}
+
+pub(crate) fn paint_media_flipped(painter: &Painter, source: &str, rect: Rect, flip_x: bool) {
     let Some(source) = media(source).or_else(|| extension_image(painter.ctx(), source)) else {
         return;
     };
+    let phys = (rect.size() * painter.pixels_per_point())
+        .ceil()
+        .max(egui::Vec2::splat(1.0));
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
-        egui::Image::new(source).load_for_size(painter.ctx(), rect.size())
+        egui::Image::new(source).load_for_size(painter.ctx(), phys)
     {
-        painter.image(
-            texture.id,
-            rect,
-            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        let uv = if flip_x {
+            Rect::from_min_max(pos2(1.0, 0.0), pos2(0.0, 1.0))
+        } else {
+            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))
+        };
+        painter.image(texture.id, rect, uv, Color32::WHITE);
     }
 }
 

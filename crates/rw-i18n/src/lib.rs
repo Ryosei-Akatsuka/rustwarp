@@ -217,6 +217,12 @@ pub fn addon_msg_args(id: &str, args: &[(&str, &str)]) -> String {
     icu::format(message, args, locale_code())
 }
 
+/// All GUI and built-in extension messages for the current locale, suitable for
+/// passing to `scratch-vm`'s `vm.setLocale(locale, messages)`.
+pub fn extension_messages() -> Vec<(&'static str, &'static str)> {
+    GUI.all_messages(current_index())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

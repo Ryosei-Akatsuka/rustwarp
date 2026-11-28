@@ -66,31 +66,163 @@ pub(crate) fn edit_matrix(
         .collect();
 }
 
-pub(crate) fn edit_note(ui: &mut egui::Ui, value: &mut String) -> Option<i32> {
-    const MAX: i32 = 130;
+pub(crate) fn edit_angle(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    colors: [Color32; 3],
+) -> bool {
+    let mut changed = false;
+    let angle_deg = value.trim().parse::<f32>().unwrap_or(90.0);
+    let (rect, dial) = ui.allocate_exact_size(vec2(120.0, 120.0), Sense::click_and_drag());
+    let center = rect.center();
+    let radius = 47.0_f32;
+    let painter = ui.painter();
+
+    // Base dial circle in colourSecondary with 1px colourTertiary border.
+    painter.circle(center, radius, colors[1], Stroke::new(1.0, colors[2]));
+
+    // Swept wedge gauge from 0 deg (12 o'clock, clockwise positive) to current angle.
+    let norm = ((angle_deg + 180.0).rem_euclid(360.0)) - 180.0;
+    let sweep_deg = if (norm + 180.0).abs() < 1e-4 { 180.0 } else { norm };
+    if sweep_deg.abs() > 0.5 {
+        let steps = ((sweep_deg.abs() / 6.0).ceil() as usize).max(4);
+        let mut wedge = Vec::with_capacity(steps + 2);
+        wedge.push(center);
+        for i in 0..=steps {
+            let a = (sweep_deg * i as f32 / steps as f32).to_radians();
+            wedge.push(center + vec2(a.sin(), -a.cos()) * radius);
+        }
+        painter.add(egui::Shape::convex_polygon(
+            wedge,
+            Color32::from_white_alpha(51),
+            Stroke::NONE,
+        ));
+    }
+
+    // 24 tick marks around circumference every 15 deg (major ticks at 0/90/180/-90).
+    for i in 0..24 {
+        let deg = i as f32 * 15.0;
+        let rad = deg.to_radians();
+        let dir = vec2(rad.sin(), -rad.cos());
+        let len = if i % 6 == 0 { 6.0 } else { 3.0 };
+        painter.line_segment(
+            [center + dir * (radius - len), center + dir * radius],
+            Stroke::new(1.0, Color32::from_white_alpha(170)),
+        );
+    }
+
+    // Dashed 0 deg vertical reference line from center to top.
+    for step in (0..((radius - 4.0) as i32)).step_by(6) {
+        let y0 = center.y - step as f32;
+        let y1 = (y0 - 3.0).max(center.y - radius);
+        painter.line_segment(
+            [pos2(center.x, y0), pos2(center.x, y1)],
+            Stroke::new(1.0, Color32::from_white_alpha(150)),
+        );
+    }
+
+    // Solid moving radius line and center dot.
+    let rad = sweep_deg.to_radians();
+    let dir = vec2(rad.sin(), -rad.cos());
+    let handle_pos = center + dir * radius;
+    painter.line_segment([center, handle_pos], Stroke::new(1.5, Color32::WHITE));
+    painter.circle_filled(center, 2.0, Color32::WHITE);
+
+    // Draggable white handle (r = 10) with 3px soft shadow + rotated direction arrow.
+    painter.circle_filled(handle_pos, 13.0, Color32::from_black_alpha(38));
+    painter.circle(
+        handle_pos,
+        10.0,
+        Color32::WHITE,
+        Stroke::new(1.0, colors[2]),
+    );
+    let perp = vec2(-dir.y, dir.x);
+    let arrow = vec![
+        handle_pos + dir * 5.0,
+        handle_pos - dir * 3.0 + perp * 4.0,
+        handle_pos - dir * 3.0 - perp * 4.0,
+    ];
+    painter.add(egui::Shape::convex_polygon(arrow, colors[0], Stroke::NONE));
+
+    if let Some(at) = dial
+        .interact_pointer_pos()
+        .filter(|_| dial.dragged() || dial.clicked())
+    {
+        let delta = at - center;
+        let raw_deg = delta.x.atan2(-delta.y).to_degrees();
+        let mut snapped = (raw_deg / 15.0).round() * 15.0;
+        if snapped <= -180.0 {
+            snapped = 180.0;
+        } else if snapped == 0.0 {
+            snapped = 0.0;
+        }
+        let next = format!("{}", snapped as i32);
+        if *value != next {
+            *value = next;
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub(crate) fn edit_note(
+    ui: &mut egui::Ui,
+    value: &mut String,
+    displayed_octave: &mut Option<i32>,
+    last_glissando: &mut Option<i32>,
+) -> Option<i32> {
+    const MAX: f64 = 130.0;
+    const MAX_I: i32 = 130;
     const PITCH: [&str; 12] = [
         "C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "G♯", "A", "B♭", "B",
     ];
-    let old_note = value.parse::<i32>().unwrap_or(60).clamp(0, MAX);
-    let mut note = old_note;
+    let parsed = value.trim().parse::<f64>().unwrap_or(60.0).clamp(0.0, MAX);
+    let pitch_floor = parsed.floor() as i32;
+    let octave = *displayed_octave.get_or_insert((pitch_floor / 12).clamp(0, 10));
+    let mut next_octave = octave.clamp(0, 10);
+    let mut played = None;
     let width = ui.ctx().content_rect().width().clamp(160.0, 320.0);
     ui.horizontal(|ui| {
-        if ui.add_enabled(note >= 12, egui::Button::new("‹")).clicked() {
-            note -= 12;
-        }
-        ui.add_sized(
-            [width - 68.0, 27.0],
-            egui::Label::new(format!("{}{}", PITCH[note as usize % 12], note / 12 - 1)),
-        );
         if ui
-            .add_enabled(note <= MAX - 12, egui::Button::new("›"))
+            .add_enabled(next_octave > 0, egui::Button::new("‹"))
             .clicked()
         {
-            note += 12;
+            next_octave = (next_octave - 1).max(0);
+            let shifted = (parsed - 12.0).clamp(0.0, MAX);
+            *value = if shifted.fract() == 0.0 {
+                format!("{}", shifted as i32)
+            } else {
+                shifted.to_string()
+            };
+            played = Some(shifted.floor() as i32);
+        }
+        let cur_pitch = value
+            .trim()
+            .parse::<f64>()
+            .unwrap_or(parsed)
+            .clamp(0.0, MAX)
+            .floor() as i32;
+        ui.add_sized(
+            [width - 68.0, 27.0],
+            egui::Label::new(format!("{} ({cur_pitch})", PITCH[cur_pitch as usize % 12])),
+        );
+        if ui
+            .add_enabled(next_octave < 10, egui::Button::new("›"))
+            .clicked()
+        {
+            next_octave = (next_octave + 1).min(10);
+            let shifted = (parsed + 12.0).clamp(0.0, MAX);
+            *value = if shifted.fract() == 0.0 {
+                format!("{}", shifted as i32)
+            } else {
+                shifted.to_string()
+            };
+            played = Some(shifted.floor() as i32);
         }
     });
-    let base = note / 12 * 12;
-    let (rect, response) = ui.allocate_exact_size(vec2(width, 72.0), Sense::click());
+    *displayed_octave = Some(next_octave);
+    let base = next_octave * 12;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 72.0), Sense::click_and_drag());
     let key_width = width / 8.0;
     let whites = [0, 2, 4, 5, 7, 9, 11, 12];
     let white_keys: Vec<_> = whites
@@ -118,23 +250,35 @@ pub(crate) fn edit_note(ui: &mut egui::Ui, value: &mut String) -> Option<i32> {
             )
         })
         .collect();
-    let mut played = None;
+    let down = ui.input(|i| i.pointer.primary_down());
+    if !down {
+        *last_glissando = None;
+    }
     if let Some(pointer) = response
         .interact_pointer_pos()
-        .filter(|_| response.clicked())
+        .filter(|_| response.clicked() || response.dragged() || response.is_pointer_button_down_on())
         && let Some((_, pitch)) = black_keys
             .iter()
             .chain(&white_keys)
-            .find(|(key, _)| key.contains(pointer))
+            .find(|(key, pitch)| *pitch <= MAX_I && key.contains(pointer))
     {
-        note = (*pitch).min(MAX);
-        played = Some(note);
+        if *last_glissando != Some(*pitch) {
+            *last_glissando = Some(*pitch);
+            *value = pitch.to_string();
+            played = Some(*pitch);
+        }
     }
+    let active_pitch = value
+        .trim()
+        .parse::<f64>()
+        .unwrap_or(parsed)
+        .clamp(0.0, MAX)
+        .floor() as i32;
     for (index, (key, pitch)) in white_keys.iter().chain(&black_keys).enumerate() {
-        let color = if note == *pitch {
-            Color32::from_rgb(218, 181, 255)
-        } else if *pitch > MAX {
+        let color = if *pitch > MAX_I {
             Color32::GRAY
+        } else if active_pitch == *pitch {
+            Color32::from_rgb(218, 181, 255)
         } else if index < whites.len() {
             Color32::WHITE
         } else {
@@ -147,27 +291,26 @@ pub(crate) fn edit_note(ui: &mut egui::Ui, value: &mut String) -> Option<i32> {
             Stroke::new(1.0, Color32::BLACK),
             StrokeKind::Inside,
         );
-        if index == 0 || index == 7 {
+        if (index == 0 || index == 7) && *pitch <= MAX_I {
             ui.painter().text(
                 key.center_bottom() - vec2(0.0, 8.0),
                 Align2::CENTER_BOTTOM,
-                format!("C{}", *pitch / 12 - 1),
-                FontId::proportional(12.0),
+                format!("C({pitch})"),
+                FontId::proportional(11.0),
                 Color32::BLACK,
             );
         }
-    }
-    if note != old_note {
-        *value = note.to_string();
     }
     played
 }
 
 /// Scratch Blocks' numeric keypad edits the same selection as the inline input.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn edit_keypad(
     ui: &mut egui::Ui,
     value: &mut String,
     text_id: egui::Id,
+    tracked_selection: &mut Option<(usize, usize)>,
     arg: &crate::definitions::Arg,
     colors: [Color32; 3],
     text_color: Color32,
@@ -240,16 +383,19 @@ pub(crate) fn edit_keypad(
                 text_color,
             );
         }
-        if response.clicked()
-            && let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), text_id)
-        {
+        if response.clicked() {
             use egui::text::{CCursor, CCursorRange};
 
             let length = value.chars().count();
-            let mut selection = state.cursor.char_range().map_or(length..length, |range| {
-                let range = range.as_sorted_char_range();
-                range.start.0.min(length)..range.end.0.min(length)
-            });
+            let mut state = egui::TextEdit::load_state(ui.ctx(), text_id).unwrap_or_default();
+            let mut selection = if let Some((s, e)) = *tracked_selection {
+                s.min(length)..e.min(length)
+            } else {
+                state.cursor.char_range().map_or(length..length, |range| {
+                    let range = range.as_sorted_char_range();
+                    range.start.0.min(length)..range.end.0.min(length)
+                })
+            };
             let replacement = if label == "⌫" {
                 if selection.is_empty() {
                     selection.start = selection.start.saturating_sub(1);
@@ -268,7 +414,9 @@ pub(crate) fn edit_keypad(
                 .map_or(value.len(), |(byte, _)| byte);
             value.replace_range(start..end, replacement);
             crate::widgets::restrict_number_input(value, arg);
-            let next_pos = (selection.start + replacement.chars().count()).min(value.chars().count());
+            let next_pos =
+                (selection.start + replacement.chars().count()).min(value.chars().count());
+            *tracked_selection = Some((next_pos, next_pos));
             state
                 .cursor
                 .set_char_range(Some(CCursorRange::one(CCursor::new(next_pos))));

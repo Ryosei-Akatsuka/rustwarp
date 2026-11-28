@@ -142,10 +142,14 @@ export function emitCostumeAsset(vm, emit, {target, index}) {
 }
 
 export async function emitCostumeThumbnail(vm, emitBinary, {target, index}) {
-    const owner = getTarget(vm, target);
-    const costume = getAsset(owner, 'costume', index);
+    const owner = target == null ? vm.editingTarget : vm.runtime.getTargetById(target);
+    if (!owner) return;
+    const costume = owner.getCostumes()[index];
+    if (!costume) return;
     const asset = costume.asset;
+    if (!asset?.data) return;
     const bytes = await thumbnailPngBytes(costume, vm.renderer?.customFonts);
+    if (!bytes) return;
     if (vm.runtime.getTargetById(owner.id) !== owner ||
         owner.getCostumes()[index] !== costume || costume.asset !== asset) return;
     emitBinary(frameCostumeThumbnail(owner.id, index, bytes));
@@ -308,8 +312,10 @@ export function assetMethods(vm) {
         if (costume) {
             vm.reorderCostume(target.id, newIndex, index + 1);
             target.setCostume(index + 1);
+            vm.emitTargetsUpdate();
         } else {
             vm.reorderSound(target.id, newIndex, index + 1);
+            vm.emitTargetsUpdate();
         }
     }
 

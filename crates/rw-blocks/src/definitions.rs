@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, sync::LazyLock};
+use std::{borrow::Cow, collections::BTreeMap, sync::LazyLock};
 
 use egui::Color32;
 use rw_theme::{Accent, Mode, Theme};
@@ -38,13 +38,13 @@ impl Arg {
             .flatten()
             .filter_map(|option| {
                 let pair = option.as_array()?;
-                let label = pair.first()?.as_str()?;
+                let label = message(pair.first()?.as_str()?).into_owned();
                 let value = match pair.get(1) {
                     Some(Value::Null) => CALLBACK_OPTION_VALUE.to_owned(),
                     Some(v) => value_text(v),
                     None => String::new(),
                 };
-                Some((label.to_owned(), value))
+                Some((label, value))
             })
             .collect()
     }
@@ -264,11 +264,47 @@ static MESSAGES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../data/messages.json")).expect("valid block messages")
 });
 
-pub(crate) fn message(text: &str) -> String {
-    text.strip_prefix("%{BKY_")
-        .and_then(|s| s.strip_suffix('}'))
-        .and_then(|id| MESSAGES.get(id))
-        .map_or_else(|| text.to_owned(), Clone::clone)
+pub(crate) fn block_msg_or<'a>(id: &str, fallback: &'a str) -> Cow<'a, str> {
+    let translated = rw_i18n::block_msg(id);
+    if !translated.is_empty() {
+        return Cow::Borrowed(translated);
+    }
+    if let Some(en) = MESSAGES.get(id)
+        && !en.is_empty()
+    {
+        return Cow::Borrowed(en.as_str());
+    }
+    Cow::Borrowed(fallback)
+}
+
+pub(crate) fn message(text: &str) -> Cow<'_, str> {
+    if !text.contains("%{BKY_") {
+        return Cow::Borrowed(text);
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("%{BKY_") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 6..];
+        if let Some(end) = after.find('}') {
+            let key = &after[..end];
+            let translated = rw_i18n::block_msg(key);
+            if !translated.is_empty() {
+                out.push_str(translated);
+            } else if let Some(en) = MESSAGES.get(key) {
+                out.push_str(en);
+            } else {
+                out.push_str(&rest[start..start + 6 + end + 1]);
+            }
+            rest = &after[end + 1..];
+        } else {
+            out.push_str(&rest[start..]);
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
 }
 
 static PALETTES: LazyLock<Value> = LazyLock::new(|| {
@@ -328,8 +364,12 @@ impl Palette {
     pub fn block(self, definition: &Definition) -> [Color32; 3] {
         let mut colors = self.category(&definition.category);
         for (slot, token) in colors.iter_mut().zip(&definition.colors) {
-            if let Some((category, key)) = token.strip_prefix('$').and_then(|s| s.split_once('.')) {
-                if let Some(color) = self.0[category][key].as_str().and_then(parse_color) {
+            if let Some(key) = token.strip_prefix('$') {
+                if let Some((category, subkey)) = key.split_once('.') {
+                    if let Some(color) = self.0[category][subkey].as_str().and_then(parse_color) {
+                        *slot = color;
+                    }
+                } else if let Some(color) = self.0[key].as_str().and_then(parse_color) {
                     *slot = color;
                 }
             } else if let Some(color) = parse_color(token) {

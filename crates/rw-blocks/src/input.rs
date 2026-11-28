@@ -14,20 +14,42 @@ impl Editor {
         rt: &mut dyn Runtime,
         palette: Palette,
     ) {
-        let (pointer, pressed, released, down, zoom, wheel, escape) = ui.input(|input| {
+        let (
+            pointer,
+            pressed,
+            released,
+            down,
+            middle_pressed,
+            middle_released,
+            middle_down,
+            zoom,
+            wheel,
+            modifiers,
+            escape,
+        ) = ui.input(|input| {
             (
                 input.pointer.interact_pos(),
                 input.pointer.button_pressed(PointerButton::Primary),
                 input.pointer.button_released(PointerButton::Primary),
                 input.pointer.button_down(PointerButton::Primary),
+                input.pointer.button_pressed(PointerButton::Middle),
+                input.pointer.button_released(PointerButton::Middle),
+                input.pointer.button_down(PointerButton::Middle),
                 input.zoom_delta(),
                 input.smooth_scroll_delta(),
+                input.modifiers,
                 input.key_pressed(Key::Escape),
             )
         });
-        if escape && (self.drag.is_some() || self.press.is_some()) {
-            self.cancel_drag();
-            return;
+        if escape {
+            if self.editing_comment.is_some() {
+                self.finish_editing_comment(rt);
+                return;
+            }
+            if self.drag.is_some() || self.press.is_some() {
+                self.cancel_drag();
+                return;
+            }
         }
         if self.dialog.is_some()
             || self.field.is_some()
@@ -36,14 +58,81 @@ impl Editor {
         {
             return;
         }
+        let click_to_drop = self.drag.as_ref().is_some_and(|drag| drag.click_to_drop);
         let Some(pointer) = pointer else {
-            if !down {
+            if !down && !click_to_drop {
                 self.cancel_drag();
             }
             return;
         };
+        if let Some(editing_id) = self.editing_comment.clone() {
+            let in_body = self
+                .workspace
+                .comments
+                .get(&editing_id)
+                .filter(|c| !c.minimized)
+                .is_some_and(|c| self.view(workspace).rect(comment_body(c)).contains(pointer));
+            if pressed {
+                if in_body {
+                    return;
+                }
+                self.finish_editing_comment(rt);
+            } else if in_body {
+                return;
+            }
+        }
         let inside = response.rect.contains(pointer) && ui.rect_contains_pointer(response.rect);
         let in_flyout = self.options.show_flyout && flyout.contains(pointer);
+        if click_to_drop {
+            let drag_at = self.view(workspace).world(pointer);
+            if let Some(drag) = &mut self.drag {
+                drag.at = drag_at - drag.offset;
+                let snap = if workspace.contains(pointer) {
+                    connect::find(
+                        &self.layout,
+                        &drag.layout,
+                        &self.workspace,
+                        &drag.workspace,
+                        &self.definitions,
+                        &drag.root,
+                        drag.at,
+                        drag.snap.as_ref(),
+                    )
+                } else {
+                    None
+                };
+                if drag.snap.as_ref().map(|snap| &snap.dock)
+                    != snap.as_ref().map(|snap| &snap.dock)
+                {
+                    drag.preview = snap.as_ref().and_then(|snap| {
+                        connect::preview(
+                            ui.ctx(),
+                            &self.workspace,
+                            &self.layout,
+                            drag,
+                            snap,
+                            &self.definitions,
+                            palette,
+                            state,
+                        )
+                    });
+                }
+                drag.snap = snap;
+            }
+            if pressed {
+                self.finish_drag(
+                    ui.ctx(),
+                    pointer,
+                    workspace,
+                    flyout,
+                    categories,
+                    state,
+                    rt,
+                    palette,
+                );
+            }
+            return;
+        }
         let wheel_event = ui.input(|input| {
             input
                 .events
@@ -62,9 +151,8 @@ impl Editor {
                     ui.ctx(),
                     pointer,
                     workspace,
-                    in_flyout,
+                    flyout,
                     categories,
-                    response,
                     state,
                     rt,
                     palette,
@@ -84,8 +172,12 @@ impl Editor {
             } else if workspace.contains(pointer) {
                 if zoom != 1.0 {
                     self.zoom_to(pointer, workspace, self.zoom * zoom);
-                } else {
-                    self.pan += wheel;
+                } else if !modifiers.ctrl && !modifiers.command {
+                    if modifiers.shift && wheel.x == 0.0 && wheel.y != 0.0 {
+                        self.pan.x += wheel.y;
+                    } else {
+                        self.pan += wheel;
+                    }
                 }
             }
         }
@@ -101,6 +193,37 @@ impl Editor {
             }
         }
         self.clamp_scroll(workspace, flyout, categories);
+        if middle_pressed && inside && workspace.contains(pointer) && self.drag.is_none() {
+            self.press = Some(Press::MiddleCandidate {
+                start: pointer,
+                pan: self.pan,
+            });
+        }
+        if middle_down && let Some(press) = self.press.take() {
+            match press {
+                Press::MiddleCandidate { start, pan } => {
+                    if (pointer - start).length() >= 3.0 {
+                        self.pan = pan + (pointer - start);
+                        self.press = Some(Press::Pan { start, pan });
+                    } else {
+                        self.press = Some(Press::MiddleCandidate { start, pan });
+                    }
+                }
+                Press::Pan { start, pan } => {
+                    self.pan = pan + (pointer - start);
+                    self.press = Some(Press::Pan { start, pan });
+                }
+                other => self.press = Some(other),
+            }
+        }
+        if middle_released
+            && matches!(
+                self.press,
+                Some(Press::MiddleCandidate { .. } | Press::Pan { .. })
+            )
+        {
+            self.press = None;
+        }
         if pressed && inside {
             self.flyout_scroll_target = None;
             response.request_focus();
@@ -155,9 +278,32 @@ impl Editor {
                 }
             } else if in_flyout {
                 let at = self.flyout_view(flyout).world(pointer);
+                // Check expanded checkbox hit-targets BEFORE block hit-testing (Scratch's 40x40 hitbox).
+                if let Some((id, source, displayed_id)) = self
+                    .flyout
+                    .checkboxes
+                    .iter()
+                    .filter(|c| c.rect.expand(12.0).contains(at))
+                    .min_by(|a, b| {
+                        a.rect
+                            .center()
+                            .distance_sq(at)
+                            .total_cmp(&b.rect.center().distance_sq(at))
+                    })
+                    .map(|c| (c.id.clone(), c.source.clone(), c.displayed_id.clone()))
+                {
+                    self.toggle_flyout_checkbox(&id, &source, &displayed_id, rt);
+                    return;
+                }
                 self.press = Some(if let Some(block) = self.flyout.layout.hit(at) {
+                    let is_shadow = self
+                        .flyout
+                        .workspace
+                        .blocks
+                        .get(&block.id)
+                        .is_some_and(|b| b.shadow);
                     Press::Block {
-                        id: if self.flyout.workspace.blocks[&block.id].shadow {
+                        id: if is_shadow {
                             self.flyout
                                 .layout
                                 .scripts
@@ -178,44 +324,52 @@ impl Editor {
                 });
             } else if workspace.contains(pointer) {
                 let at = self.view(workspace).world(pointer);
-                self.press = Some(
-                    if let Some((id, comment)) = self
+                if let Some((id, _)) = self
+                    .workspace
+                    .comments
+                    .iter()
+                    .rev()
+                    .find(|(_, c)| !c.minimized && comment_resize(c).contains(at))
+                    .map(|(id, c)| (id.clone(), c.size))
+                {
+                    let size = self
                         .workspace
                         .comments
-                        .iter()
-                        .rev()
-                        .find(|(_, c)| comment_header(c).contains(at))
-                    {
-                        Press::Comment {
-                            id: id.clone(),
-                            at,
-                            original: comment.at,
-                        }
-                    } else if let Some((id, comment)) = self
-                        .workspace
-                        .comments
-                        .iter()
-                        .rev()
-                        .find(|(_, c)| !c.minimized && comment_resize(c).contains(at))
-                    {
-                        Press::ResizeComment {
-                            id: id.clone(),
-                            at,
-                            size: comment.size,
-                        }
-                    } else if let Some(block) = self.layout.hit(at) {
-                        Press::Block {
-                            id: block.id.clone(),
-                            from_flyout: false,
-                            at: pointer,
-                        }
-                    } else {
-                        Press::Pan {
-                            start: pointer,
-                            pan: self.pan,
-                        }
-                    },
-                );
+                        .get(&id)
+                        .map_or(vec2(200.0, 200.0), |c| c.size);
+                    self.press = Some(Press::ResizeComment { id, at, size });
+                } else if let Some((id, original)) = self
+                    .workspace
+                    .comments
+                    .iter()
+                    .rev()
+                    .find(|(_, c)| comment_header(c).contains(at))
+                    .map(|(id, c)| (id.clone(), c.at))
+                {
+                    self.press = Some(Press::Comment { id, at, original });
+                } else if let Some(id) = self
+                    .workspace
+                    .comments
+                    .iter()
+                    .rev()
+                    .find(|(_, c)| !c.minimized && comment_body(c).contains(at))
+                    .map(|(id, _)| id.clone())
+                {
+                    self.editing_comment_before = Some(self.workspace.clone());
+                    self.editing_comment = Some(id);
+                    return;
+                } else if let Some(block) = self.layout.hit(at) {
+                    self.press = Some(Press::Block {
+                        id: block.id.clone(),
+                        from_flyout: false,
+                        at: pointer,
+                    });
+                } else {
+                    self.press = Some(Press::Pan {
+                        start: pointer,
+                        pan: self.pan,
+                    });
+                }
             }
         }
         if down && let Some(press) = self.press.take() {
@@ -314,9 +468,9 @@ impl Editor {
                         grab,
                     });
                 }
-                press @ (Press::Comment { .. } | Press::ResizeComment { .. }) => {
-                    self.press = Some(press)
-                }
+                press @ (Press::Comment { .. }
+                | Press::ResizeComment { .. }
+                | Press::MiddleCandidate { .. }) => self.press = Some(press),
             }
         }
         let drag_at = self.view(workspace).world(pointer);
@@ -373,9 +527,8 @@ impl Editor {
                     ui.ctx(),
                     pointer,
                     workspace,
-                    in_flyout,
+                    flyout,
                     categories,
-                    response,
                     state,
                     rt,
                     palette,
@@ -403,8 +556,10 @@ impl Editor {
                     Some(Press::Comment { id, at, original }) => {
                         let before = self.workspace.clone();
                         let click = self.view(workspace).world(pointer);
+                        let rtl = rw_i18n::is_rtl();
                         if let Some(comment) = self.workspace.comments.get_mut(&id) {
                             let delta = click - at;
+                            let header = comment_header(comment);
                             if delta.length() >= 3.0 {
                                 comment.at = original + delta;
                                 if self.addon_settings.as_deref().is_some_and(|settings| settings.enabled("tw-straighten-comments"))
@@ -412,10 +567,23 @@ impl Editor {
                                 {
                                     comment.at.y = block.at.y;
                                 }
-                            } else if click.x < comment.at.x + 32.0 {
+                            } else if (!rtl && click.x < header.left() + 32.0)
+                                || (rtl && click.x > header.right() - 32.0)
+                            {
                                 comment.minimized = !comment.minimized;
-                            } else if click.x > comment_header(comment).right() - 32.0 {
+                                if comment.minimized && self.editing_comment.as_deref() == Some(&id)
+                                {
+                                    self.editing_comment = None;
+                                    self.editing_comment_before = None;
+                                }
+                            } else if (!rtl && click.x > header.right() - 32.0)
+                                || (rtl && click.x < header.left() + 32.0)
+                            {
                                 self.workspace.comments.remove(&id);
+                                if self.editing_comment.as_deref() == Some(&id) {
+                                    self.editing_comment = None;
+                                    self.editing_comment_before = None;
+                                }
                             }
                         }
                         self.finish(before, rt);
@@ -430,19 +598,6 @@ impl Editor {
                     }
                     Some(Press::Pan { start, .. }) if (pointer - start).length() <= 3.0 => {
                         self.selected_block = None;
-                        let at = self.view(workspace).world(pointer);
-                        if let Some((id, comment)) = self
-                            .workspace
-                            .comments
-                            .iter()
-                            .rev()
-                            .find(|(_, c)| comment_rect(c).contains(at))
-                        {
-                            self.dialog = Some(widgets::Dialog::Comment {
-                                id: id.clone(),
-                                value: comment.text.clone(),
-                            });
-                        }
                     }
                     _ => {}
                 }
@@ -450,15 +605,23 @@ impl Editor {
             self.press = None;
         }
         if self.drag.is_none()
+            && self.editing_comment.is_none()
             && !state.fullscreen
             && !state.modals.blocks_input()
             && self.field.is_none()
             && self.dialog.is_none()
             && !ui.ctx().text_edit_focused()
         {
-            self.shortcuts(ui, rt);
+            self.shortcuts(ui, state, rt);
         }
         self.clamp_scroll(workspace, flyout, categories);
+    }
+
+    pub(super) fn finish_editing_comment(&mut self, rt: &mut dyn Runtime) {
+        self.editing_comment = None;
+        if let Some(before) = self.editing_comment_before.take() {
+            self.finish(before, rt);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -467,24 +630,65 @@ impl Editor {
         ctx: &Context,
         pointer: Pos2,
         workspace: Rect,
-        in_flyout: bool,
+        flyout: Rect,
         categories: Rect,
-        response: &Response,
         state: &AppState,
         rt: &mut dyn Runtime,
         palette: Palette,
     ) {
+        // 1. Cross-sprite block sharing (drop onto another sprite/stage tile).
+        if let Some((dest_id, _)) = state.block_drop_targets.iter().find(|(id, rect)| {
+            Some(id.as_str()) != state.editing_target.as_deref()
+                && Rect::from_min_max(pos2(rect[0], rect[1]), pos2(rect[2], rect[3]))
+                    .contains(pointer)
+        }) && let Some(drag) = &self.drag
+            && drag.before.is_some()
+        {
+            let block_ids: Vec<String> = drag.workspace.blocks.keys().cloned().collect();
+            let dest_id = dest_id.clone();
+            let source_id = state.editing_target.clone();
+            self.cancel_drag();
+            raw(
+                rt,
+                "shareBlocksToTarget",
+                json!([block_ids, dest_id, source_id]),
+            );
+            return;
+        }
+        // 2. Delete zone extends cleanly to the viewport edge across flyout + categories.
         if let Some(drag) = &self.drag
             && !workspace.contains(pointer)
         {
-            let over_delete =
-                response.rect.contains(pointer) && (in_flyout || categories.contains(pointer));
+            let rtl = rw_i18n::is_rtl();
+            let over_delete = if rtl {
+                let edge = if self.options.show_flyout {
+                    flyout.left()
+                } else {
+                    categories.left()
+                };
+                pointer.x >= edge
+            } else {
+                let edge = if self.options.show_flyout {
+                    flyout.right()
+                } else {
+                    categories.right()
+                };
+                pointer.x <= edge
+            };
             let deletable = drag.before.as_ref().map_or_else(
                 || self.can_delete_stack(&drag.workspace, &drag.root, false),
                 |before| self.can_delete_stack(before, &drag.root, false),
             );
             if !(over_delete && deletable) {
+                let proc_blocked = over_delete
+                    && drag.before.as_ref().map_or_else(
+                        || self.is_procedure_blocked(&drag.workspace, &drag.root, false),
+                        |before| self.is_procedure_blocked(before, &drag.root, false),
+                    );
                 self.cancel_drag();
+                if proc_blocked {
+                    self.warn_procedure_used();
+                }
                 return;
             }
         }
@@ -497,15 +701,13 @@ impl Editor {
                 .addon_settings
                 .as_deref()
                 .map_or(drag.at, |settings| settings.snap_script(drag.at));
-            let delta = drag.snap.as_ref().map_or(at, |snap| snap.at)
-                - before
-                    .blocks
-                    .get(&drag.root)
-                    .map_or(drag.at, |block| block.at);
+            let final_at = drag.snap.as_ref().map_or(at, |snap| snap.at);
+            let delta = final_at - drag.origin_at;
             let mut moving = drag.workspace;
             for comment in moving.comments.values_mut() {
                 comment.at += delta;
             }
+            let fast_translate_script = drag.snap.is_none().then_some(drag.hidden_script).flatten();
             connect::drop(
                 &mut self.workspace,
                 moving,
@@ -522,6 +724,29 @@ impl Editor {
                 }
                 cur
             };
+            if let Some(script_idx) = fast_translate_script
+                && self.layout.scripts.get(script_idx).is_some_and(|s| s.root == drag.root)
+            {
+                self.layout.translate_script(script_idx, delta);
+                self.layout.rebuild_spatial_index();
+                let bumps = connect::bump_neighbours(
+                    &mut self.workspace,
+                    &self.layout,
+                    &self.definitions,
+                    &target_root,
+                );
+                if !bumps.is_empty() {
+                    for (idx, bump_delta) in bumps {
+                        self.layout.translate_script(idx, bump_delta);
+                    }
+                    self.layout.rebuild_spatial_index();
+                }
+                self.selected_block = Some(drag.root);
+                self.finish(before, rt);
+                self.layout_dirty = false;
+                self.press = None;
+                return;
+            }
             let mut layout = Layout::build(
                 ctx,
                 &self.workspace,
@@ -564,11 +789,87 @@ impl Editor {
         if block.shadow && !block.opcode.starts_with("argument_reporter_") {
             id = self.workspace.parent_of(id.as_str())?.parent().clone();
         }
-        self.workspace.blocks[&id]
+        self.workspace
+            .blocks
+            .get(&id)?
             .attrs
             .get("movable")
             .is_none_or(|value| value != "false")
             .then_some(id)
+    }
+
+    pub(super) fn ensure_flyout_block_registered(
+        &mut self,
+        source: &Id,
+        vm_id: &Id,
+        rt: &mut dyn Runtime,
+    ) {
+        let flyout = &self.flyout.workspace;
+        let Some(src_block) = flyout.blocks.get(source) else {
+            return;
+        };
+        let (xml, mut ids) = flyout.block_xml(source, |_| true);
+        if let Some(root) = ids.first_mut() {
+            root.clone_from(vm_id);
+        }
+        let mut source_attr = String::new();
+        model::escape(&mut source_attr, source);
+        let mut id_attr = String::new();
+        model::escape(&mut id_attr, vm_id);
+        let (search, replace) = (format!("id=\"{source_attr}\""), format!("id=\"{id_attr}\""));
+        if self.monitor_specs.get(vm_id) != Some(&xml) {
+            send(
+                rt,
+                json!({
+                    "type": "create",
+                    "listener": "flyout",
+                    "blockId": vm_id,
+                    "ids": ids,
+                    "xml": xml.replacen(&search, &replace, 1),
+                }),
+            );
+            for (name, field) in &src_block.fields {
+                let value = field.id.as_ref().unwrap_or(&field.text);
+                send(
+                    rt,
+                    json!({
+                        "type": "change",
+                        "listener": "flyout",
+                        "blockId": vm_id,
+                        "element": "field",
+                        "name": name,
+                        "newValue": value,
+                    }),
+                );
+            }
+            self.monitor_specs.insert(vm_id.clone(), xml);
+        }
+    }
+
+    fn toggle_flyout_checkbox(
+        &mut self,
+        id: &Id,
+        source: &Id,
+        displayed_id: &Id,
+        rt: &mut dyn Runtime,
+    ) {
+        let enabled = !self.monitors.contains(displayed_id);
+        self.ensure_flyout_block_registered(source, id, rt);
+        send(
+            rt,
+            json!({
+                "type": "change",
+                "listener": "flyout",
+                "blockId": id,
+                "element": "checkbox",
+                "newValue": enabled,
+            }),
+        );
+        if enabled {
+            self.monitors.insert(displayed_id.clone());
+        } else {
+            self.monitors.remove(displayed_id);
+        }
     }
 
     fn click_block(
@@ -598,9 +899,10 @@ impl Editor {
             .iter()
             .find(|f| f.rect.contains(offset))
         {
-            let value = model.blocks[&block.id]
-                .fields
-                .get(&field.arg.name)
+            let value = model
+                .blocks
+                .get(&block.id)
+                .and_then(|b| b.fields.get(&field.arg.name))
                 .map(|f| f.id.as_ref().unwrap_or(&f.text).clone())
                 .unwrap_or_else(|| field.arg.default_value());
             self.field = Some(FieldEdit {
@@ -619,8 +921,35 @@ impl Editor {
                 eyedropper: false,
                 matrix_painting: None,
                 cached_options: None,
+                displayed_octave: None,
+                last_glissando: None,
+                selection: None,
             });
-        } else if !from_flyout {
+        } else if from_flyout {
+            let root_id = self
+                .flyout
+                .layout
+                .scripts
+                .iter()
+                .find(|s| s.blocks.iter().any(|b| b.id == block.id))
+                .map_or_else(|| block.id.clone(), |s| s.root.clone());
+            let vm_id = toolbox::canonical_flyout_id(
+                &self.flyout.workspace,
+                &root_id,
+                &self.definitions,
+            );
+            self.ensure_flyout_block_registered(&root_id, &vm_id, rt);
+            self.flyout_report_map.insert(vm_id.clone(), root_id);
+            send(
+                rt,
+                json!({
+                    "type": "ui",
+                    "listener": "flyout",
+                    "element": "stackclick",
+                    "blockId": vm_id,
+                }),
+            );
+        } else {
             self.selected_block = Some(block.id.clone());
             send(
                 rt,
@@ -653,56 +982,30 @@ impl Editor {
                 toolbox::FlyoutAction::Procedure => {
                     self.dialog = Some(widgets::Dialog::Procedure(widgets::Procedure::default()))
                 }
-                toolbox::FlyoutAction::Extension(key) => {
-                    raw(rt, "handleExtensionButtonPress", json!([key]))
+                toolbox::FlyoutAction::Extension { key, data } => {
+                    let payload = if data.is_empty() { key } else { data };
+                    raw(rt, "handleExtensionButtonPress", json!([payload]))
                 }
+                toolbox::FlyoutAction::OpenUrl(url) => raw(rt, "openURL", json!([url])),
             }
-        } else if let Some(checkbox) = self
+        } else if let Some((id, source, displayed_id)) = self
             .flyout
             .checkboxes
             .iter()
-            .find(|c| c.rect.expand(3.0).contains(point))
+            .filter(|c| c.rect.expand(12.0).contains(point))
+            .min_by(|a, b| {
+                a.rect
+                    .center()
+                    .distance_sq(point)
+                    .total_cmp(&b.rect.center().distance_sq(point))
+            })
+            .map(|c| (c.id.clone(), c.source.clone(), c.displayed_id.clone()))
         {
-            let (id, source) = (checkbox.id.clone(), checkbox.source.clone());
-            let displayed_id = checkbox.displayed_id.clone();
-            let enabled = !self.monitors.contains(&displayed_id);
-            let flyout = &self.flyout.workspace;
-            let (xml, mut ids) = flyout.block_xml(&source, |_| true);
-            if let Some(root) = ids.first_mut() {
-                root.clone_from(&id);
-            }
-            let mut source_attr = String::new();
-            model::escape(&mut source_attr, &source);
-            let mut id_attr = String::new();
-            model::escape(&mut id_attr, &id);
-            let (search, replace) = (format!("id=\"{source_attr}\""), format!("id=\"{id_attr}\""));
-            if self.monitor_specs.get(&id) != Some(&xml) {
-                send(
-                    rt,
-                    json!({"type":"create","listener":"flyout","blockId":id,"ids":ids,"xml":xml.replacen(&search, &replace, 1)}),
-                );
-                for (name, field) in &flyout.blocks[&source].fields {
-                    let value = field.id.as_ref().unwrap_or(&field.text);
-                    send(
-                        rt,
-                        json!({"type":"change","listener":"flyout","blockId":id,"element":"field","name":name,"newValue":value}),
-                    );
-                }
-                self.monitor_specs.insert(id.clone(), xml);
-            }
-            send(
-                rt,
-                json!({"type":"change","listener":"flyout","blockId":id,"element":"checkbox","newValue":enabled}),
-            );
-            if enabled {
-                self.monitors.insert(displayed_id);
-            } else {
-                self.monitors.remove(&displayed_id);
-            }
+            self.toggle_flyout_checkbox(&id, &source, &displayed_id, rt);
         }
     }
 
-    fn shortcuts(&mut self, ui: &egui::Ui, rt: &mut dyn Runtime) {
+    fn shortcuts(&mut self, ui: &egui::Ui, state: &AppState, rt: &mut dyn Runtime) {
         let (undo, redo, copy, cut, paste, delete) = ui.input_mut(|input| {
             let command = egui::Modifiers::COMMAND;
             let shift_command = command | egui::Modifiers::SHIFT;
@@ -727,7 +1030,12 @@ impl Editor {
                     .get("movable")
                     .is_none_or(|value| value != "false")
             });
-            let deletable = self.can_delete_stack(&self.workspace, &id, true);
+            let heal = !self
+                .workspace
+                .blocks
+                .get(&id)
+                .is_some_and(|b| b.opcode == "procedures_definition");
+            let deletable = self.can_delete_stack(&self.workspace, &id, heal);
             if (copy || cut)
                 && movable
                 && deletable
@@ -735,20 +1043,13 @@ impl Editor {
             {
                 self.clipboard = Some((self.workspace.clone(), id.clone(), block.at, true));
             }
-            if (delete || cut && movable) && deletable {
-                self.remove_block(&id, true, rt);
+            if delete || (cut && movable) {
+                self.remove_block(&id, heal, rt);
             }
         }
         if paste && let Some((source, id, at, include_next)) = self.clipboard.take() {
-            if include_next {
-                self.paste_blocks(&source, &id, at, rt);
-            } else {
-                let old = self.workspace.clone();
-                let mut target = std::mem::take(&mut self.workspace);
-                self.selected_block = target.import(&source, &id, at, false, || self.new_id());
-                self.workspace = target;
-                self.finish(old, rt);
-            }
+            let is_stage = state.editing().is_some_and(|t| t.is_stage);
+            self.paste_blocks(&source, &id, at, include_next, is_stage, rt);
             self.clipboard = Some((source, id, at, include_next));
         }
     }
@@ -789,31 +1090,38 @@ impl Editor {
     }
 
     pub(super) fn scrollbars(&self, workspace: Rect, flyout: Rect) -> Vec<Scrollbar> {
+        let rtl = rw_i18n::is_rtl();
         let mut bars = Vec::new();
         if workspace.width() >= 18.0 && workspace.height() >= 18.0 {
             let (min, max) = self.pan_limits(workspace);
             let range = max - min;
             for horizontal in [true, false] {
                 let (track, length, visible, scroll) = if horizontal {
-                    (
+                    let track = if rtl {
+                        Rect::from_min_max(
+                            workspace.left_bottom() + vec2(11.5, -11.5),
+                            workspace.right_bottom() - vec2(0.5, 0.5),
+                        )
+                    } else {
                         Rect::from_min_max(
                             workspace.left_bottom() + vec2(0.5, -11.5),
                             workspace.right_bottom() - vec2(11.5, 0.5),
-                        ),
-                        range.x,
-                        workspace.width(),
-                        max.x - self.pan.x,
-                    )
+                        )
+                    };
+                    (track, range.x, workspace.width(), max.x - self.pan.x)
                 } else {
-                    (
+                    let track = if rtl {
+                        Rect::from_min_max(
+                            workspace.left_top() + vec2(0.5, 0.5),
+                            workspace.left_bottom() + vec2(11.5, -11.5),
+                        )
+                    } else {
                         Rect::from_min_max(
                             workspace.right_top() + vec2(-11.5, 0.5),
                             workspace.right_bottom() - vec2(0.5, 11.5),
-                        ),
-                        range.y,
-                        workspace.height(),
-                        max.y - self.pan.y,
-                    )
+                        )
+                    };
+                    (track, range.y, workspace.height(), max.y - self.pan.y)
                 };
                 bars.push(Scrollbar::new(
                     track, horizontal, false, length, visible, scroll,
@@ -822,10 +1130,17 @@ impl Editor {
         }
         let limit = self.flyout_limit(flyout);
         if self.options.show_flyout && limit > 0.0 {
-            let track = Rect::from_min_max(
-                flyout.right_top() - vec2(13.5, -2.5),
-                flyout.right_bottom() - vec2(2.5, 2.5),
-            );
+            let track = if rtl {
+                Rect::from_min_max(
+                    flyout.left_top() + vec2(2.5, 2.5),
+                    flyout.left_bottom() + vec2(13.5, -2.5),
+                )
+            } else {
+                Rect::from_min_max(
+                    flyout.right_top() - vec2(13.5, -2.5),
+                    flyout.right_bottom() - vec2(2.5, 2.5),
+                )
+            };
             bars.push(Scrollbar::new(
                 track,
                 false,
@@ -891,11 +1206,14 @@ impl Scrollbar {
 }
 
 pub(super) fn zoom_buttons(rect: Rect) -> [Rect; 3] {
+    let rtl = rw_i18n::is_rtl();
     core::array::from_fn(|i| {
-        Rect::from_min_size(
-            rect.right_bottom() - vec2(59.0, 147.0 - 44.0 * i as f32),
-            vec2(36.0, 36.0),
-        )
+        let min = if rtl {
+            rect.left_bottom() + vec2(23.0, -(147.0 - 44.0 * i as f32))
+        } else {
+            rect.right_bottom() - vec2(59.0, 147.0 - 44.0 * i as f32)
+        };
+        Rect::from_min_size(min, vec2(36.0, 36.0))
     })
 }
 
@@ -910,6 +1228,11 @@ pub(super) fn comment_rect(comment: &model::Comment) -> Rect {
 
 pub(super) fn comment_header(comment: &model::Comment) -> Rect {
     Rect::from_min_size(comment.at, vec2(comment_rect(comment).width(), 32.0))
+}
+
+pub(super) fn comment_body(comment: &model::Comment) -> Rect {
+    let rect = comment_rect(comment);
+    Rect::from_min_max(pos2(rect.left(), rect.top() + 32.0), rect.max)
 }
 
 fn comment_resize(comment: &model::Comment) -> Rect {

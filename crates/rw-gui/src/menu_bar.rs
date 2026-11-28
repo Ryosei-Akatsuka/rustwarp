@@ -899,7 +899,11 @@ fn run_action(
         Action::SetLanguage(code) => {
             ms.locale = code;
             rw_i18n::set_locale_code(code);
-            let args = serde_json::json!([code]).to_string();
+            let messages: serde_json::Map<String, serde_json::Value> = rw_i18n::extension_messages()
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), serde_json::Value::String(v.to_owned())))
+                .collect();
+            let args = serde_json::json!([code, messages]).to_string();
             raw(rt, "tw.setLocale", &args);
         }
         Action::SetGuiTheme(mode) => ms.preferences.mode = mode,

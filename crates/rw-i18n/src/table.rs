@@ -146,6 +146,24 @@ impl Namespace {
         self.english()?.get(key)
     }
 
+    /// All non-empty `(key, message)` pairs in this locale (falling back to English).
+    pub(crate) fn all_messages(&self, locale_index: usize) -> Vec<(&'static str, &'static str)> {
+        let keys = self.keys();
+        let table = self.table(locale_index);
+        let english = self.english();
+        let mut out = Vec::with_capacity(keys.len());
+        for (i, &key) in keys.iter().enumerate() {
+            if let Some(val) = table
+                .and_then(|t| t.get(i))
+                .or_else(|| english.and_then(|e| e.get(i)))
+                && !val.is_empty()
+            {
+                out.push((key, val));
+            }
+        }
+        out
+    }
+
     /// Test hook: parses a locale blob and returns its entry count.
     #[cfg(test)]
     pub(crate) fn parsed_entries(&self, locale_index: usize) -> Option<usize> {
