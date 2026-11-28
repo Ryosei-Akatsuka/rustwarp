@@ -41,6 +41,37 @@ const META = {
     instructions: INSTRUCTIONS,
     description: CREDITS,
 };
+// A minimal but valid sb3 body: scratch-vm refuses a project without a stage target.
+const PROJECT_JSON = JSON.stringify({
+    targets: [{
+        isStage: true,
+        name: 'Stage',
+        variables: {},
+        lists: {},
+        broadcasts: {},
+        blocks: {},
+        comments: {},
+        currentCostume: 0,
+        costumes: [{
+            name: 'backdrop1',
+            dataFormat: 'svg',
+            assetId: 'cd21514d0531fdffb22204e0ec5ed84a',
+            md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg',
+            rotationCenterX: 240,
+            rotationCenterY: 180,
+        }],
+        sounds: [],
+        volume: 100,
+        layerOrder: 0,
+        tempo: 60,
+        videoTransparency: 50,
+        videoState: 'on',
+        textToSpeechLanguage: null,
+    }],
+    monitors: [],
+    extensions: [],
+    meta: {semver: '3.0.0', vm: '0.2.0', agent: 'parity-fixture'},
+});
 const FEATURED = FEATURED_TITLES.map((title, index) => ({
     id: String(7000 + index),
     title,
@@ -152,36 +183,7 @@ try {
     await page.route('https://projects.scratch.mit.edu/**', route => route.fulfill({
         contentType: 'application/json',
         headers: {'access-control-allow-origin': '*'},
-        body: JSON.stringify({
-            targets: [{
-                isStage: true,
-                name: 'Stage',
-                variables: {},
-                lists: {},
-                broadcasts: {},
-                blocks: {},
-                comments: {},
-                currentCostume: 0,
-                costumes: [{
-                    name: 'backdrop1',
-                    dataFormat: 'svg',
-                    assetId: 'cd21514d0531fdffb22204e0ec5ed84a',
-                    md5ext: 'cd21514d0531fdffb22204e0ec5ed84a.svg',
-                    rotationCenterX: 240,
-                    rotationCenterY: 180,
-                }],
-                sounds: [],
-                volume: 100,
-                layerOrder: 0,
-                tempo: 60,
-                videoTransparency: 50,
-                videoState: 'on',
-                textToSpeechLanguage: null,
-            }],
-            monitors: [],
-            extensions: [],
-            meta: {semver: '3.0.0', vm: '0.2.0', agent: 'parity-fixture'},
-        }),
+        body: PROJECT_JSON,
     }));
     await page.route('https://assets.scratch.mit.edu/**', route => route.fulfill({
         contentType: 'image/svg+xml',
@@ -235,7 +237,10 @@ try {
                 const probe = window.__rustwarpProjectPage?.();
                 if (!probe) return false;
                 const data = JSON.parse(probe);
-                return Boolean(data.stageFrame && data.projectInput && data.featured) && data.frames > 2;
+                // `description` only exists once the trampoline metadata has been
+                // applied, so waiting for it also waits for the Instructions text.
+                return Boolean(data.stageFrame && data.projectInput && data.description && data.featured) &&
+                    data.frames > 2;
             }, null, {timeout: TIMEOUT});
         } catch (error) {
             // Dump what the page actually rendered so the CI log alone is enough to
@@ -254,6 +259,27 @@ try {
     };
     const texts = () => page.evaluate(() => window.__rwVerify.fillTexts.map(entry => entry.text));
     const openedUrls = () => page.evaluate(() => window.__openedUrls.slice());
+    const probeNow = () => page.evaluate(() => JSON.parse(window.__rustwarpProjectPage()));
+
+    /**
+     * The page below the stage scrolls inside an egui ScrollArea, so the featured
+     * panel sits below the 720px fold at 1280x720 (render-interface.jsx has the same
+     * order: input, description, blurb, featured). Wheel over the empty gutter to the
+     * left of the 480px column so nested scroll areas (the description box) do not
+     * swallow the scroll, then return the element's on-screen rect.
+     */
+    const scrollToRect = async getRect => {
+        let rect = await getRect();
+        for (let attempt = 0; attempt < 30; attempt++) {
+            const centerY = rect[1] + rect[3] / 2;
+            if (centerY > 100 && centerY < 680) return rect;
+            await page.mouse.move(100, 600);
+            await page.mouse.wheel(0, centerY >= 680 ? 400 : -400);
+            await page.waitForTimeout(250);
+            rect = await getRect();
+        }
+        throw new Error(`could not scroll into view: ${JSON.stringify(rect)}`);
+    };
 
     // =================================================================================
     // 1. Player page (`#<id>` opens the player, like render-interface.jsx isHomepage)
@@ -261,6 +287,7 @@ try {
     await page.goto(href(playerRoute(META.id)), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
     await page.waitForFunction(() => window.vm?.runtime?.targets?.length > 0, null, {timeout: TIMEOUT});
     const probe = await waitForPage();
+    await page.waitForTimeout(200);
     const painted = await texts();
 
     check(
@@ -321,14 +348,24 @@ try {
         {painted: painted.filter(t => /featured/i.test(t))},
         'featured-projects.jsx:52-70 (tw.viewFeaturedProjects)',
     );
+    const openerRect = await scrollToRect(async () => (await probeNow()).featured);
     await page.mouse.click(
-        probe.featured[0] + probe.featured[2] / 2,
-        probe.featured[1] + probe.featured[3] / 2,
+        openerRect[0] + openerRect[2] / 2,
+        openerRect[1] + openerRect[3] / 2,
     );
-    await page.waitForFunction(() => {
-        const data = JSON.parse(window.__rustwarpProjectPage());
-        return data.cards.length > 0;
-    }, null, {timeout: TIMEOUT});
+    try {
+        await page.waitForFunction(() => {
+            const data = JSON.parse(window.__rustwarpProjectPage());
+            return data.cards.length > 0;
+        }, null, {timeout: TIMEOUT});
+    } catch (error) {
+        const diagnostic = await page.evaluate(() => ({
+            probe: window.__rustwarpProjectPage?.() ?? null,
+            texts: (window.__rwVerify?.fillTexts ?? []).map(entry => entry.text).slice(-40),
+        })).catch(reason => ({evaluateFailed: String(reason)}));
+        console.error('featured opener diagnostic: ' + JSON.stringify(diagnostic));
+        throw error;
+    }
     const expanded = await page.evaluate(() => JSON.parse(window.__rustwarpProjectPage()));
     // Telemetry dedupes per text+font, so waiting two frames is enough to see the
     // studio view's title/author runs.
@@ -388,7 +425,11 @@ try {
     const mention = probe.links.find(entry => entry.url.endsWith('/users/griffpatch/'));
     check('@mention link rect is inside the description box', Boolean(mention), {links: probe.links});
     if (mention) {
-        const [rx, ry, rw, rh] = mention.rect;
+        const [rx, ry, rw, rh] = await scrollToRect(async () => {
+            const links = (await probeNow()).links;
+            const found = links.find(entry => entry.url.endsWith('/users/griffpatch/'));
+            return found ? found.rect : mention.rect;
+        });
         await page.mouse.click(rx + rw / 2, ry + rh / 2);
         await page.waitForTimeout(800);
         const urls = await openedUrls();
@@ -404,7 +445,10 @@ try {
     // 3. Clicking a card loads that project (featured-projects.jsx:43-45 -> setProjectId)
     // =================================================================================
     const before = await page.evaluate(() => location.hash);
-    const card = cards[1].rect;
+    const card = await scrollToRect(async () => {
+        const live = (await probeNow()).cards;
+        return live.length > 1 ? live[1].rect : cards[1].rect;
+    });
     await page.mouse.click(card[0] + card[2] / 2, card[1] + card[3] / 2);
     await page.waitForFunction(
         previous => location.hash !== previous || window.vm?.runtime?.projectId === '7001',
@@ -423,7 +467,7 @@ try {
     // 4. Project input: paste a URL and press Enter -> navigates
     // =================================================================================
     await page.mouse.move(stageFrame[0] + 20, stageFrame[1] + 20);
-    const inputRect = probe.projectInput;
+    const inputRect = await scrollToRect(async () => (await probeNow()).projectInput);
     await page.mouse.click(inputRect[0] + inputRect[2] / 2, inputRect[1] + inputRect[3] / 2);
     await page.keyboard.press('ControlOrMeta+A');
     await page.keyboard.type('https://scratch.mit.edu/projects/123456789/');
@@ -568,7 +612,7 @@ try {
     await embed.route('https://projects.scratch.mit.edu/**', route => route.fulfill({
         contentType: 'application/json',
         headers: {'access-control-allow-origin': '*'},
-        body: JSON.stringify({targets: [], monitors: [], extensions: [], meta: {semver: '3.0.0'}}),
+        body: PROJECT_JSON,
     }));
     await embed.addInitScript(installTextTelemetry);
     await embed.goto(href(`${playerRoute(META.id)}/embed`), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
@@ -605,7 +649,7 @@ try {
     await fullscreen.route('https://projects.scratch.mit.edu/**', route => route.fulfill({
         contentType: 'application/json',
         headers: {'access-control-allow-origin': '*'},
-        body: JSON.stringify({targets: [], monitors: [], extensions: [], meta: {semver: '3.0.0'}}),
+        body: PROJECT_JSON,
     }));
     await fullscreen.goto(href(`${playerRoute(META.id)}/fullscreen`), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
     await fullscreen.waitForFunction(() => window.vm?.runtime?.targets?.length > 0, null, {timeout: TIMEOUT});
