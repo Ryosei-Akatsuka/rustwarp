@@ -41,22 +41,6 @@ const measure = (name, start, end) => {
         end: typeof end === 'number' ? end : `rustwarp:${end}`,
     });
 };
-if (profileStartup && typeof PerformanceObserver === 'function') {
-    try {
-        new PerformanceObserver(list => {
-            for (const entry of list.getEntries()) {
-                if (entry.duration >= 40) {
-                    performance.measure(
-                        `rustwarp:longtask-${Math.round(entry.startTime)}`,
-                        {start: entry.startTime, end: entry.startTime + entry.duration},
-                    );
-                }
-            }
-        }).observe({type: 'longtask', buffered: true});
-    } catch {
-        // Long-task timing is diagnostic only.
-    }
-}
 mark('bundle-ready');
 measure('navigation-to-bundle', 0, 'bundle-ready');
 if (profileStartup && performance.getEntriesByName('rustwarp:html').length) {

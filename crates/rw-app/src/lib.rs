@@ -193,6 +193,35 @@ impl RustWarpApp {
             ..Default::default()
         };
 
+        // Lay the stage out as soon as the editor starts so the stage renderer can
+        // composite its first frame while the Wasm is still loading. The first UI
+        // pass replaces this provisional rect with the exact one. Dark mode skips
+        // it: a light stage on the dark page would flash before the chrome paints.
+        #[cfg(target_arch = "wasm32")]
+        if theme.mode == rw_theme::Mode::Light
+            && !state.player_only
+            && !state.embedded
+            && !state.fullscreen
+            && let Some(window) = web_sys::window()
+        {
+            let width = window.inner_width().ok().unwrap_or(0.0) as f32;
+            let height = window.inner_height().ok().unwrap_or(0.0) as f32;
+            if width > 0.0 && height > 0.0 {
+                let provisional = Layout::new_with_compact(
+                    Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height)),
+                    state.custom_stage_size,
+                    state.stage_size,
+                    rw_i18n::is_rtl(),
+                    false,
+                    rw_addons::theme::CompactMetrics::NORMAL,
+                );
+                let rect = provisional.stage_rect;
+                if rect.width() > 0.0 && rect.height() > 0.0 {
+                    rt.set_stage_rect(Some([rect.min.x, rect.min.y, rect.width(), rect.height()]));
+                }
+            }
+        }
+
         #[cfg(target_arch = "wasm32")]
         let (pending_system_prefs, system_pref_listener, last_doc_title_key) = {
             if !state.embedded {
@@ -3752,6 +3781,9 @@ fn sync_document_title(state: &AppState) {
 fn web_options() -> eframe::WebOptions {
     use eframe::{egui_wgpu, wgpu};
     let mut options = eframe::WebOptions::default();
+    // egui's default queues two frames. One frame of latency keeps the first
+    // paint and the frames after it responsive on software GPU runners.
+    options.wgpu_options.surface = egui_wgpu::SurfaceConfig::LOW_LATENCY;
     if let egui_wgpu::WgpuSetup::CreateNew(ref mut create_new) = options.wgpu_options.wgpu_setup {
         create_new.device_descriptor = std::sync::Arc::new(|adapter| {
             let base_limits = if adapter.get_info().backend == wgpu::Backend::Gl {
