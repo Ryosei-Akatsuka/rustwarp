@@ -62,6 +62,7 @@ export function fixOrderOfItemsInFolders(items, getName) {
 export function installEditorRuntime(vm, host) {
     const runtime = vm.runtime;
     let generation = 0;
+    let editorTab = 0;
     let currentSpriteFolder = null;
     let currentAssetFolder = null;
     let foldersAddon = null;
@@ -388,12 +389,13 @@ export function installEditorRuntime(vm, host) {
     }
 
     function getVariablesPayload() {
-        const out = [];
-        const pushTarget = (target, isLocal) => {
+        const local = [];
+        const global = [];
+        const pushTarget = (target, isLocal, dest) => {
             if (!target?.variables) return;
             for (const variable of Object.values(target.variables)) {
                 if (!variable || variable.type === "broadcast_msg") continue;
-                out.push({
+                dest.push({
                     id: variable.id,
                     name: variable.name,
                     type: variable.type || "",
@@ -409,12 +411,12 @@ export function installEditorRuntime(vm, host) {
         const editing = vm.editingTarget;
         const stage = runtime.getTargetForStage();
         if (editing && !editing.isStage) {
-            pushTarget(editing, true);
+            pushTarget(editing, true, local);
         }
         if (stage) {
-            pushTarget(stage, false);
+            pushTarget(stage, false, global);
         }
-        return out;
+        return { local, global };
     }
 
     function renameVariableInVm(targetId, id, nextName) {
@@ -788,6 +790,25 @@ export function installEditorRuntime(vm, host) {
             return setVariableValueInVm(args.targetId, args.id, args.value);
         case "convertVariable":
             return convertVariableInVm(args);
+        case "setEditorTab":
+            editorTab = Number.isInteger(args.tab) ? args.tab : 0;
+            return true;
+        case "switchCostume": {
+            const target = vm.editingTarget;
+            const costumes = target?.sprite?.costumes;
+            if (!target || !Array.isArray(costumes) || costumes.length <= 1) return false;
+            const delta = Number(args.delta) || 0;
+            if (!delta) return false;
+            const len = costumes.length;
+            const cur = Number.isInteger(target.currentCostume) ? target.currentCostume : 0;
+            // DevTools.js:615-622 clicks the previous/next costume item; there is no wrap-around.
+            const next = cur + delta;
+            if (next < 0 || next >= len) return false;
+            target.setCostume(next);
+            vm.emitTargetsUpdate();
+            host?.notify?.();
+            return true;
+        }
         }
     }
 
@@ -924,6 +945,7 @@ export function installEditorRuntime(vm, host) {
         invoke,
         state,
         pollState,
+        getEditorTab: () => editorTab,
         setGamepad(controller, getComment, storeMappings) {
             gamepad = controller;
             gamepadComment = getComment;

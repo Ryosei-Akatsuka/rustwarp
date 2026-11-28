@@ -238,6 +238,31 @@ export function installAddons(vm, host) {
             event.preventDefault();
             event.stopImmediatePropagation();
             if (!event.repeat) runtime.invoke("togglePause", "{}");
+            return;
+        }
+        // scratch-gui addons/editor-devtools/DevTools.js:1167-1180
+        // Ctrl/Cmd+Arrow switches costumes on the Costumes tab when not editing a text input.
+        if (editor
+            && records.get("editor-devtools")?.enabled
+            && (event.ctrlKey || event.metaKey)
+            && !event.altKey
+            && !event.shiftKey
+            && runtime.getEditorTab() === 1) {
+            const active = page.document?.activeElement;
+            const tag = active?.tagName?.toUpperCase();
+            if (tag === "INPUT" || tag === "TEXTAREA" || active?.isContentEditable) {
+                return;
+            }
+            let delta = 0;
+            if (event.key === "ArrowLeft") delta = -1;
+            else if (event.key === "ArrowRight") delta = 1;
+            if (delta !== 0) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                if (!event.repeat) {
+                    runtime.invoke("switchCostume", JSON.stringify({ delta }));
+                }
+            }
         }
     }, { capture: true });
     let projectChanged = false;
@@ -266,6 +291,7 @@ export function installAddons(vm, host) {
             return Boolean(records.get(id)?.enabled);
         },
         invoke: runtime.invoke,
+        getEditorTab: runtime.getEditorTab,
         state: runtime.state,
         pollState: runtime.pollState,
     };

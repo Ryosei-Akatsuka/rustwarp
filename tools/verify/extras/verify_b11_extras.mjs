@@ -338,18 +338,13 @@ async function checkFindBarScrollHeight(baseUrl, browser) {
         await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
-        // Inject 10 distinct non-shadow blocks so unfiltered Code list has >= 11 items (natural height >= 240px)
+        // Inject event hats + 10 distinct Stage variables (matching upstream find-bar/userscript.js
+        // which indexes events, custom block definitions, variables, lists, and broadcasts) so
+        // unfiltered Code list has >= 12 items (natural height >= 240px) and "stop all" narrows to 1 item.
         const opcodes = [
             'event_whenflagclicked',
-            'motion_movesteps',
-            'motion_turnright',
-            'motion_turnleft',
-            'motion_gotoxy',
-            'looks_show',
-            'looks_hide',
-            'looks_nextcostume',
-            'sound_stopallsounds',
-            'control_wait',
+            'event_whenthisspriteclicked',
+            'control_start_as_clone',
         ];
         const defs = opcodes.map((opcode, i) => ({
             id: `fbh_${i}`,
@@ -363,12 +358,33 @@ async function checkFindBarScrollHeight(baseUrl, browser) {
             y: 40 + Math.floor(i / 2) * 70,
         }));
         await injectBlocksViaVm(page, defs);
+        await page.evaluate(() => {
+            const stage = window.vm.runtime.getTargetForStage();
+            const names = [
+                'alpha_counter',
+                'beta_speed',
+                'gamma_score',
+                'delta_timer',
+                'epsilon_health',
+                'zeta_level',
+                'eta_gravity',
+                'theta_jump',
+                'iota_coins',
+                'stop all',
+            ];
+            names.forEach((name, i) => {
+                stage.createVariable(`fbh_var_${i}`, name, '');
+            });
+            window.vm.emitTargetsUpdate();
+            window.vm.emitWorkspaceUpdate();
+        });
 
-        // Also duplicate Sprite1's costume 6 times so Costumes tab has 8 costumes + 2 sprites = 10 items (>= 220px)
+        // Also duplicate Sprite1's costume 9 times so the Costumes-tab Find Bar lists 10 costumes
+        // (10 * 24px rows + padding > 190px); find-bar only indexes the editing target's costumes.
         await page.evaluate(async () => {
             const target = window.vm.editingTarget;
             const base = target.sprite.costumes[0];
-            for (let i = 1; i <= 6; i++) {
+            for (let i = 1; i <= 9; i++) {
                 await window.vm.addCostume(`${base.assetId}.${base.dataFormat}`, {
                     ...base,
                     name: `extra_costume_${i}`,
@@ -418,7 +434,7 @@ async function checkFindBarScrollHeight(baseUrl, browser) {
         await page.waitForTimeout(200);
         const pngCostumesBase = await capturePng(page, shot('fb_costumes_base'));
 
-        // Open Find Bar, type narrow query matching 1 item ("extra_costume_1"), then 1st Escape to show all 10 items!
+        // Open Find Bar, type narrow query matching 1 item ("extra_costume_1"), then 1st Escape to show all 10 costumes!
         await page.mouse.click(330, 72);
         await waitForFrames(page, 6);
         await page.keyboard.type('extra_costume_1');
@@ -848,6 +864,8 @@ async function checkAddonsHtmlPolish(baseUrl, browser) {
                 gpBtn,
                 dbgOpenDiff,
                 bothOpenDiff,
+                dbgBbox: dbgOpenDiff.bbox,
+                bothBbox: bothOpenDiff.bbox,
                 afterButtonCloseDiff,
                 afterDynamicToggleDiff,
                 popupResidueOk,
@@ -1899,7 +1917,24 @@ async function checkEditorDevtools(baseUrl, browser) {
         await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
-        // Part A: Ctrl/Cmd+ArrowRight / ArrowLeft switches costumes on Costumes tab
+        // Part A: Ctrl/Cmd+ArrowRight / ArrowLeft switches costumes on Costumes tab.
+        // The default project ships a single costume, so duplicate it first: DevTools.js:615-622
+        // only moves to the next/previous costume entry, which is a no-op with one costume.
+        await page.evaluate(async () => {
+            const target = window.vm.editingTarget;
+            const base = target.sprite.costumes[0];
+            for (let i = 2; i <= 4; i++) {
+                await window.vm.addCostume(`${base.assetId}.${base.dataFormat}`, {
+                    ...base,
+                    name: `dextra_costume_${i}`,
+                });
+            }
+            // addCostume selects the new costume; start the shortcut check from costume 0.
+            window.vm.editingTarget.setCostume(0);
+            window.vm.emitTargetsUpdate();
+        });
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(200);
         await page.mouse.click(125, 72); // Costumes tab
         await waitForFrames(page, 8);
         await page.waitForTimeout(200);
