@@ -37,10 +37,24 @@ pub(super) struct Driver {
     ready_frames: u8,
 }
 
+fn is_loopback_location(location: &web_sys::Location) -> bool {
+    if location.protocol().ok().as_deref() == Some("file:") {
+        return true;
+    }
+    matches!(
+        location.hostname().ok().as_deref(),
+        Some("localhost" | "127.0.0.1" | "::1" | "[::1]")
+    )
+}
+
 impl Driver {
     pub(super) fn register(ctx: &Context) -> Option<Self> {
         let window = web_sys::window()?;
-        let search = window.location().search().ok()?;
+        let location = window.location();
+        if !is_loopback_location(&location) {
+            return None;
+        }
+        let search = location.search().ok()?;
         if !search
             .trim_start_matches('?')
             .split('&')

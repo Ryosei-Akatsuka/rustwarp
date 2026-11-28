@@ -4,17 +4,32 @@ set -eu
 cd "$(dirname "$0")"
 bindgen=${WASM_BINDGEN:-wasm-bindgen}
 wasm_opt=${WASM_OPT:-$(command -v wasm-opt 2>/dev/null || true)}
+no_pixeltest=${RUSTWARP_NO_PIXELTEST:-0}
+mode=--release
+
+for arg in "$@"; do
+    case "$arg" in
+        --release|--debug|--watch) mode=$arg ;;
+        --no-pixeltest) no_pixeltest=1 ;;
+        *) echo "Usage: $0 [--release | --debug | --watch] [--no-pixeltest]" >&2; exit 2 ;;
+    esac
+done
+
+feature_args=""
+if [ "$no_pixeltest" = 1 ]; then
+    feature_args="--no-default-features"
+fi
 
 build() {
     profile=debug
     if [ "${1:-}" = --release ]; then
         profile=release
         RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext" \
-            cargo build --locked --target wasm32-unknown-unknown -p rw-app --lib --release || return $?
+            cargo build --locked --target wasm32-unknown-unknown -p rw-app --lib --release $feature_args || return $?
     else
         # Keep Cargo's debug dependencies, but remove DWARF from the final app
         # before wasm-bindgen reads it.
-        cargo rustc --locked --target wasm32-unknown-unknown -p rw-app --lib -- -C strip=debuginfo || return $?
+        cargo rustc --locked --target wasm32-unknown-unknown -p rw-app --lib $feature_args -- -C strip=debuginfo || return $?
     fi
     target_dir=$(cargo metadata --locked --no-deps --format-version 1 |
         node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).target_directory')
@@ -30,7 +45,7 @@ build() {
     fi
 }
 
-case "${1:---release}" in
+case "$mode" in
     --release) build --release ;;
     --debug) build ;;
     --watch)
@@ -44,5 +59,4 @@ case "${1:---release}" in
             sleep 1
         done
         ;;
-    *) echo "Usage: $0 [--release | --debug | --watch]" >&2; exit 2 ;;
 esac
