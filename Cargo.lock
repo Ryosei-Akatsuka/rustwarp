@@ -2767,6 +2767,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rw-stage-render"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "naga",
+ "resvg",
+ "wgpu",
+]
+
+[[package]]
 name = "rw-theme"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,18 @@
+[package]
+name = "rw-stage-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Shared Rust + wgpu 30 port of TurboWarp scratch-render for Web (wasm32) and Native RustWarp"
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+wgpu.workspace = true
+
+# Native-only vector rasterizer; wasm32 delegates SVG/Text/Image decoding to browser APIs
+# via the thin traits in `src/platform.rs` and passes RGBA8 / wgpu::Texture buffers directly.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+resvg = { version = "0.45.1", default-features = false }
+
+[dev-dependencies]
+naga = { version = "30.0.2", features = ["wgsl-in"] }
