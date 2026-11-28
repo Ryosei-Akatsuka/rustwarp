@@ -42,6 +42,16 @@
 /early-preload.*.js
   Cache-Control: public, max-age=31536000, immutable
 
+/external-assets.*.js
+  Cache-Control: public, max-age=31536000, immutable
+
+# Static bundled fonts and locale tables.
+/static/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/static/i18n/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
 # Static unhashed icons / social card.
 /favicon.ico
   Cache-Control: public, max-age=86400
