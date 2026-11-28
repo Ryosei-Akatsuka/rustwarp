@@ -84,24 +84,19 @@ fn menu_y(menu_rect: Rect, height: f32) -> f32 {
     menu_rect.min.y + (menu_rect.height() - height) / 2.0
 }
 
-fn shrink_controls_rect(menu: Rect, flow_rtl: bool, right_cluster_w: f32) -> Rect {
+fn shrink_controls_rect(menu: Rect, flow_rtl: bool, right_cluster_w: f32, ctrl_h: f32) -> Rect {
     let reserve = (right_cluster_w + 4.0).clamp(0.0, menu.width());
-    let y = menu_y(menu, controls::HEIGHT);
+    let y = menu_y(menu, ctrl_h);
     if flow_rtl {
-        Rect::from_min_max(
-            pos2(menu.min.x + reserve, y),
-            pos2(menu.max.x, y + controls::HEIGHT),
-        )
+        Rect::from_min_max(pos2(menu.min.x + reserve, y), pos2(menu.max.x, y + ctrl_h))
     } else {
-        Rect::from_min_max(
-            pos2(menu.min.x, y),
-            pos2(menu.max.x - reserve, y + controls::HEIGHT),
-        )
+        Rect::from_min_max(pos2(menu.min.x, y), pos2(menu.max.x - reserve, y + ctrl_h))
     }
 }
 
 struct EditorButtonsSizing {
     btn_w: f32,
+    btn_h: f32,
     tool_w: f32,
     total_w: f32,
 }
@@ -110,6 +105,22 @@ fn compute_editor_buttons_sizing(
     layout: StageHeaderLayout,
     addons: Option<&Addons>,
 ) -> EditorButtonsSizing {
+    let compact = addons.map_or(rw_addons::theme::CompactMetrics::NORMAL, |a| a.active().compact());
+    let base_btn = if !layout.overlay && compact.active {
+        compact.stage_button_size
+    } else {
+        BUTTON_SIZE
+    };
+    let ctrl_btn = if !layout.overlay && compact.active {
+        compact.stage_control_size
+    } else {
+        controls::BUTTON_SIZE
+    };
+    let base_tool = if !layout.overlay && compact.active {
+        24.0
+    } else {
+        32.0
+    };
     let stage_hidden = addons.is_some_and(Addons::stage_hidden);
     let hide_enabled = addons.is_some_and(|a| a.active().enabled("hide-stage"));
     let pause_enabled = addons.is_some_and(|a| a.active().enabled("pause"));
@@ -118,27 +129,28 @@ fn compute_editor_buttons_sizing(
     let primary_w = if stage_hidden {
         0.0
     } else {
-        controls::BUTTON_SIZE * (2 + usize::from(pause_enabled)) as f32
+        ctrl_btn * (2 + usize::from(pause_enabled)) as f32
     };
     let gaps = TOGGLE_GAP + if tools_count > 0 { TOGGLE_GAP } else { 0.0 };
-    let normal_w = BUTTON_SIZE * (1 + toggle_count) as f32
-        + tools_count as f32 * 32.0
+    let normal_w = base_btn * (1 + toggle_count) as f32
+        + tools_count as f32 * base_tool
         + gaps;
     if primary_w + normal_w <= layout.menu_rect.width() {
         return EditorButtonsSizing {
-            btn_w: BUTTON_SIZE,
-            tool_w: 32.0,
+            btn_w: base_btn,
+            btn_h: base_btn,
+            tool_w: base_tool,
             total_w: normal_w,
         };
     }
     let avail = (layout.menu_rect.width() - primary_w - gaps).max(0.0);
-    let mut tool_w = 24.0_f32;
-    let mut btn_w = BUTTON_SIZE;
+    let mut tool_w = 24.0_f32.min(base_tool);
+    let mut btn_w = base_btn;
     let total_with_compact_tools = btn_w * (1 + toggle_count) as f32 + tool_w * tools_count as f32;
     if total_with_compact_tools > avail {
         let total_btns = (1 + toggle_count + tools_count) as f32;
         if total_btns > 0.0 {
-            let shared = (avail / total_btns).clamp(20.0, BUTTON_SIZE).floor();
+            let shared = (avail / total_btns).clamp(20.0, base_btn).floor();
             btn_w = shared;
             tool_w = shared.min(24.0);
         }
@@ -146,6 +158,7 @@ fn compute_editor_buttons_sizing(
     let total_w = btn_w * (1 + toggle_count) as f32 + tool_w * tools_count as f32 + gaps;
     EditorButtonsSizing {
         btn_w,
+        btn_h: base_btn,
         tool_w,
         total_w,
     }
@@ -319,7 +332,12 @@ fn show_controls_with_mode(
     let rtl = rw_i18n::is_rtl();
     let reverse = addons.is_some_and(|addons| addons.active().reverse_stage_controls());
     let flow_rtl = rtl ^ reverse;
-    let controls_rect = shrink_controls_rect(layout.menu_rect, flow_rtl, right_cluster_w);
+    let ctrl_h = if !layout.overlay && mode == ProjectMode::Editor {
+        addons.map_or(controls::HEIGHT, |a| a.active().compact().stage_control_size)
+    } else {
+        controls::HEIGHT
+    };
+    let controls_rect = shrink_controls_rect(layout.menu_rect, flow_rtl, right_cluster_w, ctrl_h);
     controls::show_with_addons(ui, state, rt, theme, controls_rect, layout.small, mode, addons);
 }
 
@@ -404,7 +422,7 @@ fn show_editor_buttons(
     let rtl = rw_i18n::is_rtl();
     let menu = layout.menu_rect;
     let btn_w = sizing.btn_w;
-    let btn_h = BUTTON_SIZE;
+    let btn_h = sizing.btn_h;
     let y = menu_y(menu, btn_h);
     let stage_hidden = addons.as_deref().is_some_and(Addons::stage_hidden);
     let hide_enabled = addons

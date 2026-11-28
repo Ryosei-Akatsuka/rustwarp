@@ -455,6 +455,7 @@ pub struct Editor {
     requested: Option<(TargetId, usize)>,
     demo_enabled: bool,
     folders_enabled: bool,
+    hide_labels: bool,
     name_input_id: Id,
     #[cfg(target_arch = "wasm32")]
     test_load_sound: bool,
@@ -488,6 +489,7 @@ impl Default for Editor {
             requested: None,
             demo_enabled: demo_enabled_by_env(),
             folders_enabled: false,
+            hide_labels: false,
             name_input_id: Id::unique("rw_sound_name_input"),
             #[cfg(target_arch = "wasm32")]
             test_load_sound: false,
@@ -568,6 +570,10 @@ impl Editor {
 
     pub fn set_folders_enabled(&mut self, enabled: bool) {
         self.folders_enabled = enabled;
+    }
+
+    pub fn set_hide_labels(&mut self, hide: bool) {
+        self.hide_labels = hide;
     }
 
     /// Consumes a pending skip-auto-select flag set by Copy to New (which keeps the
@@ -830,19 +836,35 @@ impl Editor {
         let mut tool_sizes = [(TOOL_BUTTON_WIDTH, ROW_HEIGHT); 4];
         let mut tool_layouts = Vec::with_capacity(4);
         for (i, title) in tool_labels.iter().enumerate() {
-            let (w, h, text_layout) =
-                measure_icon_button(ui.ctx(), title, TOOL_BUTTON_WIDTH, 24.0, ROW_HEIGHT);
+            let (w, h, text_layout) = if self.hide_labels {
+                (
+                    32.0,
+                    32.0,
+                    text::layout(ui.ctx(), "", FONT_TINY, text::Overflow::Wrap(1.0)),
+                )
+            } else {
+                measure_icon_button(ui.ctx(), title, TOOL_BUTTON_WIDTH, 24.0, ROW_HEIGHT)
+            };
             tool_sizes[i] = (w, h);
             tool_layouts.push(text_layout);
         }
         let mut effect_sizes = [(EFFECT_WIDTH, EFFECT_HEIGHT); 10];
         let mut effect_layouts = Vec::with_capacity(10);
+        let mut effect_titles = Vec::with_capacity(10);
         for (i, (_, _, id, default)) in EFFECTS.iter().enumerate() {
             let title = rw_i18n::t(id, default);
-            let (w, h, text_layout) =
-                measure_icon_button(ui.ctx(), &title, EFFECT_WIDTH, 20.0, EFFECT_HEIGHT);
+            let (w, h, text_layout) = if self.hide_labels {
+                (
+                    28.0,
+                    28.0,
+                    text::layout(ui.ctx(), "", FONT_TINY, text::Overflow::Wrap(1.0)),
+                )
+            } else {
+                measure_icon_button(ui.ctx(), &title, EFFECT_WIDTH, 20.0, EFFECT_HEIGHT)
+            };
             effect_sizes[i] = (w, h);
             effect_layouts.push(text_layout);
+            effect_titles.push(title);
         }
         let layout = Layout::new(
             editor_rect,
@@ -873,10 +895,10 @@ impl Editor {
         if let Some(action) = self.draw_undo_group(ui, &layout, theme) {
             actions.push(action);
         }
-        if let Some(action) = self.draw_tool_group(ui, &layout, theme, &tool_layouts[..3]) {
+        if let Some(action) = self.draw_tool_group(ui, &layout, theme, &tool_layouts[..3], &tool_labels[..3]) {
             actions.push(action);
         }
-        if let Some(action) = self.draw_delete_button(ui, &layout, theme, &tool_layouts[3]) {
+        if let Some(action) = self.draw_delete_button(ui, &layout, theme, &tool_layouts[3], &tool_labels[3]) {
             actions.push(action);
         }
         paint_divider(&painter, layout.divider_1_x, layout.undo_group, theme);
@@ -891,7 +913,7 @@ impl Editor {
         if self.draw_play_button(ui, &layout, theme, playing) {
             actions.push(if playing { Action::Stop } else { Action::Play });
         }
-        if let Some(effect) = self.draw_effects(ui, &layout, theme, &effect_layouts) {
+        if let Some(effect) = self.draw_effects(ui, &layout, theme, &effect_layouts, &effect_titles) {
             actions.push(Action::ApplyEffect(effect));
         }
 
@@ -1726,6 +1748,7 @@ impl Editor {
         layout: &Layout,
         theme: &Theme,
         label_layouts: &[text::TextLayout],
+        titles: &[String],
     ) -> Option<Action> {
         let buttons = [
             (Icon::Copy, true, Action::Copy),
@@ -1741,6 +1764,7 @@ impl Editor {
                 rect,
                 icon,
                 &label_layouts[i],
+                self.hide_labels.then_some(titles[i].as_str()),
                 enabled,
                 layout.rtl && icon_flips_in_rtl(icon),
                 false,
@@ -1760,6 +1784,7 @@ impl Editor {
         layout: &Layout,
         theme: &Theme,
         label_layout: &text::TextLayout,
+        title: &str,
     ) -> Option<Action> {
         let enabled = self.trim_start.is_some();
         if draw_icon_button(
@@ -1768,6 +1793,7 @@ impl Editor {
             layout.delete,
             Icon::Delete,
             label_layout,
+            self.hide_labels.then_some(title),
             enabled,
             false,
             false,
@@ -1824,6 +1850,7 @@ impl Editor {
         layout: &Layout,
         theme: &Theme,
         label_layouts: &[text::TextLayout],
+        titles: &[String],
     ) -> Option<Effect> {
         let loud = self.too_loud();
         let mut action = None;
@@ -1836,6 +1863,7 @@ impl Editor {
                 rect,
                 *icon,
                 &label_layouts[i],
+                self.hide_labels.then_some(titles[i].as_str()),
                 enabled,
                 layout.rtl && icon_flips_in_rtl(*icon),
                 self.test_hover == Some(*effect),
@@ -2020,6 +2048,7 @@ fn draw_icon_button(
     rect: Rect,
     icon: Icon,
     label_layout: &text::TextLayout,
+    compact_tooltip: Option<&str>,
     enabled: bool,
     flip: bool,
     test_hover: bool,
@@ -2027,7 +2056,7 @@ fn draw_icon_button(
     theme: &Theme,
     icon_size: f32,
 ) -> bool {
-    let response = ui.interact(
+    let mut response = ui.interact(
         rect,
         id,
         if enabled {
@@ -2036,6 +2065,9 @@ fn draw_icon_button(
             Sense::hover()
         },
     );
+    if let Some(tooltip) = compact_tooltip {
+        response = response.on_hover_text(tooltip);
+    }
     if enabled && (response.hovered() || test_hover) {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
@@ -2044,7 +2076,11 @@ fn draw_icon_button(
         painter.rect_filled(rect, 8.0, theme.looks_light_transparent);
     }
     let opacity = if enabled { 1.0 } else { 0.5 };
-    let center = Pos2::new(rect.center().x, rect.top() + 4.0 + icon_size / 2.0);
+    let center = if compact_tooltip.is_some() {
+        rect.center()
+    } else {
+        Pos2::new(rect.center().x, rect.top() + 4.0 + icon_size / 2.0)
+    };
     icons.paint(
         ui,
         icon,
@@ -2054,18 +2090,20 @@ fn draw_icon_button(
         flip,
         false,
     );
-    let color = theme.text_primary.gamma_multiply(opacity);
-    let mut top = rect.top() + 4.0 + icon_size + 2.0;
-    for line in &label_layout.lines {
-        let x = rect.center().x - line.width / 2.0;
-        text::paint_baseline(
-            painter,
-            Pos2::new(x, top + line.baseline),
-            &line.text,
-            FONT_TINY,
-            color,
-        );
-        top += line.height;
+    if compact_tooltip.is_none() {
+        let color = theme.text_primary.gamma_multiply(opacity);
+        let mut top = rect.top() + 4.0 + icon_size + 2.0;
+        for line in &label_layout.lines {
+            let x = rect.center().x - line.width / 2.0;
+            text::paint_baseline(
+                painter,
+                Pos2::new(x, top + line.baseline),
+                &line.text,
+                FONT_TINY,
+                color,
+            );
+            top += line.height;
+        }
     }
     enabled && response.clicked()
 }

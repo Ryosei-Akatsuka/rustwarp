@@ -111,10 +111,14 @@ pub fn draw_detail_border(painter: &egui::Painter, detail_rect: egui::Rect, them
     );
 }
 
-/// 画面幅による列幅（150px / 80px）。
+/// 画面幅による列幅（150px / 80px、`editor-compact` は 100px）。
 pub fn selector_width(ctx: &egui::Context) -> f32 {
     if ctx.content_rect().width() <= metrics::FULL_SIZE_PAINT {
         NARROW_WIDTH
+    } else if let Some(settings) = rw_addons::Addons::settings_for(ctx)
+        && settings.compact().active
+    {
+        settings.compact().asset_selector_width
     } else {
         SELECTOR_WIDTH
     }
@@ -702,9 +706,12 @@ pub fn show_kind(
 
     // 追加ボタン（`.new-buttons { bottom: 0; padding: 0.75rem 0; }`）
     if kind != AssetKind::Sounds || state.audio_supported {
+        let main_btn = settings
+            .as_deref()
+            .map_or(MAIN_BUTTON, |s| s.compact().action_menu_button_size);
         let main_rect = Rect::from_center_size(
-            Pos2::new(rect.center().x, rect.bottom() - 12.0 - MAIN_BUTTON / 2.0),
-            Vec2::splat(MAIN_BUTTON),
+            Pos2::new(rect.center().x, rect.bottom() - 12.0 - main_btn / 2.0),
+            Vec2::splat(main_btn),
         );
         let mut spec = action_spec(kind, is_stage);
         let asset = match kind {
@@ -712,6 +719,9 @@ pub fn show_kind(
             AssetKind::Costumes => "costume",
             AssetKind::Sounds => "sound",
         };
+        if kind == AssetKind::Costumes {
+            action_menu::apply_hd_upload(ui.ctx(), asset, &mut spec);
+        }
         action_menu::apply_default(ui.ctx(), asset, &mut spec);
         action_menu::show(ui, menu_id.with("add"), main_rect, &spec, state, rt, theme);
     }
