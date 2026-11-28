@@ -452,10 +452,23 @@ try {
         const fractions = [[0.5, 0.5], [0.5, 0.3], [0.5, 0.7], [0.3, 0.5], [0.7, 0.5]];
         let urls = [];
         let clicks = [];
+        let hovered = [];
+        let cursor = null;
         for (const [fx, fy] of fractions) {
             const rect = await scrollToRect(mentionRect);
-            await page.mouse.click(rect[0] + rect[2] * fx, rect[1] + rect[3] * fy);
-            await page.waitForTimeout(400);
+            const px = rect[0] + rect[2] * fx;
+            const py = rect[1] + rect[3] * fy;
+            await page.mouse.move(px, py);
+            await page.waitForTimeout(250);
+            // eframe writes the egui cursor icon onto the canvas element, so this tells
+            // us whether the inline run's hit rect was actually hit.
+            cursor = await page.evaluate(() =>
+                document.querySelector('#rustwarp-canvas')?.style.cursor ?? null);
+            hovered = (await probeNow()).hoveredLinks;
+            await page.mouse.down();
+            await page.waitForTimeout(60);
+            await page.mouse.up();
+            await page.waitForTimeout(350);
             urls = await openedUrls();
             clicks = (await probeNow()).clicks;
             if (urls.includes(mentionUrl) || clicks.includes(mentionUrl)) break;
@@ -463,7 +476,7 @@ try {
         check(
             '@mention opens https://scratch.mit.edu/users/<name>/',
             urls.includes(mentionUrl) || clicks.includes(mentionUrl),
-            {mention, urls, clicks},
+            {mention, urls, clicks, hovered, cursor},
             'description.jsx:11-18',
         );
     }

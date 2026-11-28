@@ -237,6 +237,8 @@ pub struct PageProbe {
     pub links: Vec<([f32; 4], String)>,
     /// featured project カードの矩形とプロジェクト ID。
     pub cards: Vec<([f32; 4], String)>,
+    /// このフレームでマウスが乗っているリンクの矩形（ヒットテストの確認用）。
+    pub hovered_links: Vec<[f32; 4]>,
     /// このフレームでクリックされたリンクの遷移先（`@user` / `#tag` / URL /
     /// `View project on Scratch` / スタジオ）。ヘッドレス環境では `window.open` が
     /// 観測できないことがあるため、クリックが実際に届いたかをここで確かめる。
@@ -272,6 +274,7 @@ impl PageProbe {
                 .iter()
                 .map(|(r, id)| serde_json::json!({"rect": r, "id": id}))
                 .collect::<Vec<_>>(),
+            "hoveredLinks": self.hovered_links,
             "clicks": self.clicks,
             "frames": self.frames,
         })
@@ -302,9 +305,13 @@ pub fn probe_begin_frame(ctx: &egui::Context) {
     });
     probe(|p| {
         let frames = p.frames + 1;
+        // `clicks` is a session log: keep it across frames so a click that happened
+        // between two probes is still visible to the test.
+        let clicks = std::mem::take(&mut p.clicks);
         *p = PageProbe {
             frames,
             toggle_button: toggle,
+            clicks,
             ..PageProbe::default()
         };
     });
@@ -957,8 +964,17 @@ fn paint_inline_runs(
         if let Some(action) = action {
             let rect = Rect::from_min_size(pos2(origin_x + dx, origin_y + dy), vec2(w, line_h));
             let resp = ui
-                .interact(rect, ui.scope_id().with((id_salt, idx)), Sense::click())
+                // A stable, globally unique id: `ui.scope_id()` can change between
+                // frames inside a scroll area, which loses the press/release pairing.
+                .interact(
+                    rect,
+                    egui::Id::new(("tw_description_link", id_salt, idx)),
+                    Sense::click(),
+                )
                 .on_hover_cursor(CursorIcon::PointingHand);
+            if resp.hovered() {
+                probe(|p| p.hovered_links.push(rect_array(rect)));
+            }
             text::paint_aligned(
                 ui.painter(),
                 pos,
