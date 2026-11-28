@@ -325,8 +325,13 @@ fn video_sensing_reads_native_frames_and_state() {
 #[test]
 fn missing_native_providers_return_without_leaving_waiting_scripts() {
     let mut rt = NativeRuntime::new_headless(RATE).unwrap();
+    let blocks = json!({
+        "translate": block("translate_getTranslate", None, None, json!({}), json!({})),
+        "speak": block("text2speech_speakAndWait", None, None, json!({}), json!({})),
+        "video": block("videoSensing_videoOn", None, None, json!({}), json!({})),
+    });
     rt.load_project_sync(&project(
-        json!({}),
+        blocks,
         &["translate", "text2speech", "videoSensing"],
         None,
     ))
