@@ -1168,7 +1168,8 @@ impl Editor {
             let line = rw_theme::text::layout(
                 ui.ctx(),
                 "X",
-                TextStyle::gui(16.0), // scratch-gui/src/css/typography.css:3 (default root font size)
+                // scratch-gui/src/lib/normalize.css:2 (button inherits the body font).
+                TextStyle::gui(rw_theme::REM),
                 rw_theme::text::Overflow::Visible,
             );
             if let Some(line) = line.lines.first() {

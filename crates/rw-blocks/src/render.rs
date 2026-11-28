@@ -2529,8 +2529,13 @@ fn paint_media_flipped(
         return;
     };
     let phys = media_raster_size(rect, painter.pixels_per_point(), field_image);
+    let size_hint = egui::load::SizeHint::Size {
+        width: phys.x as u32,
+        height: phys.y as u32,
+        maintain_aspect_ratio: true,
+    };
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
-        egui::Image::new(source).load_for_size(painter.ctx(), phys)
+        source.load(painter.ctx(), egui::TextureOptions::LINEAR, size_hint)
     {
         let uv = if flip_x {
             Rect::from_min_max(pos2(1.0, 0.0), pos2(0.0, 1.0))
@@ -2647,7 +2652,7 @@ mod tests {
         use egui::vec2;
 
         // The hat's FieldImage is 24 x 24 (scratch-blocks/blocks_vertical/event.js:81-88).
-        let size = vec2(24.0, 24.0) * 3.0; // scratch-gui/src/containers/blocks.jsx (maxScale)
+        let size = vec2(24.0, 24.0) * crate::DEFAULT_MAX_ZOOM;
         let aligned = Rect::from_min_size(pos2(8.0, 12.0), size);
         let translated = aligned.translate(vec2(0.5, 0.0));
         assert_eq!(media_raster_size(aligned, 1.0, true), size);
