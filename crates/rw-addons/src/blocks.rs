@@ -2753,7 +2753,13 @@ mod tests {
         };
         addons.find_query = "costume_1".into();
         let c_narrow = run_costumes(&mut addons, base_input()).expect("costumes narrow");
-        assert!(c_narrow.height() <= 90.0, "got {}", c_narrow.height());
+        // One match keeps `.sa-find-dropdown`'s 128px `min-height` (find-bar/userstyle.css:78):
+        // a ~166px card, shorter than the 8-row list but never the old 1-row ~69px card.
+        assert!(
+            (160.0..200.0).contains(&c_narrow.height()),
+            "got {}",
+            c_narrow.height()
+        );
         let mut esc2 = base_input();
         esc2.events.push(egui::Event::Key {
             key: Key::Escape,
@@ -3012,7 +3018,12 @@ mod tests {
         };
 
         let narrow_rect = run_frame(&mut addons, false).expect("narrow card");
-        assert!(narrow_rect.height() < 90.0, "expected 1-row card, got {narrow_rect:?}");
+        // The 128px list minimum (find-bar/userstyle.css:78) keeps a single match at the
+        // full-height panel instead of collapsing to one 24px row.
+        assert!(
+            (160.0..200.0).contains(&narrow_rect.height()),
+            "expected 1-match panel at the 128px list minimum, got {narrow_rect:?}"
+        );
 
         // 1st Escape: must clear query and restore all 8 costume rows (> 200px tall).
         let restored_rect = run_frame(&mut addons, true).expect("restored card");
