@@ -37,7 +37,6 @@ jobs:
       CARGO_INCREMENTAL: "0"
       BUILD_PROXY: ${{ github.event_name == 'pull_request' || inputs.proxy == true }}
       DEPLOY_RUN_URL: ${{ github.event.workflow_run.html_url }}
-      DEPLOYED_REVISION: ${{ github.event.workflow_run.head_sha }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
