@@ -147,13 +147,21 @@ Capture runs need Playwright from `tools/pixeldiff`, the Reference build, and a 
   do not have identical coverage. Bitmap fixtures, which skip that rasterization, are 0.02–0.15 %.
 - **Bubble text density.** Native bubble skins are rasterized once at a fixed 2 texels per Scratch
   unit (`DENSITY` in `cb_text_skin`, `crates/rw-native-runtime/src/stage_bindings.rs`), while
-  `TextBubbleSkin.getTexture` re-rasterizes on the drawn scale (`scratch-render src/TextBubbleSkin.js:266-292`, capped at
-  `MAX_SCALE = 10`). At 480×360 TurboWarp draws the bubble at 1× and the native bubble at 2×, so
+  `TextBubbleSkin.getTexture` re-rasterizes on the drawn scale
+  (`scratch-render src/TextBubbleSkin.js:266-292`, capped at `MAX_SCALE = 10`). At 480×360
+  TurboWarp draws the bubble at 1× and the native bubble at 2×, so
   glyph strokes come out slightly heavier and one line of a wrapped bubble can sit a pixel
   higher. Measured `>16/255` for `bubble-say-long` / `bubble-think-long`: 2.53 % at 480×360 and
   1.48 % at 960×720; short bubbles 0.03–0.10 %. Line breaking itself matches (identical wrap
   widths), so this is the density, not the metric or the wrapper.
-- **Bubble typography.** TurboWarp measures and draws with `14px Helvetica, sans-serif`
-  (`TextBubbleSkin.js:24-31`) through Canvas2D, so glyph advances depend on the fonts the system
-  resolves. Native text goes through `resvg` with the same font stack but its own shaping, so the
-  CJK fixtures differ more than Latin (1.17–1.40 % at both sizes) even at matching line counts.
+- **Bubble body edge rounding.** Beyond the density difference above, the remaining bubble error is
+  at the top and bottom of the body, not in the glyphs. TurboWarp's
+  bubble canvas is `Math.ceil(size * scale)` tall (`TextBubbleSkin.js:179-180`) and the native
+  rasterizer ceils the scaled logical size the same way, but the body height there is
+  `lines * 16 + 20 + 4 + 12` in floats before the ceiling, so a one-pixel band can land at a
+  different edge. Measured `>16/255` for `bubble-say-cjk` / `bubble-think-cjk`: 1.35 % at 480×360
+  and 1.17 % at 960×720, with the bubble's ink bounds agreeing exactly (`x=224,y=64,w=213,h=132`).
+- **Reference font loading.** Canvas2D bubble metrics depend on the fonts Chromium has resolved when
+  the skin is first rasterized; the same CJK fixture measured 2.58 % on one run and 1.35 % on the
+  next purely from that race. The harness waits for `document.fonts.ready` and re-wraps every text
+  skin after the scripted ticks, so the numbers above are reproducible.
