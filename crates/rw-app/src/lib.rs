@@ -177,6 +177,8 @@ impl RustWarpApp {
 impl RustWarpApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        #[cfg(target_arch = "wasm32")]
+        prime_gpu_pipeline(cc);
         // Browser buttons treat any press-release without pointer travel as a click,
         // regardless of how long the press lasted. egui's default 0.6s window makes a
         // click on a slow frame (software WebGPU, a thumbnail decode storm, a busy CI
@@ -2333,6 +2335,61 @@ fn web_options() -> eframe::WebOptions {
         });
     }
     options
+}
+
+/// Kick the browser's GPU stack before the first egui pass.
+///
+/// `requestDevice` resolves as soon as the adapter hands back a device object, but
+/// the GPU process still has to create its real device (on a software runner,
+/// SwiftShader's Vulkan device) before any submission can run. That work
+/// otherwise lands in the first frame's present, where it is serialized after the
+/// whole UI pass. Submitting a one-pixel clear here lets it run concurrently with
+/// the ~200 ms first pass, so the first frame only waits for whatever is left.
+#[cfg(target_arch = "wasm32")]
+fn prime_gpu_pipeline(cc: &eframe::CreationContext<'_>) {
+    use eframe::egui_wgpu::wgpu;
+    let Some(render) = cc.wgpu_render_state.as_ref() else {
+        return;
+    };
+    let device = &render.device;
+    let queue = &render.queue;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("RustWarp GPU warm-up"),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("RustWarp GPU warm-up"),
+    });
+    {
+        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("RustWarp GPU warm-up"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            occlusion_query_set: None,
+            timestamp_writes: None,
+            multiview_mask: None,
+        });
+    }
+    queue.submit(std::iter::once(encoder.finish()));
 }
 
 #[cfg(target_arch = "wasm32")]

@@ -388,6 +388,7 @@ fn show_mode(
         (bar_rect.left(), 1.0, Align2::LEFT_CENTER)
     };
     let mut cursor = start;
+    let layout_start = crate::perf::start();
     let bar_items: Vec<_> = [
         (BarKind::Compiler, Icon::Compiler, "", ""),
         (
@@ -447,6 +448,7 @@ fn show_mode(
     })
     .collect();
     let items_span = (cursor - start).abs();
+    crate::perf::span("first-pass-menu-bar-layout", layout_start);
 
     // ---- 区切り線 -----------------------------------------------------------
     // `.divider { border-right: 1px dashed $ui-black-transparent; height: 34px }`
@@ -616,6 +618,7 @@ fn show_mode(
     let pointer = ctx.input(|input| input.pointer.hover_pos());
     let mut just_opened = false;
 
+    let items_start = crate::perf::start();
     for (kind, rect, label, label_offset, icon, show_caret) in &bar_items {
         let response = ui.interact(
             *rect,
@@ -713,6 +716,8 @@ fn show_mode(
         }
     }
 
+    crate::perf::span("first-pass-menu-bar-items", items_start);
+
     if !player {
         draw_title(ui, title_rect, state, rt, theme, pointer);
     } else if let (Some(ar), Some(author), Some(by_line)) =
@@ -720,6 +725,7 @@ fn show_mode(
     {
         draw_author_info(ui, ar, state, author, by_line, rtl, theme);
     }
+    let right_start = crate::perf::start();
     let community_y = bar_rect.top() + (bar_rect.height() - metrics::MENU_BAR_BUTTON_SIZE) * 0.5;
     draw_community(
         ui,
@@ -884,6 +890,7 @@ fn show_mode(
             raw(rt, "tw.smartSave", "[]");
         }
     }
+    crate::perf::span("first-pass-menu-bar-right", right_start);
 
     // ---- ドロップダウン ------------------------------------------------------
     if let Some(top) = ms.open {

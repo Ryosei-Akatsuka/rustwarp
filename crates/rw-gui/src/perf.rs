@@ -1,0 +1,83 @@
+//! Startup profiling spans for widgets that run before `rw-app`'s per-frame
+//! `?perf=1` marks.
+//!
+//! `rw-app` installs `window.__rustwarpPerfSpan` only when the page runs with
+//! `?perf=1`; every call here is a no-op otherwise. Each span name is emitted
+//! once per page, so a widget that runs on every frame reports its first
+//! (cold) call, which is the one the startup benchmark measures.
+
+use std::{cell::RefCell, collections::HashSet};
+
+#[cfg(target_arch = "wasm32")]
+fn profiling() -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use wasm_bindgen::{JsCast as _, JsValue};
+    static ENABLED: AtomicU8 = AtomicU8::new(0);
+    match ENABLED.load(Ordering::Relaxed) {
+        1 => true,
+        2 => false,
+        _ => {
+            let global = js_sys::global();
+            let has = js_sys::Reflect::get(&global, &JsValue::from_str("__rustwarpPerfSpan"))
+                .map(|value| value.dyn_into::<js_sys::Function>().is_ok())
+                .unwrap_or(false);
+            ENABLED.store(if has { 1 } else { 2 }, Ordering::Relaxed);
+            has
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn profiling() -> bool {
+    false
+}
+
+/// Start a span, or `None` when profiling is off.
+pub(crate) fn start() -> Option<f64> {
+    if !profiling() {
+        return None;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Some(js_sys::Date::now())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        None
+    }
+}
+
+thread_local! {
+    static EMITTED: RefCell<HashSet<&'static str>> = RefCell::new(HashSet::new());
+}
+
+/// Report a span through `__rustwarpPerfSpan`, once per name per page.
+pub(crate) fn span(name: &'static str, start: Option<f64>) {
+    let Some(start) = start else {
+        return;
+    };
+    let first = EMITTED.with_borrow_mut(|emitted| emitted.insert(name));
+    if !first {
+        return;
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::{JsCast as _, JsValue};
+        let global = js_sys::global();
+        let Ok(callback) = js_sys::Reflect::get(&global, &JsValue::from_str("__rustwarpPerfSpan"))
+            .and_then(|value| value.dyn_into::<js_sys::Function>())
+        else {
+            return;
+        };
+        let _ = callback.call3(
+            &global,
+            &JsValue::from_str(name),
+            &JsValue::from_f64(start),
+            &JsValue::from_f64(js_sys::Date::now()),
+        );
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (name, start);
+    }
+}
