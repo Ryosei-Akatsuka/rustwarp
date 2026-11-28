@@ -166,6 +166,11 @@ export function emitSoundSamples(vm, emitBinary, {target, index}) {
 }
 
 export function emitSoundData(vm, emitBinary, index, id) {
+    if (!vm.runtime.audioEngine) return;
+    if (index && typeof index === 'object') {
+        id = index.target ?? index.id ?? id;
+        index = index.index;
+    }
     const target = getTarget(vm, id);
     const {sound, buffer} = soundBuffer(target, index);
     emitBinary(frameSoundData(
@@ -234,7 +239,8 @@ async function updateBitmap(vm, index, bitmap, x, y, resolution, id) {
 function localAsset(storage, type, descriptor, format) {
     const {bytes, ...asset} = descriptor;
     if (bytes) {
-        asset.asset = storage.createAsset(type, format, Uint8Array.from(bytes), null, true);
+        const data = bytes instanceof Uint8Array ? bytes : Uint8Array.from(bytes);
+        asset.asset = storage.createAsset(type, format, data, null, true);
         asset.assetId = asset.asset.assetId;
         asset.dataFormat = asset.asset.dataFormat;
     }
@@ -266,7 +272,7 @@ export function assetMethods(vm) {
     }
 
     async function addSound(descriptor, id) {
-        const target = getTarget(vm, id);
+        const target = getTarget(vm, id ?? descriptor?.target ?? descriptor?.id);
         if (Array.isArray(descriptor.samples) || Array.isArray(descriptor.channels)) {
             const {name, sampleRate} = descriptor;
             descriptor = {name, dataFormat: 'wav', bytes: await wavBytes(sampleRate, soundChannels(descriptor))};
@@ -311,6 +317,7 @@ export function assetMethods(vm) {
         if (typeof index === 'object') {
             pcm = index;
             index = pcm.index;
+            id = pcm.target ?? pcm.id ?? id;
         }
         const target = getTarget(vm, id);
         const sound = getAsset(target, 'sound', index);

@@ -196,11 +196,15 @@ pub(crate) fn paint_spinner(
 ) {
     let radius = (diameter - 3.0) / 2.0;
     painter.circle_stroke(center, radius, egui::Stroke::new(3.0, track));
+    let time = painter.ctx().input(|i| i.time);
+    let start = -std::f32::consts::FRAC_PI_4
+        + (time as f32 * std::f32::consts::TAU).rem_euclid(std::f32::consts::TAU);
     let arc: Vec<_> = (0..=16)
         .map(|step| {
-            let angle = -std::f32::consts::FRAC_PI_4 * (1.0 + step as f32 / 8.0);
+            let angle = start + std::f32::consts::FRAC_PI_2 * (step as f32 / 16.0);
             center + egui::Vec2::angled(angle) * radius
         })
         .collect();
     painter.add(egui::Shape::line(arc, egui::Stroke::new(3.0, highlight)));
+    painter.ctx().request_repaint();
 }

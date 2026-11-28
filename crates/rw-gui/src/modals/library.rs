@@ -3,7 +3,13 @@
 //! グリッド・検索・タグ・お気に入り・ホバーでのコスチューム切り替え・サウンドの再生ボタン
 //! までを 1 つのフルスクリーンモーダルとして描く。
 
-use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use std::cell::RefCell;
+use std::collections::HashSet;
+use std::time::Duration;
+
+use egui::{
+    Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, LibraryKind, LibraryUiState, ModalKind, VariableScope};
 use rw_theme::{
@@ -11,7 +17,7 @@ use rw_theme::{
     text::{self, Overflow, TextStyle},
 };
 
-use super::data::{self, Item};
+use super::data::{self, Credit, Item};
 use super::extension_gallery::{self, GalleryStatus};
 use super::frame::{self, Palette, SPACE};
 
@@ -21,6 +27,42 @@ const FILTER_BAR_HEIGHT: f32 = 72.0;
 const FILTER_HEIGHT: f32 = 40.0;
 const TAG_HEIGHT: f32 = 40.0;
 const SOUND_PRIMARY: Color32 = Color32::from_rgb(0xCF, 0x63, 0xCF);
+
+thread_local! {
+    static LOADED_LIBRARY_URIS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+}
+
+fn track_library_uri(uri: &str) {
+    LOADED_LIBRARY_URIS.with(|set| {
+        let mut set = set.borrow_mut();
+        if !set.contains(uri) {
+            set.insert(uri.to_owned());
+        }
+    });
+}
+
+fn forget_library_images(ctx: &egui::Context) {
+    LOADED_LIBRARY_URIS.with(|set| {
+        for uri in set.borrow_mut().drain() {
+            ctx.forget_image(&uri);
+        }
+    });
+}
+
+fn scratch_cdn_url(md5: &str) -> String {
+    let ext = md5.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("png");
+    format!("https://cdn.assets.scratch.mit.edu/internalapi/asset/{md5}/get/?x=.{ext}")
+}
+
+/// 75% opacity `$text-primary` (adapts cleanly to Light and Dark Mode).
+fn muted_text_color(pal: &Palette) -> Color32 {
+    Color32::from_rgba_unmultiplied(
+        pal.text_primary.r(),
+        pal.text_primary.g(),
+        pal.text_primary.b(),
+        191,
+    )
+}
 
 #[derive(Clone, Debug)]
 enum Action {
@@ -118,7 +160,7 @@ pub fn show(
             {
                 let item = item.clone();
                 // Confirm はダイアログ側で閉じている。select がライブラリを閉じる。
-                select(state, rt, theme, kind, &item);
+                select(ctx, state, rt, theme, kind, &item);
                 return;
             }
         } else {
@@ -131,6 +173,11 @@ pub fn show(
     let spec = frame::ModalSpec::new(title).fullscreen();
     let pal = frame::palette(theme);
 
+    let is_top = state.modals.top() == Some(ModalKind::Library(kind));
+    let escape_pressed = is_top
+        && !ctx.any_popup_open()
+        && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+
     let mut action: Option<Action> = None;
 
     let frame = {
@@ -141,9 +188,9 @@ pub fn show(
         }
 
         frame::modal(ctx, theme, "library-modal", &spec, |ui, body| {
-            filter_bar(ui, body, tags, lib, &pal, &mut action);
+            let filter_changed = filter_bar(ui, body, tags, lib, &pal, &mut action);
             if lib.can_display && !gallery_waiting {
-                grid(ui, body, items, kind, lib, &pal, &mut action);
+                grid(ui, body, items, kind, lib, &pal, filter_changed, &mut action);
             } else {
                 let grid_rect = Rect::from_min_max(
                     pos2(body.left(), body.top() + FILTER_BAR_HEIGHT),
@@ -160,8 +207,10 @@ pub fn show(
         })
     };
 
-    if frame.close {
-        if state.modals.library.playing.is_some() {
+    if frame.close || escape_pressed {
+        if state.modals.library.playing.is_some()
+            || (kind == LibraryKind::Sound && state.modals.library.last_hovered_sound.is_some())
+        {
             rt.send(Command::Raw {
                 method: "stopSoundPreview".into(),
                 args_json: "[]".into(),
@@ -170,6 +219,7 @@ pub fn show(
         if kind == LibraryKind::Extension {
             extension_gallery::on_extension_library_closed();
         }
+        forget_library_images(ctx);
         state.modals.close();
         return;
     }
@@ -185,7 +235,7 @@ pub fn show(
                     state.modals.pending_library_select = Some(index);
                     state.modals.request_confirm(rw_core::ConfirmRequest {
                         id: 0,
-                        title: rw_i18n::t("tw.confirmIncompatibleExtension", "Are you sure?"),
+                        title: rw_i18n::t("tw.confirmIncompatibleExtension.title", "Are you sure?"),
                         message: rw_i18n::t(
                             "tw.confirmIncompatibleExtension",
                             "This extension is incompatible with Scratch. Projects made with it cannot be uploaded to the Scratch website. Are you sure you want to enable it?",
@@ -194,7 +244,7 @@ pub fn show(
                         danger: true,
                     });
                 } else {
-                    select(state, rt, theme, kind, &item);
+                    select(ctx, state, rt, theme, kind, &item);
                 }
             }
         }
@@ -232,9 +282,13 @@ pub fn show(
 }
 
 /// `icon--filter.svg` の形（円 + 斜めの持ち手）を任意の色で描く。
-fn draw_filter_icon(ui: &Ui, rect: Rect, color: Color32) {
+fn draw_filter_icon(ui: &Ui, rect: Rect, color: Color32, rtl: bool) {
     let scale = rect.width() / 14.5;
-    let cx = rect.left() + 5.5 * scale;
+    let cx = if rtl {
+        rect.right() - 5.5 * scale
+    } else {
+        rect.left() + 5.5 * scale
+    };
     let cy = rect.top() + 5.5 * scale;
     let radius = 5.0 * scale;
     let stroke = Stroke::new(2.0 * scale, color);
@@ -245,13 +299,18 @@ fn draw_filter_icon(ui: &Ui, rect: Rect, color: Color32) {
         points.push(pos2(cx + radius * angle.cos(), cy + radius * angle.sin()));
     }
     ui.painter().add(egui::Shape::line(points, stroke));
-    ui.painter().line_segment(
+    let handle = if rtl {
+        [
+            pos2(rect.right() - 9.2 * scale, rect.top() + 9.2 * scale),
+            pos2(rect.left(), rect.bottom()),
+        ]
+    } else {
         [
             pos2(rect.left() + 9.2 * scale, rect.top() + 9.2 * scale),
             pos2(rect.right(), rect.bottom()),
-        ],
-        stroke,
-    );
+        ]
+    };
+    ui.painter().line_segment(handle, stroke);
 }
 
 fn title_for(kind: LibraryKind) -> String {
@@ -362,7 +421,8 @@ fn filter_bar(
     lib: &mut LibraryUiState,
     pal: &Palette,
     action: &mut Option<Action>,
-) {
+) -> bool {
+    let mut filter_changed = false;
     let rtl = rw_i18n::is_rtl();
     let bar = Rect::from_min_size(body.min, vec2(body.width(), FILTER_BAR_HEIGHT));
     ui.painter().rect_filled(bar, 0, pal.looks_transparent);
@@ -386,6 +446,14 @@ fn filter_bar(
     } else {
         Rect::from_min_size(pos2(bar.left() + 16.0, y), vec2(width, FILTER_HEIGHT))
     };
+    if focused {
+        // `filter.css`: `.filter:focus-within { box-shadow: 0 0 0 .25rem $looks-transparent; }`
+        ui.painter().rect_filled(
+            filter_rect.expand(4.0),
+            FILTER_HEIGHT / 2.0 + 4.0,
+            pal.looks_transparent,
+        );
+    }
     ui.painter()
         .rect_filled(filter_rect, FILTER_HEIGHT / 2.0, pal.ui_white);
 
@@ -400,7 +468,7 @@ fn filter_bar(
             vec2(16.0, 16.0),
         )
     };
-    draw_filter_icon(ui, icon_rect, pal.looks_secondary);
+    draw_filter_icon(ui, icon_rect, pal.looks_secondary, rtl);
 
     let input_rect = if rtl {
         Rect::from_min_max(
@@ -421,11 +489,17 @@ fn filter_bar(
             pal.text_primary,
         )
         .id(egui::Id::unique("library-search"))
+        .right_aligned(rtl)
         .hint_text(rw_i18n::t("gui.library.filterPlaceholder", "Search")),
     );
     if response.changed() {
+        filter_changed = true;
         lib.scroll_to_top = true;
         lib.selected_tag = "all".to_string();
+        if lib.playing.is_some() {
+            lib.playing = None;
+            *action = Some(Action::Stop);
+        }
     }
 
     if !lib.filter_query.is_empty() {
@@ -440,11 +514,13 @@ fn filter_bar(
                 vec2(20.0, 20.0),
             )
         };
-        let resp = ui.interact(
-            x_rect,
-            ui.scope_id().with("library-search-clear"),
-            Sense::click(),
-        );
+        let resp = ui
+            .interact(
+                x_rect,
+                ui.scope_id().with("library-search-clear"),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand);
         let c = x_rect.center();
         let r = 3.5;
         let stroke = Stroke::new(2.0, pal.looks_secondary);
@@ -453,8 +529,13 @@ fn filter_bar(
         ui.painter()
             .line_segment([c + vec2(r, -r), c + vec2(-r, r)], stroke);
         if resp.clicked() {
+            filter_changed = true;
             lib.filter_query.clear();
             lib.scroll_to_top = true;
+            if lib.playing.is_some() {
+                lib.playing = None;
+                *action = Some(Action::Stop);
+            }
         }
     }
 
@@ -479,8 +560,8 @@ fn filter_bar(
         divider_x + 12.0
     };
 
-    // タグボタン
-    let font = TextStyle::gui(16.0);
+    // タグボタン（`library.css` `.filter-bar { font-size: .875rem; }` = 14px、`tag-button.css` `color: white`）
+    let font = TextStyle::gui(14.0);
     let all_tags = std::iter::once(&data::ALL_TAG).chain(tags.iter());
     for tag in all_tags {
         let label = if tag.tag == "tw" {
@@ -510,11 +591,13 @@ fn filter_bar(
             b
         };
         let active = lib.selected_tag.eq_ignore_ascii_case(tag.tag);
-        let resp = ui.interact(
-            button,
-            ui.scope_id().with(("library-tag", tag.tag)),
-            Sense::click(),
-        );
+        let resp = ui
+            .interact(
+                button,
+                ui.scope_id().with(("library-tag", tag.tag)),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand);
         let fill = if active {
             pal.data_primary
         } else {
@@ -524,15 +607,19 @@ fn filter_bar(
         galley.paint(
             ui.painter(),
             button.center() - galley.size / 2.0,
-            pal.ui_white,
+            Color32::WHITE,
         );
         if resp.clicked() {
+            filter_changed = true;
             lib.selected_tag = tag.tag.to_string();
             lib.filter_query.clear();
             lib.scroll_to_top = true;
             lib.hovered = None;
-            lib.playing = None;
-            *action = Some(Action::Stop);
+            lib.last_sprite_tex_url = None;
+            if lib.playing.is_some() {
+                lib.playing = None;
+                *action = Some(Action::Stop);
+            }
         }
         if rtl {
             x = button.left() - 12.0;
@@ -540,12 +627,14 @@ fn filter_bar(
             x = button.right() + 12.0;
         }
     }
+    filter_changed
 }
 
 // ---------------------------------------------------------------------------
 // グリッド
 // ---------------------------------------------------------------------------
 
+#[allow(clippy::too_many_arguments)]
 fn grid(
     ui: &mut Ui,
     body: Rect,
@@ -553,6 +642,7 @@ fn grid(
     kind: LibraryKind,
     lib: &mut LibraryUiState,
     pal: &Palette,
+    filter_changed: bool,
     action: &mut Option<Action>,
 ) {
     let grid_rect = Rect::from_min_max(pos2(body.left(), body.top() + FILTER_BAR_HEIGHT), body.max);
@@ -571,15 +661,17 @@ fn grid(
     ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
         scroll.show(ui, |ui| {
             ui.set_min_width(width);
-            let has_note =
-                matches!(kind, LibraryKind::Sprite | LibraryKind::Costume) && !cells.is_empty();
-            let note_height = if has_note { 44.0 } else { 0.0 };
+            let rtl = rw_i18n::is_rtl();
+            let has_note = matches!(kind, LibraryKind::Sprite | LibraryKind::Costume);
+            let note_sep_height = if has_note && !cells.is_empty() { 20.0 } else { 0.0 };
+            let note_height = if has_note { note_sep_height + 44.0 } else { 0.0 };
             let (_, _) =
                 ui.allocate_exact_size(vec2(width, placed.height + note_height), Sense::hover());
             let origin = ui.min_rect().min;
             let clip = ui.clip_rect();
             let time = ui.input(|i| i.time);
             let mut any_hovered = false;
+            let mut hovered_sound_now: Option<usize> = None;
 
             for cell in &placed.cells {
                 let rect = cell.outer.translate(origin.to_vec2());
@@ -623,6 +715,8 @@ fn grid(
                             lib,
                             pal,
                             time,
+                            filter_changed,
+                            &mut hovered_sound_now,
                             action,
                         ) {
                             any_hovered = true;
@@ -634,29 +728,91 @@ fn grid(
             if !any_hovered {
                 lib.hovered = None;
                 lib.icon_index = 0;
+                lib.last_sprite_tex_url = None;
             }
 
-            // 商標の注意書き（スプライト / コスチューム）
+            if kind == LibraryKind::Sound {
+                if action.is_none()
+                    && lib.last_hovered_sound.is_some()
+                    && hovered_sound_now != lib.last_hovered_sound
+                    && lib.playing.is_some()
+                {
+                    *action = Some(Action::Stop);
+                }
+                lib.last_hovered_sound = hovered_sound_now;
+            }
+
+            // 商標の注意書き（スプライト / コスチューム。検索結果が空でも表示する）
             if has_note {
-                let note_rect = Rect::from_min_size(
-                    pos2(origin.x + 16.0, origin.y + placed.height + 8.0),
-                    vec2(width - 32.0, 36.0),
+                let mut note_top = origin.y + placed.height;
+                if !cells.is_empty() {
+                    let sep_y = note_top + 10.0;
+                    ui.painter().line_segment(
+                        [pos2(origin.x + 8.0, sep_y), pos2(origin.x + width - 24.0, sep_y)],
+                        Stroke::new(2.0, pal.ui_black_transparent),
+                    );
+                    note_top += note_sep_height;
+                }
+                let note_text = data::removed_trademarks();
+                let note_style = TextStyle::gui(16.0);
+                let note_layout = text::layout(
+                    ui.ctx(),
+                    &note_text,
+                    note_style,
+                    Overflow::Wrap((width - 32.0).max(40.0)),
                 );
-                frame::text_wrapped(
-                    ui,
-                    note_rect,
-                    &data::removed_trademarks(),
-                    16.0,
-                    Color32::from_rgba_unmultiplied(87, 94, 117, 191),
+                paint_layout_aligned(
+                    ui.painter(),
+                    &note_layout,
+                    Rect::from_min_max(
+                        pos2(origin.x + 16.0, note_top + 8.0),
+                        pos2(origin.x + width - 16.0, note_top + 44.0),
+                    ),
+                    note_style,
+                    muted_text_color(pal),
+                    rtl,
                 );
             }
         });
     });
 }
 
+fn paint_layout_aligned(
+    painter: &egui::Painter,
+    layout: &text::TextLayout,
+    bounds: Rect,
+    style: TextStyle,
+    color: Color32,
+    rtl: bool,
+) {
+    if !rtl {
+        layout.paint(painter, bounds.min, color);
+        return;
+    }
+    let mut y = bounds.top();
+    for line in &layout.lines {
+        let x = bounds.right() - line.width;
+        text::paint_baseline(painter, pos2(x, y + line.baseline), &line.text, style, color);
+        y += line.height;
+    }
+}
+
 struct Placed {
     cells: Vec<Cell>,
     height: f32,
+}
+
+fn stretch_featured_row(placed: &mut [Cell], items: &[Item], row_start: usize, row_height: f32) {
+    if row_height <= 0.0 {
+        return;
+    }
+    for cell in &mut placed[row_start..] {
+        if let CellKind::Item { data_index, .. } = cell.kind
+            && items[data_index].featured
+        {
+            cell.outer.max.y = cell.outer.min.y + row_height;
+        }
+    }
 }
 
 fn place_cells(ui: &Ui, cells: &[Option<(usize, bool)>], items: &[Item], width: f32) -> Placed {
@@ -665,12 +821,14 @@ fn place_cells(ui: &Ui, cells: &[Option<(usize, bool)>], items: &[Item], width: 
     let mut x = 8.0;
     let mut y = 8.0;
     let mut row_height: f32 = 0.0;
+    let mut row_start: usize = 0;
     let right = width - 8.0;
 
     for cell in cells {
         match cell {
             None => {
                 if x > 8.0 {
+                    stretch_featured_row(&mut placed, items, row_start, row_height);
                     x = 8.0;
                     y += row_height;
                     row_height = 0.0;
@@ -681,6 +839,7 @@ fn place_cells(ui: &Ui, cells: &[Option<(usize, bool)>], items: &[Item], width: 
                     outer: Rect::from_min_size(pos2(8.0, y + 8.0), vec2(width - 32.0, 4.0)),
                 });
                 y += height;
+                row_start = placed.len();
             }
             Some((data_index, favorite_copy)) => {
                 let item = &items[*data_index];
@@ -692,9 +851,11 @@ fn place_cells(ui: &Ui, cells: &[Option<(usize, bool)>], items: &[Item], width: 
                 let cell_width = item_width + SPACE * 2.0;
                 let cell_height = item_height + SPACE * 2.0;
                 if x + cell_width > right && x > 8.0 {
+                    stretch_featured_row(&mut placed, items, row_start, row_height);
                     x = 8.0;
                     y += row_height;
                     row_height = 0.0;
+                    row_start = placed.len();
                 }
                 let cell_x = if rtl { width - x - cell_width } else { x };
                 placed.push(Cell {
@@ -709,6 +870,7 @@ fn place_cells(ui: &Ui, cells: &[Option<(usize, bool)>], items: &[Item], width: 
             }
         }
     }
+    stretch_featured_row(&mut placed, items, row_start, row_height);
     Placed {
         cells: placed,
         height: y + row_height + 8.0,
@@ -726,13 +888,17 @@ fn ordinary_item(
     lib: &mut LibraryUiState,
     pal: &Palette,
     time: f64,
+    filter_changed: bool,
+    hovered_sound_now: &mut Option<usize>,
     action: &mut Option<Action>,
 ) -> bool {
     let inner = cell.shrink(SPACE);
     let id = ui
         .scope_id()
         .with(("library-item", kind as u8, favorite_copy, data_index));
-    let resp = ui.interact(inner, id, Sense::click());
+    let resp = ui
+        .interact(inner, id, Sense::click())
+        .on_hover_cursor(CursorIcon::PointingHand);
     let hovered = resp.hovered() || ui.rect_contains_pointer(inner);
     let border = if hovered {
         pal.looks_secondary
@@ -750,29 +916,69 @@ fn ordinary_item(
     );
     let image_container = Rect::from_min_size(content.min, vec2(content.width(), 100.0));
 
-    if hovered && lib.hovered != Some(data_index) {
+    if hovered && item.icons.len() > 1 {
+        if lib.hovered != Some(data_index) {
+            lib.hovered = Some(data_index);
+            lib.icon_index = 1;
+            lib.next_rotate_at = time + 0.3;
+            lib.last_sprite_tex_url = item
+                .md5ext
+                .as_deref()
+                .filter(|s| !s.is_empty())
+                .map(scratch_cdn_url);
+        } else if time >= lib.next_rotate_at {
+            lib.icon_index = (lib.icon_index + 1) % item.icons.len();
+            lib.next_rotate_at = time + 0.3;
+        }
+        let wait = (lib.next_rotate_at - time).clamp(0.016, 0.3);
+        ui.ctx()
+            .request_repaint_after(Duration::from_secs_f64(wait));
+    } else if hovered && lib.hovered != Some(data_index) {
         lib.hovered = Some(data_index);
-        lib.icon_index = if item.icons.len() > 1 { 1 } else { 0 };
-        lib.next_rotate_at = time + 0.3;
-    }
-    if hovered && !item.icons.is_empty() && item.icons.len() > 1 && time >= lib.next_rotate_at {
-        lib.icon_index = (lib.icon_index + 1) % item.icons.len();
-        lib.next_rotate_at = time + 0.3;
+        lib.icon_index = 0;
+        lib.last_sprite_tex_url = None;
     }
 
+    let rtl = rw_i18n::is_rtl();
     if let Some(icon) = item.raw_icon {
-        paint_library_thumbnail(ui, image_container, egui::Image::new(icon.source()));
-    } else {
-        let md5 = if lib.hovered == Some(data_index) && !item.icons.is_empty() {
-            item.icons[lib.icon_index % item.icons.len()].as_str()
+        let asset = if kind == LibraryKind::Sound && rtl {
+            data::sound_icon_rtl()
         } else {
-            item.md5ext.as_deref().unwrap_or("")
+            icon
         };
-        if !md5.is_empty() {
-            let ext = md5.rsplit_once('.').map(|(_, ext)| ext).unwrap_or("png");
-            let url =
-                format!("https://cdn.assets.scratch.mit.edu/internalapi/asset/{md5}/get/?x=.{ext}");
-            paint_library_thumbnail(ui, image_container, egui::Image::new(url));
+        track_library_uri(asset.uri);
+        paint_library_thumbnail(ui, image_container, egui::Image::new(asset.source()), None);
+    } else {
+        let base_url = item
+            .md5ext
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(scratch_cdn_url);
+        let is_hovered_card = lib.hovered == Some(data_index);
+        let primary_url = if is_hovered_card && !item.icons.is_empty() {
+            scratch_cdn_url(&item.icons[lib.icon_index % item.icons.len()])
+        } else {
+            base_url.clone().unwrap_or_default()
+        };
+        if !primary_url.is_empty() {
+            track_library_uri(&primary_url);
+            if let Some(base) = base_url.as_deref() {
+                track_library_uri(base);
+            }
+            let fallback_url = if is_hovered_card {
+                lib.last_sprite_tex_url.as_deref().or(base_url.as_deref())
+            } else {
+                None
+            };
+            let ready = paint_library_thumbnail(
+                ui,
+                image_container,
+                egui::Image::new(primary_url.clone()),
+                fallback_url,
+            );
+            if ready && is_hovered_card {
+                lib.last_sprite_tex_url = Some(primary_url);
+            }
         }
     }
 
@@ -783,9 +989,15 @@ fn ordinary_item(
     );
     frame::text_center(ui, name_rect, &item.name, 16.0, pal.text_primary);
 
-    let rtl = rw_i18n::is_rtl();
-    // サウンドの再生ボタン
+    // サウンドの再生ボタン & 画像ホバーでのエッジトリガー再生
     if kind == LibraryKind::Sound {
+        let image_resp = ui
+            .interact(
+                image_container,
+                ui.scope_id().with(("sound-hover", favorite_copy, data_index)),
+                Sense::hover(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand);
         let playing = lib.playing == Some(data_index);
         let button = if rtl {
             Rect::from_min_size(pos2(inner.left() + 8.0, inner.top() + 8.0), vec2(40.0, 40.0))
@@ -795,11 +1007,13 @@ fn ordinary_item(
                 vec2(40.0, 40.0),
             )
         };
-        let play_resp = ui.interact(
-            button,
-            ui.scope_id().with(("sound-play", favorite_copy, data_index)),
-            Sense::click(),
-        );
+        let play_resp = ui
+            .interact(
+                button,
+                ui.scope_id().with(("sound-play", favorite_copy, data_index)),
+                Sense::click(),
+            )
+            .on_hover_cursor(CursorIcon::PointingHand);
         ui.painter()
             .circle_filled(button.center(), 20.0, SOUND_PRIMARY);
         let icon = if playing {
@@ -812,6 +1026,14 @@ fn ordinary_item(
             Rect::from_center_size(button.center(), vec2(20.0, 20.0)),
             icon,
         );
+        if image_resp.hovered() {
+            *hovered_sound_now = Some(data_index);
+            if !filter_changed && action.is_none() && lib.last_hovered_sound != Some(data_index) {
+                *action = Some(Action::Play(data_index));
+            }
+        } else if play_resp.hovered() && lib.last_hovered_sound == Some(data_index) {
+            *hovered_sound_now = Some(data_index);
+        }
         if play_resp.clicked() {
             *action = Some(if playing {
                 Action::Stop
@@ -819,17 +1041,6 @@ fn ordinary_item(
                 Action::Play(data_index)
             });
             return hovered;
-        }
-        // 画像コンテナのホバーで再生 / 離すと停止
-        let image_resp = ui.interact(
-            image_container,
-            ui.scope_id().with(("sound-hover", favorite_copy, data_index)),
-            Sense::hover(),
-        );
-        if image_resp.hovered() && lib.playing != Some(data_index) {
-            *action = Some(Action::Play(data_index));
-        } else if !image_resp.hovered() && lib.playing == Some(data_index) && !play_resp.hovered() {
-            *action = Some(Action::Stop);
         }
     }
 
@@ -852,7 +1063,7 @@ fn ordinary_item(
                 ui.scope_id().with(("favorite", favorite_copy, data_index)),
                 Sense::click(),
             )
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+            .on_hover_cursor(CursorIcon::PointingHand);
         let icon = if favorite {
             rw_theme::gui_asset!("components/library-item/favorite-active.svg")
         } else {
@@ -871,28 +1082,138 @@ fn ordinary_item(
     hovered
 }
 
+fn paint_sized_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture) {
+    let scale = (rect.width() / texture.size.x)
+        .min(rect.height() / texture.size.y)
+        .min(1.0);
+    let size = texture.size * scale;
+    let dest = Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.top()), size);
+    ui.painter().image(
+        texture.id,
+        dest,
+        Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+}
+
 /// CSS max-width/max-height preserve the intrinsic aspect ratio and align the image to the top.
-fn paint_library_thumbnail(ui: &Ui, rect: Rect, image: egui::Image<'_>) {
-    if let Ok(egui::load::TexturePoll::Ready { texture }) =
-        image.load_for_size(ui.ctx(), rect.size())
-    {
-        let scale = (rect.width() / texture.size.x)
-            .min(rect.height() / texture.size.y)
-            .min(1.0);
-        let size = texture.size * scale;
-        let rect = Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.top()), size);
-        ui.painter().image(
-            texture.id,
-            rect,
-            Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
+/// Returns `true` if the primary texture was ready and painted.
+fn paint_library_thumbnail(
+    ui: &Ui,
+    rect: Rect,
+    image: egui::Image<'_>,
+    fallback_url: Option<&str>,
+) -> bool {
+    match image.load_for_size(ui.ctx(), rect.size()) {
+        Ok(egui::load::TexturePoll::Ready { texture }) => {
+            paint_sized_texture(ui, rect, texture);
+            true
+        }
+        Ok(egui::load::TexturePoll::Pending { .. }) => {
+            ui.ctx().request_repaint();
+            if let Some(fallback) = fallback_url
+                && let Ok(egui::load::TexturePoll::Ready { texture }) =
+                    egui::Image::new(fallback).load_for_size(ui.ctx(), rect.size())
+            {
+                paint_sized_texture(ui, rect, texture);
+            }
+            false
+        }
+        Err(_) => {
+            if let Some(fallback) = fallback_url
+                && let Ok(egui::load::TexturePoll::Ready { texture }) =
+                    egui::Image::new(fallback).load_for_size(ui.ctx(), rect.size())
+            {
+                paint_sized_texture(ui, rect, texture);
+            }
+            false
+        }
     }
 }
 
 const FEATURED_TEXT_WIDTH: f32 = FEATURED_WIDTH - 30.0;
+const FEATURED_LINKS_WIDTH: f32 = FEATURED_WIDTH - 40.0;
 const FEATURED_DESCRIPTION_STYLE: TextStyle = TextStyle::gui(16.0).line_height(22.0);
 const FEATURED_METADATA_HEIGHT: f32 = 14.0 + 6.4 + 23.0 + 16.0;
+const CREDIT_LINE_HEIGHT: f32 = 20.0;
+
+struct PlacedCreditToken {
+    line: usize,
+    offset_x: f32,
+    width: f32,
+    text: String,
+    credit_index: Option<usize>,
+    link: Option<String>,
+}
+
+struct CreditLayout {
+    tokens: Vec<PlacedCreditToken>,
+    lines: usize,
+}
+
+fn layout_credits(ctx: &egui::Context, credits: &[Credit], max_width: f32) -> CreditLayout {
+    let style = TextStyle::gui(16.0);
+    let mut tokens = Vec::new();
+    let mut line: usize = 0;
+    let mut cursor: f32 = 0.0;
+
+    let prefix = format!("{} ", rw_i18n::t("tw.createdBy", "Created by:"));
+    let prefix_w = text::measure(ctx, &prefix, style).x;
+    tokens.push(PlacedCreditToken {
+        line: 0,
+        offset_x: 0.0,
+        width: prefix_w,
+        text: prefix,
+        credit_index: None,
+        link: None,
+    });
+    cursor += prefix_w;
+
+    for (idx, credit) in credits.iter().enumerate() {
+        let name_w = text::measure(ctx, &credit.name, style).x;
+        let has_sep = idx + 1 < credits.len();
+        let sep = ", ";
+        let sep_w = if has_sep {
+            text::measure(ctx, sep, style).x
+        } else {
+            0.0
+        };
+        if cursor > 0.0 && cursor + name_w > max_width {
+            line += 1;
+            cursor = 0.0;
+        }
+        tokens.push(PlacedCreditToken {
+            line,
+            offset_x: cursor,
+            width: name_w.min(max_width),
+            text: credit.name.clone(),
+            credit_index: Some(idx),
+            link: credit.link.clone(),
+        });
+        cursor += name_w;
+        if has_sep {
+            if cursor + sep_w <= max_width {
+                tokens.push(PlacedCreditToken {
+                    line,
+                    offset_x: cursor,
+                    width: sep_w,
+                    text: sep.to_owned(),
+                    credit_index: None,
+                    link: None,
+                });
+                cursor += sep_w;
+            } else {
+                line += 1;
+                cursor = 0.0;
+            }
+        }
+    }
+
+    CreditLayout {
+        tokens,
+        lines: line + 1,
+    }
+}
 
 fn featured_height(ui: &Ui, item: &Item) -> f32 {
     let description = text::layout(
@@ -909,7 +1230,8 @@ fn featured_height(ui: &Ui, item: &Item) -> f32 {
         height += 36.0;
     }
     if !item.credits.is_empty() {
-        height += 30.0;
+        let credits = layout_credits(ui.ctx(), &item.credits, FEATURED_LINKS_WIDTH);
+        height += credits.lines as f32 * CREDIT_LINE_HEIGHT + 16.0;
     }
     if item.bluetooth_required || item.internet_required || item.collaborator.is_some() {
         height += FEATURED_METADATA_HEIGHT;
@@ -935,9 +1257,12 @@ fn featured_item(
     let id = ui
         .scope_id()
         .with(("featured-item", favorite_copy, &item.name));
-    let resp = ui.interact(inner, id, Sense::click());
+    let mut resp = ui.interact(inner, id, Sense::click());
+    if !item.disabled {
+        resp = resp.on_hover_cursor(CursorIcon::PointingHand);
+    }
     let hovered = resp.hovered() || ui.rect_contains_pointer(inner);
-    let border = if hovered {
+    let border = if hovered && !item.disabled {
         pal.looks_secondary
     } else {
         pal.ui_black_transparent
@@ -950,18 +1275,48 @@ fn featured_item(
     let image_rect = Rect::from_min_size(content.min, vec2(content.width(), content.width() / 2.0));
     let mut painted_image = false;
     if let Some(icon) = item.raw_icon {
-        egui::Image::new(icon.source())
-            .maintain_aspect_ratio(false)
-            .show_loading_spinner(false)
-            .paint_at(ui, image_rect);
-        painted_image = true;
+        track_library_uri(icon.uri);
+        match egui::Image::new(icon.source()).load_for_size(ui.ctx(), image_rect.size()) {
+            Ok(egui::load::TexturePoll::Ready { texture }) => {
+                ui.painter().image(
+                    texture.id,
+                    image_rect,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                painted_image = true;
+            }
+            Ok(egui::load::TexturePoll::Pending { .. }) => {
+                ui.ctx().request_repaint();
+            }
+            Err(_) => {}
+        }
     } else if let Some(url) = item.thumbnail_url() {
-        // 拡張機能以外でも featured ならこちらを使う（現状は未使用）。
-        egui::Image::new(url)
-            .maintain_aspect_ratio(false)
-            .show_loading_spinner(false)
-            .paint_at(ui, image_rect);
-        painted_image = true;
+        track_library_uri(&url);
+        match egui::Image::new(url).load_for_size(ui.ctx(), image_rect.size()) {
+            Ok(egui::load::TexturePoll::Ready { texture }) => {
+                ui.painter().image(
+                    texture.id,
+                    image_rect,
+                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                painted_image = true;
+            }
+            Ok(egui::load::TexturePoll::Pending { .. }) => {
+                ui.ctx().request_repaint();
+            }
+            Err(_) => {
+                let fallback = data::sprite_icon();
+                track_library_uri(fallback.uri);
+                if let Ok(egui::load::TexturePoll::Ready { texture }) =
+                    egui::Image::new(fallback.source()).load_for_size(ui.ctx(), image_rect.size())
+                {
+                    paint_sized_texture(ui, image_rect, texture);
+                    painted_image = true;
+                }
+            }
+        }
     }
     if !painted_image {
         ui.painter().rect_filled(image_rect, 0, pal.ui_tertiary);
@@ -970,6 +1325,7 @@ fn featured_item(
     let rtl = rw_i18n::is_rtl();
     let mut y = image_rect.bottom() + 3.0;
     if let Some(inset) = item.inset_icon {
+        track_library_uri(inset.uri);
         let inset_outer = if rtl {
             Rect::from_min_size(
                 pos2(content.right() - 16.0 - 56.0, y - 40.0),
@@ -1018,83 +1374,143 @@ fn featured_item(
         Overflow::Wrap(FEATURED_TEXT_WIDTH),
     );
     let description_top = name_rect.bottom() + 5.0;
-    description.paint(
+    paint_layout_aligned(
         ui.painter(),
-        pos2(
-            if rtl {
-                name_rect.right() - description.size.x
-            } else {
-                text_x
-            },
-            description_top,
+        &description,
+        Rect::from_min_max(
+            pos2(text_x, description_top),
+            pos2(name_rect.right(), description_top + description.size.y),
         ),
+        FEATURED_DESCRIPTION_STYLE,
         pal.text_primary,
+        rtl,
     );
     let mut bottom = description_top + description.size.y + 4.0 + 10.0;
-    let text_width = FEATURED_TEXT_WIDTH;
+    let muted = muted_text_color(pal);
+    let mut link_clicked = false;
+    let links_left = inner.left() + 20.0;
+    let links_right = inner.right() - 20.0;
 
-    if !item.credits.is_empty() {
-        let prefix = format!("{} ", rw_i18n::t("tw.createdBy", "Created by:"));
-        let style = TextStyle::gui(14.0);
-        let mut cx = text_x;
-        let max_x = text_x + text_width;
-        let prefix_w = text::measure(ui.ctx(), &prefix, style).x;
-        text::paint_aligned(
-            ui.painter(),
-            pos2(cx, bottom + 10.0),
-            Align2::LEFT_CENTER,
-            &prefix,
-            style,
-            pal.text_primary,
-        );
-        cx += prefix_w;
-        for (idx, credit) in item.credits.iter().enumerate() {
-            let name_w = text::measure(ui.ctx(), &credit.name, style).x;
-            if cx + name_w > max_x && idx > 0 {
-                break;
+    // Section 2 (upstream library-item.jsx:98-130): Documentation <-> Sample project
+    if item.docs_uri.is_some() || !item.samples.is_empty() {
+        let docs_label = item
+            .docs_uri
+            .as_ref()
+            .map(|_| rw_i18n::t("tw.documentation", "Documentation"));
+        let docs_w = docs_label
+            .as_deref()
+            .map(|l| text::measure(ui.ctx(), l, TextStyle::gui(16.0)).x)
+            .unwrap_or(0.0);
+        let sample_label = item
+            .samples
+            .first()
+            .map(|_| rw_i18n::t("tw.sample", "Sample project"));
+        let sample_w = sample_label
+            .as_deref()
+            .map(|l| text::measure(ui.ctx(), l, TextStyle::gui(16.0)).x)
+            .unwrap_or(0.0);
+
+        if let (Some(url), Some(label)) = (item.docs_uri.as_deref(), docs_label.as_deref()) {
+            let x = if rtl {
+                links_right - docs_w
+            } else {
+                links_left
+            };
+            let rect = Rect::from_min_size(pos2(x, bottom), vec2(docs_w, 20.0));
+            let resp = ui
+                .interact(
+                    rect,
+                    ui.scope_id().with(("docs-link", favorite_copy, data_index)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand);
+            frame::text_left(ui, rect, label, 16.0, muted);
+            underline(ui, rect, muted);
+            if resp.clicked() {
+                link_clicked = true;
+                *action = Some(Action::OpenUrl(url.to_string()));
             }
-            let rect = Rect::from_min_size(pos2(cx, bottom), vec2(name_w.min(max_x - cx), 20.0));
+        }
+        if let (Some((href, _)), Some(label)) = (item.samples.first(), sample_label.as_deref()) {
+            let has_docs = item.docs_uri.is_some();
+            let x = if rtl {
+                if has_docs {
+                    links_left.min(links_right - docs_w - 8.0 - sample_w)
+                } else {
+                    links_right - sample_w
+                }
+            } else if has_docs {
+                (links_right - sample_w).max(links_left + docs_w + 8.0)
+            } else {
+                links_left
+            };
+            let rect = Rect::from_min_size(pos2(x, bottom), vec2(sample_w, 20.0));
+            let resp = ui
+                .interact(
+                    rect,
+                    ui.scope_id()
+                        .with(("sample-link", favorite_copy, data_index)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(CursorIcon::PointingHand);
+            frame::text_left(ui, rect, label, 16.0, muted);
+            underline(ui, rect, muted);
+            if resp.clicked() {
+                link_clicked = true;
+                *action = Some(Action::OpenUrl(href.clone()));
+            }
+        }
+        bottom += 36.0;
+    }
+
+    // Section 3 (upstream library-item.jsx:132-151): Created by: ... (16px, 75% alpha, wrapped)
+    if !item.credits.is_empty() {
+        let credits = layout_credits(ui.ctx(), &item.credits, FEATURED_LINKS_WIDTH);
+        let style = TextStyle::gui(16.0);
+        for token in &credits.tokens {
+            let y = bottom + token.line as f32 * CREDIT_LINE_HEIGHT;
+            let x = if rtl {
+                links_right - token.offset_x - token.width
+            } else {
+                links_left + token.offset_x
+            };
+            let rect = Rect::from_min_size(pos2(x, y), vec2(token.width, CREDIT_LINE_HEIGHT));
             text::paint_aligned(
                 ui.painter(),
-                rect.left_center(),
-                Align2::LEFT_CENTER,
-                &credit.name,
+                if rtl {
+                    rect.right_center()
+                } else {
+                    rect.left_center()
+                },
+                if rtl {
+                    Align2::RIGHT_CENTER
+                } else {
+                    Align2::LEFT_CENTER
+                },
+                &token.text,
                 style,
-                pal.text_primary,
+                muted,
             );
-            if let Some(link) = &credit.link {
-                underline(ui, rect, pal.text_primary);
+            if let (Some(idx), Some(link)) = (token.credit_index, token.link.as_deref()) {
+                underline(ui, rect, muted);
                 let resp = ui
                     .interact(
                         rect,
-                        ui.scope_id().with(("credit-link", data_index, idx)),
+                        ui.scope_id()
+                            .with(("credit-link", favorite_copy, data_index, idx)),
                         Sense::click(),
                     )
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    .on_hover_cursor(CursorIcon::PointingHand);
                 if resp.clicked() {
-                    *action = Some(Action::OpenUrl(link.clone()));
+                    link_clicked = true;
+                    *action = Some(Action::OpenUrl(link.to_string()));
                 }
-            }
-            cx += name_w;
-            if idx + 1 < item.credits.len() {
-                let sep = ", ";
-                let sep_w = text::measure(ui.ctx(), sep, style).x;
-                if cx + sep_w <= max_x {
-                    text::paint_aligned(
-                        ui.painter(),
-                        pos2(cx, bottom + 10.0),
-                        Align2::LEFT_CENTER,
-                        sep,
-                        style,
-                        pal.text_primary,
-                    );
-                }
-                cx += sep_w;
             }
         }
-        bottom += 30.0;
+        bottom += credits.lines as f32 * CREDIT_LINE_HEIGHT + 16.0;
     }
 
+    // Section 4 (upstream library-item.jsx:153-203): Requires / Collaboration with
     if item.bluetooth_required || item.internet_required || item.collaborator.is_some() {
         let rect = Rect::from_min_size(
             pos2(content.left() + 20.0, bottom),
@@ -1111,7 +1527,7 @@ fn featured_item(
                 req_align,
                 rw_i18n::t("gui.extensionLibrary.requires", "Requires"),
                 TextStyle::gui(12.0),
-                Color32::from_rgba_unmultiplied(87, 94, 117, 191),
+                muted,
             );
             y += 14.0 + 6.4;
             let mut x = if rtl { rect.right() - 20.0 } else { rect.left() };
@@ -1143,7 +1559,7 @@ fn featured_item(
                 req_align,
                 rw_i18n::t("gui.extensionLibrary.collaboration", "Collaboration with"),
                 TextStyle::gui(12.0),
-                Color32::from_rgba_unmultiplied(87, 94, 117, 191),
+                muted,
             );
             text::paint_aligned(
                 ui.painter(),
@@ -1151,49 +1567,8 @@ fn featured_item(
                 req_align,
                 collaborator,
                 TextStyle::gui(12.0).bold(),
-                pal.text_primary,
+                muted,
             );
-        }
-        bottom = rect.bottom();
-    }
-
-    if item.docs_uri.is_some() || !item.samples.is_empty() {
-        let mut x = text_x;
-        if let Some(url) = item.docs_uri.as_deref() {
-            let label = rw_i18n::t("tw.documentation", "Documentation");
-            let width = text::measure(ui.ctx(), &label, TextStyle::gui(16.0)).x;
-            let rect = Rect::from_min_size(pos2(x, bottom), vec2(width, 20.0));
-            let resp = ui
-                .interact(
-                    rect,
-                    ui.scope_id().with(("docs-link", favorite_copy, data_index)),
-                    Sense::click(),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            frame::text_left(ui, rect, &label, 16.0, pal.text_primary);
-            underline(ui, rect, pal.text_primary);
-            if resp.clicked() {
-                *action = Some(Action::OpenUrl(url.to_string()));
-            }
-            x += width + 16.0;
-        }
-        if let Some((href, _)) = item.samples.first() {
-            let label = rw_i18n::t("tw.sample", "Sample project");
-            let width = text::measure(ui.ctx(), &label, TextStyle::gui(16.0)).x;
-            let rect = Rect::from_min_size(pos2(x, bottom), vec2(width, 20.0));
-            let resp = ui
-                .interact(
-                    rect,
-                    ui.scope_id()
-                        .with(("sample-link", favorite_copy, data_index)),
-                    Sense::click(),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            frame::text_left(ui, rect, &label, 16.0, pal.text_primary);
-            underline(ui, rect, pal.text_primary);
-            if resp.clicked() {
-                *action = Some(Action::OpenUrl(href.clone()));
-            }
         }
     }
 
@@ -1217,7 +1592,7 @@ fn featured_item(
                     .with(("featured-favorite", favorite_copy, data_index)),
                 Sense::click(),
             )
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+            .on_hover_cursor(CursorIcon::PointingHand);
         let icon = if favorite {
             rw_theme::gui_asset!("components/library-item/favorite-active.svg")
         } else {
@@ -1230,7 +1605,7 @@ fn featured_item(
         }
     }
 
-    if resp.clicked() {
+    if !link_clicked && !item.disabled && resp.clicked() {
         *action = Some(Action::Select(data_index));
     }
     hovered
@@ -1252,6 +1627,7 @@ fn underline(ui: &Ui, rect: Rect, color: Color32) {
 
 /// ライブラリの項目を選んだときの処理。scratch-vm のメソッド名は modals.rs 冒頭に一覧がある。
 fn select(
+    ctx: &egui::Context,
     state: &mut AppState,
     rt: &mut dyn Runtime,
     theme: &Theme,
@@ -1261,6 +1637,7 @@ fn select(
     let _ = theme;
     if let Some(href) = item.href.as_deref() {
         open_url(rt, href);
+        forget_library_images(ctx);
         state.modals.close();
         return;
     }
@@ -1269,6 +1646,7 @@ fn select(
         LibraryKind::Extension => {
             let extension_id = item.extension_id.as_deref().unwrap_or("");
             if extension_id == "custom_extension" {
+                forget_library_images(ctx);
                 state.modals.close();
                 state.modals.open(ModalKind::CustomExtension);
                 return;
@@ -1340,8 +1718,13 @@ fn select(
             }
         }
         LibraryKind::Sound => {
-            if state.modals.library.playing.is_some() {
-                rt.send(Command::Raw { method: "stopSoundPreview".into(), args_json: "[]".into() });
+            if state.modals.library.playing.is_some()
+                || state.modals.library.last_hovered_sound.is_some()
+            {
+                rt.send(Command::Raw {
+                    method: "stopSoundPreview".into(),
+                    args_json: "[]".into(),
+                });
             }
             if let Some(sound) = &item.sound {
                 let vm_sound = serde_json::json!({
@@ -1358,6 +1741,7 @@ fn select(
             }
         }
     }
+    forget_library_images(ctx);
     state.modals.close();
 }
 
@@ -1402,5 +1786,95 @@ pub fn variable_prompt_command(
             serde_json::json!(outcome.is_cloud),
         ])
         .unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rw_theme::{Accent, Mode, blocks::BlockTheme};
+
+    #[test]
+    fn muted_text_adapts_to_dark_mode() {
+        let light = frame::palette(&Theme::new(Mode::Light, Accent::Red, BlockTheme::Three));
+        let dark = frame::palette(&Theme::new(Mode::Dark, Accent::Red, BlockTheme::Three));
+        let light_muted = muted_text_color(&light);
+        let dark_muted = muted_text_color(&dark);
+        assert_eq!(light_muted.a(), 191);
+        assert_eq!(dark_muted.a(), 191);
+        let [dr, dg, db, _] = dark_muted.to_srgba_unmultiplied();
+        let [lr, _, _, _] = light_muted.to_srgba_unmultiplied();
+        assert!(dr >= 220 && dg >= 220 && db >= 220);
+        assert!(lr < 120);
+    }
+
+    #[test]
+    fn featured_row_stretches_sibling_cards_to_equal_height() {
+        let items = vec![
+            Item {
+                name: "Short".into(),
+                featured: true,
+                ..Default::default()
+            },
+            Item {
+                name: "Tall".into(),
+                featured: true,
+                ..Default::default()
+            },
+        ];
+        let mut placed = vec![
+            Cell {
+                kind: CellKind::Item {
+                    data_index: 0,
+                    favorite_copy: false,
+                },
+                outer: Rect::from_min_size(pos2(8.0, 8.0), vec2(316.0, 260.0)),
+            },
+            Cell {
+                kind: CellKind::Item {
+                    data_index: 1,
+                    favorite_copy: false,
+                },
+                outer: Rect::from_min_size(pos2(324.0, 8.0), vec2(316.0, 380.0)),
+            },
+        ];
+        stretch_featured_row(&mut placed, &items, 0, 380.0);
+        assert_eq!(placed[0].outer.height(), 380.0);
+        assert_eq!(placed[1].outer.height(), 380.0);
+    }
+
+    #[test]
+    fn credits_wrap_across_multiple_lines() {
+        let ctx = egui::Context::default();
+        Theme::default().install(&ctx);
+        let credits = vec![
+            Credit {
+                name: "VeryLongAuthorNameOne".into(),
+                link: Some("https://example.com/1".into()),
+            },
+            Credit {
+                name: "VeryLongAuthorNameTwo".into(),
+                link: Some("https://example.com/2".into()),
+            },
+            Credit {
+                name: "VeryLongAuthorNameThree".into(),
+                link: None,
+            },
+        ];
+        ctx.run_ui(Default::default(), |ui| {
+            let layout = layout_credits(ui.ctx(), &credits, FEATURED_LINKS_WIDTH);
+            assert!(
+                layout.lines >= 2,
+                "expected multi-line credit wrapping, got {} lines",
+                layout.lines
+            );
+            let credit_tokens = layout
+                .tokens
+                .iter()
+                .filter(|t| t.credit_index.is_some())
+                .count();
+            assert_eq!(credit_tokens, 3);
+        })
+        .drop_without_applying_deltas();
     }
 }
