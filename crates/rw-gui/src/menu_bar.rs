@@ -1269,6 +1269,18 @@ fn draw_title(
     theme: &Theme,
     pointer: Option<Pos2>,
 ) {
+    let id = egui::Id::unique(TITLE_ID);
+    let (focused, had_focus) =
+        ui.memory(|memory| (memory.has_focus(id), memory.had_focus_last_frame(id)));
+    // The host can send fresh default project metadata after the locale loads.
+    // Resolve it in the active locale (scratch-gui lib/titled-hoc.jsx:50-61).
+    // Keep the draft intact through the frame that commits a blur.
+    if state.is_default_title && !focused && !had_focus {
+        let title = rw_i18n::t("tw.gui.defaultProjectTitle", "Project");
+        if state.project_title != title {
+            state.project_title = title;
+        }
+    }
     // scratch-gui components/menu-bar/project-title-input.css:11-27
     // `.title-field { border: 1px dashed $ui-black-transparent; border-radius: 4px;
     //   background-color: $project-title-inactive; background-clip: padding-box;
@@ -1292,8 +1304,6 @@ fn draw_title(
         ),
         Vec2::new(item_rect.width().max(16.0), input_h),
     );
-    let id = egui::Id::unique(TITLE_ID);
-    let focused = ui.memory(|memory| memory.has_focus(id));
     let hovered = pointer.is_some_and(|p| input_rect.contains(p));
 
     // In browser <input>, pressing Escape does not blur or commit the title.
@@ -1749,10 +1759,13 @@ fn dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: 
     use std::f32::consts::{FRAC_PI_2, PI};
 
     let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
-    let mut points = Vec::with_capacity(40);
-    points.push(Pos2::new(rect.left() + radius, rect.top()));
-    points.push(Pos2::new(rect.right() - radius, rect.top()));
+    const ARC_SEGMENTS: u32 = 8;
+    let mut points = Vec::with_capacity(1 + 4 * (ARC_SEGMENTS as usize + 1));
+    // SkPathBuilder::addRRect starts at the lower-left tangent and winds clockwise.
+    points.push(Pos2::new(rect.left(), rect.bottom() - radius));
+    points.push(Pos2::new(rect.left(), rect.top() + radius));
     let corners = [
+        (Pos2::new(rect.left() + radius, rect.top() + radius), PI),
         (
             Pos2::new(rect.right() - radius, rect.top() + radius),
             -FRAC_PI_2,
@@ -1765,28 +1778,46 @@ fn dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: 
             Pos2::new(rect.left() + radius, rect.bottom() - radius),
             FRAC_PI_2,
         ),
-        (Pos2::new(rect.left() + radius, rect.top() + radius), PI),
+    ];
+    let next_tangents = [
+        Pos2::new(rect.right() - radius, rect.top()),
+        Pos2::new(rect.right(), rect.bottom() - radius),
+        Pos2::new(rect.left() + radius, rect.bottom()),
     ];
     for (index, (center, start)) in corners.iter().enumerate() {
-        for step in 1..=8 {
-            let angle = start + (step as f32 / 8.0) * FRAC_PI_2;
+        for step in 1..=ARC_SEGMENTS {
+            let angle = start + (step as f32 / ARC_SEGMENTS as f32) * FRAC_PI_2;
             points.push(Pos2::new(
                 center.x + radius * angle.cos(),
                 center.y + radius * angle.sin(),
             ));
         }
-        let next = match index {
-            0 => Pos2::new(rect.right(), rect.bottom() - radius),
-            1 => Pos2::new(rect.left() + radius, rect.bottom()),
-            2 => Pos2::new(rect.left(), rect.top() + radius),
-            _ => Pos2::new(rect.left() + radius, rect.top()),
-        };
-        points.push(next);
+        points.extend(next_tangents.get(index).copied());
     }
-    // Blink BoxBorderPainter uses 3*borderWidth dash & gap (`3px` on / `3px` off for `1px dashed`).
-    for shape in egui::Shape::dashed_line(&points, Stroke::new(1.0, color), 3.0, 3.0) {
-        painter.add(shape);
-    }
+    // scratch-gui components/menu-bar/project-title-input.css:12-13.
+    // Blink box_border_painter.cc and styled_stroke_data.cc use a 3px dash and
+    // fit the gaps closest to 2px around the closed path for a 1px dashed border.
+    let path_length = points
+        .windows(2)
+        .map(|edge| edge[0].distance(edge[1]))
+        .sum::<f32>()
+        .floor();
+    let dash_length = 3.0;
+    let preferred_gap = 2.0;
+    let fewer_dashes = (path_length / (dash_length + preferred_gap)).floor();
+    let wider_gap = path_length / fewer_dashes - dash_length;
+    let narrower_gap = path_length / (fewer_dashes + 1.0) - dash_length;
+    let gap = if (wider_gap - preferred_gap).abs() < (narrower_gap - preferred_gap).abs() {
+        wider_gap
+    } else {
+        narrower_gap
+    };
+    painter.extend(egui::Shape::dashed_line(
+        &points,
+        Stroke::new(1.0, color),
+        dash_length,
+        gap,
+    ));
 }
 
 pub(crate) fn test_menu(ctx: &egui::Context, name: &str) {
@@ -2166,6 +2197,32 @@ mod tests {
             state.project_title, "Q",
             "Focusing project title must select all so typing 'Q' replaces 'Project'"
         );
+    }
+
+    #[test]
+    fn editor_localizes_default_title_from_project_metadata() {
+        let _locale = crate::target_pane::locale_test_guard();
+        assert!(rw_i18n::set_locale_code("ja"));
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState {
+            project_title: "Project".into(),
+            is_default_title: true,
+            ..Default::default()
+        };
+        let mut rt = RecordingRuntime::default();
+
+        run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false)
+            .drop_without_applying_deltas();
+        assert_eq!(state.project_title, "プロジェクト");
+        assert!(rt.commands.is_empty());
+
+        state.project_title = "Project".into();
+        state.is_default_title = false;
+        run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false)
+            .drop_without_applying_deltas();
+        assert_eq!(state.project_title, "Project");
     }
 
     #[test]
