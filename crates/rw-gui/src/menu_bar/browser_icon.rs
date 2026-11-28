@@ -29,6 +29,8 @@ use std::{cell::RefCell, collections::HashMap};
 #[cfg(target_arch = "wasm32")]
 use egui::{ColorImage, Context, TextureHandle, TextureOptions, cache::FramePublisher};
 #[cfg(target_arch = "wasm32")]
+use egui::emath::GuiRounding;
+#[cfg(target_arch = "wasm32")]
 use js_sys::{
     Array, Function, Reflect, Uint8ClampedArray,
     wasm_bindgen::{JsCast, JsValue},
