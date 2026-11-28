@@ -630,6 +630,20 @@ mod tests {
         );
     }
 
+    /// Runs one egui frame (text measurement needs a live font atlas) and lets `f` inspect the
+    /// rendered context.
+    fn run_frame(ctx: &egui::Context, f: impl FnOnce(&egui::Context)) {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| f(ui.ctx()),
+        )
+        .drop_without_applying_deltas();
+    }
+
     #[test]
     fn scope_options_keep_both_labels_on_one_line() {
         let _locale = crate::target_pane::locale_test_guard();
@@ -642,25 +656,31 @@ mod tests {
         let global = "For all sprites";
         let local = "For this sprite only";
 
-        let (global_col, local_col, wrap) =
-            scope_option_columns(&ctx, content, global, local, style, false);
-        assert_eq!(global_col.left(), content.left(), "first label starts at the row's left edge");
-        assert!(
-            (local_col.right() - content.right()).abs() <= 0.5,
-            "second label is right-aligned by justify-content: space-between, got {local_col:?}"
-        );
-        let lines = |value: &str, wrap: f32| {
-            text::layout(&ctx, value, style, Overflow::Wrap(wrap)).lines.len()
-        };
-        assert_eq!(lines(global, wrap), 1, "For all sprites must stay on one line");
-        assert_eq!(
-            lines(local, wrap),
-            1,
-            "For this sprite only must stay on one line (wrap width {wrap})"
-        );
-        // Sanity: the same text still wraps when the available width is small, so the
-        // single-line result above is not an artifact of layout never wrapping.
-        assert!(lines(local, 60.0) > 1);
+        run_frame(&ctx, |ctx| {
+            let (global_col, local_col, wrap) =
+                scope_option_columns(ctx, content, global, local, style, false);
+            assert_eq!(
+                global_col.left(),
+                content.left(),
+                "first label starts at the row's left edge"
+            );
+            assert!(
+                (local_col.right() - content.right()).abs() <= 0.5,
+                "second label is right-aligned by justify-content: space-between, got {local_col:?}"
+            );
+            let lines = |value: &str, wrap: f32| {
+                text::layout(ctx, value, style, Overflow::Wrap(wrap)).lines.len()
+            };
+            assert_eq!(lines(global, wrap), 1, "For all sprites must stay on one line");
+            assert_eq!(
+                lines(local, wrap),
+                1,
+                "For this sprite only must stay on one line (wrap width {wrap})"
+            );
+            // Sanity: the same text still wraps when the available width is small, so the
+            // single-line result above is not an artifact of layout never wrapping.
+            assert!(lines(local, 60.0) > 1);
+        });
     }
 
     #[test]
@@ -671,16 +691,21 @@ mod tests {
         theme.install(&ctx);
         let content = Rect::from_min_size(pos2(496.0, 300.0), vec2(WIDTH - 2.0 * 36.0, 0.0));
         let style = TextStyle::gui(16.0);
-        let (global_col, local_col, wrap) = scope_option_columns(
-            &ctx,
-            content,
-            "For all sprites in this project",
-            "For this sprite only in this project",
-            style,
-            false,
-        );
-        assert_eq!(global_col.left(), content.left());
-        assert!((global_col.right() - local_col.left()).abs() <= 12.5, "half columns keep the 12px gap");
-        assert!(wrap < content.width() / 2.0, "wrapped columns get half the row width");
+        run_frame(&ctx, |ctx| {
+            let (global_col, local_col, wrap) = scope_option_columns(
+                ctx,
+                content,
+                "For all sprites in this project",
+                "For this sprite only in this project",
+                style,
+                false,
+            );
+            assert_eq!(global_col.left(), content.left());
+            assert!(
+                (global_col.right() - local_col.left()).abs() <= 12.5,
+                "half columns keep the 12px gap"
+            );
+            assert!(wrap < content.width() / 2.0, "wrapped columns get half the row width");
+        });
     }
 }
