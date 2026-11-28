@@ -7,6 +7,8 @@ pub mod batch;
 pub mod bounds;
 pub mod drawable;
 pub mod effects;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod headless;
 pub mod math;
 pub mod platform;
 pub mod renderer;
