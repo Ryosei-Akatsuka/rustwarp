@@ -82,6 +82,53 @@ Every pixel difference in the baseline captures falls into one of five classes:
 
 ---
 
+## Region goal and ratchet ceilings
+
+`Verify Multi-Zoom Pixeldiff` (`.github/workflows/verify.yml`) runs `tools/verify/verify_zoom_pixeldiff.mjs`
+over all 20 matrix cases (5 zooms × light/dark × en/ja) and reports the 11 canonical regions of
+`tools/verify/region_diff.mjs` plus `full` (1280×720) for every case, not only the default zoom.
+
+- **Goal.** Every (case, region) pair at or below **0.5%** `>16/255`, except the pairs in the structural
+  allow-list below. The step summary prints
+  `N of M (case, region) pairs at or below 0.5% (excluding K structural)`; no run reports "PASS" or "MATCH",
+  only measured percentages.
+- **Region matrix.** The report contains a 20×12 table of `>16/255` percentages (one row per case, one column per
+  region plus `full`, with a trailing per-case maximum), a per-region maximum table (worst case per region), and
+  the 15 worst (case, region) pairs. A bold cell exceeds its ratchet ceiling; `‡` marks a structural pair.
+- **Ratchet ceilings.** `tools/verify/zoom_pixeldiff_ceilings.json` stores one ceiling per (case, region),
+  initialised as `ceil(measured + 0.25 pt to 0.01)` from a measured CI run of this branch and never raised. The
+  `workspace` region is additionally capped by `RATCHET_MAX_WORKSPACE_DIFF_PCT` in the script, so re-initialising
+  can only tighten it. A pair above its ceiling fails the job, like the previous workspace-only ratchet. Rebuild
+  the table from an artifact report with:
+
+  ```sh
+  node tools/verify/verify_zoom_pixeldiff.mjs --init-ceilings \
+      --from-report=tools/verify/out/zoom-pixeldiff/report.json \
+      --md=/tmp/zoom-pixeldiff.md --out=/tmp/zoom-pixeldiff.json
+  ```
+
+  `--init-ceilings` refuses to write a partial table: the report must cover the full 20 × 12 matrix. Until the
+  table is initialised the run reports the missing pairs instead of failing them.
+- **Structural allow-list.** `tools/verify/zoom_pixeldiff_structural.json` lists the (case, region) pairs whose
+  residual difference this document records as a cross-engine structural floor. They are reported separately with
+  their reason and quoted doc line, excluded from the goal count, and still ratcheted. It contains exactly two
+  entries, both quoted from the Root-Cause Taxonomy above:
+
+  > 4. **Font / Text Rasterization (Structural — Irreducible Cross-Engine Floor):**
+  >
+  > - RustWarp rasterizes GUI and block text via `CanvasRenderingContext2D` into premultiplied RGBA textures uploaded to WebGPU/egui, whereas Reference TurboWarp renders HTML/SVG text directly through Chromium's Skia pipeline with LCD/subpixel hinting. Even at exact pixel coordinates, glyph edges differ along 1px strokes (`~1.2–1.8%` in `workspace` for `en`, `~1.8–2.5%` for `ja` CJK glyphs).
+  >
+  > 5. **Vector / Bezier & Rounded-Corner Anti-Aliasing (Structural — Irreducible Floor):**
+  >
+  > - Tessellated egui/WGSL geometry (`rw-blocks` SDF/mesh paths, rounded pills, circular buttons) vs Chromium Skia SVG Bezier rasterization contributes `~0.3–1.0%` across chrome panels and `~1.5–2.2%` across dense flyout blocks.
+
+  `workspace` and `flyout` are the only regions the taxonomy quantifies with a structural floor. The menu-bar
+  `RustWarp GitHub` label and the `TWSaveStatus` difference are documented above as intentional or divergent, not
+  structural, so `menu_bar` stays counted toward the goal. `--self-test` fails when a quoted line no longer
+  matches this file.
+
+---
+
 ## GUI chrome audit after Wave D
 
 The default-zoom crops at 1280 × 720 and DPR 1 show where the menu bar's 7.077–9.932% difference comes from. Both screenshots have the same uninterrupted background, including the last row, with RGB `255,76,76` in light mode and `51,51,51` in dark mode. The first Settings icon is aligned at its 20 px size. Its 20 × 20 crop differs by 24 pixels above 16 in every profile, on the SVG edges. There is no logo in either captured editor menu bar. [Verify 46137701114](https://github.com/rbstxt/rustwarp/actions/runs/46137701114).

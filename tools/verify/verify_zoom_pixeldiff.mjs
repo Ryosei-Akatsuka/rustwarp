@@ -23,7 +23,7 @@
 //   --help, -h            Print this help message
 
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -31,7 +31,6 @@ import { parseArgs } from 'node:util';
 import {
     REGIONS_CSS as CANONICAL_REGIONS_CSS,
     analyzePair as analyzeCanonicalRegions,
-    formatMatrixMarkdown as formatRegionMatrixMarkdown,
     formatSingleMarkdown as formatRegionSingleMarkdown,
 } from './region_diff.mjs';
 
@@ -186,9 +185,23 @@ const FREEZE_STYLE = `
 const DIFF_CHANNEL_THRESHOLD = 16; // > 16/255 per channel (matches tools/pixeldiff/diff.mjs:47)
 const MAX_ZOOM_SWEEP_FRAME_MS = 2500; // Software SwiftShader hang guard
 
-// Interim target for workspace `>16/255` diff percentage. Cases at or below it are reported as
-// `BELOW_TARGET` with their measured diff. Nothing is labeled "PASS" / "MATCH" / "OK": parity
-// means ~0% outside the structural regions listed in docs/pixel-parity.md, not <= 2.0%.
+// Project goal for every canonical region of every matrix case: `>16/255` diff percentage at or
+// below 0.5%, except (case, region) pairs listed as structural in docs/pixel-parity.md.
+const PARITY_GOAL_REGION_DIFF_PCT = 0.5;
+
+// Ratchet headroom added to a measured percentage before rounding up to 0.01:
+// ceiling = ceil((measured + 0.25) * 100) / 100. Ceilings never rise.
+const RATCHET_HEADROOM_PCT = 0.25;
+
+// The 11 canonical regions in docs/pixel-parity.md order, plus the full 1280x720 viewport.
+const REGION_IDS = [...CANONICAL_REGIONS_CSS.map(r => r.id), 'full'];
+
+const CEILINGS_PATH = join(VERIFY_DIR, 'zoom_pixeldiff_ceilings.json');
+const STRUCTURAL_PATH = join(VERIFY_DIR, 'zoom_pixeldiff_structural.json');
+
+// Legacy workspace-only target, kept for the pre-existing narrow workspace row in the
+// "Full Verification Matrix" table. Nothing is labeled "PASS" / "MATCH" / "OK": parity means
+// ~0% outside the structural regions listed in docs/pixel-parity.md, not <= 2.0%.
 const PARITY_TARGET_WORKSPACE_DIFF_PCT = 2.0;
 
 // Ratchet-down upper-bound ceilings for workspace `>16/255` diff percentage per matrix case.
@@ -267,6 +280,244 @@ function formatWorkspaceDiffWithCap(workspaceDiffPct, ratchet) {
 }
 
 // ---------------------------------------------------------------------------
+// Per-(case, region) ratchet ceilings & structural allow-list
+//
+// Ceilings live in tools/verify/zoom_pixeldiff_ceilings.json (see docs/pixel-parity.md
+// "Region ratchet ceilings"). Each entry records the measured percentage from the run that
+// initialised it plus its ceiling: `ceil(measured + 0.25 pt to 0.01)`, never above the previous
+// value. The legacy workspace ceilings in RATCHET_MAX_WORKSPACE_DIFF_PCT remain an upper bound
+// for the `workspace` region of every case, so initialising the table can only tighten them.
+// ---------------------------------------------------------------------------
+
+function readJsonFile(filePath) {
+    return JSON.parse(readFileSync(filePath, 'utf8'));
+}
+
+function loadCeilingsFile(filePath = CEILINGS_PATH) {
+    if (!existsSync(filePath)) {
+        return { path: filePath, found: false, source: null, ceilings: {} };
+    }
+    const raw = readJsonFile(filePath);
+    const ceilings = raw?.ceilings;
+    if (!ceilings || typeof ceilings !== 'object' || Array.isArray(ceilings)) {
+        throw new Error(`${filePath}: expected a "ceilings" object of { caseId: { region: { measuredPct, ceilingPct } } }`);
+    }
+    return { path: filePath, found: true, source: raw.source ?? null, ceilings };
+}
+
+function loadStructuralFile(filePath = STRUCTURAL_PATH) {
+    if (!existsSync(filePath)) {
+        return { path: filePath, found: false, entries: [] };
+    }
+    const raw = readJsonFile(filePath);
+    const entries = raw?.entries;
+    if (!Array.isArray(entries)) {
+        throw new Error(`${filePath}: expected an "entries" array of { region, cases, reason }`);
+    }
+    for (const entry of entries) {
+        if (!entry || typeof entry !== 'object') {
+            throw new Error(`${filePath}: every structural entry must be an object`);
+        }
+        if (typeof entry.region !== 'string' || !REGION_IDS.includes(entry.region)) {
+            throw new Error(`${filePath}: structural entry has unknown region "${entry.region}" (expected one of ${REGION_IDS.join(', ')})`);
+        }
+        if (!Array.isArray(entry.cases) || entry.cases.length === 0) {
+            throw new Error(`${filePath}: structural entry for "${entry.region}" needs a non-empty "cases" array ("*" for all cases)`);
+        }
+        if (typeof entry.reason !== 'string' || entry.reason.trim() === '') {
+            throw new Error(`${filePath}: structural entry for "${entry.region}" needs a non-empty "reason"`);
+        }
+    }
+    return { path: filePath, found: true, entries };
+}
+
+// Returns the allow-list entry covering (caseId, regionId), or null when the pair is scored.
+function isStructuralPair(structural, caseId, regionId) {
+    for (const entry of structural?.entries ?? []) {
+        if (entry.region !== regionId) continue;
+        if (entry.cases.includes('*') || entry.cases.includes(caseId)) return entry;
+    }
+    return null;
+}
+
+function getStoredCeiling(ceilings, caseId, regionId) {
+    const row = ceilings?.ceilings?.[caseId];
+    if (!row) return null;
+    const value = row[regionId];
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (value && typeof value.ceilingPct === 'number' && Number.isFinite(value.ceilingPct)) {
+        return value.ceilingPct;
+    }
+    return null;
+}
+
+// A measured percentage becomes a ceiling with 0.25 pt headroom, rounded up to 0.01.
+function ratchetCeilingFromMeasurement(measuredPct) {
+    if (measuredPct == null || !Number.isFinite(measuredPct)) return null;
+    // Subtract a tiny epsilon so an exact x.x5 measurement does not gain a spurious 0.01.
+    return Math.ceil((measuredPct + RATCHET_HEADROOM_PCT) * 100 - 1e-9) / 100;
+}
+
+// Effective ceiling for a pair: the stored value, clamped by the legacy workspace ceiling.
+function getRegionCeiling(ceilings, caseId, regionId) {
+    const stored = getStoredCeiling(ceilings, caseId, regionId);
+    const legacy = regionId === 'workspace' ? getRatchetCeiling(caseId) : null;
+    const candidates = [stored, legacy].filter(v => typeof v === 'number' && Number.isFinite(v));
+    return candidates.length ? Math.min(...candidates) : null;
+}
+
+function regionStatsByCase(caseEntry) {
+    const breakdown = caseEntry?.regionBreakdown;
+    if (!breakdown) return null;
+    const stats = { full: breakdown.full };
+    for (const region of breakdown.regions ?? []) stats[region.id] = region;
+    return stats;
+}
+
+function evaluateRegionPair({ caseId, regionId, stats, ceilingPct, structuralEntry }) {
+    const measuredPct = stats ? stats.gt16Pct : null;
+    const measuredPx = stats ? stats.gt16Px : null;
+    const withinCeiling = measuredPct == null || ceilingPct == null ? null : measuredPct <= ceilingPct;
+    const withinGoal = measuredPct == null ? null : measuredPct <= PARITY_GOAL_REGION_DIFF_PCT;
+    const structural = Boolean(structuralEntry);
+    let status;
+    if (measuredPct == null) status = 'NO_REF';
+    else if (withinCeiling === false) status = 'REGRESSED';
+    else if (withinGoal) status = 'BELOW_GOAL';
+    else if (structural) status = 'STRUCTURAL';
+    else status = 'ABOVE_GOAL';
+    return {
+        caseId,
+        regionId,
+        measuredPct,
+        measuredPx,
+        ceilingPct,
+        structural,
+        structuralReason: structuralEntry?.reason ?? null,
+        withinCeiling,
+        withinGoal,
+        status,
+    };
+}
+
+// Builds the 20x12 region matrix, per-region maxima, worst offenders and goal counts.
+function assessRegions(cases, { ceilings, structural }) {
+    const rows = [];
+    const regionMax = Object.fromEntries(REGION_IDS.map(regionId => [
+        regionId,
+        { regionId, measuredPct: null, caseId: null, ceilingPct: null, structural: false },
+    ]));
+    const violations = [];
+    let measuredPairs = 0;
+    let structuralPairs = 0;
+    let goalMetPairs = 0;
+    let unceilingedPairs = 0;
+
+    for (const entry of cases) {
+        const stats = regionStatsByCase(entry);
+        const row = { caseId: entry.id, regions: {}, worst: null };
+        for (const regionId of REGION_IDS) {
+            const pair = evaluateRegionPair({
+                caseId: entry.id,
+                regionId,
+                stats: stats ? stats[regionId] : null,
+                ceilingPct: getRegionCeiling(ceilings, entry.id, regionId),
+                structuralEntry: isStructuralPair(structural, entry.id, regionId),
+            });
+            row.regions[regionId] = pair;
+
+            if (pair.measuredPct != null) {
+                measuredPairs++;
+                if (pair.structural) {
+                    structuralPairs++;
+                } else if (pair.withinGoal) {
+                    goalMetPairs++;
+                }
+                if (pair.ceilingPct == null) unceilingedPairs++;
+                else if (!pair.withinCeiling) violations.push(pair);
+                if (!row.worst || pair.measuredPct > row.worst.measuredPct) row.worst = pair;
+                const max = regionMax[regionId];
+                if (max.measuredPct == null || pair.measuredPct > max.measuredPct) {
+                    Object.assign(max, {
+                        measuredPct: pair.measuredPct,
+                        caseId: pair.caseId,
+                        ceilingPct: pair.ceilingPct,
+                        structural: pair.structural,
+                    });
+                }
+            }
+        }
+        rows.push(row);
+    }
+
+    const worstPairs = rows
+        .flatMap(row => Object.values(row.regions))
+        .filter(p => p.measuredPct != null)
+        .sort((a, b) => b.measuredPct - a.measuredPct)
+        .slice(0, 15);
+
+    const scoredPairs = measuredPairs - structuralPairs;
+    return {
+        rows,
+        regionMax,
+        violations,
+        worstPairs,
+        totals: {
+            measuredPairs,
+            structuralPairs,
+            scoredPairs,
+            goalMetPairs,
+            goalMissPairs: scoredPairs - goalMetPairs,
+            unceilingedPairs,
+            goalPct: PARITY_GOAL_REGION_DIFF_PCT,
+        },
+    };
+}
+
+// Derives the commit-ready ceiling table from a run: min(previous, ceil(measured + 0.25)).
+function buildCeilingTable(cases, ceilings) {
+    const table = {};
+    const tightened = [];
+    for (const entry of cases) {
+        const stats = regionStatsByCase(entry);
+        if (!stats) continue;
+        const row = {};
+        for (const regionId of REGION_IDS) {
+            const regionStats = stats[regionId];
+            if (!regionStats) continue;
+            const suggested = ratchetCeilingFromMeasurement(regionStats.gt16Pct);
+            if (suggested == null) continue;
+            const existing = getRegionCeiling(ceilings, entry.id, regionId);
+            const ceilingPct = existing == null ? suggested : Math.min(existing, suggested);
+            row[regionId] = { measuredPct: regionStats.gt16Pct, ceilingPct };
+            if (existing != null && ceilingPct < existing) {
+                tightened.push({ caseId: entry.id, regionId, fromPct: existing, toPct: ceilingPct });
+            }
+        }
+        if (Object.keys(row).length > 0) table[entry.id] = row;
+    }
+    return { ceilings: table, tightened };
+}
+
+function buildCeilingsDocument(cases, previous, source) {
+    const { ceilings, tightened } = buildCeilingTable(cases, previous);
+    return {
+        document: {
+            schema: 'rustwarp-zoom-pixeldiff-ceilings/v1',
+            policy:
+                'Per-(case, region) ceilings for the 11 canonical regions plus `full`. ' +
+                'ceil(measured + 0.25 pt to 0.01), never raised; the `workspace` region also stays at ' +
+                'or below RATCHET_MAX_WORKSPACE_DIFF_PCT in tools/verify/verify_zoom_pixeldiff.mjs. ' +
+                'Regenerate with --init-ceilings --from-report=<report.json> after a measured CI run.',
+            source,
+            ceilings,
+        },
+        tightened,
+    };
+}
+
+
+// ---------------------------------------------------------------------------
 // CLI Argument Parsing
 // ---------------------------------------------------------------------------
 
@@ -290,6 +541,13 @@ Options:
   --zoom-method=<mode>  auto | api | wheel | buttons (default: auto)
   --no-shots            Skip saving PNG files (alias: --no-screenshots)
   --no-ref              Run RustWarp-only checks even if Reference build exists
+  --ceilings=<json>     Per-(case, region) ratchet ceilings
+                        (default: tools/verify/zoom_pixeldiff_ceilings.json)
+  --structural=<json>   Structural (case, region) allow-list
+                        (default: tools/verify/zoom_pixeldiff_structural.json)
+  --from-report=<json>  Rebuild the region tables + ceilings offline from a report.json
+  --init-ceilings       With --from-report: rewrite the ceilings JSON from that measurement
+  --source-run=<url>    Provenance recorded in the ceilings JSON (default: $GITHUB_SERVER_URL/.../runs/$GITHUB_RUN_ID)
   --self-test           Validate synthetic SB3 fixture, diff math, and report formatting offline
   --help, -h            Show this help message`);
 }
@@ -311,6 +569,11 @@ function parseCli(argv) {
             'no-shots': { type: 'boolean', default: false },
             'no-screenshots': { type: 'boolean', default: false },
             'no-ref': { type: 'boolean', default: false },
+            ceilings: { type: 'string', default: CEILINGS_PATH },
+            structural: { type: 'string', default: STRUCTURAL_PATH },
+            'from-report': { type: 'string', default: '' },
+            'init-ceilings': { type: 'boolean', default: false },
+            'source-run': { type: 'string', default: '' },
             'self-test': { type: 'boolean', default: false },
             help: { type: 'boolean', short: 'h', default: false },
         },
@@ -350,6 +613,11 @@ function parseCli(argv) {
         filter: values.filter.trim().toLowerCase(),
         dpr,
         zoomMethod,
+        ceilingsPath: resolve(values.ceilings),
+        structuralPath: resolve(values.structural),
+        fromReport: values['from-report'] ? resolve(values['from-report']) : '',
+        initCeilings: values['init-ceilings'],
+        sourceRun: values['source-run'],
     };
 }
 
@@ -1719,6 +1987,125 @@ function buildMatrix(filter = '') {
     return cases;
 }
 
+function formatRegionCell(pair) {
+    if (!pair || pair.measuredPct == null) return '—';
+    let text = pair.measuredPct.toFixed(2);
+    if (pair.withinCeiling === false) text = `**${text}**`;
+    if (pair.structural) text += '‡';
+    return text;
+}
+
+function pushRegionSections(lines, report) {
+    const summary = report.regionSummary;
+    const rows = summary.rows ?? [];
+    const regionIds = report.regionIds ?? REGION_IDS;
+    const goalPct = summary.totals.goalPct;
+
+    lines.push(
+        '',
+        `## Region Matrix (\`>16/255\` %, ${rows.length} cases × ${regionIds.length} regions)`,
+        '',
+        '| Case | ' + regionIds.map(id => `\`${id}\``).join(' | ') + ' | max (region) |',
+        '| --- | ' + regionIds.map(() => '---:').join(' | ') + ' | --- |'
+    );
+    for (const row of rows) {
+        const cells = regionIds.map(id => formatRegionCell(row.regions[id]));
+        const worst = row.worst;
+        const maxCell = worst
+            ? `${worst.measuredPct.toFixed(2)} (\`${worst.regionId}\`)` +
+              (worst.withinCeiling === false ? ' **!**' : '')
+            : '—';
+        lines.push(`| \`${row.caseId}\` | ${cells.join(' | ')} | ${maxCell} |`);
+    }
+    lines.push(
+        '',
+        'Cells are `>16/255` % within the region rect from `tools/verify/region_diff.mjs`. ' +
+        '**Bold** exceeds the ratchet ceiling. ‡ is a structural pair: excluded from the ' +
+        `${goalPct}% goal count, still ratcheted (see allow-list below).`
+    );
+
+    lines.push(
+        '',
+        '## Per-Region Maximum (`>16/255` %, worst case per region)',
+        '',
+        '| Region | Max % | Case | Ceiling % | Structural |',
+        '| --- | ---: | --- | ---: | --- |'
+    );
+    for (const regionId of regionIds) {
+        const max = summary.regionMax[regionId];
+        lines.push(
+            `| \`${regionId}\` | ${max.measuredPct == null ? '—' : max.measuredPct.toFixed(2)}% | ` +
+            `${max.caseId ? `\`${max.caseId}\`` : '—'} | ${max.ceilingPct == null ? '—' : max.ceilingPct.toFixed(2)}% | ` +
+            `${max.structural ? 'yes' : 'no'} |`
+        );
+    }
+
+    lines.push(
+        '',
+        '## Worst 15 (case, region)',
+        '',
+        '| # | Case | Region | `>16/255` % | Ceiling % | Status |',
+        '| ---: | --- | --- | ---: | ---: | --- |'
+    );
+    summary.worstPairs.forEach((pair, index) => {
+        lines.push(
+            `| ${index + 1} | \`${pair.caseId}\` | \`${pair.regionId}\` | ${pair.measuredPct.toFixed(2)}% | ` +
+            `${pair.ceilingPct == null ? '—' : pair.ceilingPct.toFixed(2) + '%'} | \`${pair.status}\` |`
+        );
+    });
+
+    const structuralEntries = report.structural?.entries ?? [];
+    if (structuralEntries.length > 0) {
+        lines.push(
+            '',
+            '## Structural Allow-List (excluded from the goal count, still ratcheted)',
+            '',
+            '| Region | Cases | Reason |',
+            '| --- | --- | --- |'
+        );
+        for (const entry of structuralEntries) {
+            lines.push(`| \`${entry.region}\` | ${entry.cases.map(c => `\`${c}\``).join(', ')} | ${entry.reason} |`);
+        }
+        const docLines = structuralEntries.flatMap(entry => entry.docLines ?? []);
+        if (docLines.length > 0) {
+            lines.push('', 'Quoted from `docs/pixel-parity.md`:', '');
+            for (const docLine of docLines) lines.push(`> ${docLine}`, '>');
+            lines.pop();
+        }
+    }
+
+    const violations = summary.violations ?? [];
+    lines.push('', '## Ratchet Ceiling Regressions', '');
+    if (violations.length === 0) {
+        lines.push(`No (case, region) pair exceeds its ceiling (${summary.totals.goalMissPairs} above the ${goalPct}% goal).`);
+    } else {
+        for (const pair of violations) {
+            lines.push(
+                `- **\`${pair.caseId}\` / \`${pair.regionId}\`:** ${pair.measuredPct.toFixed(2)}% ` +
+                `> ceiling ${pair.ceilingPct.toFixed(2)}% (+${(pair.measuredPct - pair.ceilingPct).toFixed(2)} pt)`
+            );
+        }
+    }
+
+    if (summary.totals.unceilingedPairs > 0) {
+        const missing = rows
+            .flatMap(row => Object.values(row.regions))
+            .filter(pair => pair.measuredPct != null && pair.ceilingPct == null);
+        lines.push(
+            '',
+            '## Pairs Without A Ratchet Ceiling',
+            '',
+            `${missing.length} measured (case, region) pairs have no ceiling yet (uninitialised ratchet). ` +
+            'Run `--init-ceilings --from-report=<report.json>` on a measured run and commit the result.',
+            ''
+        );
+        for (const pair of missing.slice(0, 12)) {
+            lines.push(`- \`${pair.caseId}\` / \`${pair.regionId}\`: ${pair.measuredPct.toFixed(2)}%`);
+        }
+        if (missing.length > 12) lines.push(`- … and ${missing.length - 12} more`);
+    }
+}
+
 function renderMarkdownSummary(report, mdPath) {
     const mdDir = dirname(mdPath);
     const relLink = p => (p ? relative(mdDir, p).split('\\').join('/') : null);
@@ -1726,9 +2113,14 @@ function renderMarkdownSummary(report, mdPath) {
 
     const ratchetChecked = report.summary.ratchetCheckedCases ?? 0;
     const ratchetWithinCap = report.summary.ratchetWithinCapCases ?? 0;
-    const ratchetViolationsCount = report.summary.ratchetViolations ?? 0;
-    const parityTargetPct = report.summary.parityTargetPct ?? PARITY_TARGET_WORKSPACE_DIFF_PCT;
-    const parityMatched = report.summary.parityMatchedCases ?? 0;
+    const regionTotals = report.regionSummary?.totals ?? null;
+    const regionViolations = report.regionSummary?.violations ?? [];
+    const regionChecked = regionTotals ? regionTotals.measuredPairs - regionTotals.unceilingedPairs : 0;
+    const regionWithinCap = Math.max(0, regionChecked - regionViolations.length);
+    const goalLine = regionTotals && regionTotals.scoredPairs > 0
+        ? `${regionTotals.goalMetPairs} of ${regionTotals.scoredPairs} (case, region) pairs at or below ` +
+          `${regionTotals.goalPct}% (excluding ${regionTotals.structuralPairs} structural)`
+        : `n/a (no reference captures)`;
 
     const lines = [
         '# Multi-Zoom × Theme × Locale Reference TurboWarp Pixeldiff Report',
@@ -1739,8 +2131,9 @@ function renderMarkdownSummary(report, mdPath) {
         `- **Cases Run:** ${report.summary.totalCases} (Reference compared: ${report.summary.comparedCases})`,
         `- **Average Workspace Diff (>16/255):** ${fmt(report.summary.avgWorkspaceDiffAbove16Pct, '%')}`,
         `- **Max Workspace Diff (>16/255):** ${fmt(report.summary.maxWorkspaceDiffAbove16Pct, '%')} (${report.summary.worstCaseId ?? 'n/a'})`,
-        `- **Ratchet Ceilings (regression gate only, not parity):** ${ratchetWithinCap}/${ratchetChecked} within cap (${ratchetViolationsCount} regressed)`,
-        `- **Strict Parity Target (<=${parityTargetPct.toFixed(1)}% workspace >16/255):** ${parityMatched}/${ratchetChecked} at or below target (measured diff, not parity)`,
+        `- **Region Goal:** ${goalLine}`,
+        `- **Ratchet Ceilings (per case × region, regression gate only, not parity):** ${ratchetWithinCap}/${ratchetChecked} legacy workspace rows within cap; ${regionWithinCap}/${regionChecked} region pairs within cap (${regionViolations.length} regressed)`,
+        `- **Ceiling Source:** ${report.ceilingsSource?.runUrl ?? report.ceilingsSource?.report ?? 'uninitialised'}`,
         `- **Defect Sanity Guards (non-parity):** ${report.summary.p0ChecksPassed}/${report.summary.p0ChecksTotal} clear`,
         `- **Runtime Errors / Panics:** consoleErrors=${report.summary.totalConsoleErrors}, pageErrors=${report.summary.totalPageErrors}, panics=${report.summary.totalPanics}`,
         '',
@@ -1776,12 +2169,16 @@ function renderMarkdownSummary(report, mdPath) {
         );
     }
 
-    const regionCases = report.cases
-        .filter(c => c.regionBreakdown)
+    if (report.regionSummary) {
+        pushRegionSections(lines, report);
+    }
+
+    const defaultZoomCases = report.cases
+        .filter(c => c.regionBreakdown && c.zoomId === 'default')
         .map(c => ({ caseId: c.id, report: c.regionBreakdown }));
-    if (regionCases.length > 0) {
-        lines.push('', formatRegionMatrixMarkdown(regionCases).trimEnd());
-        for (const item of regionCases) {
+    if (defaultZoomCases.length > 0) {
+        lines.push('', '## Default-Zoom Region Detail (`>16/255`, `>64/255`, exact, share, MAE)');
+        for (const item of defaultZoomCases) {
             lines.push('', formatRegionSingleMarkdown(item.caseId, item.report).trimEnd());
         }
     }
@@ -1798,17 +2195,6 @@ function renderMarkdownSummary(report, mdPath) {
             lines.push(
                 `| \`${p.profile}\` | ${p.pass ? 'WITHIN_BUDGET' : 'EXCEEDED_BUDGET'} | ${p.frames} | ${p.fps} | ` +
                 `${p.avgFrameMs} | ${p.p95FrameMs} | ${p.maxFrameMs} | ${p.totalMs} |`
-            );
-        }
-    }
-
-    const regressedCases = report.cases.filter(c => c.ratchet && !c.ratchet.withinCeiling);
-    if (regressedCases.length > 0) {
-        lines.push('', '## Ratchet Ceiling Regressions', '');
-        for (const c of regressedCases) {
-            lines.push(
-                `- **\`${c.id}\`:** \`${formatWorkspaceDiffWithCap(c.diff?.workspace?.diffAbove16Pct, c.ratchet)}\` ` +
-                `(+${c.ratchet.deltaToCeilingPct.toFixed(2)}% above ceiling)`
             );
         }
     }
@@ -1944,14 +2330,208 @@ function runSelfTest() {
         throw new Error(`Canonical region attribution mismatch: ${JSON.stringify({ full: regionBreakdown.full, bpRegion, wsRegion })}`);
     }
 
+    // --- Region goal: ceiling headroom, structural allow-list, 20x12 tables ---------------
+    const ceilingCases = [
+        [1.73, 1.98],
+        [1.731, 1.99],
+        [0, 0.25],
+        [12.34, 12.59],
+        [9.05, 9.3],
+    ];
+    for (const [measured, expected] of ceilingCases) {
+        const actual = ratchetCeilingFromMeasurement(measured);
+        if (actual !== expected) {
+            throw new Error(`ratchetCeilingFromMeasurement(${measured}) = ${actual}, expected ${expected}`);
+        }
+    }
+
+    // Deterministic synthetic breakdowns for the full 20-case matrix.
+    const fakeStructural = {
+        entries: [
+            {
+                region: 'workspace',
+                cases: ['*'],
+                reason: 'synthetic cross-engine font floor',
+                docLines: ['Font / Text Rasterization (Structural — Irreducible Cross-Engine Floor)'],
+            },
+            {
+                region: 'flyout',
+                cases: [darkCase],
+                reason: 'synthetic flyout vector floor',
+            },
+        ],
+    };
+    const makeFakeBreakdown = index => {
+        const regions = CANONICAL_REGIONS_CSS.map((region, regionIndex) => {
+            const pct = region.id === 'workspace'
+                ? 0.4
+                : region.id === 'flyout' && matrix[index].id === darkCase
+                    ? 0.62
+                    : Number((0.15 + ((index * 3 + regionIndex * 5) % 17) * 0.05).toFixed(2));
+            const totalPx = (region.bounds[2] - region.bounds[0]) * (region.bounds[3] - region.bounds[1]);
+            const gt16Px = Math.round((totalPx * pct) / 100);
+            return {
+                id: region.id,
+                cssBounds: region.bounds,
+                totalPx,
+                exactPx: gt16Px + 10,
+                exactPct: Number((((gt16Px + 10) * 100) / totalPx).toFixed(3)),
+                gt16Px,
+                gt16Pct: pct,
+                gt64Px: Math.round(gt16Px / 2),
+                gt64Pct: Number((pct / 2).toFixed(3)),
+                share16Pct: 1,
+                mae: 1.5,
+                rmse: 6.25,
+            };
+        });
+        const fullPct = Number((2.0 + (index % 5) * 0.1).toFixed(2));
+        const fullPx = Math.round((1280 * 720 * fullPct) / 100);
+        return {
+            width: 1280,
+            height: 720,
+            dpr: 1,
+            full: {
+                totalPx: 1280 * 720,
+                exactPx: fullPx + 100,
+                exactPct: Number((((fullPx + 100) * 100) / (1280 * 720)).toFixed(3)),
+                gt16Px: fullPx,
+                gt16Pct: fullPct,
+                gt64Px: Math.round(fullPx / 2),
+                gt64Pct: Number((fullPct / 2).toFixed(3)),
+                mae: 2.5,
+                rmse: 9.5,
+            },
+            regions,
+        };
+    };
+    const fakeCases = matrix.map((matrixCase, index) => ({
+        id: matrixCase.id,
+        theme: matrixCase.theme.id,
+        locale: matrixCase.locale.id,
+        zoomId: matrixCase.zoom.id,
+        zoomLabel: matrixCase.zoom.label,
+        diff: {
+            workspace: {
+                diffAbove16Pct: matrixCase.id === lightCase ? withinCapPct : matrixCase.id === darkCase ? regressedPct : 1.0,
+                mae: 3.1,
+                rmse: 12.4,
+            },
+            flyout: { diffAbove16Pct: 4.8 },
+            full: { diffAbove16Pct: 4.0 },
+        },
+        ratchet: matrixCase.id === lightCase ? rWithinCap : matrixCase.id === darkCase ? rRegressed : null,
+        regionBreakdown: makeFakeBreakdown(index),
+        p0Check: null,
+        shots: null,
+    }));
+
+    // Ceilings derived from the same run: every pair gets exactly measured + 0.25 headroom.
+    const noCeilings = loadCeilingsFile('/nonexistent/ceilings.json');
+    const { ceilings: fakeCeilingTable } = buildCeilingTable(fakeCases, noCeilings);
+    const fakeCeilings = { ceilings: fakeCeilingTable };
+    const regionSummary = assessRegions(fakeCases, { ceilings: fakeCeilings, structural: fakeStructural });
+
+    const expect = (condition, message) => {
+        if (!condition) throw new Error(message);
+    };
+    expect(regionSummary.rows.length === 20, `Expected 20 region rows, got ${regionSummary.rows.length}`);
+    for (const row of regionSummary.rows) {
+        expect(Object.keys(row.regions).length === REGION_IDS.length,
+            `Expected ${REGION_IDS.length} regions for ${row.caseId}, got ${Object.keys(row.regions).length}`);
+    }
+    expect(regionSummary.totals.measuredPairs === 20 * REGION_IDS.length,
+        `Expected ${20 * REGION_IDS.length} measured pairs, got ${regionSummary.totals.measuredPairs}`);
+    // workspace is structural for all 20 cases, flyout for one more case
+    expect(regionSummary.totals.structuralPairs === 21,
+        `Expected 21 structural pairs, got ${regionSummary.totals.structuralPairs}`);
+    expect(regionSummary.totals.scoredPairs === 20 * REGION_IDS.length - 21,
+        `Unexpected scored pair count ${regionSummary.totals.scoredPairs}`);
+    expect(regionSummary.totals.goalMetPairs + regionSummary.totals.goalMissPairs === regionSummary.totals.scoredPairs,
+        'Goal pairs must partition the scored pairs');
+    expect(regionSummary.totals.goalMissPairs > 0, 'Synthetic matrix should contain pairs above the 0.5% goal');
+    expect(regionSummary.totals.unceilingedPairs === 0,
+        `Expected every synthetic pair to have a ceiling, ${regionSummary.totals.unceilingedPairs} missing`);
+    expect(regionSummary.violations.length === 0,
+        `Ceilings derived from the same measurement must not regress: ${JSON.stringify(regionSummary.violations.slice(0, 2))}`);
+    expect(regionSummary.worstPairs.length === 15, `Expected 15 worst pairs, got ${regionSummary.worstPairs.length}`);
+    for (let i = 1; i < regionSummary.worstPairs.length; i++) {
+        expect(regionSummary.worstPairs[i - 1].measuredPct >= regionSummary.worstPairs[i].measuredPct,
+            'Worst pairs must be sorted descending');
+    }
+    expect(regionSummary.regionMax.workspace.caseId != null, 'Per-region max must record a case id');
+    expect(regionSummary.regionMax.full.measuredPct != null, 'Per-region max must cover `full`');
+
+    // Structural pairs are excluded from the goal count but still ratcheted.
+    const structuralPair = regionSummary.rows
+        .flatMap(row => Object.values(row.regions))
+        .find(pair => pair.structural && pair.measuredPct > PARITY_GOAL_REGION_DIFF_PCT);
+    expect(Boolean(structuralPair), 'Expected a structural pair above the goal');
+    expect(structuralPair.status === 'STRUCTURAL', `Structural pair status should be STRUCTURAL, got ${structuralPair.status}`);
+    expect(structuralPair.ceilingPct != null && structuralPair.withinCeiling === true,
+        'Structural pairs must still be ratcheted');
+
+    // Ceilings never rise, and above-ceiling pairs are flagged REGRESSED.
+    const tighter = buildCeilingTable([fakeCases[0]], {
+        ceilings: { [fakeCases[0].id]: { workspace: { ceilingPct: 0.1 } } },
+    }).ceilings[fakeCases[0].id].workspace;
+    expect(tighter.ceilingPct === 0.1, `Existing lower ceiling must win, got ${tighter.ceilingPct}`);
+    const regressedPair = evaluateRegionPair({
+        caseId: fakeCases[0].id,
+        regionId: 'menu_bar',
+        stats: { gt16Pct: 9.5, gt16Px: 10 },
+        ceilingPct: 9.0,
+        structuralEntry: null,
+    });
+    expect(regressedPair.status === 'REGRESSED' && regressedPair.withinCeiling === false,
+        `Expected REGRESSED above ceiling, got ${JSON.stringify(regressedPair)}`);
+
+    const ceilingDocument = buildCeilingsDocument(fakeCases, noCeilings, { report: 'self-test' }).document;
+    const ceilingEntries = Object.values(ceilingDocument.ceilings)
+        .reduce((count, row) => count + Object.keys(row).length, 0);
+    expect(Object.keys(ceilingDocument.ceilings).length === 20,
+        `Ceiling document should cover 20 cases, got ${Object.keys(ceilingDocument.ceilings).length}`);
+    expect(ceilingEntries === 20 * REGION_IDS.length,
+        `Ceiling document should have ${20 * REGION_IDS.length} entries, got ${ceilingEntries}`);
+
+    // The committed structural allow-list must quote lines that exist in docs/pixel-parity.md.
+    const structuralOnDisk = loadStructuralFile(STRUCTURAL_PATH);
+    if (structuralOnDisk.found) {
+        const parityDoc = readFileSync(join(PROJECT_ROOT, 'docs/pixel-parity.md'), 'utf8');
+        for (const entry of structuralOnDisk.entries) {
+            for (const docLine of entry.docLines ?? []) {
+                expect(parityDoc.includes(docLine),
+                    `Structural allow-list quotes a line missing from docs/pixel-parity.md: ${docLine}`);
+            }
+        }
+    }
+
+    // A partially initialised ceilings file is a bug: it must cover all cases or none.
+    const ceilingsOnDisk = loadCeilingsFile(CEILINGS_PATH);
+    const ceilingCaseCount = Object.keys(ceilingsOnDisk.ceilings).length;
+    if (ceilingCaseCount > 0) {
+        for (const matrixCase of matrix) {
+            for (const regionId of REGION_IDS) {
+                const ceilingPct = getStoredCeiling(ceilingsOnDisk, matrixCase.id, regionId);
+                expect(typeof ceilingPct === 'number' && Number.isFinite(ceilingPct),
+                    `Ceilings file is missing ${matrixCase.id}/${regionId} (must cover all 20 × 12 pairs)`);
+            }
+        }
+    }
+
     const md = renderMarkdownSummary({
         generatedAt: '2026-01-01T00:00:00.000Z',
         viewport: VIEWPORT,
         dpr: 1,
         zoomMethod: 'auto',
+        regionIds: REGION_IDS,
+        regionGoalPct: PARITY_GOAL_REGION_DIFF_PCT,
+        structural: { path: 'self-test', found: true, entries: fakeStructural.entries },
+        ceilingsSource: { report: 'self-test' },
+        regionSummary,
         summary: {
-            totalCases: 2,
-            comparedCases: 2,
+            totalCases: 20,
+            comparedCases: 20,
             avgWorkspaceDiffAbove16Pct: (withinCapPct + regressedPct) / 2,
             maxWorkspaceDiffAbove16Pct: regressedPct,
             worstCaseId: darkCase,
@@ -1966,40 +2546,7 @@ function runSelfTest() {
             totalPageErrors: 0,
             totalPanics: 0,
         },
-        cases: [
-            {
-                id: lightCase,
-                theme: 'light',
-                locale: 'en',
-                zoomId: 'default',
-                zoomLabel: 'default (0.675)',
-                diff: {
-                    workspace: { diffAbove16Pct: withinCapPct, mae: 3.1, rmse: 12.4 },
-                    flyout: { diffAbove16Pct: 4.8 },
-                    full: { diffAbove16Pct: 4.0 },
-                },
-                ratchet: rWithinCap,
-                regionBreakdown,
-                p0Check: null,
-                shots: null,
-            },
-            {
-                id: darkCase,
-                theme: 'dark',
-                locale: 'en',
-                zoomId: 'default',
-                zoomLabel: 'default (0.675)',
-                diff: {
-                    workspace: { diffAbove16Pct: regressedPct, mae: 4.0, rmse: 14.2 },
-                    flyout: { diffAbove16Pct: 5.0 },
-                    full: { diffAbove16Pct: 4.5 },
-                },
-                ratchet: rRegressed,
-                regionBreakdown,
-                p0Check: null,
-                shots: null,
-            },
-        ],
+        cases: fakeCases,
         perfSweeps: [],
     }, '/tmp/zoom-pixeldiff/summary.md');
 
@@ -2009,24 +2556,52 @@ function runSelfTest() {
         regressedText,
         '`WITHIN_CAP`',
         '`REGRESSED`',
-        'Per-Region Pixel Parity Matrix',
-        'Ratchet Ceiling Regressions',
+        '## Region Matrix',
+        '## Per-Region Maximum',
+        '## Worst 15 (case, region)',
+        '## Structural Allow-List',
+        '## Ratchet Ceiling Regressions',
+        'synthetic cross-engine font floor',
+        'synthetic flyout vector floor',
         ...CANONICAL_REGIONS_CSS.map(r => `\`${r.id}\``),
+        ...REGION_IDS.map(id => `| \`${id}\` |`),
+        ...matrix.map(matrixCase => `| \`${matrixCase.id}\` |`),
     ];
     for (const snippet of requiredSnippets) {
         if (!md.includes(snippet)) {
             throw new Error(`Markdown summary missing expected snippet: ${snippet}`);
         }
     }
+    const goalLineRe = new RegExp(
+        `- \\*\\*Region Goal:\\*\\* ${regionSummary.totals.goalMetPairs} of ${regionSummary.totals.scoredPairs} ` +
+        `\\(case, region\\) pairs at or below 0\\.5% \\(excluding 21 structural\\)`
+    );
+    if (!goalLineRe.test(md)) {
+        throw new Error('Markdown summary is missing the region goal line');
+    }
+    const matrixRows = md.split('\n').filter(line =>
+        line.startsWith('| `') && matrix.some(matrixCase => line.startsWith(`| \`${matrixCase.id}\` |`))
+    );
+    if (matrixRows.length !== 20 * 2) {
+        // 20 rows appear twice: once in the Full Verification Matrix, once in the Region Matrix.
+        throw new Error(`Expected 20 cases in both tables, found ${matrixRows.length} case rows`);
+    }
+
     // Verify multi-percent diff rows are never labeled parity PASS/MATCH/OK
     const lightRow = md.split('\n').find(line => line.startsWith('| `light_en_zdefault` |'));
     if (!lightRow || /\b(PASS|MATCH|OK)\b/.test(lightRow)) {
         throw new Error(`${withinCapPct}% diff row must not be labeled PASS/MATCH/OK: ${lightRow}`);
     }
+    if (/\b(PASS|MATCH|OK)\b/.test(md)) {
+        throw new Error('Region tables must never use PASS/MATCH/OK wording');
+    }
 
     console.log(
         `Self-test OK: fixture=${fixture.buffer.length} bytes (${fixture.blockCount} blocks), ` +
-        `matrix=${matrix.length} cases, 11-region breakdown, ratchet ceilings, diff/heatmap/side-by-side/markdown verified.`
+        `matrix=${matrix.length} cases, 11 regions + full (${REGION_IDS.length} columns), ` +
+        `region goal ${regionSummary.totals.goalMetPairs}/${regionSummary.totals.scoredPairs} ` +
+        `(excluding ${regionSummary.totals.structuralPairs} structural), ` +
+        `ratchet ceilings, diff/heatmap/side-by-side/markdown verified.`
     );
 }
 
@@ -2054,6 +2629,19 @@ async function runSuite(cli) {
     const cases = buildMatrix(cli.filter);
     if (cases.length === 0) {
         throw new Error(`No cases matched --filter="${cli.filter}"`);
+    }
+
+    const ceilings = loadCeilingsFile(cli.ceilingsPath);
+    const structural = loadStructuralFile(cli.structuralPath);
+    if (!ceilings.found) {
+        console.warn(
+            `[warn] No region ratchet ceilings at ${cli.ceilingsPath}. ` +
+            'Region pairs will be reported without a ceiling; initialise with ' +
+            '`--init-ceilings --from-report=<report.json>` from a measured run.'
+        );
+    }
+    if (!structural.found) {
+        console.warn(`[warn] No structural allow-list at ${cli.structuralPath}; every pair counts toward the goal.`);
     }
 
     const fixture = buildRepresentativeSb3();
@@ -2167,9 +2755,8 @@ async function runSuite(cli) {
                         };
                         ratchet = evaluateRatchetCeiling(item.id, diff.workspace.diffAbove16Pct);
 
-                        if (item.zoom.id === 'default') {
-                            regionBreakdown = analyzeCanonicalRegions(refPng, rwPng, cli.dpr);
-                        }
+                        // All 20 cases: 11 canonical regions + full viewport (region_diff.mjs rects)
+                        regionBreakdown = analyzeCanonicalRegions(refPng, rwPng, cli.dpr);
 
                         if (cli.saveShots) {
                             const heatPng = buildDiffHeatmap(refPng, rwPng);
@@ -2232,9 +2819,16 @@ async function runSuite(cli) {
                     const p0Str = p0Check
                         ? ` | guard:${p0Check.check}=${p0Check.pass ? 'NO_DEFECT' : 'DEFECT'}`
                         : '';
+                    const worstRegion = regionBreakdown
+                        ? [...regionBreakdown.regions, { id: 'full', ...regionBreakdown.full }]
+                            .reduce((a, b) => (b.gt16Pct > a.gt16Pct ? b : a))
+                        : null;
+                    const regionStr = worstRegion
+                        ? ` | worst:${worstRegion.id}=${worstRegion.gt16Pct.toFixed(2)}%`
+                        : '';
                     console.log(
                         `[${item.id}] zoom=${appliedRw.scale.toFixed(3)} (${appliedRw.method}) ` +
-                        `${wsCapStr}${p0Str}`
+                        `${wsCapStr}${regionStr}${p0Str}`
                     );
                 }
 
@@ -2317,6 +2911,10 @@ async function runSuite(cli) {
         .filter(r => r.regionBreakdown)
         .map(r => ({ caseId: r.id, ...r.regionBreakdown }));
 
+    const regionSummary = assessRegions(results, { ceilings, structural });
+    const { ceilings: suggestedCeilings, tightened: tightenedCeilings } = buildCeilingTable(results, ceilings);
+    const ceilingsSource = ceilings.source ?? null;
+
     const allP0Checks = [
         ...results.filter(r => r.p0Check).map(r => r.p0Check),
         ...perfSweeps,
@@ -2324,7 +2922,7 @@ async function runSuite(cli) {
     const p0ChecksPassed = allP0Checks.filter(c => c.pass).length;
 
     const report = {
-        schema: 'rustwarp-zoom-pixeldiff/v2',
+        schema: 'rustwarp-zoom-pixeldiff/v3',
         generatedAt: new Date().toISOString(),
         viewport: VIEWPORT,
         dpr: cli.dpr,
@@ -2338,8 +2936,21 @@ async function runSuite(cli) {
         },
         regionsCss: REGIONS_CSS,
         canonicalRegionsCss: CANONICAL_REGIONS_CSS,
+        regionIds: REGION_IDS,
+        regionGoalPct: PARITY_GOAL_REGION_DIFF_PCT,
         parityTargetWorkspaceDiffPct: PARITY_TARGET_WORKSPACE_DIFF_PCT,
         ratchetCeilings: RATCHET_MAX_WORKSPACE_DIFF_PCT,
+        ceilingsPath: ceilings.path,
+        ceilingsFound: ceilings.found,
+        ceilingsSource,
+        structural: {
+            path: structural.path,
+            found: structural.found,
+            entries: structural.entries,
+        },
+        suggestedCeilings,
+        tightenedCeilings,
+        regionSummary,
         summary: {
             totalCases: results.length,
             comparedCases: compared.length,
@@ -2366,13 +2977,30 @@ async function runSuite(cli) {
     await mkdir(dirname(cli.outPath), { recursive: true });
     await writeFile(cli.outPath, JSON.stringify(report, null, 2) + '\n', 'utf8');
 
+    // Commit-ready ceiling table for the next ratchet initialisation step.
+    const suggestedCeilingsPath = join(dirname(cli.outPath), 'ceilings.suggested.json');
+    const { document: suggestedDocument } = buildCeilingsDocument(results, ceilings, {
+        report: cli.outPath,
+        generatedAt: report.generatedAt,
+        runUrl: describeRunUrl(cli.sourceRun),
+    });
+    await writeFile(suggestedCeilingsPath, JSON.stringify(suggestedDocument, null, 2) + '\n', 'utf8');
+
     const markdown = renderMarkdownSummary(report, cli.mdPath);
     await mkdir(dirname(cli.mdPath), { recursive: true });
     await writeFile(cli.mdPath, markdown, 'utf8');
 
     console.log(`\nReport JSON: ${cli.outPath}`);
     console.log(`Summary MD:  ${cli.mdPath}`);
+    console.log(`Ceiling suggestions: ${suggestedCeilingsPath}`);
     if (cli.saveShots) console.log(`Screenshots: ${cli.shotsDir}`);
+
+    const totals = regionSummary.totals;
+    console.log(
+        `[region-goal] ${totals.goalMetPairs} of ${totals.scoredPairs} (case, region) pairs at or below ` +
+        `${totals.goalPct}% (excluding ${totals.structuralPairs} structural)`
+    );
+
     if (ratchetViolations.length > 0) {
         console.error(
             `[ratchet] ${ratchetViolations.length} case(s) exceeded workspace diff ceiling: ` +
@@ -2381,16 +3009,92 @@ async function runSuite(cli) {
                 .join(', ')
         );
     }
+    if (regionSummary.violations.length > 0) {
+        console.error(
+            `[ratchet] ${regionSummary.violations.length} (case, region) pair(s) exceeded their ceiling: ` +
+            regionSummary.violations
+                .slice(0, 20)
+                .map(p => `${p.caseId}/${p.regionId} (${p.measuredPct.toFixed(2)}% > ${p.ceilingPct.toFixed(2)}%)`)
+                .join(', ') +
+            (regionSummary.violations.length > 20 ? ` … +${regionSummary.violations.length - 20} more` : '')
+        );
+    }
 
     const hardFailure =
         totalPanics > 0 ||
         totalPageErrors > 0 ||
         perfSweeps.some(p => !p.pass) ||
         results.some(r => r.p0Check && !r.p0Check.pass) ||
-        ratchetViolations.length > 0;
+        ratchetViolations.length > 0 ||
+        regionSummary.violations.length > 0;
 
     if (hardFailure) {
         process.exitCode = 1;
+    }
+}
+
+function describeRunUrl(explicit = '') {
+    if (explicit) return explicit;
+    const env = process.env;
+    if (env.GITHUB_RUN_ID && env.GITHUB_SERVER_URL && env.GITHUB_REPOSITORY) {
+        return `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`;
+    }
+    return null;
+}
+
+// Offline mode: rebuild the region tables and (optionally) the ceilings JSON from a report.json
+// produced by an earlier run, without launching a browser.
+async function runFromReport(cli) {
+    const report = JSON.parse(readFileSync(cli.fromReport, 'utf8'));
+    if (!Array.isArray(report.cases)) {
+        throw new Error(`${cli.fromReport}: expected a report.json with a "cases" array`);
+    }
+    const ceilings = loadCeilingsFile(cli.ceilingsPath);
+    const structural = loadStructuralFile(cli.structuralPath);
+
+    report.regionIds = REGION_IDS;
+    report.regionGoalPct = PARITY_GOAL_REGION_DIFF_PCT;
+    report.structural = { path: structural.path, found: structural.found, entries: structural.entries };
+    report.ceilingsPath = ceilings.path;
+    report.ceilingsFound = ceilings.found;
+    report.ceilingsSource = ceilings.source ?? null;
+    report.regionSummary = assessRegions(report.cases, { ceilings, structural });
+
+    const markdown = renderMarkdownSummary(report, cli.mdPath);
+    await mkdir(dirname(cli.mdPath), { recursive: true });
+    await writeFile(cli.mdPath, markdown, 'utf8');
+    await mkdir(dirname(cli.outPath), { recursive: true });
+    await writeFile(cli.outPath, JSON.stringify(report, null, 2) + '\n', 'utf8');
+
+    const totals = report.regionSummary.totals;
+    console.log(`Summary MD: ${cli.mdPath}`);
+    console.log(`Report JSON: ${cli.outPath}`);
+    console.log(
+        `[region-goal] ${totals.goalMetPairs} of ${totals.scoredPairs} (case, region) pairs at or below ` +
+        `${totals.goalPct}% (excluding ${totals.structuralPairs} structural)`
+    );
+    console.log(
+        `[ratchet] ${report.regionSummary.violations.length} (case, region) pair(s) above their ceiling; ` +
+        `${totals.unceilingedPairs} pair(s) without a ceiling`
+    );
+
+    if (cli.initCeilings) {
+        const { document, tightened } = buildCeilingsDocument(report.cases, ceilings, {
+            report: cli.fromReport,
+            generatedAt: new Date().toISOString(),
+            runUrl: describeRunUrl(cli.sourceRun),
+        });
+        const entries = Object.values(document.ceilings).reduce((n, row) => n + Object.keys(row).length, 0);
+        const expected = report.cases.length * REGION_IDS.length;
+        if (entries !== expected) {
+            throw new Error(
+                `Refusing to write ${entries} ceiling entries: expected ${expected} ` +
+                `(${report.cases.length} cases × ${REGION_IDS.length} regions). ` +
+                'Collect the full matrix before initialising ceilings.'
+            );
+        }
+        await writeFile(cli.ceilingsPath, JSON.stringify(document, null, 2) + '\n', 'utf8');
+        console.log(`Wrote ${entries} ceiling entries to ${cli.ceilingsPath} (${tightened.length} tightened)`);
     }
 }
 
@@ -2403,6 +3107,13 @@ async function main() {
     if (cli.selfTest) {
         runSelfTest();
         return;
+    }
+    if (cli.fromReport) {
+        await runFromReport(cli);
+        return;
+    }
+    if (cli.initCeilings) {
+        throw new Error('--init-ceilings requires --from-report=<report.json>');
     }
     await runSuite(cli);
 }
