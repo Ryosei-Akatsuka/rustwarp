@@ -5,8 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["pixeltest"]
+default = ["pixeltest", "native-camera"]
 pixeltest = []
+native-camera = ["dep:nokhwa"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -34,12 +35,16 @@ rw-addons.workspace = true
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 egui-wgpu.workspace = true
 rfd = "0.17"
+rw-native-audio = { path = "../rw-native-audio" }
 rw-host-core = { path = "../rw-host-core" }
 rw-native-extensions = { path = "../rw-native-extensions" }
 rw-native-runtime = { path = "../rw-native-runtime" }
 rw-stage-render = { path = "../rw-stage-render" }
 serde.workspace = true
 wgpu.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+nokhwa = { version = "0.10.11", default-features = false, features = ["input-native", "decoding"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys.workspace = true
