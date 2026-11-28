@@ -80,6 +80,16 @@ run at startup.
 - Canonical comparison viewport: 1280×720 CSS px at devicePixelRatio 1, TurboWarp default theme (light, red accent),
   English locale, default settings, no addons enabled unless the test says so. `tools/pixeldiff` produces the
   reference screenshots; check `docs/pixel-parity.md` for the current method once it exists.
+- TurboWarp's UI code is the single source of truth for every value. Every px size, color, radius, stroke width,
+  padding and font size in Rust or JS UI code must come from `reference/` (scratch-gui CSS/JSX, scratch-blocks
+  `core/constants.js` / `block_render_svg_vertical.js` / `field_*.js` / `css.js`, scratch-paint). Write the source next
+  to the value, e.g. `// scratch-blocks core/constants.js:123`. A value without a cited source is a bug; replace any
+  eyeballed number you find.
+- The block workspace scales like scratch-blocks' SVG `scale` transform: block shapes, outline strokes, fields and
+  text all scale with the zoom level (no constant-screen-px strokes). Use the zoom range from scratch-gui
+  `containers/blocks.jsx`. Rasterize text at zoom × devicePixelRatio, and keep it correct at maximum zoom.
+- Check parity across zoom levels (min, 0.675, 1, 2, max), both themes and at least `en` / `ja`, not only at the
+  canonical viewport.
 - Lay out with explicit rects computed from the CSS (`ui.allocate_exact_size`, `painter.rect_filled`, etc.) rather
   than egui's default widget spacing. Set `ui.spacing_mut()` explicitly where you use egui widgets.
 - Fonts: TurboWarp uses `"Helvetica Neue", Helvetica, Arial, sans-serif`. Font loading and text rasterization are
