@@ -611,9 +611,13 @@ fn show_mode(
             );
         }
         if let Some(label) = label {
+            // Chromium's HiDPI sub-pixel text positioning paints a centered label one
+            // CSS px lower than at DPR=1 (see `text::hidpi_centered_offset`); icons and
+            // carets are unaffected, so only the label anchor moves.
+            let label_y = y + text::hidpi_centered_offset(ui.painter().pixels_per_point());
             text::paint_aligned(
                 ui.painter(),
-                Pos2::new(item_start + direction * label_offset, y),
+                Pos2::new(item_start + direction * label_offset, label_y),
                 text_align,
                 label,
                 font,
@@ -2000,7 +2004,7 @@ mod tests {
 
         let delta = file_top[1] - file_top[0];
         assert!(
-            (delta - rw_theme::text::centered_baseline_offset(2.0)).abs() < 0.001,
+            (delta - rw_theme::text::hidpi_centered_offset(2.0)).abs() < 0.001,
             "menu bar labels must drop by the HiDPI baseline offset (1 CSS px) at DPR=2, got {delta}"
         );
     }
