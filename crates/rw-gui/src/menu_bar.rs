@@ -1440,17 +1440,27 @@ fn draw_title(
     };
 
     // CSS の input は padding 8px を含む 33px 全体がクリック領域。
-    let background_response = ui.interact(
-        input_rect,
-        ui.scope_id().with("rw_menu_bar_title_background"),
-        Sense::click(),
-    );
-    if background_response.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::Text);
-    }
+    //
+    // A focused field is a real `egui::TextEdit` (caret, selection, IME, drag).
+    // An unfocused one is not: its galley is never visible, because an unfocused
+    // single-line input zeroes its own mesh and the opaque tile below paints the
+    // run. Building the editor anyway forces egui's lazy font parsing and
+    // font-atlas build on the first frame, which is ~95 ms of first-call Wasm work
+    // on a cold browser profile (`first-pass-menu-bar`, docs/perf.md §9). Hit-test
+    // the field with its own id instead; a click requests focus and the next frame
+    // builds the editor, exactly as the reference `<input>` behaves.
     let pending_select_key = id.with("pending_select_all");
     let focus_orig_key = id.with("focus_orig");
-    if background_response.clicked() {
+    let hit_id = if focused {
+        ui.scope_id().with("rw_menu_bar_title_background")
+    } else {
+        id
+    };
+    let hit = ui.interact(input_rect, hit_id, Sense::click());
+    if hit.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::Text);
+    }
+    if hit.clicked() {
         ui.memory_mut(|memory| memory.request_focus(id));
         ui.ctx()
             .data_mut(|d| d.insert_temp(pending_select_key, true));
@@ -1481,17 +1491,21 @@ fn draw_title(
         return;
     }
     let title_style = TextStyle::gui(TITLE_FONT_SIZE).bold();
-    let response = ui.add(
-        TextInput::unframed(
-            &mut state.project_title,
-            content,
-            title_style,
-            text_color,
+    let response = if focused {
+        ui.add(
+            TextInput::unframed(
+                &mut state.project_title,
+                content,
+                title_style,
+                text_color,
+            )
+            .id(id)
+            .right_aligned(rtl)
+            .char_limit(100),
         )
-        .id(id)
-        .right_aligned(rtl)
-        .char_limit(100),
-    );
+    } else {
+        hit
+    };
     truncate_utf16(&mut state.project_title, 100);
 
     // The reference `<input>` is DOM text on the opaque title-field fill, so Chromium
@@ -1512,10 +1526,20 @@ fn draw_title(
         );
         // `background-clip: padding-box` composites the fill (which may be the translucent
         // `$project-title-inactive`) over `$menu-bar-background` before the glyphs land.
-        let surface = bar_surface(theme).map(|bar| label_text::over(bar, background));
-        if let Some(background) = surface {
-            let surface = label_text::Surface::new(text_color, background, padding_box);
-            label_text::paint_opaque_at(ui.painter(), position, &layout, title_style, surface);
+        let ink = ui.painter().with_clip_rect(padding_box);
+        let field_background = background;
+        let painted = bar_surface(theme)
+            .map(|bar| {
+                let background = label_text::over(bar, field_background);
+                let surface = label_text::Surface::new(text_color, background, padding_box);
+                label_text::paint_opaque_at(ui.painter(), position, &layout, title_style, surface)
+                    .is_some()
+            })
+            .unwrap_or(false);
+        if !painted {
+            // Native builds and gradient accents have no opaque LCD tile; the unfocused
+            // `TextEdit` used to paint this run itself, so paint it here.
+            layout.paint(&ink, position, text_color);
         }
     }
 
