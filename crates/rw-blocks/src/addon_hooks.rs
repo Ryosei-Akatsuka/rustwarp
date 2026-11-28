@@ -76,21 +76,13 @@ impl Editor {
         self.zoom = self.zoom.clamp(self.min_zoom(), self.max_zoom());
 
         if !settings.enabled("hide-flyout") {
-            if self.hide_flyout_active {
-                let shift = if rtl { -FLYOUT_WIDTH } else { FLYOUT_WIDTH };
-                self.pan.x -= shift;
-                self.hide_flyout_active = false;
-            }
+            self.hide_flyout_active = false;
             self.flyout_lock = None;
             self.flyout_progress = 1.0;
             self.flyout_close_on_release = false;
             return;
         }
-        if !self.hide_flyout_active {
-            let shift = if rtl { -FLYOUT_WIDTH } else { FLYOUT_WIDTH };
-            self.pan.x += shift;
-            self.hide_flyout_active = true;
-        }
+        self.hide_flyout_active = true;
         let mode = settings.string_setting("hide-flyout", "toggle");
         let mut locked = *self
             .flyout_lock
@@ -557,7 +549,9 @@ impl Editor {
             return false;
         };
         let center = block.bounds.center();
-        self.pan = self.workspace_rect.size() * 0.45 - center.to_vec2() * self.zoom;
+        self.pan = self.workspace_rect.size() * 0.45
+            - self.hide_flyout_origin_offset
+            - center.to_vec2() * self.zoom;
         self.selected_block = Some(id.to_owned());
         self.flash_pending = Some(id.to_owned());
         true
