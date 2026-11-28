@@ -2,9 +2,10 @@
 # Rules are ordered from general to specific so exact paths take precedence.
 #
 # Every router page type and every wildcard `/<id>…` route serves the same
-# `index.html` shell (see `_redirects`), and those routes cannot be enumerated,
-# so the origin-wide default is `Cache-Control: no-cache`. The content-hashed
-# asset rules below detach it and take the immutable value instead.
+# `index.html` shell (through Pages' SPA fallback; `_redirects` is intentionally
+# empty), and those routes cannot be enumerated, so the origin-wide default is
+# `Cache-Control: no-cache`. The content-hashed asset rules below detach it and
+# take the immutable value instead.
 
 /*
   Document-Isolation-Policy: isolate-and-credentialless
