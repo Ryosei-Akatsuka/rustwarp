@@ -414,10 +414,16 @@ mod desktop {
             "missing_assets": missing,
         });
         if !missing.is_empty() {
+            let preview = missing.iter().take(10).cloned().collect::<Vec<_>>().join("; ");
+            report["diagnostics"] = json!(missing);
+            let report_path = args.out_dir.join("report.json");
+            let _ = std::fs::write(
+                &report_path,
+                serde_json::to_vec_pretty(&report).unwrap_or_default(),
+            );
             return Err(format!(
-                "{} assets failed to render: {}",
-                missing.len(),
-                missing.join("; ")
+                "{} assets failed to render: {preview}",
+                missing.len()
             ));
         }
 
