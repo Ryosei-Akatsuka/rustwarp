@@ -209,6 +209,13 @@ pub fn show(
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                     Color32::WHITE,
                 );
+                // A textured mesh is rasterized without feathering (egui only antialiases path
+                // shapes), so the fitted rect's sub-pixel margin would snap outward and paint a
+                // fully opaque edge column. Blend the panel behind the thumbnail over the partial
+                // columns/rows to reproduce the browser's edge coverage: at the canonical 4:3
+                // backdrop that is the 0.33px margin the reference paints at 1205/1206 and
+                // 1265/1266.
+                blend_fractional_margins(&painter, fitted, card_bg);
             }
             Ok(egui::load::TexturePoll::Pending { .. }) => {
                 ui.ctx().request_repaint();
@@ -458,6 +465,68 @@ fn paint_label(painter: &egui::Painter, rect: Rect, text: &str, label: LabelStyl
         return;
     }
     widgets::draw_text_truncated(painter, rect, text, label.size, label.color, label.bold);
+}
+
+/// Blend `background` over the partial pixel columns/rows of a painted image.
+///
+/// egui rasterizes `painter.image` as a four-vertex mesh, which has no edge feathering, so a
+/// fractional image edge is drawn as a fully opaque pixel. Chromium instead blends the image with
+/// whatever is behind it by the exact sub-pixel coverage, which is what the reference `<img>`
+/// does at `.costume-canvas` (`stage-selector.css:85-95`). Overlaying `background` at the missing
+/// coverage reproduces `image * coverage + background * (1 - coverage)`.
+fn blend_fractional_margins(painter: &egui::Painter, fitted: Rect, background: Color32) {
+    let mut blend = |rect: Rect, coverage: f32| {
+        if coverage <= 0.0005 {
+            return;
+        }
+        let alpha = (coverage.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let [r, g, b, _] = background.to_srgba_unmultiplied();
+        painter.rect_filled(
+            rect,
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(r, g, b, alpha),
+        );
+    };
+    let left = fitted.left().floor();
+    if fitted.left() > left {
+        blend(
+            Rect::from_min_max(
+                Pos2::new(left, fitted.top().floor()),
+                Pos2::new(left + 1.0, fitted.bottom().ceil()),
+            ),
+            fitted.left() - left,
+        );
+    }
+    let right = fitted.right().floor();
+    if fitted.right() > right {
+        blend(
+            Rect::from_min_max(
+                Pos2::new(right, fitted.top().floor()),
+                Pos2::new(right + 1.0, fitted.bottom().ceil()),
+            ),
+            1.0 - (fitted.right() - right),
+        );
+    }
+    let top = fitted.top().floor();
+    if fitted.top() > top {
+        blend(
+            Rect::from_min_max(
+                Pos2::new(fitted.left().ceil(), top),
+                Pos2::new(fitted.right().floor(), top + 1.0),
+            ),
+            fitted.top() - top,
+        );
+    }
+    let bottom = fitted.bottom().floor();
+    if fitted.bottom() > bottom {
+        blend(
+            Rect::from_min_max(
+                Pos2::new(fitted.left().ceil(), bottom),
+                Pos2::new(fitted.right().floor(), bottom + 1.0),
+            ),
+            1.0 - (fitted.bottom() - bottom),
+        );
+    }
 }
 
 /// Width / height ratio from a PNG's `IHDR` chunk, if it is a well-formed PNG.
