@@ -1055,12 +1055,16 @@ async function checkZebraStriping(baseUrl, browser) {
             (r, g, b) => r > 215 && g > 215 && b > 215
         ).matches;
 
+        // The pre-B11 bug dims text to ~102 gray, which leaves 0 pixels above 215. The exact count of
+        // bright pixels depends on glyph rasterization (PR #51's quarter-pixel atlas yields 13 on
+        // "forever" at this zoom), so only require a few to tell crisp text from dimmed text.
+        const MIN_CRISP_WHITE_TEXT_PX = 5;
         const stripingActive = outerOrange.matches >= 200 && innerStriped.matches >= 150;
-        const textNotShaded = crispWhiteTextPx >= 20;
+        const textNotShaded = crispWhiteTextPx >= MIN_CRISP_WHITE_TEXT_PX;
         const pass = stripingActive && textNotShaded && diag.pageErrors.length === 0;
         const reasons = [];
         if (!stripingActive) reasons.push(`zebra striping not detected (outer=${outerOrange.matches}, innerDark=${innerStriped.matches})`);
-        if (!textNotShaded) reasons.push(`inner striped block text was shaded/dimmed (crispWhiteTextPx=${crispWhiteTextPx} < 20)`);
+        if (!textNotShaded) reasons.push(`inner striped block text was shaded/dimmed (crispWhiteTextPx=${crispWhiteTextPx} < ${MIN_CRISP_WHITE_TEXT_PX})`);
 
         return checkResult(
             'b11x_zebra_striping',

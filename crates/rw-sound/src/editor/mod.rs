@@ -938,7 +938,14 @@ impl Editor {
 
         let painter = ui.painter().clone();
         // 1 行目: 名前 + undo/redo + ツール
-        let color = theme.text_primary;
+        // The name label and info row inherit CanvasText via color-scheme.
+        // scratch-gui components/forms/label.css:20-38, components/sound-editor/sound-editor.css:252-262,
+        // lib/themes/global-styles.css:6-8, lib/themes/gui/{light,dark}.js:2
+        let color = if theme.mode == rw_theme::Mode::Dark {
+            Color32::WHITE
+        } else {
+            Color32::BLACK
+        };
         let (anchor, align) = layout.text_anchor(layout.row1, true);
         text::paint_aligned(&painter, anchor, align, &label, FONT_TINY.bold(), color);
         if let Some(action) = self.draw_name_input(ui, &layout, theme) {

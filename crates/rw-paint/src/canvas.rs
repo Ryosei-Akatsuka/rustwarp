@@ -7,12 +7,11 @@ use rw_addons::paint::{SnapGuide, StageColorPatch};
 use rw_theme::Theme;
 
 use crate::{
-    editor::{Action, AnchorRef, Document, Editor, GestureKind, Handle, Mode, Selection, View},
+    editor::{Action, AnchorRef, DEFAULT_ZOOM, Document, Editor, GestureKind, Handle, Mode, Selection, View},
     geometry, vector, workspace,
 };
 
 const MIN_ZOOM: f64 = 0.333; // scratch-paint helper/view.js:21 (OUTERMOST_ZOOM_LEVEL = 0.333)
-const DEFAULT_ZOOM: f64 = 0.5; // scratch-paint helper/view.js:158 (resetZoom: zoom = .5)
 const ZOOM_INCREMENT: f64 = 0.5; // scratch-paint containers/paint-editor.jsx:76-78 (ZOOM_INCREMENT = 0.5)
 const WHEEL_ZOOM_DIVISOR: f32 = 500.0; // scratch-paint containers/scrollable-canvas.jsx:147 (-deltaY / 500)
 const DOUBLE_CLICK_SECONDS: f64 = 0.25; // scratch-paint helper/selection-tools/select-tool.js:23-25 (DOUBLE_CLICK_MILLIS = 250)

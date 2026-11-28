@@ -4,7 +4,7 @@ use egui::Color32;
 use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 use resvg::{tiny_skia, usvg};
 
-use crate::{ARTBOARD, fonts, geometry, text_raster, workspace};
+use crate::{ARTBOARD, fonts, geometry, text_raster};
 
 /// Hard cap on SVG element nesting depth to prevent stack overflow in `usvg` / `Element` recursion.
 pub(crate) const MAX_SVG_DEPTH: usize = 128;
@@ -1527,21 +1527,18 @@ impl Vector {
 
     fn svg(
         &self,
-        view_box_origin: [f64; 2],
+        crop_origin: Point,
         size: [f64; 2],
         transform: Affine,
         annotate: bool,
         crisp: bool,
         render_project: Option<&fonts::ProjectFonts>,
     ) -> String {
-        let [vx, vy] = view_box_origin;
         let [width, height] = size;
-        let vx = format_num(vx);
-        let vy = format_num(vy);
         let w = format_num(width);
         let h = format_num(height);
         let mut output = format!(
-            "<svg version=\"1.1\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{w}\" height=\"{h}\" viewBox=\"{vx},{vy},{w},{h}\""
+            "<svg version=\"1.1\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{w}\" height=\"{h}\" viewBox=\"0,0,{w},{h}\""
         );
         if crisp {
             output.push_str(" shape-rendering=\"crispEdges\"");
@@ -1554,6 +1551,14 @@ impl Vector {
         output.push('>');
         for res in &self.resources {
             res.write(&mut output);
+        }
+        let wrap_crop = !annotate && !self.items.is_empty();
+        if wrap_crop {
+            // scratch-paint hocs/update-image-hoc.jsx:150-156 exports a translated painting layer.
+            // Keep the translation outside the artwork groups and unwrap it on import.
+            let x = format_num(-crop_origin.x);
+            let y = format_num(-crop_origin.y);
+            let _ = write!(output, "<g transform=\"translate({x},{y})\"><g>");
         }
         for (index, item) in self.items.iter().enumerate() {
             if annotate {
@@ -1576,6 +1581,9 @@ impl Vector {
                     .write(&mut output);
             }
         }
+        if wrap_crop {
+            output.push_str("</g></g>");
+        }
         output.push_str("</svg>");
         output
     }
@@ -1594,7 +1602,7 @@ impl Vector {
         crisp: bool,
     ) -> Result<usvg::Tree, String> {
         let svg = self.svg(
-            [0.0, 0.0],
+            Point::ORIGIN,
             [self.board.width(), self.board.height()],
             Affine::IDENTITY,
             true,
@@ -1620,46 +1628,34 @@ impl Vector {
                 (art, padding) => art.or(padding),
             }
         }))
-        .map(|bounds| bounds.intersect(workspace(clean.board)))
         .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0);
         let Some(bounds) = bounds else {
             return (
-                Self::default().svg([0.0, 0.0], [0.0, 0.0], Affine::IDENTITY, false, false, None),
+                Self::default().svg(
+                    Point::ORIGIN,
+                    [0.0, 0.0],
+                    Affine::IDENTITY,
+                    false,
+                    false,
+                    None,
+                ),
                 Point::ORIGIN,
             );
         };
-        let origin = bounds.origin();
-        // When a top-level `<g>` group is unmoved in original SVG coordinates (`scale(0.5) * item.transform == I`),
-        // express the crop via `viewBox="{ox},{oy},{w},{h}"` rather than attaching a synthetic
-        // translation matrix to `<g>`. Both `SVGSkin.js` and `Vector::import` subtract `(viewBox.x, viewBox.y)`
-        // from `rotationCenter`, preserving exact Stage placement and zero round-trip drift.
-        let preserve_group_coords = clean
-            .items
-            .iter()
-            .any(|item| item.node.tag == "g" && is_identity_affine(Affine::scale(0.5) * item.transform));
-        let (view_box_origin, transform, center) = if preserve_group_coords {
-            (
-                [origin.x / 2.0, origin.y / 2.0],
-                Affine::scale(0.5),
-                (clean.board.center().to_vec2() * 0.5).to_point(),
-            )
-        } else {
-            (
-                [0.0, 0.0],
-                Affine::scale(0.5) * Affine::translate(-origin.to_vec2()),
-                ((clean.board.center() - origin) * 0.5).to_point(),
-            )
-        };
+        // scratch-paint hocs/update-image-hoc.jsx:123-159 removes the workspace mask,
+        // exports drawn bounds at half scale, and measures the pivot from the crop origin.
+        let svg_scale = Affine::scale(0.5);
+        let origin = svg_scale * bounds.origin();
         (
             clean.svg(
-                view_box_origin,
+                origin,
                 [bounds.width() / 2.0, bounds.height() / 2.0],
-                transform,
+                svg_scale,
                 false,
                 false,
                 None,
             ),
-            center,
+            (svg_scale * clean.board.center() - origin).to_point(),
         )
     }
 
@@ -2565,29 +2561,45 @@ fn svg_node(tree: &usvg::Tree, index: usize) -> Option<&usvg::Node> {
 /// Stroke-inclusive visual bounding box (used for SVG export `width`/`height`/`viewBox`,
 /// viewport fitting, and hit-test broadphase).
 pub(crate) fn visual_bounds(tree: &usvg::Tree, index: usize) -> Option<Rect> {
-    let bounds = svg_node(tree, index)?.abs_layer_bounding_box()?;
+    node_bounds(svg_node(tree, index)?, true)
+}
+
+/// Stroke-free geometry bounding box (used for selection box handles, resize pivot/ratio math,
+/// and `paint-snap` object bounds, matching Paper.js `item.bounds`).
+pub(crate) fn geometry_bounds(tree: &usvg::Tree, index: usize) -> Option<Rect> {
+    node_bounds(svg_node(tree, index)?, false)
+}
+
+fn node_bounds(node: &usvg::Node, include_stroke: bool) -> Option<Rect> {
+    let bounds = match node {
+        usvg::Node::Group(group) if include_stroke && !group.filters().is_empty() => {
+            group.abs_layer_bounding_box().to_rect()
+        }
+        // usvg gives empty groups a fallback layer box at the origin. Visit children so
+        // one empty path or group cannot expand the artwork bounds.
+        usvg::Node::Group(group) => {
+            return union_bounds(
+                group.children().iter().filter_map(|child| node_bounds(child, include_stroke)),
+            );
+        }
+        usvg::Node::Path(path) if !path.is_visible() => return None,
+        usvg::Node::Image(image) if !image.is_visible() => return None,
+        _ if include_stroke => node.abs_stroke_bounding_box(),
+        _ => {
+            // A stroked line can have zero geometric width or height.
+            node.abs_stroke_bounding_box().to_non_zero_rect()?;
+            node.abs_bounding_box()
+        }
+    };
+    if include_stroke {
+        bounds.to_non_zero_rect()?;
+    }
     Some(Rect::new(
         bounds.left().into(),
         bounds.top().into(),
         bounds.right().into(),
         bounds.bottom().into(),
     ))
-}
-
-/// Stroke-free geometry bounding box (used for selection box handles, resize pivot/ratio math,
-/// and `paint-snap` object bounds, matching Paper.js `item.bounds`).
-pub(crate) fn geometry_bounds(tree: &usvg::Tree, index: usize) -> Option<Rect> {
-    let node = svg_node(tree, index)?;
-    // Skip invisible/empty items that have no layer bounding box.
-    let _ = node.abs_layer_bounding_box()?;
-    let b = node.abs_bounding_box();
-    let r = Rect::new(
-        b.left().into(),
-        b.top().into(),
-        b.right().into(),
-        b.bottom().into(),
-    );
-    (r.x0.is_finite() && r.y0.is_finite() && r.x1.is_finite() && r.y1.is_finite()).then_some(r)
 }
 
 /// Alias kept for callers that need visual bounds (tests / export).
@@ -2758,6 +2770,40 @@ pub(crate) type Scene = Arc<usvg::Tree>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn moving_dangos_yellow_piece_exports_tight_bounds_and_keeps_the_pivot() {
+        use crate::default_costume::{DANGO, ROTATION_CENTER};
+
+        let mut vector = Vector::import(DANGO, ROTATION_CENTER, ARTBOARD).unwrap();
+        let yellow = vector
+            .items
+            .iter_mut()
+            .find(|item| item.node.get("fill") == Some("#ffd983"))
+            .unwrap();
+        // Delta measured in the TurboWarp audit SVG; paper-canvas.jsx:293 imports at 2x.
+        yellow.apply_transform(Affine::translate((2.0 * 16.17658, 2.0 * 5.39219)));
+
+        let tree = vector.tree().unwrap();
+        let (svg, center) = vector.export(Some(&tree));
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let root = document.root_element();
+        let size = ["width", "height"]
+            .map(|attr| root.attribute(attr).unwrap().parse::<f64>().unwrap());
+        let view_box = parse_view_box(root.attribute("viewBox").unwrap()).unwrap();
+        assert_eq!(view_box, [0.0, 0.0, size[0], size[1]]);
+        // Measured in 120-after-small-move-tw.sb3 from the audit.
+        assert!((size[0] - 65.53276).abs() < 0.001, "size={size:?}");
+        assert!((size[1] - 117.72954).abs() < 0.001, "size={size:?}");
+        assert!(center.distance(ROTATION_CENTER) < 0.001, "center={center:?}");
+
+        let reopened = Vector::import(&svg, center, ARTBOARD).unwrap();
+        let reopened_tree = reopened.tree().unwrap();
+        assert_eq!(reopened.items.len(), vector.items.len());
+        let before = render(&tree, 480, 360, 0.5, 0.0, 0.0).unwrap();
+        let after = render(&reopened_tree, 480, 360, 0.5, 0.0, 0.0).unwrap();
+        assert_eq!(before.data(), after.data());
+    }
 
     #[test]
     fn svg_round_trip_preserves_pixels_and_separate_items() {
@@ -3092,10 +3138,10 @@ mod tests {
             "purple rect bottom-right corner should stay at (230,220): {exported}"
         );
         assert!(
-            exported.contains(r#"viewBox="4,4,472,352""#),
-            "viewBox should encode crop origin: {exported}"
+            exported.contains(r#"viewBox="0,0,472,352""#),
+            "viewBox should be relative to the crop origin: {exported}"
         );
-        assert_eq!(center, Point::new(240.0, 180.0));
+        assert_eq!(center, Point::new(236.0, 176.0));
 
         // Round-trip re-import must render pixel-identically with zero drift!
         let round_trip = Vector::import(&exported, center, ARTBOARD).unwrap();
