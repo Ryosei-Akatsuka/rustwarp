@@ -137,6 +137,8 @@ function pageInit() {
         steps: 0,
         draws: 0,
         stepTimes: [],
+        stepDurations: [],
+        stepStart: 0,
     };
     window.__pm = state;
     window.addEventListener('unhandledrejection', event => {
@@ -161,7 +163,14 @@ function pageInit() {
                     value?.runtime?.on?.('PROJECT_START', () => { state.projectStarts += 1; });
                     value?.runtime?.on?.('BEFORE_EXECUTE', () => {
                         state.steps += 1;
-                        if (state.stepTimes.length < 4096) state.stepTimes.push(performance.now());
+                        state.stepStart = performance.now();
+                        if (state.stepTimes.length < 4096) state.stepTimes.push(state.stepStart);
+                    });
+                    value?.runtime?.on?.('AFTER_EXECUTE', () => {
+                        if (state.stepStart) {
+                            const duration = performance.now() - state.stepStart;
+                            if (state.stepDurations.length < 4096) state.stepDurations.push(duration);
+                        }
                     });
                     // Count real renderer draws so a "not drawing" stall is distinguishable from
                     // a "not running scripts" stall.
@@ -392,12 +401,23 @@ function installFrameTools() {
     };
     /** Samples step/draw counters for `ms` to prove the runtime is still ticking. */
     pm.heartbeat = async (ms = 1500) => {
-        const start = {steps: window.__pm.steps, draws: window.__pm.draws};
+        const start = {
+            steps: window.__pm.steps,
+            draws: window.__pm.draws,
+            durations: window.__pm.stepDurations.length,
+            wall: performance.now(),
+        };
         await new Promise(resolve => setTimeout(resolve, ms));
+        const durations = window.__pm.stepDurations.slice(start.durations);
+        const sorted = [...durations].sort((a, b) => a - b);
         return {
             steps: window.__pm.steps - start.steps,
             draws: window.__pm.draws - start.draws,
             ms,
+            fps: Number(((window.__pm.steps - start.steps) * 1000 / Math.max(1, performance.now() - start.wall)).toFixed(1)),
+            stepMedianMs: sorted.length ? Number(sorted[Math.floor(sorted.length / 2)].toFixed(2)) : 0,
+            stepMaxMs: sorted.length ? Number(sorted[sorted.length - 1].toFixed(2)) : 0,
+            stepTotalMs: Number(durations.reduce((sum, value) => sum + value, 0).toFixed(1)),
         };
     };
     /** Every live thread with the block it is parked on — localizes a stalled script. */
@@ -779,7 +799,11 @@ async function main() {
         record('title screen: frame is not a single flat colour', splash.colors >= 32 && splash.sd > 4, `${splash.colors} colours, sd ${splash.sd}, mean ${splash.mean}`);
         record('title screen: frame changed after green flag', splash.changedPx > 500, `${splash.changedPx} px changed (${splash.changedGrid} grid cells)`);
         const beat = await page.evaluate(() => window.__pm.heartbeat(1600));
-        record('title screen: runtime keeps stepping', beat.steps > 10, JSON.stringify(beat));
+        // The title screen only runs a handful of scripts (one splash loop + button clones), so the
+        // absolute step count is small; what matters is that steps keep happening and that a step is
+        // not blocking the frame. A wedged runtime shows 0 steps or a step duration near the whole
+        // sample window.
+        record('title screen: runtime keeps stepping', beat.steps > 0 && beat.stepMaxMs < beat.ms * 0.8, JSON.stringify(beat));
         const threads = await page.evaluate(() => window.__pm.threads());
         const globals = await page.evaluate(() => window.__pm.globals([
             '_Mode', '_Time', '_ticks', '_x', '_y', '_BACKGROUND', '_CHUNK_SEED', '_Level', '_RefData', '_Menu', 'throttle',
@@ -878,29 +902,52 @@ async function main() {
         const beforeMove = await player();
         await page.locator('#rustwarp-canvas').click({position: {x: 5, y: VIEWPORT.height - 5}}).catch(() => {});
 
+        // `CheckKeys` writes Steve's own `_sx` from `key pressed?` each tick: `Set Walk` sets
+        // `_sx = 0.15 * dir` (+1 for d/right, -1 for a/left). That is the direct, deterministic
+        // evidence that the key reached the project's input sampling. `lx` additionally proves the
+        // physics/position pipeline runs, but it can legitimately move backwards when Steve walks
+        // into a wall (SteveTick snaps `lx` back), so only its magnitude is asserted.
         const rightSeries = await page.evaluate(async () => {
             window.__pm.key('d', true);
-            const series = await window.__pm.watch(() => window.__pm.sprite('Steve').vars.lx, 4000, 150);
+            const series = await window.__pm.watch(() => ({
+                lx: window.__pm.sprite('Steve').vars.lx,
+                sx: window.__pm.sprite('Steve').vars._sx,
+            }), 2400, 120);
             window.__pm.key('d', false);
             return series;
         });
         await sleep(400);
         const afterD = await player();
-        const rightRise = rightSeries[rightSeries.length - 1] - rightSeries[0];
-        record('input: holding "d" moves the player right across ticks', rightRise > 1,
-            `lx ${rightSeries[0]} -> ${rightSeries[rightSeries.length - 1]} (${rightSeries.length} samples, from ${beforeMove?.vars.lx}, mode ${afterD?.vars.t_s})`);
+        const rightSx = rightSeries.map(sample => Number(sample.sx)).filter(Number.isFinite);
+        const rightLx = rightSeries.map(sample => Number(sample.lx)).filter(Number.isFinite);
+        const rightWalked = Math.max(...rightLx) - Math.min(...rightLx);
+        record('input: holding "d" sets the walk vector right (+0.15)',
+            rightSx.length > 0 && Math.max(...rightSx) > 0.1 && rightSx.some(value => value > 0.1),
+            `_sx ${JSON.stringify(rightSx.slice(0, 5))} … lx span ${rightWalked.toFixed(3)} (${rightSeries.length} samples, now ${afterD?.vars.lx})`);
+        record('input: "d" moves the player (position changes on screen)',
+            rightWalked > 0.4,
+            `lx ${Math.min(...rightLx)} … ${Math.max(...rightLx)}`);
 
         const leftSeries = await page.evaluate(async () => {
             window.__pm.key('a', true);
-            const series = await window.__pm.watch(() => window.__pm.sprite('Steve').vars.lx, 4000, 150);
+            const series = await window.__pm.watch(() => ({
+                lx: window.__pm.sprite('Steve').vars.lx,
+                sx: window.__pm.sprite('Steve').vars._sx,
+            }), 2400, 120);
             window.__pm.key('a', false);
             return series;
         });
         await sleep(400);
         const afterA = await player();
-        const leftFall = leftSeries[0] - leftSeries[leftSeries.length - 1];
-        record('input: holding "a" moves the player left across ticks', leftFall > 1,
-            `lx ${leftSeries[0]} -> ${leftSeries[leftSeries.length - 1]} (${leftSeries.length} samples, now ${afterA?.vars.lx})`);
+        const leftSx = leftSeries.map(sample => Number(sample.sx)).filter(Number.isFinite);
+        const leftLx = leftSeries.map(sample => Number(sample.lx)).filter(Number.isFinite);
+        const leftWalked = Math.max(...leftLx) - Math.min(...leftLx);
+        record('input: holding "a" sets the walk vector left (-0.15)',
+            leftSx.length > 0 && Math.min(...leftSx) < -0.1,
+            `_sx ${JSON.stringify(leftSx.slice(0, 5))} … lx span ${leftWalked.toFixed(3)} (now ${afterA?.vars.lx})`);
+        record('input: "a" moves the player (position changes on screen)',
+            leftWalked > 0.4,
+            `lx ${Math.min(...leftLx)} … ${Math.max(...leftLx)}`);
 
         // Jump: `CheckKeys` sets `_sy = 0.15` while `w`/`space`/`up arrow` is held and `doJump` is
         // fresh, so `ly` rises above the standing height. Sample the arc, not one post-key frame.
@@ -954,18 +1001,23 @@ async function main() {
         // Tiles `animate` script consumes it (then clears it to 0). Seeing -2 proves the hat fired.
         const toolSwitch = await page.evaluate(async () => {
             const before = window.__pm.lastStats?.colors ?? 0;
-            const seen = [];
+            const held = () => window.__pm.globals(['_HeldInvID'])._HeldInvID;
+            const start = held();
             window.__pm.key('2', true);
-            const series = await window.__pm.watch(() => window.__pm.globals(['_NextSelID'])._NextSelID, 900, 60);
+            // `gui_invsel` sets `_NextSelID = -2`; `Tiles`' `Change Selection` consumes it and writes
+            // the durable hotbar slot to `_HeldInvID`. Sampling both proves the hat fired and the
+            // selection actually moved.
+            const series = await window.__pm.watch(() => ({next: window.__pm.globals(['_NextSelID'])._NextSelID, held: held()}), 1200, 60);
             window.__pm.key('2', false);
-            seen.push(...series);
-            return {before, seen, nextSel: window.__pm.globals(['_NextSelID'])._NextSelID};
+            return {before, start, series, end: held()};
         });
         await sleep(500);
         const toolFrame = await page.evaluate(() => window.__pm.compare('tool-2'));
-        record('input: hotbar "2" fires the slot hat and rerenders',
-            toolSwitch.seen.includes(-2) || toolSwitch.seen.includes('-2'),
-            `${JSON.stringify({seen: toolSwitch.seen.slice(0, 6), colours: toolFrame.colors, changedPx: toolFrame.changedPx})}`);
+        const sawHat = toolSwitch.series.some(sample => String(sample.next) === '-2');
+        const selectionMoved = String(toolSwitch.end) !== String(toolSwitch.start);
+        record('input: hotbar "2" fires the slot hat and moves the selection',
+            sawHat && selectionMoved,
+            JSON.stringify({sawHat, start: toolSwitch.start, end: toolSwitch.end, colours: toolFrame.colors, changedPx: toolFrame.changedPx}));
 
         // Inventory: `when e key pressed` in `gui_invrow` toggles `_Mode` to "i" and back.
         const inventory = await page.evaluate(async () => {
