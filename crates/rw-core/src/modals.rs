@@ -592,6 +592,10 @@ pub struct LibraryUiState {
     pub can_display: bool,
     pub hovered: Option<usize>,
     pub playing: Option<usize>,
+    /// Sound Library card index hovered on the previous frame (edge-triggered preview).
+    pub last_hovered_sound: Option<usize>,
+    /// Last ready sprite thumbnail URL on the hovered card (prevents white flash while pending).
+    pub last_sprite_tex_url: Option<String>,
     /// ホバー中に 300ms ごとに切り替わるコマのインデックス。
     pub icon_index: usize,
     /// `ctx.input(|i| i.time)` と同じ時計。
@@ -612,6 +616,8 @@ impl Default for LibraryUiState {
             can_display: false,
             hovered: None,
             playing: None,
+            last_hovered_sound: None,
+            last_sprite_tex_url: None,
             icon_index: 0,
             next_rotate_at: 0.0,
             scroll_to_top: true,
@@ -766,17 +772,45 @@ impl Default for RestorePointState {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct SoundRecorderState {
     pub ready: bool,
     pub recording: bool,
     pub has_samples: bool,
     pub encoding: bool,
+    pub playing: bool,
     pub level: f32,
+    pub live_levels: Vec<f32>,
     pub levels: Vec<f32>,
-    pub trim_start: f32,
-    pub trim_end: f32,
+    pub sample_rate: u32,
+    pub sample_count: usize,
+    pub trim_start: f64,
+    pub trim_end: f64,
+    pub playhead: Option<f64>,
+    pub playback_started_at: Option<f64>,
     pub error: Option<String>,
+}
+
+impl Default for SoundRecorderState {
+    fn default() -> Self {
+        Self {
+            ready: false,
+            recording: false,
+            has_samples: false,
+            encoding: false,
+            playing: false,
+            level: 0.0,
+            live_levels: Vec::new(),
+            levels: Vec::new(),
+            sample_rate: 0,
+            sample_count: 0,
+            trim_start: 0.0,
+            trim_end: 1.0,
+            playhead: None,
+            playback_started_at: None,
+            error: None,
+        }
+    }
 }
 
 /// すべてのオーバーレイの状態。`AppState::modals` に入る。

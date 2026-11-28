@@ -13,8 +13,8 @@ struct Playback {
     started_at: f64,
     wall_started_at: f64,
     buffer_duration: f64,
-    trim_start: f32,
-    trim_end: f32,
+    trim_start: f64,
+    trim_end: f64,
     #[cfg(target_arch = "wasm32")]
     source: web_sys::AudioBufferSourceNode,
     #[cfg(target_arch = "wasm32")]
@@ -35,7 +35,7 @@ pub struct Player {
 impl Player {
     /// `AudioBufferPlayer.play(trimStart, trimEnd, ...)`。
     /// `trim_start`/`trim_end` は 0..1、`trim_end > trim_start` を前提とする。
-    pub fn play(&mut self, buffer: &AudioBuffer, trim_start: f32, trim_end: f32) {
+    pub fn play(&mut self, buffer: &AudioBuffer, trim_start: f64, trim_end: f64) {
         self.stop();
         let buffer_duration = buffer.duration();
         if buffer_duration <= 0.0 || buffer.samples.is_empty() {
@@ -50,7 +50,7 @@ impl Player {
         #[cfg(target_arch = "wasm32")]
         let (source, ended, onended) = {
             if self.context.is_none() {
-                if let Some(shared) = shared_vm_audio_context() {
+                if let Some(shared) = shared_editor_audio_context() {
                     self.context = Some(shared);
                     self.owns_context = false;
                 } else if let Ok(created) = web_sys::AudioContext::new() {
@@ -103,7 +103,7 @@ impl Player {
     /// JS は `requestAnimationFrame` ごとに `percentage + trimStart` を通知し、
     /// `trimEnd` に達すると停止する。AudioContext が `suspended` のまま動かない環境でも
     /// 壁時計フォールバックと `onended` で終端停止を保証する。
-    pub fn poll(&mut self) -> Option<f32> {
+    pub fn poll(&mut self) -> Option<f64> {
         let playback = self.playback.as_ref()?;
         #[cfg(target_arch = "wasm32")]
         if playback.ended.get() {
@@ -125,13 +125,13 @@ impl Player {
         } else {
             wall_elapsed
         };
-        let play_duration = playback.buffer_duration * f64::from(playback.trim_end - playback.trim_start);
+        let play_duration = playback.buffer_duration * (playback.trim_end - playback.trim_start);
         if wall_elapsed > play_duration + 0.25 {
             self.stop();
             return None;
         }
         let percentage = elapsed / playback.buffer_duration;
-        let playhead = percentage as f32 + playback.trim_start;
+        let playhead = percentage + playback.trim_start;
         if playhead < playback.trim_end {
             Some(playhead)
         } else {
@@ -182,13 +182,13 @@ impl Drop for Player {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn shared_vm_audio_context() -> Option<web_sys::AudioContext> {
+fn shared_editor_audio_context() -> Option<web_sys::AudioContext> {
     use wasm_bindgen::{JsCast, JsValue};
     let window = web_sys::window()?;
-    let vm = js_sys::Reflect::get(&window, &JsValue::from_str("vm")).ok()?;
-    let runtime = js_sys::Reflect::get(&vm, &JsValue::from_str("runtime")).ok()?;
-    let audio = js_sys::Reflect::get(&runtime, &JsValue::from_str("audioEngine")).ok()?;
-    let ctx = js_sys::Reflect::get(&audio, &JsValue::from_str("audioContext")).ok()?;
+    let host = js_sys::Reflect::get(&window, &JsValue::from_str("rustwarpHost")).ok()?;
+    let getter = js_sys::Reflect::get(&host, &JsValue::from_str("getEditorAudioContext")).ok()?;
+    let func = getter.dyn_ref::<js_sys::Function>()?;
+    let ctx = func.call0(&host).ok()?;
     ctx.dyn_into::<web_sys::AudioContext>().ok()
 }
 
@@ -196,8 +196,8 @@ fn shared_vm_audio_context() -> Option<web_sys::AudioContext> {
 fn start_webaudio(
     context: &web_sys::AudioContext,
     buffer: &AudioBuffer,
-    trim_start: f32,
-    trim_end: f32,
+    trim_start: f64,
+    trim_end: f64,
 ) -> Option<(
     web_sys::AudioBufferSourceNode,
     Rc<Cell<bool>>,
@@ -232,8 +232,8 @@ fn start_webaudio(
         Some(onended.as_ref().unchecked_ref()),
     );
     let duration = buffer.duration();
-    let offset = duration * trim_start as f64;
-    let play_duration = duration * (trim_end - trim_start) as f64;
+    let offset = duration * trim_start;
+    let play_duration = duration * (trim_end - trim_start);
     source
         .start_with_when_and_grain_offset_and_grain_duration(0.0, offset, play_duration)
         .ok()?;

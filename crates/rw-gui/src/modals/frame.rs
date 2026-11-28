@@ -234,7 +234,9 @@ pub fn modal<R>(
                         vec2(140.0, HEADER_HEIGHT),
                     )
                 };
-                let resp = ui.interact(button, ui.scope_id().with("modal-back"), Sense::click());
+                let resp = ui
+                    .interact(button, ui.scope_id().with("modal-back"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 if rtl {
                     let icon_rect = Rect::from_center_size(
                         pos2(button.right() - 12.0, button.center().y),
@@ -286,8 +288,9 @@ pub fn modal<R>(
                             vec2(76.0, 24.0),
                         )
                     };
-                    let resp =
-                        ui.interact(help_rect, ui.scope_id().with("modal-help"), Sense::click());
+                    let resp = ui
+                        .interact(help_rect, ui.scope_id().with("modal-help"), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if rtl {
                         egui::Image::new(rw_theme::gui_asset!("lib/assets/icon--help.svg"))
                             .paint_at(
@@ -362,7 +365,9 @@ pub fn close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str) -> bool 
         header.right() - 16.0 - 14.0
     };
     let button = Rect::from_center_size(pos2(cx, header.center().y), vec2(36.0, 36.0));
-    let resp = ui.interact(button, ui.scope_id().with(id), Sense::click());
+    let resp = ui
+        .interact(button, ui.scope_id().with(id), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = resp.hovered();
     let size = if hovered { 30.0 } else { 28.0 };
     let center = button.center();
@@ -378,7 +383,7 @@ pub fn close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str) -> bool 
 
     // icon--close.svg は「＋」で、CSS で 45° 回転される。12x12 の × を直接描く。
     let r = 6.0;
-    let stroke = Stroke::new(2.0, Color32::WHITE);
+    let stroke = Stroke::new(2.0, pal.header_foreground);
     ui.painter()
         .line_segment([center + vec2(-r, -r), center + vec2(r, r)], stroke);
     ui.painter()

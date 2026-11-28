@@ -6,7 +6,7 @@ import {BitmapAdapter} from '@turbowarp/scratch-svg-renderer';
 
 import {assetMethods, emitCostumeAsset, emitCostumeThumbnail, emitSoundData, emitSoundSamples, getTarget} from './assets.js';
 import {assetActions} from './asset-actions.js';
-import {audioMethods} from './editor-audio.js';
+import {audioMethods, getEditorAudioContext} from './editor-audio.js';
 import {editorActions} from './editor-actions.js';
 import {download, withExtension} from './download.js';
 import {connectEvents} from './events.js';
@@ -253,30 +253,40 @@ export function createHost(editorCanvas) {
     try {
         const audioEngine = new AudioEngine();
         vm.attachAudioEngine(audioEngine);
+    } catch (error) {
+        console.warn('[RustWarp] Audio initialization failed:', error);
+    }
+    const editorAudio = getEditorAudioContext();
+    const audioSupported = Boolean(vm.runtime.audioEngine && editorAudio);
+    emit('audioSupportChanged', {supported: audioSupported});
+    if (vm.runtime.audioEngine?.audioContext || editorAudio) {
         // Unlock WebAudio on capture-phase user gestures even when eframe calls stopPropagation.
+        const contextsToUnlock = () => [vm.runtime.audioEngine?.audioContext, getEditorAudioContext()].filter(Boolean);
         const detachAudioUnlock = () => {
             window.removeEventListener('pointerdown', unlockAudio, true);
+            window.removeEventListener('mousedown', unlockAudio, true);
             window.removeEventListener('keydown', unlockAudio, true);
             window.removeEventListener('touchstart', unlockAudio, true);
         };
         const unlockAudio = () => {
-            const ctx = vm.runtime.audioEngine?.audioContext;
-            if (!ctx) return;
-            if (ctx.state === 'running') {
+            const list = contextsToUnlock();
+            if (list.length === 0) return;
+            if (list.every(ctx => ctx.state === 'running')) {
                 detachAudioUnlock();
                 return;
             }
-            if (ctx.state === 'suspended') {
-                Promise.resolve(ctx.resume()).then(() => {
-                    if (ctx.state === 'running') detachAudioUnlock();
-                }).catch(() => {});
+            for (const ctx of list) {
+                if (ctx.state === 'suspended') {
+                    Promise.resolve(ctx.resume()).then(() => {
+                        if (contextsToUnlock().every(c => c.state === 'running')) detachAudioUnlock();
+                    }).catch(() => {});
+                }
             }
         };
         window.addEventListener('pointerdown', unlockAudio, {capture: true, passive: true});
+        window.addEventListener('mousedown', unlockAudio, {capture: true, passive: true});
         window.addEventListener('keydown', unlockAudio, {capture: true, passive: true});
         window.addEventListener('touchstart', unlockAudio, {capture: true, passive: true});
-    } catch (error) {
-        reportError(error, 'Audio initialization');
     }
     for (const font of ['Helvetica Neue', 'Helvetica', 'Arial']) vm.runtime.fontManager.restrictFont(font);
     vm.runtime.fontManager.on('change', () => {
@@ -440,6 +450,7 @@ export function createHost(editorCanvas) {
 
     let precompileTimer = null;
     let startingGreenFlag = false;
+    let audio = null;
 
     async function loadProject(data, nextTitle = 'Project', nextId = null, opts = {}) {
         const creating = data === defaultProject;
@@ -467,6 +478,8 @@ export function createHost(editorCanvas) {
         holdingBinary = true;
         renderer._rwResetPrehydrate?.();
         stage.finishPress();
+        audio?.stopSoundPreview();
+        audio?.['soundRecorder.cancel']?.();
         vm.quit();
         try {
             const fastStatus = await tryFastLoadSb3(vm, data, json => security.precheckProjectJson(json));
@@ -631,7 +644,7 @@ export function createHost(editorCanvas) {
 
     const assets = assetMethods(vm);
     const actions = assetActions(vm, assets, enqueue, editor.rememberDeletion);
-    const audio = audioMethods(vm, emit, assets.addSound);
+    audio = audioMethods(vm, emit, assets.addSound);
     const loadExtension = async (value, unsandboxed) => {
         if (typeof unsandboxed === 'boolean') {
             security.trustCustomExtension(value, unsandboxed);
@@ -904,6 +917,7 @@ export function createHost(editorCanvas) {
         },
         stopAll: () => {
             stage.finishPress();
+            audio.stopSoundPreview();
             vm.stopAll();
         },
         setEditingTarget: ({id}) => vm.setEditingTarget(getTarget(vm, id).id),
@@ -1038,6 +1052,7 @@ export function createHost(editorCanvas) {
                 );
             });
         },
+        getEditorAudioContext,
     };
 
     function handleStructuredProjectError(error) {
