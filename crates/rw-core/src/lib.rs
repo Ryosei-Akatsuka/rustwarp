@@ -69,6 +69,8 @@ pub struct CostumeFont {
 pub struct Sound {
     pub name: String,
     pub asset_id: String,
+    #[serde(default)]
+    pub sound_id: String,
     pub data_format: String,
     pub rate: u32,
     pub sample_count: u32,
@@ -173,12 +175,14 @@ pub enum Event {
     ProcedureReturnsEnabled,
     StageColorSampled { x: f32, y: f32, width: usize, height: usize, rgba: [u8; 4], pixels: Vec<u8>, selected: bool },
     StageEyedropperEnded,
+    AudioSupportChanged { supported: bool },
     SoundPreviewEnded,
     SoundRecorderOpened,
     SoundRecorderReady { sample_rate: u32 },
     SoundRecorderError { message: String },
     SoundRecorderLevel { level: f32 },
-    SoundRecorderStopped { samples: Vec<f32>, levels: Vec<f32>, sample_rate: u32, trim_start: f32, trim_end: f32 },
+    SoundRecorderStopped { samples: Vec<f32>, levels: Vec<f32>, sample_rate: u32, trim_start: f64, trim_end: f64 },
+    SoundRecorderPlaybackEnded,
     SoundRecorderEncoded { name: String, wav: Vec<u8> },
     TargetsUpdate { targets: Vec<Target>, editing_target: Option<TargetId> },
     WorkspaceUpdate { target: TargetId, xml: String },
@@ -288,7 +292,6 @@ pub enum ProjectLoadErrorKind {
 }
 
 /// エディタの状態。各 UI モジュールはこれを読み書きする。
-#[derive(Default)]
 pub struct AppState {
     pub tab: EditorTab,
     pub stage_size: StageSizeMode,
@@ -313,6 +316,7 @@ pub struct AppState {
     pub procedure_returns_enabled: bool,
     pub deleted_asset_kind: Option<String>,
     pub cloud_variables_enabled: bool,
+    pub audio_supported: bool,
     pub gui_dark: Option<bool>,
     pub blocks_theme: Option<String>,
     pub accent: Option<String>,
@@ -341,6 +345,47 @@ pub struct AppState {
     pub block_drop_targets: Vec<(TargetId, [f32; 4])>,
     /// HTTP 404 (Unshared) / 451 (Legal) プロジェクト読込エラー状態。
     pub project_load_error: Option<(ProjectLoadErrorKind, Option<String>)>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            tab: EditorTab::default(),
+            stage_size: StageSizeMode::default(),
+            custom_stage_size: StageSize::default(),
+            fullscreen: false,
+            player_only: false,
+            embedded: false,
+            settings_button: false,
+            fullscreen_background: None,
+            project_changed: false,
+            has_started: false,
+            project_title: String::new(),
+            project_id: None,
+            username: String::new(),
+            procedure_returns_enabled: false,
+            deleted_asset_kind: None,
+            cloud_variables_enabled: false,
+            audio_supported: true,
+            gui_dark: None,
+            blocks_theme: None,
+            accent: None,
+            addon_settings: None,
+            running: false,
+            turbo: false,
+            targets: Vec::new(),
+            editing_target: None,
+            stage_rect: None,
+            costume_thumbnails: std::collections::HashMap::new(),
+            costume_thumbnail_gen: std::collections::HashMap::new(),
+            thumbnail_project_gen: 0,
+            next_thumbnail_gen: 0,
+            modals: Modals::default(),
+            dragging_block: false,
+            block_drop_targets: Vec::new(),
+            project_load_error: None,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -391,25 +436,58 @@ impl AppState {
             Event::CloudVariablesChanged { enabled } => self.cloud_variables_enabled = *enabled,
             Event::DeletionChanged { kind } => self.deleted_asset_kind.clone_from(kind),
             Event::ProcedureReturnsEnabled => self.procedure_returns_enabled = true,
+            Event::AudioSupportChanged { supported } => self.audio_supported = *supported,
             Event::SoundPreviewEnded => self.modals.library.playing = None,
             Event::SoundRecorderOpened => {
                 self.modals.recorder = SoundRecorderState::default();
                 self.modals.open(ModalKind::SoundRecorder);
             }
-            Event::SoundRecorderReady { .. } => self.modals.recorder.ready = true,
+            Event::SoundRecorderReady { sample_rate } => {
+                let recorder = &mut self.modals.recorder;
+                recorder.ready = true;
+                recorder.sample_rate = *sample_rate;
+                recorder.error = None;
+            }
             Event::SoundRecorderError { message } => {
                 self.modals.recorder.error = Some(message.clone());
             }
-            Event::SoundRecorderLevel { level } => self.modals.recorder.level = *level,
-            Event::SoundRecorderStopped { samples, levels, trim_start, trim_end, .. } => {
+            Event::SoundRecorderLevel { level } => {
+                let recorder = &mut self.modals.recorder;
+                recorder.level = *level;
+                if recorder.recording {
+                    recorder.live_levels.push(*level);
+                }
+            }
+            Event::SoundRecorderStopped { samples, levels, sample_rate, trim_start, trim_end } => {
                 let recorder = &mut self.modals.recorder;
                 recorder.recording = false;
-                recorder.has_samples = !samples.is_empty();
-                recorder.levels.clone_from(levels);
-                recorder.trim_start = *trim_start;
-                recorder.trim_end = *trim_end;
+                recorder.playing = false;
+                recorder.playhead = None;
+                recorder.playback_started_at = None;
+                if samples.is_empty() || levels.is_empty() {
+                    recorder.has_samples = false;
+                    recorder.live_levels.clear();
+                    recorder.levels.clear();
+                    recorder.sample_count = 0;
+                    recorder.trim_start = 0.0;
+                    recorder.trim_end = 1.0;
+                } else {
+                    recorder.has_samples = true;
+                    recorder.levels.clone_from(levels);
+                    recorder.sample_rate = *sample_rate;
+                    recorder.sample_count = samples.len();
+                    recorder.trim_start = *trim_start;
+                    recorder.trim_end = *trim_end;
+                }
+            }
+            Event::SoundRecorderPlaybackEnded => {
+                let recorder = &mut self.modals.recorder;
+                recorder.playing = false;
+                recorder.playhead = None;
+                recorder.playback_started_at = None;
             }
             Event::SoundRecorderEncoded { .. } => {
+                self.modals.recorder.encoding = false;
                 if self.modals.top() == Some(ModalKind::SoundRecorder) {
                     self.modals.close();
                     self.tab = EditorTab::Sounds;

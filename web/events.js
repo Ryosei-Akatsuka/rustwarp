@@ -18,6 +18,7 @@ function soundInfo(sound) {
     return {
         name: sound.name,
         asset_id: sound.assetId ?? '',
+        sound_id: sound.soundId ?? '',
         data_format: sound.dataFormat ?? '',
         rate: finite(sound.rate, 0),
         sample_count: finite(sound.sampleCount, 0),
@@ -162,7 +163,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
                 sig += `${c[j].assetId ?? ''},${c[j].name};`;
             }
             for (let j = 0; j < s.length; j++) {
-                sig += `${s[j].assetId ?? ''},${s[j].name};`;
+                sig += `${s[j].soundId ?? ''},${s[j].assetId ?? ''},${s[j].name};`;
             }
             if (t.variables) {
                 for (const id in t.variables) {

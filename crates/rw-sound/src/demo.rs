@@ -29,6 +29,7 @@ pub fn target() -> Target {
         sounds: vec![Sound {
             name: "tone".into(),
             asset_id: "demo".into(),
+            sound_id: "demo-sound-id".into(),
             data_format: "wav".into(),
             rate: DEMO_RATE,
             sample_count: (DEMO_RATE as f32 * DEMO_SECONDS) as u32,

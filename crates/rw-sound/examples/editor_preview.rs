@@ -78,7 +78,7 @@ impl eframe::App for Preview {
         if self.initialized && !self.trim_set {
             self.trim_set = true;
             if let Ok(value) = std::env::var("RW_SOUND_TRIM") {
-                let mut parts = value.split(',').filter_map(|p| p.trim().parse::<f32>().ok());
+                let mut parts = value.split(',').filter_map(|p| p.trim().parse::<f64>().ok());
                 if let (Some(start), Some(end)) = (parts.next(), parts.next()) {
                     self.editor.set_trim(start, end);
                     ui.ctx().request_repaint();
