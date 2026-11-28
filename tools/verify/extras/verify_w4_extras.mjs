@@ -1465,7 +1465,7 @@ async function check_w4_auto_select_extension_category(baseUrl, browser) {
                 `Toolbox flyout did not auto-scroll to Pen category (penTealPx=${afterPenFlyout.matches}, motionBlueBefore=${beforeMotionFlyout.matches}, motionBlueAfter=${afterMotionFlyout.matches}, flyoutDiff=${flyoutDiff.changed})`
             );
         }
-        if (!penCategoryVisibleInRail) reasons.push(`Pen category not auto-selected in left category rail (selectedPx=${afterRailSelected.matches}, selectedBbox=${JSON.stringify(afterRailSelected.bbox)}, penIconInkPx=${afterPenRailIcon.matches})`);
+        if (!penCategoryVisibleInRail) reasons.push(`Pen category not auto-selected in left category rail (selectedPx=${afterRailSelected.matches}, selectedBbox=${JSON.stringify(afterRailSelected.bbox)}, penRowSelected=${penRowSelected}, penIconInkPx=${afterPenRailIcon.matches})`);
         if (pageErrors.length) reasons.push(`pageErrors=${pageErrors.length}`);
 
         return makeResult(
