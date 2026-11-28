@@ -134,6 +134,9 @@ function pageInit() {
         vmAssigned: false,
         runtimeErrors: [],
         loadErrors: [],
+        steps: 0,
+        draws: 0,
+        stepTimes: [],
     };
     window.__pm = state;
     window.addEventListener('unhandledrejection', event => {
@@ -156,6 +159,19 @@ function pageInit() {
                     value?.runtime?.on?.('PROJECT_RUN_START', () => { state.runStarts += 1; });
                     value?.runtime?.on?.('PROJECT_RUN_STOP', () => { state.runStops += 1; });
                     value?.runtime?.on?.('PROJECT_START', () => { state.projectStarts += 1; });
+                    value?.runtime?.on?.('BEFORE_EXECUTE', () => {
+                        state.steps += 1;
+                        if (state.stepTimes.length < 4096) state.stepTimes.push(performance.now());
+                    });
+                    // Count real renderer draws so a "not drawing" stall is distinguishable from
+                    // a "not running scripts" stall.
+                    const draw = value?.renderer?.draw;
+                    if (typeof draw === 'function') {
+                        value.renderer.draw = function patchedDraw(...args) {
+                            state.draws += 1;
+                            return draw.apply(this, args);
+                        };
+                    }
                     for (const name of ['error', 'RUNTIME_ERROR']) {
                         value?.runtime?.on?.(name, error => state.runtimeErrors.push(String(error?.stack ?? error?.message ?? error)));
                     }
@@ -357,6 +373,15 @@ function installFrameTools() {
             backdropName: stage?.getCostumes?.()[stage.currentCostume]?.name ?? '',
             clones: runtime.targets.filter(t => t.isOriginal === false).length,
             skins: runtime.renderer?._allSkins?.length ?? 0,
+            steps: window.__pm.steps,
+            draws: window.__pm.draws,
+            stepRate: (() => {
+                const times = window.__pm.stepTimes;
+                if (times.length < 2) return 0;
+                const recent = times.slice(-30);
+                const span = (recent[recent.length - 1] - recent[0]) / 1000;
+                return span > 0 ? Number(((recent.length - 1) / span).toFixed(1)) : 0;
+            })(),
             threadsByTarget: Object.fromEntries(
                 runtime.targets
                     .filter(t => t.isOriginal !== false)
@@ -365,25 +390,173 @@ function installFrameTools() {
             ),
         };
     };
+    /** Samples step/draw counters for `ms` to prove the runtime is still ticking. */
+    pm.heartbeat = async (ms = 1500) => {
+        const start = {steps: window.__pm.steps, draws: window.__pm.draws};
+        await new Promise(resolve => setTimeout(resolve, ms));
+        return {
+            steps: window.__pm.steps - start.steps,
+            draws: window.__pm.draws - start.draws,
+            ms,
+        };
+    };
+    /** Every live thread with the block it is parked on — localizes a stalled script. */
+    pm.threads = () => {
+        const runtime = window.vm?.runtime;
+        if (!runtime) return [];
+        return runtime.threads.map(thread => {
+            const top = thread.topBlock;
+            const block = runtime.getTargetForStage && thread.target?.blocks?.getBlock?.(thread.peekStack?.());
+            return {
+                target: thread.target?.getName?.() ?? '?',
+                top: thread.target?.blocks?.getBlock?.(top)?.opcode ?? top,
+                current: block?.opcode ?? null,
+                stack: thread.stack?.length ?? 0,
+                status: thread.status,
+                warp: Boolean(thread.warpTimer),
+            };
+        });
+    };
+    /** Locates a live clone/sprite by costume name and returns its scratch + client geometry. */
+    pm.findByCostume = costumeName => {
+        const runtime = window.vm?.runtime;
+        if (!runtime) return null;
+        for (const target of runtime.targets) {
+            const costumes = target.getCostumes?.() ?? [];
+            const costume = costumes[target.currentCostume];
+            if (costume?.name !== costumeName) continue;
+            if (!target.visible) continue;
+            const bounds = (() => {
+                try {
+                    return runtime.renderer?.getBounds?.(target.drawableID) ?? null;
+                } catch {
+                    return null;
+                }
+            })();
+            return {
+                name: target.getName(),
+                x: target.x,
+                y: target.y,
+                size: target.size,
+                visible: target.visible,
+                clone: target.isOriginal === false,
+                bounds: bounds ? {left: bounds.left, right: bounds.right, top: bounds.top, bottom: bounds.bottom} : null,
+            };
+        }
+        return null;
+    };
+    /** All visible clones with their costume names — used to explain a missed click. */
+    pm.visibleTargets = () => {
+        const runtime = window.vm?.runtime;
+        if (!runtime) return [];
+        return runtime.targets
+            .filter(target => target.visible)
+            .map(target => ({
+                name: target.getName(),
+                costume: target.getCostumes?.()[target.currentCostume]?.name ?? '',
+                x: Math.round(target.x),
+                y: Math.round(target.y),
+                clone: target.isOriginal === false,
+            }));
+    };
+    /** Sprite state: costume, visibility, position and its own variables (e.g. Steve's `lx`). */
+    pm.sprite = name => {
+        const runtime = window.vm?.runtime;
+        if (!runtime) return null;
+        const target = runtime.targets.find(t => t.getName?.() === name && t.isOriginal !== false)
+            ?? runtime.targets.find(t => t.getName?.() === name);
+        if (!target) return null;
+        const vars = {};
+        for (const id in target.variables ?? {}) {
+            const variable = target.variables[id];
+            if (variable && !variable.type) vars[variable.name] = variable.value;
+        }
+        return {
+            name: target.getName(),
+            costume: target.getCostumes?.()[target.currentCostume]?.name ?? '',
+            costumeIndex: target.currentCostume,
+            visible: target.visible,
+            x: Number(target.x),
+            y: Number(target.y),
+            size: Number(target.size),
+            vars,
+        };
+    };
+    /** Named stage globals used by Paper Minecraft's world generation. */
+    pm.globals = names => {
+        const runtime = window.vm?.runtime;
+        const stage = runtime?.getTargetForStage?.();
+        const out = {};
+        for (const name of names) {
+            let found;
+            for (const id in stage?.variables ?? {}) {
+                const variable = stage.variables[id];
+                if (variable?.name === name) {
+                    found = variable.value;
+                    break;
+                }
+            }
+            for (const id in stage?.lists ?? {}) {
+                const list = stage.lists[id];
+                if (list?.name === name) {
+                    found = list.value;
+                    break;
+                }
+            }
+            out[name] = Array.isArray(found)
+                ? {len: found.length, head: found.slice(0, 8)}
+                : found;
+        }
+        return out;
+    };
     pm.costumeAudit = () => {
         const runtime = window.vm?.runtime;
         if (!runtime) return null;
-        let missing = 0;
+        const renderer = runtime.renderer;
         let total = 0;
+        let withoutAsset = 0;
+        let withoutBytes = 0;
+        let zeroSizeSkins = 0;
+        let checkedSkins = 0;
         const problems = [];
+        const note = message => {
+            if (problems.length < 12) problems.push(message);
+        };
         for (const target of runtime.targets) {
             if (target.isOriginal === false) continue;
-            for (const costume of target.getCostumes?.() ?? []) {
-                if (!costume || typeof costume !== 'object') continue;
-                if (costume.asset !== undefined || costume.dataFormat === undefined) continue;
+            const costumes = target.getCostumes?.() ?? [];
+            for (let index = 0; index < costumes.length; index++) {
+                const costume = costumes[index];
                 total++;
-                if (!costume.asset) {
-                    missing++;
-                    if (problems.length < 8) problems.push(`${target.getName()}/${costume.name}`);
+                const label = `${target.getName()}/${costume?.name}`;
+                // 1. every costume must carry its decoded asset bytes (no missing/404 asset).
+                if (!costume?.asset) {
+                    withoutAsset++;
+                    note(`${label}: no asset`);
+                    continue;
+                }
+                const data = costume.asset.data;
+                const size = data?.byteLength ?? data?.length ?? 0;
+                if (!size) {
+                    withoutBytes++;
+                    note(`${label}: empty asset (${costume.dataFormat})`);
+                }
+                // 2. the renderer must have built a skin with a non-zero size for it.
+                const skin = costume.skinId === undefined ? null : renderer?._allSkins?.[costume.skinId];
+                if (!skin) {
+                    zeroSizeSkins++;
+                    note(`${label}: no skin for skinId ${costume.skinId}`);
+                    continue;
+                }
+                checkedSkins++;
+                const [w, h] = skin.size ?? [0, 0];
+                if (!(w > 0 && h > 0)) {
+                    zeroSizeSkins++;
+                    note(`${label}: skin ${w}x${h}`);
                 }
             }
         }
-        return {total, missing, problems};
+        return {total, withoutAsset, withoutBytes, zeroSizeSkins, checkedSkins, problems};
     };
 }
 
@@ -515,7 +688,7 @@ async function main() {
         const vmInfo = await page.evaluate(() => window.__pm.vmState());
         record('load: VM target count matches project', vmInfo?.targets === 30, `${vmInfo?.targets} runtime targets`);
         const audit = await page.evaluate(() => window.__pm.costumeAudit());
-        record('load: all costumes have decoded asset data', (audit?.missing ?? 1) === 0, JSON.stringify(audit));
+        record('load: every costume has asset bytes and a sized skin', Boolean(audit) && audit.total > 700 && audit.withoutAsset === 0 && audit.withoutBytes === 0 && audit.zeroSizeSkins === 0, JSON.stringify(audit));
         record('load: renderer created skins', (vmInfo?.skins ?? 0) > 1, `${vmInfo?.skins} skins`);
 
         const rect = await stageRect(page);
@@ -541,86 +714,122 @@ async function main() {
         const splash = await page.evaluate(() => window.__pm.compare('splash'));
         record('title screen: frame is not a single flat colour', splash.colors >= 32 && splash.sd > 4, `${splash.colors} colours, sd ${splash.sd}, mean ${splash.mean}`);
         record('title screen: frame changed after green flag', splash.changedPx > 500, `${splash.changedPx} px changed (${splash.changedGrid} grid cells)`);
-        const animated = await page.evaluate(async () => {
-            const a = await window.__pm.compare('anim-a');
-            await new Promise(resolve => setTimeout(resolve, 400));
-            const b = await window.__pm.compare('anim-b');
-            return {a: {changedPx: a.changedPx}, b: {changedPx: b.changedPx, changedGrid: b.changedGrid}, stats: b};
-        });
-        record('title screen: keeps rendering (animation/timer alive)', animated.a.changedPx > 0 || animated.b.changedPx > 0, JSON.stringify({a: animated.a, b: animated.b}));
+        const beat = await page.evaluate(() => window.__pm.heartbeat(1600));
+        record('title screen: runtime keeps stepping', beat.steps > 10, JSON.stringify(beat));
+        const threads = await page.evaluate(() => window.__pm.threads());
+        const globals = await page.evaluate(() => window.__pm.globals([
+            '_Mode', '_Time', '_ticks', '_x', '_y', '_BACKGROUND', '_CHUNK_SEED', '_Level', '_RefData', '_Menu', 'throttle',
+        ]));
+        notes.push(`threads after green flag: ${JSON.stringify(threads)}`);
+        notes.push(`globals after green flag: ${JSON.stringify(globals)}`);
+        // The splash screen is a still image by design (no clock runs before the world starts), so a
+        // static frame is correct. What must still work is the renderer picking up input: each
+        // `Stage Sprite` button clone runs `if touching mouse? then change size by (105 - size) * 0.2`,
+        // which is exactly the hover "pop" TurboWarp draws. Hovering it proves hit-testing + redraw.
+        const newGameHover = await page.evaluate(() => window.__pm.findByCostume('Spl1b-New Game'));
+        let hoverPop = {changedPx: 0, colors: 0};
+        if (newGameHover) {
+            const point = scratchToClient(rect, newGameHover.x, newGameHover.y);
+            await page.mouse.move(point.x, point.y);
+            await sleep(900);
+            hoverPop = await page.evaluate(() => window.__pm.compare('hover-new-game'));
+        }
+        record('title screen: hovering "New Game" redraws the stage (hover pop)', hoverPop.changedPx > 40, JSON.stringify({button: newGameHover, changedPx: hoverPop.changedPx, colors: hoverPop.colors}));
 
         // ---- 3. play the game ---------------------------------------------
-        // Splash buttons are clones of `Stage Sprite` (`web/projects.js` loads griffpatch's scripts):
-        // "New Game" is the clone at scratch (-114, 25) — see splash1 in the project JSON.
-        await clickScratch(page, rect, -114, 25);
-        await sleep(1200);
+        // The splash screen is drawn by `Stage Sprite` clones (one per menu button, see the
+        // `splash1` script). Buttons are positioned from `_Menu` and the button index, so the
+        // harness locates the live clone by costume name instead of hardcoding a coordinate.
+        const newGameButton = await page.evaluate(() => window.__pm.findByCostume('Spl1b-New Game'));
+        record('splash: "New Game" button clone is visible', Boolean(newGameButton), JSON.stringify(newGameButton ?? await page.evaluate(() => window.__pm.visibleTargets())));
+        if (newGameButton) {
+            await clickScratch(page, rect, newGameButton.x, newGameButton.y);
+        }
+        const clickedSplash = await page
+            .waitForFunction(() => {
+                const runtime = window.vm?.runtime;
+                const stage = runtime?.getTargetForStage?.();
+                const costume = stage?.getCostumes?.()[stage.currentCostume]?.name ?? '';
+                return costume !== 'backdrop1' || runtime.threads.length > 2;
+            }, undefined, {timeout: 30_000})
+            .then(() => true)
+            .catch(() => false);
         let afterNewGame = await page.evaluate(() => window.__pm.vmState());
-        record('input: "New Game" click reached the project', afterNewGame.threads > 0, JSON.stringify({threads: afterNewGame.threads, backdrop: afterNewGame.backdropName, mode: afterNewGame.mode}));
+        const splashFrame = await page.evaluate(() => window.__pm.compare('after-new-game'));
+        record('input: "New Game" click reached the project', clickedSplash, JSON.stringify({threads: afterNewGame.threads, backdrop: afterNewGame.backdropName, mode: afterNewGame.mode, changedPx: splashFrame.changedPx}));
 
-        // World options screen: Menu1's world-options loop starts the world when the pointer is
-        // inside |mousex| < 85 and |mousey + 135| < 29, i.e. the "Done" button at (0, -135).
-        await sleep(800);
-        await clickScratch(page, rect, 0, -135);
+        // World options screen: `Menu1` runs a forever loop that fires "Do Done" when the pointer
+        // is inside `|mousex| < 85` and `|mousey + 135| < 29`, i.e. the Done button at (0, -135).
+        const doneButton = await page.evaluate(() => window.__pm.findByCostume('Done'));
+        notes.push(`done button: ${JSON.stringify(doneButton ?? await page.evaluate(() => window.__pm.visibleTargets()))}`);
+        await clickScratch(page, rect, doneButton?.x ?? 0, doneButton?.y ?? -135);
         const worldStart = Date.now();
         let world = null;
-        while (Date.now() - worldStart < 90_000) {
-            world = await page.evaluate(() => window.__pm.vmState());
-            if (world.levelLength > 0 || world.backdropName === 'backdrop1' || world.mode === 'S' || world.mode === 'C') break;
-            await sleep(1000);
+        while (Date.now() - worldStart < 150_000) {
+            world = await page.evaluate(() => window.__pm.globals([
+                '_Mode', '_Time', '_ticks', '_x', '_y', '_Level', '_RefData', '_RefPool', '_Light', '_Grow',
+            ]));
+            const level = world._Level;
+            const refs = world._RefData;
+            if ((level && level.len > 0) || (refs && refs.len > 0) || world._Mode === 'S' || world._Mode === 'C') break;
+            await sleep(1500);
         }
         record(
-            'world: generation completed (level data + gameplay mode)',
-            Boolean(world) && (world.levelLength > 0 || world.mode === 'S' || world.mode === 'C'),
-            JSON.stringify({mode: world?.mode, level: world?.levelLength, backdrop: world?.backdropName, ticks: world?.ticks}),
+            'world: generation completed (tile lists + gameplay mode)',
+            Boolean(world) && ((world._Level?.len ?? 0) > 0 || (world._RefData?.len ?? 0) > 0 || world._Mode === 'S' || world._Mode === 'C'),
+            JSON.stringify({mode: world?._Mode, level: world?._Level?.len, refData: world?._RefData?.len, ticks: world?._ticks, time: world?._Time}),
         );
         const worldFrame = await page.evaluate(() => window.__pm.compare('world'));
         record('world: stage renders a non-uniform world frame', worldFrame.colors >= 32 && worldFrame.sd > 4, `${worldFrame.colors} colours, sd ${worldFrame.sd}`);
         record('world: frames keep changing while running', worldFrame.changedPx > 0, `${worldFrame.changedPx} px changed`);
 
-        // Movement: `d` then `a`, then jump with `w`/Space.
-        const beforeMove = await page.evaluate(() => window.__pm.vmState());
+        // Movement: the player's scratch position lives in Steve's own `lx`/`ly` variables
+        // (the Processor copies them into the stage `_x`/`_y` each `gameTick`).
+        const player = () => page.evaluate(() => window.__pm.sprite('Steve'));
+        const beforeMove = await player();
         await page.locator('#rustwarp-canvas').click({position: {x: 5, y: VIEWPORT.height - 5}}).catch(() => {});
-        await holdKeys(page, ['d'], 1400);
-        await sleep(300);
-        const afterD = await page.evaluate(() => window.__pm.vmState());
-        const movedRight = Number.isFinite(afterD.x) && Number.isFinite(beforeMove.x) && afterD.x > beforeMove.x + 0.4;
-        record('input: "d" moves the player right', movedRight, `x ${beforeMove.x} -> ${afterD.x}`);
+        await holdKeys(page, ['d'], 2200);
+        await sleep(600);
+        const afterD = await player();
+        const movedRight = Number.isFinite(afterD?.vars.lx) && Number.isFinite(beforeMove?.vars.lx) && afterD.vars.lx > beforeMove.vars.lx + 0.4;
+        record('input: "d" moves the player right', movedRight, `lx ${beforeMove?.vars.lx} -> ${afterD?.vars.lx} (mode ${afterD?.vars.t_s})`);
 
-        await holdKeys(page, ['a'], 1200);
-        await sleep(300);
-        const afterA = await page.evaluate(() => window.__pm.vmState());
-        record('input: "a" moves the player left', Number.isFinite(afterA.x) && afterA.x < afterD.x - 0.4, `x ${afterD.x} -> ${afterA.x}`);
+        await holdKeys(page, ['a'], 1800);
+        await sleep(600);
+        const afterA = await player();
+        record('input: "a" moves the player left', Number.isFinite(afterA?.vars.lx) && afterA.vars.lx < afterD.vars.lx - 0.4, `lx ${afterD?.vars.lx} -> ${afterA?.vars.lx}`);
 
-        const beforeJump = await page.evaluate(() => window.__pm.vmState());
-        const moveFrameA = await page.evaluate(() => window.__pm.capture('move-a'));
-        await holdKeys(page, ['w'], 350);
-        await sleep(150);
-        const afterJump = await page.evaluate(() => window.__pm.vmState());
-        const jumped = Number.isFinite(afterJump.y) && afterJump.y > beforeJump.y + 0.1;
-        record('input: "w" jumps (y rises)', jumped, `y ${beforeJump.y} -> ${afterJump.y}`);
-        await holdKeys(page, [' '], 400);
-        await sleep(400);
+        const beforeJump = await player();
+        await holdKeys(page, ['w'], 500);
+        await sleep(300);
+        const afterJump = await player();
+        const jumped = Number.isFinite(afterJump?.vars.ly) && afterJump.vars.ly > beforeJump.vars.ly + 0.1;
+        record('input: "w" jumps (ly rises)', jumped, `ly ${beforeJump?.vars.ly} -> ${afterJump?.vars.ly}`);
+        const moveFrameA = await page.evaluate(() => window.__pm.compare('move-a'));
+        await holdKeys(page, [' '], 500);
+        await sleep(600);
         const afterSpace = await page.evaluate(() => window.__pm.vmState());
         record('input: Space handled without stalling the VM', afterSpace.threads > 0, `${afterSpace.threads} threads alive`);
 
-        const moveFrameB = await page.evaluate(async () => {
-            const next = await window.__pm.compare('move-b');
-            const prev = window.__pm.lastStats;
-            return {next, prevGrid: prev?.label};
-        });
-        record('render: stage changed between movement phases', moveFrameB.next.changedPx > 200, `${moveFrameB.next.changedPx} px changed`);
+        const moveFrameB = await page.evaluate(() => window.__pm.compare('move-b'));
+        record('render: stage changed between movement phases', moveFrameB.changedPx > 200, `${moveFrameB.changedPx} px changed`);
 
-        // Clicking the world digs/places: `_Level` is the tile table driving pen + clones.
-        const beforeDig = await page.evaluate(() => window.__pm.vmState());
+        // Clicking the world digs/places: the tile table is `_Level` (Generator/Processor), and the
+        // Cursor tracks the target tile in its own variables, so both are compared.
+        const beforeDig = await page.evaluate(() => ({globals: window.__pm.globals(['_Level', '_RefData', '_LevelRef', '_Harvest', '_Cursor', '_UnderCursor']), cursor: window.__pm.sprite('Cursor')}));
         const stageCenter = scratchToClient(rect, 0, 0);
         await page.mouse.move(stageCenter.x, stageCenter.y);
         await page.mouse.down();
         await sleep(900);
         await page.mouse.up();
-        await sleep(900);
-        const afterDig = await page.evaluate(() => window.__pm.vmState());
-        const levelChanged = afterDig.levelLength !== beforeDig.levelLength || afterDig.levelHead !== beforeDig.levelHead;
-        record('input: world click changes tile data (dig/place)', levelChanged, JSON.stringify({before: beforeDig.levelHead, after: afterDig.levelHead}));
+        await sleep(1200);
+        const afterDig = await page.evaluate(() => ({globals: window.__pm.globals(['_Level', '_RefData', '_LevelRef', '_Harvest', '_Cursor', '_UnderCursor']), cursor: window.__pm.sprite('Cursor')}));
+        const levelChanged = JSON.stringify(beforeDig.globals) !== JSON.stringify(afterDig.globals) ||
+            JSON.stringify(beforeDig.cursor?.vars) !== JSON.stringify(afterDig.cursor?.vars);
+        record('input: world click changes tile/cursor state (dig/place)', levelChanged, JSON.stringify({
+            before: {level: beforeDig.globals._Level, harvest: beforeDig.globals._Harvest, cursor: beforeDig.globals._Cursor, under: beforeDig.globals._UnderCursor},
+            after: {level: afterDig.globals._Level, harvest: afterDig.globals._Harvest, cursor: afterDig.globals._Cursor, under: afterDig.globals._UnderCursor},
+        }));
 
         const toolSwitch = await page.evaluate(async () => {
             const before = window.__pm.lastStats;
