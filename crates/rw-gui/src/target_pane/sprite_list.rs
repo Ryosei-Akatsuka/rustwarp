@@ -208,7 +208,17 @@ pub fn show(
                 .min(rows);
         let prefetch_start = first_row.saturating_sub(1) * columns;
         let prefetch_end = ((last_row + 1).min(rows) * columns).min(visible.len());
-        for &(_, display_item) in visible.get(prefetch_start..prefetch_end).unwrap_or(&[]) {
+        let first_visible = first_row * columns;
+        let end_visible = (last_row * columns).min(visible.len());
+        // The host pops the newest queued job first. Submit prefetch work before
+        // visible tiles and submit the visible tiles from bottom to top.
+        let requests = visible
+            .get(prefetch_start..first_visible)
+            .unwrap_or(&[])
+            .iter()
+            .chain(visible.get(end_visible..prefetch_end).unwrap_or(&[]))
+            .chain(visible.get(first_visible..end_visible).unwrap_or(&[]).iter().rev());
+        for &(_, display_item) in requests {
             match display_item {
                 DisplayItem::Item { real_index, .. } => {
                     if let Some(&target_idx) = sprite_indices.get(*real_index)
