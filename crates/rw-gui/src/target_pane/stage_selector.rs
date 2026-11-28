@@ -136,17 +136,23 @@ pub fn show(
         Pos2::new(header.left() + 2.0, header.top()),
         Pos2::new(header.right() - 2.0, header.bottom() - 1.0),
     );
-    widgets::draw_text_truncated(
+    let title_color = if selected {
+        // `.stage-selector.is-selected .header-title { color: #ffffff }` (`stage-selector.css:65-67`).
+        Color32::WHITE
+    } else {
+        theme.text_primary
+    };
+    paint_label(
         &painter,
         header_content,
         &rw_i18n::t("gui.stageSelector.stage", "Stage"),
-        10.0,
-        if selected {
-            Color32::WHITE
-        } else {
-            theme.text_primary
+        LabelStyle {
+            size: 10.0,
+            color: title_color,
+            background: header_bg,
+            bold: true,
+            truncate: true,
         },
-        true,
     );
 
     // 背景サムネイル（最大 64x48、上に 4px のマージン）
@@ -156,6 +162,26 @@ pub fn show(
         Rect::from_min_size(Pos2::new(rect.center().x - 32.0, y), Vec2::new(64.0, 48.0));
     let thumb_inner = thumb_box.shrink(1.0);
     let count = stage.map(|s| s.costumes.len()).unwrap_or(0);
+    // `.costume-canvas` is an `<img>` with `width: 100%; max-width: 64px; max-height: 48px` and
+    // `box-sizing: border-box` (`stage-selector.css:85-95`), so the 64x48 box keeps a 1px border and
+    // the browser fits the costume into the 62x46 content box *preserving its aspect ratio*. A 4:3
+    // stage backdrop therefore paints 61.33x46 with a 0.33px margin on each side, not a stretched
+    // 62x46 (the reference's `.costume-canvas` is exactly 64x48 at 1204,509).
+    //
+    // The thumbnail texture is rasterized at the content-box size, so `SizedTexture::size` cannot
+    // describe the costume; scratch-vm's `costume.size` is optional, so fall back to the dimensions
+    // encoded in the thumbnail PNG itself (scratch-vm scales it by `96 / max(w, h)`, so the PNG
+    // keeps the source ratio).
+    let thumb_key = stage.map(|s| (s.id.clone(), s.current_costume));
+    let aspect = stage
+        .and_then(|s| s.costumes.get(s.current_costume))
+        .and_then(|c| c.size)
+        .filter(|[w, h]| *w > 0.0 && *h > 0.0)
+        .map(|[w, h]| (w / h) as f32)
+        .or_else(|| {
+            let key = thumb_key.clone()?;
+            png_aspect_ratio(state.costume_thumbnails.get(&key)?)
+        });
     let source = stage.and_then(|s| thumbnails::source(state, &s.id, s.current_costume));
     if source.is_none() {
         painter.rect_filled(thumb_inner, CornerRadius::same(3), theme.ui_tertiary);
@@ -172,10 +198,30 @@ pub fn show(
         );
     }
     if let Some(source) = source {
-        // Clip backdrop inside the 1px border & 4px radius so white corners never bleed in dark mode.
-        egui::Image::new(source)
-            .corner_radius(CornerRadius::same(3))
-            .paint_at(ui, thumb_inner);
+        // Fit the costume inside the 62x46 content box, as Chromium does for the `<img>`.
+        let image = egui::Image::new(source).corner_radius(CornerRadius::same(3));
+        match image.load_for_size(ui.ctx(), thumb_inner.size()) {
+            Ok(egui::load::TexturePoll::Ready { texture }) => {
+                let fitted = fitted_thumbnail_rect(thumb_inner, texture.size, aspect);
+                painter.image(
+                    texture.id,
+                    fitted,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                // A textured mesh is rasterized without feathering (egui only antialiases path
+                // shapes), so the fitted rect's sub-pixel margin would snap outward and paint a
+                // fully opaque edge column. Blend the panel behind the thumbnail over the partial
+                // columns/rows to reproduce the browser's edge coverage: at the canonical 4:3
+                // backdrop that is the 0.33px margin the reference paints at 1205/1206 and
+                // 1265/1266.
+                blend_fractional_margins(&painter, fitted, card_bg);
+            }
+            Ok(egui::load::TexturePoll::Pending { .. }) => {
+                ui.ctx().request_repaint();
+            }
+            Err(_) => {}
+        }
     }
     painter.rect(
         thumb_box,
@@ -199,25 +245,57 @@ pub fn show(
         Pos2::new(rect.left() + 2.0, y),
         Vec2::new((rect.width() - 4.0).max(1.0), label_h),
     );
-    widgets::draw_text_truncated(
+    paint_label(
         &painter,
         backdrops_rect,
         &backdrops_label,
-        9.6,
-        theme.text_primary,
-        false,
+        LabelStyle {
+            size: 9.6,
+            color: theme.text_primary,
+            background: card_bg,
+            bold: false,
+            truncate: true,
+        },
     );
     // scratch-gui components/stage-selector/stage-selector.css:70-74,78 (label margin-bottom: 4px; count padding-top: 0.3rem = 4.8px; font-size: 0.625rem = 10px)
     y += label_h + 4.0;
-    draw_text(
-        &painter,
-        Pos2::new(rect.center().x, y + 4.8),
-        Align2::CENTER_TOP,
-        &count.to_string(),
-        10.0,
-        theme.text_primary,
-        false,
+    let count_text = count.to_string();
+    let count_layout = rw_theme::text::layout(
+        ui.ctx(),
+        &count_text,
+        rw_theme::text::TextStyle::gui(10.0),
+        rw_theme::text::Overflow::Visible,
     );
+    let count_rect = Rect::from_min_size(
+        Pos2::new(
+            rect.center().x - count_layout.size.x / 2.0,
+            y + 4.8,
+        ),
+        count_layout.size,
+    );
+    #[cfg(target_arch = "wasm32")]
+    let count_painted = rw_theme::text::paint_opaque(
+        ui.ctx(),
+        &painter,
+        count_rect,
+        &count_layout,
+        theme.text_primary,
+        card_bg,
+    )
+    .is_some();
+    #[cfg(not(target_arch = "wasm32"))]
+    let count_painted = false;
+    if !count_painted {
+        draw_text(
+            &painter,
+            Pos2::new(rect.center().x, y + 4.8),
+            Align2::CENTER_TOP,
+            &count_text,
+            10.0,
+            theme.text_primary,
+            false,
+        );
+    }
 
     // 右下の「背景を選ぶ」ボタン（stage selector は align-items:center なので中央）
     let main_btn = rw_addons::Addons::settings_for(ui.ctx())
@@ -342,6 +420,160 @@ pub fn show(
     }
 }
 
+/// How to paint one of the stage selector's text labels.
+struct LabelStyle {
+    size: f32,
+    color: Color32,
+    /// The opaque surface behind the glyphs. Chromium only uses LCD (subpixel) coverage over an
+    /// opaque background, which is what the reference HTML labels get (`stage-selector.css:42,47`
+    /// `.header` / `.label` / `.count` all sit on `$ui-white` or `$looks-secondary`).
+    background: Color32,
+    bold: bool,
+    truncate: bool,
+}
+
+/// Centre `text` in `rect`, preferring Chromium's LCD rasterizer over `background`.
+///
+/// Falls back to the grayscale `widgets::draw_text_truncated` painter for native builds, for
+/// zoomed-in pages where the reference itself drops to grayscale coverage
+/// (`rw_theme::text::lcd_text_enabled`), and when no tile can be allocated.
+fn paint_label(painter: &egui::Painter, rect: Rect, text: &str, label: LabelStyle) {
+    let style = rw_theme::text::TextStyle::gui(label.size);
+    let style = if label.bold { style.bold() } else { style };
+    let overflow = if label.truncate {
+        rw_theme::text::Overflow::Ellipsis(rect.width())
+    } else {
+        rw_theme::text::Overflow::Visible
+    };
+    let layout = rw_theme::text::layout(painter.ctx(), text, style, overflow);
+    let position = Pos2::new(
+        (rect.center().x - layout.size.x / 2.0).max(rect.left()),
+        rect.center().y - layout.size.y / 2.0,
+    );
+    let line_box = Rect::from_min_size(position, layout.size);
+    #[cfg(target_arch = "wasm32")]
+    if rw_theme::text::paint_opaque(
+        painter.ctx(),
+        painter,
+        line_box,
+        &layout,
+        label.color,
+        label.background,
+    )
+    .is_some()
+    {
+        return;
+    }
+    widgets::draw_text_truncated(painter, rect, text, label.size, label.color, label.bold);
+}
+
+/// Blend `background` over the partial pixel columns/rows of a painted image.
+///
+/// egui rasterizes `painter.image` as a four-vertex mesh, which has no edge feathering, so a
+/// fractional image edge is drawn as a fully opaque pixel. Chromium instead blends the image with
+/// whatever is behind it by the exact sub-pixel coverage, which is what the reference `<img>`
+/// does at `.costume-canvas` (`stage-selector.css:85-95`). Overlaying `background` at the missing
+/// coverage reproduces `image * coverage + background * (1 - coverage)`.
+fn blend_fractional_margins(painter: &egui::Painter, fitted: Rect, background: Color32) {
+    let mut blend = |rect: Rect, coverage: f32| {
+        if coverage <= 0.0005 {
+            return;
+        }
+        let alpha = (coverage.clamp(0.0, 1.0) * 255.0).round() as u8;
+        let [r, g, b, _] = background.to_srgba_unmultiplied();
+        painter.rect_filled(
+            rect,
+            CornerRadius::ZERO,
+            Color32::from_rgba_unmultiplied(r, g, b, alpha),
+        );
+    };
+    let left = fitted.left().floor();
+    if fitted.left() > left {
+        blend(
+            Rect::from_min_max(
+                Pos2::new(left, fitted.top().floor()),
+                Pos2::new(left + 1.0, fitted.bottom().ceil()),
+            ),
+            fitted.left() - left,
+        );
+    }
+    let right = fitted.right().floor();
+    if fitted.right() > right {
+        blend(
+            Rect::from_min_max(
+                Pos2::new(right, fitted.top().floor()),
+                Pos2::new(right + 1.0, fitted.bottom().ceil()),
+            ),
+            1.0 - (fitted.right() - right),
+        );
+    }
+    let top = fitted.top().floor();
+    if fitted.top() > top {
+        blend(
+            Rect::from_min_max(
+                Pos2::new(fitted.left().ceil(), top),
+                Pos2::new(fitted.right().floor(), top + 1.0),
+            ),
+            fitted.top() - top,
+        );
+    }
+    let bottom = fitted.bottom().floor();
+    if fitted.bottom() > bottom {
+        blend(
+            Rect::from_min_max(
+                Pos2::new(fitted.left().ceil(), bottom),
+                Pos2::new(fitted.right().floor(), bottom + 1.0),
+            ),
+            1.0 - (fitted.bottom() - bottom),
+        );
+    }
+}
+
+/// Width / height ratio from a PNG's `IHDR` chunk, if it is a well-formed PNG.
+///
+/// scratch-vm rasterizes costume thumbnails with `scale = 96 / max(width, height)`
+/// (`web/assets.js:92-96`), so the PNG keeps the costume's aspect ratio even when
+/// `costume.size` is unavailable.
+fn png_aspect_ratio(png: &[u8]) -> Option<f32> {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if png.len() < 24 || png[..8] != SIGNATURE || &png[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+    let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(width as f32 / height as f32)
+}
+
+/// Fit a backdrop thumbnail inside `box_rect` preserving its aspect ratio.
+///
+/// TurboWarp renders the backdrop as `<img class="costume-canvas">` with
+/// `width: 100%; max-width: 64px; max-height: 48px` (`stage-selector.css:85-95`), so the browser
+/// scales the costume to fit the 62x46 content box and keeps the leftover margin. A 4:3 stage
+/// backdrop therefore lands at 61.33x46 instead of being stretched to 62x46.
+///
+/// The thumbnail texture itself is rasterized at the content-box size (`Image::load_for_size`), so
+/// `natural` cannot describe the costume ratio; `aspect` (from scratch-vm's `costume.size`) does.
+/// When no costume ratio is known the texture ratio is used, falling back to the full content box.
+fn fitted_thumbnail_rect(box_rect: Rect, natural: Vec2, aspect: Option<f32>) -> Rect {
+    let ratio = aspect
+        .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+        .or_else(|| (natural.x > 0.0 && natural.y > 0.0).then(|| natural.x / natural.y));
+    let Some(ratio) = ratio else {
+        return box_rect;
+    };
+    let size = if box_rect.width() / ratio <= box_rect.height() {
+        // Width-limited: the costume is wide relative to the box.
+        Vec2::new(box_rect.width(), box_rect.width() / ratio)
+    } else {
+        // Height-limited: the costume is tall relative to the box.
+        Vec2::new(box_rect.height() * ratio, box_rect.height())
+    };
+    Rect::from_center_size(box_rect.center(), size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -406,6 +638,117 @@ mod tests {
         assert!(
             count_rect.top() > backdrops_rect.bottom(),
             "Expected backdrop count below 'Backdrops', got {count_rect:?} vs {backdrops_rect:?}"
+        );
+    }
+
+    #[test]
+    fn png_aspect_ratio_reads_the_ihdr_chunk() {
+        // scratch-vm rasterizes thumbnails at `96 / max(w, h)`, so a 480x360 backdrop becomes a
+        // 96x72 PNG and the ratio survives (`web/assets.js:92-96`).
+        let header = |width: u32, height: u32| {
+            let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            png.extend_from_slice(&13u32.to_be_bytes());
+            png.extend_from_slice(b"IHDR");
+            png.extend_from_slice(&width.to_be_bytes());
+            png.extend_from_slice(&height.to_be_bytes());
+            png
+        };
+
+        assert_eq!(png_aspect_ratio(&header(96, 72)), Some(4.0 / 3.0));
+        assert_eq!(png_aspect_ratio(&header(96, 96)), Some(1.0));
+        assert_eq!(png_aspect_ratio(&header(48, 96)), Some(0.5));
+
+        // Malformed inputs must not panic and must not claim a ratio.
+        assert_eq!(png_aspect_ratio(&[]), None);
+        assert_eq!(png_aspect_ratio(&[0x89, b'P', b'N']), None);
+        assert_eq!(png_aspect_ratio(&header(0, 72)), None);
+        assert_eq!(png_aspect_ratio(&header(96, 0)), None);
+        let mut wrong_signature = header(96, 72);
+        wrong_signature[0] = 0x00;
+        assert_eq!(png_aspect_ratio(&wrong_signature), None);
+        let mut wrong_chunk = header(96, 72);
+        wrong_chunk[12..16].copy_from_slice(b"IDAT");
+        assert_eq!(png_aspect_ratio(&wrong_chunk), None);
+    }
+
+    #[test]
+    fn backdrop_thumbnail_preserves_aspect_ratio_inside_content_box() {
+        let _locale = crate::target_pane::locale_test_guard();
+        // 62x46 content box = the 64x48 `.costume-canvas` box minus its 1px border
+        // (scratch-gui components/stage-selector/stage-selector.css:85-95).
+        let content = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(62.0, 46.0));
+        // The thumbnail texture is rasterized at the content-box size, so its own ratio is useless.
+        let stretched = Vec2::new(62.0, 46.0);
+
+        // A 4:3 stage backdrop must keep its ratio and centre inside the box, like the `<img>`.
+        let fitted = fitted_thumbnail_rect(content, stretched, Some(480.0 / 360.0));
+        assert!(
+            (fitted.height() - 46.0).abs() < 1e-3,
+            "4:3 backdrop should be height-limited, got {fitted:?}"
+        );
+        assert!(
+            (fitted.width() - 46.0 * 4.0 / 3.0).abs() < 1e-3,
+            "4:3 backdrop should stay 61.33px wide, got {fitted:?}"
+        );
+        assert!(
+            (fitted.center() - content.center()).length() < 1e-3,
+            "backdrop should be centred in the content box, got {fitted:?}"
+        );
+
+        // A tall costume is height-limited too: 46/400 < 62/100.
+        let tall = fitted_thumbnail_rect(content, stretched, Some(100.0 / 400.0));
+        assert!(
+            (tall.height() - 46.0).abs() < 1e-3,
+            "tall costume should be height-limited, got {tall:?}"
+        );
+        assert!(
+            (tall.width() - 46.0 * 100.0 / 400.0).abs() < 1e-3,
+            "tall costume should keep its ratio (11.5px wide), got {tall:?}"
+        );
+
+        // A very wide costume is width-limited instead (62/800 < 46/100).
+        let wide = fitted_thumbnail_rect(content, stretched, Some(800.0 / 100.0));
+        assert!(
+            (wide.width() - 62.0).abs() < 1e-3,
+            "wide costume should be width-limited, got {wide:?}"
+        );
+        assert!(
+            (wide.height() - 62.0 * 100.0 / 800.0).abs() < 1e-3,
+            "wide costume should keep its ratio (7.75px tall), got {wide:?}"
+        );
+
+        // Square backdrops are height-limited (46 < 62).
+        let square = fitted_thumbnail_rect(content, stretched, Some(1.0));
+        assert!(
+            (square.height() - 46.0).abs() < 1e-3,
+            "square should be height-limited, got {square:?}"
+        );
+        assert!(
+            (square.width() - 46.0).abs() < 1e-3,
+            "square should stay square, got {square:?}"
+        );
+
+        // Without a costume ratio the texture ratio is used: a 62x46 texture already fills the box.
+        let from_texture = fitted_thumbnail_rect(content, Vec2::new(62.0, 46.0), None);
+        assert!(
+            (from_texture.width() - 62.0).abs() < 1e-3
+                && (from_texture.height() - 46.0).abs() < 1e-3,
+            "texture ratio fallback should fill the 62x46 box, got {from_texture:?}"
+        );
+        // A taller texture fallback is height-limited, like the costume ratio path.
+        let tall_texture = fitted_thumbnail_rect(content, Vec2::new(31.0, 46.0), None);
+        assert!(
+            (tall_texture.height() - 46.0).abs() < 1e-3
+                && (tall_texture.width() - 31.0).abs() < 1e-3,
+            "31x46 texture fallback should keep its ratio, got {tall_texture:?}"
+        );
+        let fallback = fitted_thumbnail_rect(content, Vec2::ZERO, None);
+        assert_eq!(fallback, content, "degenerate size should return the content box");
+        // Signed, zero and negative ratios must also fall back instead of panicking.
+        assert_eq!(
+            fitted_thumbnail_rect(content, Vec2::ZERO, Some(0.0)),
+            content,
+            "zero ratio should return the content box"
         );
     }
 }
