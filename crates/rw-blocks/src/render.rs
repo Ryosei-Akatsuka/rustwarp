@@ -566,9 +566,17 @@ pub(crate) fn draw(
 /// Canvas ink bounds at the output size are already pixel-quantized. Sample the
 /// outline at a larger size so the baseline is rounded once, at placement.
 #[cfg(any(target_arch = "wasm32", test))]
-fn middle_baseline_from_sample(sample_ascent: f64) -> Option<f32> {
-    (sample_ascent.is_finite() && sample_ascent > 0.0)
-        .then_some(sample_ascent as f32 / X_HEIGHT_SAMPLE_SCALE / 2.0)
+pub(crate) fn middle_baseline_offset(
+    x_height_sample: Option<f64>,
+    sample_scale: f32,
+    line_height: f32,
+    line_baseline: f32,
+) -> f32 {
+    x_height_sample
+        .filter(|&ascent| ascent.is_finite() && ascent > 0.0)
+        .map_or(line_baseline - line_height * 0.5, |sample| {
+            sample as f32 / sample_scale * 0.5
+        })
 }
 
 // Preserve the SVG text-anchor="middle" after shaping at output scale
@@ -1598,6 +1606,12 @@ fn build_text_batch(
         x_offset_wu: f32,
         raster_scale: f32,
     }
+
+    #[derive(Default)]
+    struct RasterRun {
+        center_offset: f32,
+        chunks: Vec<ChunkInfo>,
+    }
     struct PackItem {
         key: AtlasKey,
         style: TextStyle,
@@ -1609,7 +1623,7 @@ fn build_text_batch(
         h: u32,
     }
 
-    let mut chunk_map: FxHashMap<(u32, u32), (f32, Vec<ChunkInfo>)> = FxHashMap::default();
+    let mut chunk_map: FxHashMap<(u32, u32), RasterRun> = FxHashMap::default();
     let mut to_pack: Vec<PackItem> = Vec::new();
     let mut seen_pack: FxHashMap<AtlasKey, ()> = FxHashMap::default();
 
@@ -1718,7 +1732,7 @@ fn build_text_batch(
             return;
         };
         if full_text.is_empty() {
-            chunk_map.insert(pair, (0.0, Vec::new()));
+            chunk_map.insert(pair, RasterRun::default());
             return;
         }
         let world_size = run.world_size;
@@ -1791,12 +1805,12 @@ fn build_text_batch(
                 idx = best;
             }
         }
-        let correction = ink
+        let center_offset = ink
             .filter(|ink| ink.width.is_finite() && ink.width > 0.0)
             .map_or(0.0, |ink| {
                 centered_text_offset(run.world_advance, ink.width as f32 / build_scale)
             });
-        chunk_map.insert(pair, (correction, chunks));
+        chunk_map.insert(pair, RasterRun { center_offset, chunks });
     };
 
     if full_scene {
@@ -2023,7 +2037,7 @@ fn build_text_batch(
 
     let mut did_reset = false;
     let mut overflowed_after_reset = false;
-    let mut x_height_cache: FxHashMap<u32, Option<f32>> = FxHashMap::default();
+    let mut x_height_cache: FxHashMap<u32, Option<f64>> = FxHashMap::default();
     'pack: loop {
         for item in &to_pack {
             if atlas.entries.contains_key(&item.key) {
@@ -2084,18 +2098,21 @@ fn build_text_batch(
                 band_max_y = band_max_y.max(ay + h);
             }
 
-            let middle_baseline = *x_height_cache
+            let x_height_sample = *x_height_cache
                 .entry(item.style.size.to_bits())
                 .or_insert_with(|| {
                     let sample_style = TextStyle {
                         size: item.style.size * X_HEIGHT_SAMPLE_SCALE,
                         ..item.style
                     };
-                    text::measure_ink("x", sample_style)
-                        .and_then(|m| middle_baseline_from_sample(m.ink_ascent))
+                    text::measure_ink("x", sample_style).map(|m| m.ink_ascent)
                 });
-            let baseline_from_center = middle_baseline
-                .unwrap_or(item.ink.baseline - item.ink.line_height * 0.5);
+            let baseline_from_center = middle_baseline_offset(
+                x_height_sample,
+                X_HEIGHT_SAMPLE_SCALE,
+                item.ink.line_height,
+                item.ink.baseline,
+            );
             let inv_scale = 1.0 / (build_scale * item.raster_scale).max(0.001);
             let glyph = AtlasGlyph {
                 uv_min: [ax as f32 * inv_w, ay as f32 * inv_h],
@@ -2172,15 +2189,15 @@ fn build_text_batch(
                 continue;
             }
             let pair = (run.string_id, run.world_size.to_bits());
-            let Some((correction, chunks)) = chunk_map.get(&pair) else {
+            let Some(raster) = chunk_map.get(&pair) else {
                 continue;
             };
-            for chunk in chunks {
+            for chunk in &raster.chunks {
                 let _ = chunk.raster_scale;
                 let Some(&g) = atlas.entries.get(&chunk.key) else {
                     continue;
                 };
-                let x0 = run.world_pos.x + correction + chunk.x_offset_wu + g.offset_min[0];
+                let x0 = run.world_pos.x + raster.center_offset + chunk.x_offset_wu + g.offset_min[0];
                 let y0 = run.world_pos.y + g.offset_min[1];
                 let x1 = x0 + g.size[0];
                 let y1 = y0 + g.size[1];
@@ -2577,7 +2594,7 @@ mod tests {
 
     #[test]
     fn middle_baseline_preserves_fractional_x_height_until_placement() {
-        use super::{X_HEIGHT_SAMPLE_SCALE, middle_baseline_from_sample};
+        use super::{X_HEIGHT_SAMPLE_SCALE, middle_baseline_offset};
 
         // Measured x-height near 8.45 CSS px at .blocklyText's 12pt size
         // (scratch-blocks/core/css.js:471). Match field.js:251-254 under the
@@ -2585,10 +2602,14 @@ mod tests {
         let scale = f64::from(X_HEIGHT_SAMPLE_SCALE);
         for (zoom, expected) in [(1.0_f64, 4.0), (2.0, 8.0), (3.0, 13.0)] {
             let sample_ascent = (8.45 * zoom * scale).round();
-            let offset = middle_baseline_from_sample(sample_ascent).unwrap();
+            let offset = middle_baseline_offset(
+                Some(sample_ascent),
+                X_HEIGHT_SAMPLE_SCALE,
+                0.0,
+                0.0,
+            );
             assert_eq!(offset.round(), expected);
         }
-        assert_eq!(middle_baseline_from_sample(f64::NAN), None);
     }
 
     #[test]

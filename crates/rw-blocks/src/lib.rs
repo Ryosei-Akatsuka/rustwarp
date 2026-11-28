@@ -3560,8 +3560,8 @@ mod tests {
         .drop_without_applying_deltas();
 
         // SVG dominant-baseline="middle" shifts baseline by +x_height/2 (field.js:252).
-        assert_eq!(render::middle_baseline_offset(Some(8.0), 18.0, 14.0), 4.0);
+        assert_eq!(render::middle_baseline_offset(Some(8.0), 1.0, 18.0, 14.0), 4.0);
         // Fallback when x-height is unavailable uses baseline - line_height / 2.
-        assert_eq!(render::middle_baseline_offset(None, 18.0, 14.0), 5.0);
+        assert_eq!(render::middle_baseline_offset(None, 1.0, 18.0, 14.0), 5.0);
     }
 }
