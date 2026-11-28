@@ -28,7 +28,7 @@ use rw_theme::{
     text::{self, TextStyle, Weight},
 };
 
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
 mod pixel_test;
 mod url_params;
 
@@ -94,7 +94,7 @@ pub struct RustWarpApp {
     last_in_editor: Option<bool>,
     last_viewport_size: Option<egui::Vec2>,
     dismiss_popups: bool,
-    #[cfg(target_arch = "wasm32")]
+    #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
     pixel_test: Option<pixel_test::Driver>,
     #[cfg(target_arch = "wasm32")]
     canvas: Option<web_sys::HtmlCanvasElement>,
@@ -124,6 +124,8 @@ impl RustWarpApp {
             Theme::detect(&cc.egui_ctx)
         };
         theme.install(&cc.egui_ctx);
+        cc.egui_ctx
+            .data_mut(|data| data.insert_temp(egui::Id::unique("rw_block_theme"), theme.blocks));
 
         let mut rt = rw_bridge::default_runtime();
         let messages = rw_i18n::vm_locale_messages_json(locale);
@@ -140,7 +142,7 @@ impl RustWarpApp {
         let state = AppState {
             project_title,
             is_default_title,
-            pixel_test_mode: url_config.pixel_test,
+            pixel_test_mode: cfg!(feature = "pixeltest") && url_config.pixel_test,
             player_only: url_config.player_only,
             embedded: url_config.embedded,
             fullscreen: url_config.fullscreen,
@@ -198,7 +200,7 @@ impl RustWarpApp {
             last_in_editor: None,
             last_viewport_size: None,
             dismiss_popups: false,
-            #[cfg(target_arch = "wasm32")]
+            #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
             pixel_test: pixel_test::Driver::register(&cc.egui_ctx),
             #[cfg(target_arch = "wasm32")]
             canvas: None,
@@ -259,7 +261,7 @@ impl RustWarpApp {
                 self.pending_block = None;
                 self.asset_selection = [None, None];
                 self.sound_counts = None;
-                #[cfg(target_arch = "wasm32")]
+                #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
                 if let Some(driver) = &mut self.pixel_test {
                     driver.project_loaded();
                 }
@@ -680,9 +682,9 @@ impl eframe::App for RustWarpApp {
                 let _ = root.set_attribute("dir", dir);
             }
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
         let capture = pixel_test::prepare(self, &ctx);
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(all(target_arch = "wasm32", feature = "pixeltest")))]
         let capture: Option<String> = None;
         #[cfg(target_arch = "wasm32")]
         if !self.state.embedded
@@ -710,6 +712,7 @@ impl eframe::App for RustWarpApp {
             self.state.running = true;
         }
         let theme = self.theme.clone();
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("rw_block_theme"), theme.blocks));
         let mut changed_theme = None;
         let rt = self.rt.as_mut();
         let state = &mut self.state;
@@ -1105,7 +1108,7 @@ impl eframe::App for RustWarpApp {
             }
             self.apply_theme(&ctx, preferences);
         }
-        #[cfg(target_arch = "wasm32")]
+        #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
         pixel_test::finish_frame(self, &ctx);
     }
 }
@@ -2205,11 +2208,13 @@ fn draw_tab(
     rtl: bool,
 ) {
     let (tab, label, icon) = (&item.0, &item.1, item.2);
-    let response = ui.interact(
-        rect,
-        ui.scope_id().with(("gui_tab", item.0 as u8)),
-        Sense::click(),
-    );
+    let response = ui
+        .interact(
+            rect,
+            ui.scope_id().with(("gui_tab", item.0 as u8)),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = response.hovered();
 
     let radius = CornerRadius {
@@ -2272,8 +2277,7 @@ fn draw_tab(
     let text_color = if selected {
         theme.looks_secondary
     } else {
-        let c = theme.text_primary;
-        Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 191)
+        theme.text_primary
     };
     text::paint_aligned(
         painter,
@@ -2585,6 +2589,8 @@ impl AddonsPageApp {
         rw_theme::text::set_rtl(rw_i18n::is_rtl());
         let theme = Theme::detect(&cc.egui_ctx);
         theme.install(&cc.egui_ctx);
+        cc.egui_ctx
+            .data_mut(|data| data.insert_temp(egui::Id::unique("rw_block_theme"), theme.blocks));
         if let Some(document) = web_sys::window().and_then(|w| w.document()) {
             let title = rw_i18n::t_args(
                 "tw.addons.settingsTitle",

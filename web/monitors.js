@@ -4,14 +4,19 @@ import {exportList, importList, parseListText} from './monitor-list.js';
 import {createMonitorLayout} from './monitor-layout.js';
 import {animateDrop} from './dom-drop.js';
 
-const COLORS = {
-    motion: '#4C97FF',
-    looks: '#9966FF',
-    sound: '#CF63CF',
-    sensing: '#5CB1D6',
-    data: '#FF8C1A',
-    list: '#FF661A',
-    extension: '#0FBD8C',
+const COLOR_VARS = {
+    motion: 'var(--stage-block-motion, #4c97ff)',
+    looks: 'var(--stage-block-looks, #9966ff)',
+    sound: 'var(--stage-block-sounds, #cf63cf)',
+    control: 'var(--stage-block-control, #ffab19)',
+    event: 'var(--stage-block-event, #ffbf00)',
+    sensing: 'var(--stage-block-sensing, #5cb1d6)',
+    operators: 'var(--stage-block-operators, #59c059)',
+    data: 'var(--stage-block-data, #ff8c1a)',
+    list: 'var(--stage-block-data-lists, #ff661a)',
+    pen: 'var(--stage-block-pen, #0fbd8c)',
+    extension: 'var(--stage-block-pen, #0fbd8c)',
+    procedures: 'var(--stage-block-more, #ff6680)',
 };
 
 const CURRENT_LABELS = {
@@ -86,6 +91,12 @@ function lookupExtensionColor(vm, opcode) {
     const blockInfo = vm?.runtime?._blockInfo;
     if (!Array.isArray(blockInfo) || typeof opcode !== 'string') return null;
     const extId = opcode.split('_')[0];
+    const normalizeCustomColor = value => {
+        if (typeof value !== 'string') return null;
+        const trimmed = value.trim();
+        if (!trimmed || trimmed.toLowerCase() === '#0fbd8c') return null;
+        return trimmed;
+    };
     for (let i = 0; i < blockInfo.length; i++) {
         const cat = blockInfo[i];
         if (!cat) continue;
@@ -94,13 +105,14 @@ function lookupExtensionColor(vm, opcode) {
                 const b = cat.blocks[j];
                 const bOpcode = b?.info?.opcode || b?.json?.type;
                 if (bOpcode === opcode) {
-                    const blockColor = b?.info?.color1 || b?.json?.colour || cat.color1;
-                    if (typeof blockColor === 'string' && blockColor.trim()) return blockColor;
+                    const blockColor = normalizeCustomColor(b?.info?.color1 || b?.json?.colour || cat.color1);
+                    if (blockColor) return blockColor;
                 }
             }
         }
-        if (cat.id === extId && typeof cat.color1 === 'string' && cat.color1.trim()) {
-            return cat.color1;
+        if (cat.id === extId) {
+            const catColor = normalizeCustomColor(cat.color1);
+            if (catColor) return catColor;
         }
     }
     return null;
@@ -120,17 +132,22 @@ function resolveOpcode(vm, monitor) {
             ? extLabel.labelFn(params)
             : (extLabel.label ?? opcode);
         color = category === 'extension'
-            ? (lookupExtensionColor(vm, opcode) ?? COLORS.extension)
-            : (COLORS[category] ?? COLORS.extension);
+            ? (lookupExtensionColor(vm, opcode) ?? COLOR_VARS.pen)
+            : (COLOR_VARS[category] ?? lookupExtensionColor(vm, opcode) ?? COLOR_VARS.pen);
     } else if (Object.hasOwn(OPCODE_MAP, opcode)) {
         const entry = OPCODE_MAP[opcode];
         category = entry.category;
         label = typeof entry.label === 'function' ? entry.label(params) : entry.label;
-        color = COLORS[category] ?? COLORS.extension;
+        color = COLOR_VARS[category] ?? COLOR_VARS.pen;
     } else {
-        category = 'extension';
+        const prefix = typeof opcode === 'string' ? opcode.split('_')[0] : '';
+        category = (prefix && prefix !== 'extension' && Object.hasOwn(COLOR_VARS, prefix))
+            ? prefix
+            : 'extension';
         label = params.VARIABLE ?? params.LIST ?? opcode ?? '';
-        color = lookupExtensionColor(vm, opcode) ?? COLORS.extension;
+        color = category === 'extension'
+            ? (lookupExtensionColor(vm, opcode) ?? COLOR_VARS.pen)
+            : COLOR_VARS[category];
     }
 
     const fullLabel = monitor.spriteName ? `${monitor.spriteName}: ${label}` : String(label);

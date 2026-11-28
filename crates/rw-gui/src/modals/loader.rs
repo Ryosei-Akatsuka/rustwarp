@@ -61,21 +61,34 @@ pub fn show(ctx: &egui::Context, state: &AppState, theme: &Theme) {
                     1.0,
                 ),
             ];
+            let rtl = rw_i18n::is_rtl();
             for (index, (source, width, start, end)) in blocks.into_iter().enumerate() {
                 let t = ((phase - start) / (end - start)).clamp(0.0, 1.0);
                 let dy = 50.0 * (1.0 - t);
                 let alpha = (t * 255.0) as u8;
+                let x = if rtl {
+                    animation.right() - width
+                } else {
+                    animation.left()
+                };
                 let block = Rect::from_min_size(
-                    pos2(
-                        animation.left(),
-                        animation.top() + index as f32 * 41.0 + dy as f32,
-                    ),
+                    pos2(x, animation.top() + index as f32 * 41.0 + dy as f32),
                     vec2(width, 45.0),
                 );
-                egui::Image::new(source)
-                    .tint(Color32::from_rgba_unmultiplied(255, 255, 255, alpha))
-                    .show_loading_spinner(false)
-                    .paint_at(ui, block);
+                let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
+                if rtl {
+                    crate::stage_header::icons::paint_image_flipped(
+                        ui,
+                        egui::Image::new(source).show_loading_spinner(false),
+                        block,
+                        tint,
+                    );
+                } else {
+                    egui::Image::new(source)
+                        .tint(tint)
+                        .show_loading_spinner(false)
+                        .paint_at(ui, block);
+                }
             }
 
             let title = match loader.title {

@@ -81,8 +81,10 @@ pub enum Filter {
     None,
     /// scratch-gui の looks-secondary（`#855cd6`）だけをアクセント色に置き換える（tw-recolor）
     Accent,
-    /// すべての色を輝度グレーにする（`filter: grayscale(100%)`）
+    /// `tw-recolor` 後に Rec.709 `grayscale(100%)` を適用する（非選択タブ用 `gui.css:139`）。
     Gray,
+    /// `tw-recolor` 後に `$filter-icon-gray`（Light: `grayscale(100%)` / Dark: `grayscale(100%) brightness(1.7)`）を適用する。
+    IconGray { dark: bool },
 }
 
 fn hex_color(color: Color32) -> String {
@@ -121,34 +123,44 @@ fn map_hex_colors(svg: &str, mut map: impl FnMut(u8, u8, u8) -> Option<(u8, u8, 
     out
 }
 
-/// CSS の grayscale と同じ係数で輝度を求める。
-fn gray_of(r: u8, g: u8, b: u8) -> u8 {
-    let l = 0.2126 * r as f32 + 0.7152 * g as f32 + 0.0722 * b as f32;
-    l.round().clamp(0.0, 255.0) as u8
+fn recolor_accent(r: u8, g: u8, b: u8, accent: Color32) -> Color32 {
+    // src/lib/tw-recolor replaces looks-secondary (#855cd6) with the active accent.
+    if (r, g, b) == (0x85, 0x5c, 0xd6) {
+        accent
+    } else {
+        Color32::from_rgb(r, g, b)
+    }
 }
 
 fn transform(icon: Icon, filter: Filter, accent: Color32) -> String {
     let svg = core::str::from_utf8(icon.bytes()).unwrap_or_default();
-    let accent_hex = hex_color(accent);
     match filter {
         Filter::None => svg.to_owned(),
         Filter::Accent => map_hex_colors(svg, |r, g, b| {
-            // src/lib/tw-recolor は looks-secondary 由来の色だけを置き換える。
-            // マスターアセットの looks-secondary は #855cd6。
             if (r, g, b) == (0x85, 0x5c, 0xd6) {
-                let v = u32::from_str_radix(&accent_hex, 16).ok()?;
-                Some(((v >> 16) as u8, (v >> 8) as u8, v as u8))
+                Some((accent.r(), accent.g(), accent.b()))
             } else {
                 None
             }
         }),
-        Filter::Gray => {
-            // 全色をグレーにする。CSS フィルタと同じく不透明色だけを対象にする。
-            map_hex_colors(svg, |r, g, b| {
-                let gray = gray_of(r, g, b);
-                Some((gray, gray, gray))
-            })
-        }
+        Filter::Gray => map_hex_colors(svg, |r, g, b| {
+            let base = recolor_accent(r, g, b, accent);
+            let gray = rw_theme::Theme::css_grayscale(base);
+            Some((gray.r(), gray.g(), gray.b()))
+        }),
+        Filter::IconGray { dark } => map_hex_colors(svg, |r, g, b| {
+            let base = recolor_accent(r, g, b, accent);
+            let gray = if dark {
+                let [br, bg, bb, _] = base.to_srgba_unmultiplied();
+                let l = (0.2126 * f32::from(br) + 0.7152 * f32::from(bg) + 0.0722 * f32::from(bb))
+                    * 1.7;
+                let v = l.round().clamp(0.0, 255.0) as u8;
+                Color32::from_rgb(v, v, v)
+            } else {
+                rw_theme::Theme::css_grayscale(base)
+            };
+            Some((gray.r(), gray.g(), gray.b()))
+        }),
     }
 }
 
@@ -157,7 +169,14 @@ fn source(icon: Icon, filter: Filter, accent: Color32) -> egui::ImageSource<'sta
     let mode = match filter {
         Filter::None => "none".to_owned(),
         Filter::Accent => hex_color(accent),
-        Filter::Gray => "gray".to_owned(),
+        Filter::Gray => format!("gray-{}", hex_color(accent)),
+        Filter::IconGray { dark } => {
+            format!(
+                "icon-gray-{}-{}",
+                hex_color(accent),
+                if dark { "dark" } else { "light" }
+            )
+        }
     };
     egui::ImageSource::Bytes {
         uri: format!("bytes://icon/{}-{mode}.svg", icon.name()).into(),

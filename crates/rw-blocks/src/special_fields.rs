@@ -27,6 +27,7 @@ pub(crate) fn edit_matrix(
 ) {
     let mut cells = matrix(value);
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(120.0), Sense::click_and_drag());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let pressed = ui.input(|input| input.pointer.button_pressed(egui::PointerButton::Primary));
     let down = ui.input(|input| input.pointer.primary_down());
     if !down {
@@ -53,10 +54,18 @@ pub(crate) fn edit_matrix(
             .rect_filled(cell, 4.0, if *lit { Color32::WHITE } else { off });
     }
     ui.horizontal(|ui| {
-        if ui.button("Clear").clicked() {
+        if ui
+            .button("Clear")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
             cells.fill(false);
         }
-        if ui.button("Fill").clicked() {
+        if ui
+            .button("Fill")
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
             cells.fill(true);
         }
     });
@@ -74,6 +83,11 @@ pub(crate) fn edit_angle(
     let mut changed = false;
     let angle_deg = value.trim().parse::<f32>().unwrap_or(90.0);
     let (rect, dial) = ui.allocate_exact_size(vec2(120.0, 120.0), Sense::click_and_drag());
+    if dial.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    } else if dial.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+    }
     let center = rect.center();
     let radius = 47.0_f32;
     let painter = ui.painter();
@@ -185,6 +199,7 @@ pub(crate) fn edit_note(
     ui.horizontal(|ui| {
         if ui
             .add_enabled(next_octave > 0, egui::Button::new("‹"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
             next_octave = (next_octave - 1).max(0);
@@ -208,6 +223,7 @@ pub(crate) fn edit_note(
         );
         if ui
             .add_enabled(next_octave < 10, egui::Button::new("›"))
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
             next_octave = (next_octave + 1).min(10);
@@ -223,6 +239,7 @@ pub(crate) fn edit_note(
     *displayed_octave = Some(next_octave);
     let base = next_octave * 12;
     let (rect, response) = ui.allocate_exact_size(vec2(width, 72.0), Sense::click_and_drag());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     let key_width = width / 8.0;
     let whites = [0, 2, 4, 5, 7, 9, 11, 12];
     let white_keys: Vec<_> = whites
@@ -341,7 +358,9 @@ pub(crate) fn edit_keypad(
                 ),
             Vec2::splat(48.0),
         );
-        let response = ui.interact(rect, text_id.with(("key", label)), Sense::click());
+        let response = ui
+            .interact(rect, text_id.with(("key", label)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
         let fill = if response.is_pointer_button_down_on() {
             colors[1]
         } else {

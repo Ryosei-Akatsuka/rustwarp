@@ -7,13 +7,21 @@ use bytemuck::{Pod, Zeroable};
 use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, pos2};
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
 use rustc_hash::FxHashMap;
-use rw_theme::text::{self, Font, Overflow, TextStyle};
+use rw_theme::{
+    blocks::BlockTheme,
+    text::{self, Font, Overflow, TextStyle},
+};
 use wgpu::util::DeviceExt;
 
 use crate::{
     geometry::SolidVertex,
     layout::{Layout, SolidBatch, TextScene},
 };
+
+fn active_block_theme(ctx: &egui::Context) -> BlockTheme {
+    ctx.data(|data| data.get_temp::<BlockTheme>(egui::Id::unique("rw_block_theme")))
+        .unwrap_or(BlockTheme::Three)
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct View {
@@ -154,6 +162,8 @@ pub(crate) fn draw(
         }
     }
 
+    let dark_blocks = active_block_theme(painter.ctx()) == BlockTheme::Dark;
+
     if let Some(format) = format {
         let has_grid = grid.is_some();
         let has_solid = !visible_ranges.is_empty();
@@ -175,6 +185,7 @@ pub(crate) fn draw(
                     slot,
                     grid,
                     now,
+                    dark_blocks,
                 },
             ));
         }
@@ -190,8 +201,11 @@ pub(crate) fn draw(
             draw_grid_fallback(&painter, clip, g.view, g);
         }
         let px_per_wu = (view.zoom * painter.pixels_per_point()).max(0.001);
-        let world_half = 0.5_f32.max(0.5 / px_per_wu);
-        let world_aa = 0.75 / px_per_wu;
+        let (world_half, world_aa) = if dark_blocks {
+            ((0.5 - 0.25 / px_per_wu).max(0.05), 0.5 / px_per_wu)
+        } else {
+            (0.5_f32.max(0.5 / px_per_wu), 0.75 / px_per_wu)
+        };
         let emit_solid_mesh = |batch: &SolidBatch, ranges: &[Range<u32>]| {
             let mut mesh = egui::Mesh::default();
             mesh.vertices.reserve(batch.vertices.len());
@@ -358,8 +372,33 @@ macro_rules! media_files {
     };
 }
 
-pub(crate) fn media(file: &str) -> Option<egui::ImageSource<'static>> {
+pub(crate) fn media_for_theme(
+    file: &str,
+    theme: BlockTheme,
+) -> Option<egui::ImageSource<'static>> {
     let file = file.strip_prefix("media://").unwrap_or(file);
+    if let Some(bytes) = theme.media_override(file) {
+        return Some(egui::ImageSource::Bytes {
+            uri: std::borrow::Cow::Owned(format!("bytes://blockly-hc/{file}")),
+            bytes: egui::load::Bytes::Static(bytes),
+        });
+    }
+    let ext_id = match file {
+        "extensions/pen-block-icon.svg" => Some("pen"),
+        "extensions/music-block-icon.svg" => Some("music"),
+        "extensions/text2speech-block-icon.svg" => Some("text2speech"),
+        "extensions/translate-block-icon.svg" => Some("translate"),
+        "extensions/videoSensing-block-icon.svg" => Some("videoSensing"),
+        _ => None,
+    };
+    if let Some(id) = ext_id
+        && let Some(bytes) = theme.extension_icon(id)
+    {
+        return Some(egui::ImageSource::Bytes {
+            uri: std::borrow::Cow::Owned(format!("bytes://blockly-hc/ext/{id}.svg")),
+            bytes: egui::load::Bytes::Static(bytes),
+        });
+    }
     media_files!(file;
         "comment-arrow-down.svg", "comment-arrow-up.svg", "delete-x.svg", "dropdown-arrow-dark.svg",
         "dropdown-arrow.svg", "eyedropper.svg", "green-flag.svg", "repeat.svg", "rotate-left.svg",
@@ -368,6 +407,11 @@ pub(crate) fn media(file: &str) -> Option<egui::ImageSource<'static>> {
         "zoom-in-dark.svg", "zoom-out-dark.svg", "zoom-reset-dark.svg",
         "extensions/pen-block-icon.svg", "extensions/music-block-icon.svg", "extensions/microbit-block-icon.svg", "extensions/wedo2-block-icon.svg"
     )
+}
+
+#[allow(dead_code)]
+pub(crate) fn media(file: &str) -> Option<egui::ImageSource<'static>> {
+    media_for_theme(file, BlockTheme::Three)
 }
 
 #[repr(C)]
@@ -523,6 +567,7 @@ struct PaintWorkspace {
     grid: Option<GridSpec>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     now: f64,
+    dark_blocks: bool,
 }
 
 impl CallbackTrait for PaintWorkspace {
@@ -778,11 +823,12 @@ impl CallbackTrait for PaintWorkspace {
             }
             None => (0.0, [0.0; 4], [0.0, 0.0], 1.0),
         };
+        let flags = u32::from(self.format.is_srgb()) | if self.dark_blocks { 2 } else { 0 };
         let uniform = Uniform {
             size: vp_size,
             pan: [pan.x, pan.y],
             zoom: self.view.zoom,
-            srgb: self.format.is_srgb() as u32,
+            srgb: flags,
             grid_size,
             ppp,
             grid_color,
@@ -1934,7 +1980,10 @@ pub(crate) fn paint_media(painter: &Painter, source: &str, rect: Rect) {
 }
 
 pub(crate) fn paint_media_flipped(painter: &Painter, source: &str, rect: Rect, flip_x: bool) {
-    let Some(source) = media(source).or_else(|| extension_image(painter.ctx(), source)) else {
+    let theme = active_block_theme(painter.ctx());
+    let Some(source) =
+        media_for_theme(source, theme).or_else(|| extension_image(painter.ctx(), source))
+    else {
         return;
     };
     let phys = (rect.size() * painter.pixels_per_point())
@@ -1986,5 +2035,50 @@ mod tests {
         valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
             .validate(&module)
             .unwrap();
+    }
+
+    #[test]
+    fn high_contrast_media_overrides_and_extension_icons_resolve() {
+        use super::{BlockTheme, media_for_theme};
+        let media_files = [
+            "comment-arrow-down.svg",
+            "comment-arrow-up.svg",
+            "delete-x.svg",
+            "dropdown-arrow.svg",
+            "eyedropper.svg",
+            "icons/arrow_button.svg",
+            "repeat.svg",
+            "rotate-left.svg",
+            "rotate-right.svg",
+            "zoom-in.svg",
+            "zoom-out.svg",
+            "zoom-reset.svg",
+        ];
+        for file in media_files {
+            let src = media_for_theme(file, BlockTheme::HighContrast)
+                .unwrap_or_else(|| panic!("missing HC media override for {file}"));
+            let egui::ImageSource::Bytes { uri, .. } = src else {
+                panic!("expected bytes source for {file}");
+            };
+            assert!(uri.starts_with("bytes://blockly-hc/"), "unexpected uri {uri}");
+        }
+        let ext_files = [
+            "extensions/pen-block-icon.svg",
+            "extensions/music-block-icon.svg",
+            "extensions/text2speech-block-icon.svg",
+            "extensions/translate-block-icon.svg",
+            "extensions/videoSensing-block-icon.svg",
+        ];
+        for file in ext_files {
+            let src = media_for_theme(file, BlockTheme::HighContrast)
+                .unwrap_or_else(|| panic!("missing HC extension icon for {file}"));
+            let egui::ImageSource::Bytes { uri, .. } = src else {
+                panic!("expected bytes source for {file}");
+            };
+            assert!(
+                uri.starts_with("bytes://blockly-hc/ext/"),
+                "unexpected uri {uri}"
+            );
+        }
     }
 }

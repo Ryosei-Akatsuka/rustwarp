@@ -47,7 +47,9 @@ impl Editor {
                 );
                 let close_center = header.right_center() - vec2(30.0, 0.0);
                 let close_rect = Rect::from_center_size(close_center, Vec2::splat(28.0));
-                let close = ui.interact(close_rect, id.with("close"), Sense::click());
+                let close = ui
+                    .interact(close_rect, id.with("close"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
                 let shadow = if close.hovered() { 4.0 } else { 2.0 };
                 let radius = if close.hovered() { 15.4 } else { 14.0 };
                 ui.painter()
@@ -113,7 +115,9 @@ impl Editor {
                         content.min + vec2(i as f32 * (card_width + 16.0), 0.0),
                         vec2(card_width, 132.0),
                     );
-                    let response = ui.interact(card, id.with(("add", i)), Sense::click());
+                    let response = ui
+                        .interact(card, id.with(("add", i)), Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     if response.hovered() {
                         ui.painter()
                             .rect_filled(card.expand(4.0), 12.0, theme.looks_transparent);
@@ -207,6 +211,7 @@ impl Editor {
                 checkbox_target.extend_with_x(checkbox.right() + 3.0 + label_width);
                 if ui
                     .interact(checkbox_target, id.with("warp"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .clicked()
                 {
                     procedure.warp = !procedure.warp;
@@ -215,16 +220,16 @@ impl Editor {
                     checkbox,
                     2.0,
                     if procedure.warp {
-                        Color32::from_rgb(0, 117, 255)
+                        theme.looks_secondary
                     } else {
-                        Color32::WHITE
+                        theme.input_background
                     },
                     Stroke::new(
                         1.0,
                         if procedure.warp {
                             Color32::TRANSPARENT
                         } else {
-                            Color32::from_gray(118)
+                            theme.ui_black_transparent
                         },
                     ),
                     StrokeKind::Inside,
@@ -409,7 +414,11 @@ impl Editor {
                 painter.rect(
                     field,
                     radius,
-                    if focused { Color32::WHITE } else { colors[2] },
+                    if focused {
+                        theme.input_background
+                    } else {
+                        colors[2]
+                    },
                     Stroke::new(scale, colors[2]),
                     StrokeKind::Outside,
                 );
@@ -437,7 +446,7 @@ impl Editor {
                     field.shrink2(vec2(4.0, 0.0)),
                     style,
                     if focused {
-                        Color32::from_rgb(0x57, 0x5E, 0x75)
+                        theme.text_primary
                     } else {
                         palette.get("text").gamma_multiply(0.95)
                     },

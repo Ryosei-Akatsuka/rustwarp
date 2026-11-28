@@ -1126,13 +1126,19 @@ fn ordinary_item(
                 vec2(32.0, 32.0),
             )
         };
+        let star_tooltip = if favorite {
+            rw_i18n::t("tw.unfavorite", "Unfavorite")
+        } else {
+            rw_i18n::t("tw.favorite", "Favorite")
+        };
         let star_resp = ui
             .interact(
                 star,
                 ui.scope_id().with(("favorite", favorite_copy, data_index)),
                 Sense::click(),
             )
-            .on_hover_cursor(CursorIcon::PointingHand);
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(star_tooltip);
         let icon = if favorite {
             rw_theme::gui_asset!("components/library-item/favorite-active.svg")
         } else {
@@ -1654,6 +1660,11 @@ fn featured_item(
                 vec2(32.0, 32.0),
             )
         };
+        let star_tooltip = if favorite {
+            rw_i18n::t("tw.unfavorite", "Unfavorite")
+        } else {
+            rw_i18n::t("tw.favorite", "Favorite")
+        };
         let star_resp = ui
             .interact(
                 star,
@@ -1661,7 +1672,8 @@ fn featured_item(
                     .with(("featured-favorite", favorite_copy, data_index)),
                 Sense::click(),
             )
-            .on_hover_cursor(CursorIcon::PointingHand);
+            .on_hover_cursor(CursorIcon::PointingHand)
+            .on_hover_text(star_tooltip);
         let icon = if favorite {
             rw_theme::gui_asset!("components/library-item/favorite-active.svg")
         } else {

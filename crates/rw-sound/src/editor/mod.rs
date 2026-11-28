@@ -864,11 +864,7 @@ impl Editor {
 
         let painter = ui.painter().clone();
         // 1 行目: 名前 + undo/redo + ツール
-        let color = if theme.mode == rw_theme::Mode::Dark {
-            Color32::WHITE
-        } else {
-            Color32::BLACK
-        };
+        let color = theme.text_primary;
         let (anchor, align) = layout.text_anchor(layout.row1, true);
         text::paint_aligned(&painter, anchor, align, &label, FONT_TINY.bold(), color);
         if let Some(action) = self.draw_name_input(ui, &layout, theme) {

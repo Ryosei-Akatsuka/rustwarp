@@ -304,6 +304,9 @@ pub(crate) fn show(
                     && pointer.is_some_and(|p| item.contains(p));
                 if hovered {
                     hovered_item = Some(index);
+                    if !entry.disabled {
+                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                    }
                 }
                 if hovered || expanded == Some(index) {
                     painter.rect_filled(item.intersect(inner), 0.0, hover_bg);

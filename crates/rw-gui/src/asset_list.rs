@@ -473,7 +473,7 @@ pub fn show_kind(
                         painter.rect_filled(
                             item_rect,
                             8.0,
-                            Color32::from_rgba_unmultiplied(0, 0, 0, 38),
+                            theme.ui_black_transparent,
                         );
                     }
                 }
@@ -661,7 +661,7 @@ pub fn show_kind(
                         painter.rect_filled(
                             item_rect,
                             8.0,
-                            Color32::from_rgba_unmultiplied(0, 0, 0, 38),
+                            theme.ui_black_transparent,
                         );
                     }
                 }

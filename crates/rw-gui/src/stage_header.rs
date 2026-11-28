@@ -460,6 +460,9 @@ fn show_editor_buttons(
         .rect_filled(group_rect, CornerRadius::same(4), theme.ui_white);
 
     let count = buttons.len();
+    let dark = theme.mode == rw_theme::Mode::Dark;
+    let anim_time = ui.style().animation_time;
+    let mut focused_button: Option<(Rect, CornerRadius)> = None;
     for (index, item) in buttons.iter().enumerate() {
         // `editor-buttons-reverse-order` moves the toggle group as a unit without reversing
         // `[Hide, Small, Large, Full]` internally; only `rtl` mirrors internal order.
@@ -476,32 +479,61 @@ fn show_editor_buttons(
             ne: if is_rightmost { RADIUS } else { 0 },
             se: if is_rightmost { RADIUS } else { 0 },
         };
+        let tooltip = match *item {
+            ToggleItem::HideStage => {
+                rw_i18n::addon_msg_or("hide-stage/hide-stage", "Hide stage").to_owned()
+            }
+            ToggleItem::Size(StageSizeMode::Small, _) => {
+                rw_i18n::t("gui.stageHeader.stageSizeSmall", "Switch to small stage")
+            }
+            ToggleItem::Size(StageSizeMode::Large | StageSizeMode::Constrained, _) => {
+                rw_i18n::t("gui.stageHeader.stageSizeLarge", "Switch to large stage")
+            }
+            ToggleItem::Size(StageSizeMode::Full, _) => {
+                if layout.show_fixed_large {
+                    rw_i18n::t("tw.stageHeader.full", "Switch to full stage")
+                } else {
+                    rw_i18n::t("gui.stageHeader.stageSizeLarge", "Switch to large stage")
+                }
+            }
+        };
         let id = ui.scope_id().with(("stage_size_toggle", index));
         let response = ui
             .interact(rect, id, Sense::click())
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(tooltip);
         let (selected, icon) = match *item {
             ToggleItem::HideStage => (stage_hidden, Icon::HideStage),
             ToggleItem::Size(mode, icon) => (!stage_hidden && state.stage_size == mode, icon),
         };
-        if selected {
+        if response.is_pointer_button_down_on() {
+            // `.button:active { background-color: $looks-transparent }`
+            ui.painter()
+                .rect_filled(rect, corners, theme.looks_transparent);
+        } else if selected {
             // `.button[aria-pressed='true'] { background-color: $looks-light-transparent }`
             ui.painter()
                 .rect_filled(rect, corners, theme.looks_light_transparent);
         }
-        // `.button { border: 1px solid $ui-black-transparent }`
-        ui.painter().rect_stroke(
-            rect,
-            corners,
-            Stroke::new(1.0, theme.ui_black_transparent),
-            StrokeKind::Inside,
-        );
+        if response.has_focus() {
+            focused_button = Some((rect, corners));
+        }
         let filter = if selected {
             Filter::Accent
         } else {
-            Filter::Gray
+            Filter::IconGray { dark }
         };
-        let icon_side = (btn_w - TOGGLE_PADDING * 2.0).min(btn_h - TOGGLE_PADDING * 2.0).max(12.0);
+        let press_t = if anim_time > 0.0 {
+            ui.ctx()
+                .animate_bool_with_time(id.with("press"), response.is_pointer_button_down_on(), 0.1)
+        } else {
+            0.0
+        };
+        let icon_scale = egui::lerp(1.0..=0.92, press_t);
+        let icon_side = (btn_w - TOGGLE_PADDING * 2.0)
+            .min(btn_h - TOGGLE_PADDING * 2.0)
+            .max(12.0)
+            * icon_scale;
         let icon_rect = Rect::from_center_size(rect.center(), vec2(icon_side, icon_side));
         if flip_toggle_icons {
             icons::paint_flipped(ui, icon, filter, theme.looks_secondary, icon_rect);
@@ -523,6 +555,29 @@ fn show_editor_buttons(
                 }
             }
         }
+    }
+    // Single 1px outer border and single 1px shared internal dividers (`.button:not(:last-child) { border-right: none }`).
+    ui.painter().rect_stroke(
+        group_rect,
+        CornerRadius::same(RADIUS),
+        Stroke::new(1.0, theme.ui_black_transparent),
+        StrokeKind::Inside,
+    );
+    for i in 1..count {
+        let div_x = group_left + btn_w * i as f32 + 0.5;
+        ui.painter().line_segment(
+            [pos2(div_x, y + 1.0), pos2(div_x, y + btn_h - 1.0)],
+            Stroke::new(1.0, theme.ui_black_transparent),
+        );
+    }
+    if let Some((focus_rect, focus_corners)) = focused_button {
+        // `.button:focus::before { inset: -1px; border: 1px solid $looks-secondary; }`
+        ui.painter().rect_stroke(
+            focus_rect,
+            focus_corners,
+            Stroke::new(1.0, theme.looks_secondary),
+            StrokeKind::Inside,
+        );
     }
     let Some(addons) = addons else {
         return;
@@ -557,13 +612,24 @@ pub(super) fn row(ui: &mut Ui, rect: Rect, reverse: bool) -> Ui {
 
 /// `.stage-button`（全画面 / 全画面解除 / 設定）。
 fn stage_button(ui: &mut Ui, rect: Rect, icon: Icon, theme: &Theme, rtl: bool) -> Response {
-    let response = ui
+    let tooltip = match icon {
+        Icon::Fullscreen => rw_i18n::t("gui.stageHeader.fullscreenControl", "Full Screen Control"),
+        Icon::Unfullscreen => {
+            rw_i18n::t("gui.stageHeader.stageSizeUnFull", "Exit full screen mode")
+        }
+        Icon::Settings => rw_i18n::t("tw.openAdvanced", "Open advanced settings"),
+        _ => String::new(),
+    };
+    let mut response = ui
         .interact(
             rect,
             ui.scope_id().with(("stage_header_btn", icon as u8)),
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if !tooltip.is_empty() {
+        response = response.on_hover_text(tooltip);
+    }
     let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(4), theme.ui_white);
     if response.is_pointer_button_down_on() {
@@ -581,10 +647,13 @@ fn stage_button(ui: &mut Ui, rect: Rect, icon: Icon, theme: &Theme, rtl: bool) -
         .min(rect.height() - STAGE_BUTTON_PADDING * 2.0)
         .max(12.0);
     let icon_rect = Rect::from_center_size(rect.center(), vec2(icon_side, icon_side));
+    let filter = Filter::IconGray {
+        dark: theme.mode == rw_theme::Mode::Dark,
+    };
     if rtl {
-        icons::paint_flipped(ui, icon, Filter::Gray, theme.looks_secondary, icon_rect);
+        icons::paint_flipped(ui, icon, filter, theme.looks_secondary, icon_rect);
     } else {
-        icons::paint(ui, icon, Filter::Gray, theme.looks_secondary, icon_rect);
+        icons::paint(ui, icon, filter, theme.looks_secondary, icon_rect);
     }
     response
 }

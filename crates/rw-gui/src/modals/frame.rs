@@ -45,7 +45,9 @@ pub struct Palette {
     pub badge_border: Color32,
     pub extensions_light: Color32,
     pub extensions_tertiary: Color32,
+    pub extensions_transparent: Color32,
     pub error_primary: Color32,
+    pub link_color: Color32,
 }
 
 pub fn palette(theme: &Theme) -> Palette {
@@ -70,7 +72,9 @@ pub fn palette(theme: &Theme) -> Palette {
         badge_border: theme.badge_border,
         extensions_light: theme.extensions_light,
         extensions_tertiary: theme.extensions_tertiary,
+        extensions_transparent: theme.extensions_transparent,
         error_primary: theme.error_primary,
+        link_color: theme.link_color,
     }
 }
 
@@ -398,7 +402,9 @@ pub fn image_fit(ui: &Ui, rect: Rect, source: egui::ImageSource<'static>) {
 
 /// TurboWarp の丸いチェックボックス（`tw-fancy-checkbox/checkbox.css`）。
 pub fn checkbox(ui: &mut Ui, rect: Rect, checked: bool, pal: &Palette, id: &str) -> bool {
-    let resp = ui.interact(rect, ui.scope_id().with(id), Sense::click());
+    let resp = ui
+        .interact(rect, ui.scope_id().with(id), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     let stroke_color = if checked {
         pal.looks_secondary
     } else {
