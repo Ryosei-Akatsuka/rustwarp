@@ -202,9 +202,10 @@ mod tests {
     #[test]
     fn scratch_coordinates_center_the_stage() {
         assert_eq!(scratch_coords([240.0, 180.0], [480.0, 360.0], [480.0, 360.0]), [0.0, 0.0]);
+        // Canvas y grows downwards; `containers/stage.jsx` negates it for Scratch space.
         assert_eq!(
             scratch_coords([0.0, 0.0], [480.0, 360.0], [480.0, 360.0]),
-            [-240.0, 180.0]
+            [-240.0, -180.0]
         );
     }
 

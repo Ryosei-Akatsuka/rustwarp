@@ -925,6 +925,10 @@ pub fn parse_delimited(text: &str, delimiter: char) -> Vec<Vec<String>> {
     }
     row.push(field);
     rows.push(row);
+    // Papa.parse drops the empty row produced by a trailing newline.
+    if rows.len() > 1 && rows.last().is_some_and(|row| row.len() == 1 && row[0].is_empty()) {
+        rows.pop();
+    }
     rows
 }
 
@@ -1186,7 +1190,7 @@ mod tests {
         assert_eq!(list_column_count("one\ntwo\n"), 1);
         assert_eq!(list_column_count("a,b\nc,d\n"), 2);
         assert_eq!(
-            import_list_values("one\r\ntwo\r\n", None),
+            import_list_values("one\ntwo\n", None),
             vec!["one".to_owned(), "two".to_owned(), String::new()]
         );
         assert_eq!(

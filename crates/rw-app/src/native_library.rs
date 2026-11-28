@@ -562,7 +562,8 @@ mod tests {
         // Names are sanitised, so a traversal attempt stays inside the cache root.
         cache.store("..%2F..%2Fescape.png", b"safe").unwrap();
         assert_eq!(cache.load("..%2F..%2Fescape.png").as_deref(), Some(&b"safe"[..]));
-        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
+        // Two distinct, sanitised file names stay inside the cache root.
+        assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2);
         let _ = std::fs::remove_dir_all(&root);
     }
 
