@@ -26,6 +26,17 @@ pub(crate) const FLYOUT_WIDTH: f32 = 250.0; // scratch-blocks/core/flyout_vertic
 pub(crate) const START_SCALE: f32 = 0.675; // scratch-gui/src/lib/layout-constants.js:39 (BLOCKS_DEFAULT_SCALE)
 pub(crate) const MARGIN: f32 = 12.0; // scratch-blocks/core/flyout_base.js:183 (MARGIN)
 
+pub(crate) fn flyout_label_anchor(edge: Rect, width: f32, rtl: bool) -> egui::Pos2 {
+    // The label box is measured before the SVG transform and the text is
+    // anchored at width / 2 (scratch-blocks/core/flyout_button.js:206-222).
+    // Its starting edge is mirrored for RTL (core/flyout_vertical.js:543-546).
+    if rtl {
+        edge.right_center() - vec2(width * 0.5, 0.0)
+    } else {
+        edge.left_center() + vec2(width * 0.5, 0.0)
+    }
+}
+
 #[derive(Clone)]
 pub(crate) enum FlyoutAction {
     Variable(String),
@@ -1412,6 +1423,22 @@ mod tests {
     use super::*;
     use rw_core::Target;
     use rw_theme::Theme;
+
+    #[test]
+    fn flyout_heading_uses_half_the_authored_width_on_both_sides() {
+        // Box height from scratch-blocks/core/flyout_button.js:82. A
+        // representative fractional width exercises the width / 2 anchor.
+        let edge = Rect::from_min_size(pos2(MARGIN, MARGIN), vec2(0.0, 40.0));
+        let width = 51.25;
+        assert_eq!(
+            flyout_label_anchor(edge, width, false),
+            pos2(MARGIN + width / 2.0, edge.center().y),
+        );
+        assert_eq!(
+            flyout_label_anchor(edge, width, true),
+            pos2(MARGIN - width / 2.0, edge.center().y),
+        );
+    }
 
     #[test]
     fn new_ext_1_malformed_extension_xml_does_not_wipe_valid_extensions() {

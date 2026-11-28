@@ -474,29 +474,25 @@ impl Editor {
                         Stroke::new(fview.zoom, palette.get("buttonBorder")),
                         StrokeKind::Middle,
                     );
-                    render::paint_text(
+                    render::paint_flyout_text(
                         &fp,
                         rect.center(),
-                        Align2::CENTER_CENTER,
                         &label.text,
-                        TextStyle::new(Font::Blocks, 16.0 * fview.zoom).weight(Weight::Medium),
+                        // scratch-blocks/core/css.js:468-473 (.blocklyText).
+                        TextStyle::new(Font::Blocks, 16.0).weight(Weight::Medium),
+                        fview.zoom,
                         palette.get("buttonForeground"),
                     );
                 } else {
-                    render::paint_text(
+                    // scratch-blocks/core/css.js:537-541 (.blocklyFlyoutLabelText, 14pt).
+                    let style = TextStyle::new(Font::Blocks, 56.0 / 3.0).bold();
+                    let width = rw_theme::text::measure_width(ui.ctx(), &label.text, style);
+                    render::paint_flyout_text(
                         &fp,
-                        if rtl {
-                            rect.right_center()
-                        } else {
-                            rect.left_center()
-                        },
-                        if rtl {
-                            Align2::RIGHT_CENTER
-                        } else {
-                            Align2::LEFT_CENTER
-                        },
+                        toolbox::flyout_label_anchor(rect, width * fview.zoom, rtl),
                         &label.text,
-                        TextStyle::new(Font::Blocks, (56.0 / 3.0) * fview.zoom).bold(),
+                        style,
+                        fview.zoom,
                         palette.get("flyoutLabelColor"),
                     );
                 }
@@ -1130,6 +1126,30 @@ impl Editor {
                 } else {
                     row.top() + toolbox::CATEGORY_LABEL_TOP_OFFSET
                 };
+                #[cfg(target_arch = "wasm32")]
+                if !compact.active {
+                    let rect = Rect::from_min_size(
+                        pos2(row.left(), label_y),
+                        vec2(row.width(), label_layout.size.y),
+                    );
+                    let background = palette.get(if i == selected {
+                        "toolboxSelected"
+                    } else {
+                        "toolbox"
+                    });
+                    if browser_text::paint_opaque_label(
+                        &inner,
+                        rect,
+                        &label_layout,
+                        label_style,
+                        label_color,
+                        background,
+                    )
+                    .is_some()
+                    {
+                        continue;
+                    }
+                }
                 toolbox::paint_centered_category_label(
                     &inner,
                     center.x,

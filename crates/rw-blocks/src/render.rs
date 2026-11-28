@@ -56,6 +56,22 @@ const ATLAS_PAD: u32 = 1 << (ATLAS_MIPS - 1);
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
 const CELL_BORDER: i32 = 2;
 
+/// SVG positions fields at fractional X coordinates (scratch-blocks/core/field.js:243-254).
+/// Use the same quarter-device-pixel text phases as the Canvas text renderer in rw-theme.
+#[cfg(any(target_arch = "wasm32", test))]
+const TEXT_X_PHASES: u8 = 4;
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn text_x_phase(x_px: f64) -> u8 {
+    let phases = f64::from(TEXT_X_PHASES);
+    (x_px * phases + 0.5).floor().rem_euclid(phases) as u8
+}
+
+#[cfg(target_arch = "wasm32")]
+fn text_phase_offset(phase: u8) -> f32 {
+    f32::from(phase) / f32::from(TEXT_X_PHASES)
+}
+
 /// Exact box-filtered stroke extrusion parameters matching scratch-blocks SVG
 /// `<g transform="translate(...) scale(zoom)">` with `.blocklyPath { stroke-width: 1px; }`
 /// (reference/scratch-blocks/core/css.js:385, core/workspace_svg.js:878-880).
@@ -585,26 +601,20 @@ fn centered_text_offset(layout_advance: f32, raster_advance: f32) -> f32 {
     (layout_advance - raster_advance) * 0.5
 }
 
-/// Ask the browser for the position used by the SVG text layout engine. Canvas
-/// ink ascent need not equal the font x-height used by `dominant-baseline`.
-/// Scratch Blocks uses this baseline for both fields and labels
-/// (scratch-blocks/core/field.js:247-255 and field_label.js:87-94).
+/// Compare the SVG character boxes at the same anchor. The SVG start position
+/// is relative to the selected dominant baseline, so it cannot tell the atlas
+/// where to place Canvas2D's alphabetic baseline.
+/// See scratch-blocks/core/field.js:247-255, field_label.js:87-94.
+#[cfg(any(target_arch = "wasm32", test))]
+fn svg_baseline_delta(alphabetic_top: f64, aligned_top: f64) -> Option<f32> {
+    let delta = (aligned_top - alphabetic_top) as f32;
+    delta.is_finite().then_some(delta)
+}
+
 #[cfg(target_arch = "wasm32")]
-fn svg_middle_baseline(style: TextStyle) -> Option<f32> {
-    use js_sys::{
-        Array, Function, Reflect,
-        wasm_bindgen::{JsCast, JsValue},
-    };
-
-    fn property(target: &JsValue, name: &str) -> Option<JsValue> {
-        Reflect::get(target, &JsValue::from_str(name)).ok()
-    }
-
-    fn call(target: &JsValue, name: &str, args: impl IntoIterator<Item = JsValue>) -> Option<JsValue> {
-        let method: Function = property(target, name)?.dyn_into().ok()?;
-        let args = Array::from_iter(args);
-        method.apply(target, &args).ok()
-    }
+fn svg_baseline_offset(style: TextStyle, scale: f32, baseline: &str) -> Option<f32> {
+    use crate::browser_text::{call, property};
+    use js_sys::{Reflect, wasm_bindgen::JsValue};
 
     let document = property(&js_sys::global(), "document")?;
     let body = property(&document, "body")?;
@@ -619,17 +629,36 @@ fn svg_middle_baseline(style: TextStyle) -> Option<f32> {
         call(element, "setAttribute", [name.into(), value.into()])
     };
     let svg = create_svg("svg")?;
-    let label = create_svg("text")?;
-    attribute(&svg, "style", "position:absolute;visibility:hidden;pointer-events:none")?;
-    attribute(&label, "style", &format!("font:{}", style.canvas_font()))?;
-    attribute(&label, "dominant-baseline", "middle")?;
-    Reflect::set(&label, &"textContent".into(), &"x".into()).ok()?;
-    call(&svg, "appendChild", [label.clone()])?;
+    let group = create_svg("g")?;
+    attribute(
+        &svg,
+        "style",
+        "position:absolute;visibility:hidden;pointer-events:none",
+    )?;
+    // Let SVG scale the authored font as Scratch Blocks does (workspace_svg.js:878-880).
+    attribute(&group, "transform", &format!("scale({scale})"))?;
+    call(&svg, "appendChild", [group.clone()])?;
+    let font = format!("font:{}", style.canvas_font());
+    let make_label = |baseline: &str| {
+        let label = create_svg("text")?;
+        attribute(&label, "style", &font)?;
+        attribute(&label, "dominant-baseline", baseline)?;
+        attribute(&label, "x", "0")?;
+        attribute(&label, "y", "0")?;
+        Reflect::set(&label, &"textContent".into(), &"x".into()).ok()?;
+        call(&group, "appendChild", [label.clone()])?;
+        Some(label)
+    };
+    let alphabetic = make_label("alphabetic")?;
+    let aligned = make_label(baseline)?;
     call(&body, "appendChild", [svg.clone()])?;
-    let baseline = call(&label, "getStartPositionOfChar", [0.into()])
-        .and_then(|point| property(&point, "y")?.as_f64())
-        .filter(|value| value.is_finite() && *value > 0.0)
-        .map(|value| value as f32);
+    let top = |label: &JsValue| {
+        let extent = call(label, "getExtentOfChar", [0.into()])?;
+        property(&extent, "y")?.as_f64()
+    };
+    let baseline = top(&alphabetic)
+        .zip(top(&aligned))
+        .and_then(|(alphabetic, aligned)| svg_baseline_delta(alphabetic, aligned));
     let _ = call(&svg, "remove", []);
     baseline
 }
@@ -739,6 +768,58 @@ pub(crate) fn paint_text(
     }
     let layout = text::layout(painter.ctx(), value, style, Overflow::Visible);
     layout.paint(painter, align.anchor_size(at, layout.size).min, color);
+}
+
+/// The flyout anchors text at its authored box midpoint with the SVG central
+/// baseline (scratch-blocks/core/flyout_button.js:206-222).
+pub(crate) fn paint_flyout_text(
+    painter: &Painter,
+    at: Pos2,
+    value: &str,
+    world_style: TextStyle,
+    zoom: f32,
+    color: Color32,
+) {
+    if value.is_empty() {
+        return;
+    }
+    let style = TextStyle {
+        size: world_style.size * zoom,
+        ..world_style
+    };
+    let ctx = painter.ctx();
+    let layout = text::layout(ctx, value, style, Overflow::Visible);
+    let Some(line) = layout.lines.first() else {
+        return;
+    };
+    if layout.lines.len() != 1 {
+        layout.paint(
+            painter,
+            Align2::CENTER_CENTER.anchor_size(at, layout.size).min,
+            color,
+        );
+        return;
+    }
+    let centered = line.baseline - line.height * 0.5;
+    #[cfg(target_arch = "wasm32")]
+    let centered = {
+        let id = egui::Id::new((
+            "flyout central baseline",
+            world_style.font,
+            world_style.weight,
+            world_style.size.to_bits(),
+            zoom.to_bits(),
+        ));
+        let cached = ctx.data(|d| d.get_temp::<Option<f32>>(id));
+        let offset = cached.unwrap_or_else(|| {
+            let offset = svg_baseline_offset(world_style, zoom, "central");
+            ctx.data_mut(|d| d.insert_temp(id, offset));
+            offset
+        });
+        offset.map_or(centered, |offset| offset * zoom)
+    };
+    let baseline = pos2(at.x - line.width * 0.5, at.y + centered);
+    text::paint_baseline(painter, baseline, value, style, color);
 }
 
 macro_rules! media_files {
@@ -886,6 +967,7 @@ struct AtlasKey {
     scale_q: u32,
     /// Base world font size bits (usually 16.0).
     font_size_bits: u32,
+    phase_x: u8,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -905,6 +987,7 @@ struct GpuTextBatch {
     zoom_state: BatchZoomState,
     uploaded_revision: u64,
     cpu_verts: Vec<TextVertex>,
+    raster_origin_x: f32,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_count: u32,
@@ -1120,24 +1203,39 @@ impl CallbackTrait for PaintWorkspace {
             atlas.last_used = self.now;
 
             let effective_scale = (self.view.zoom * ppp).max(0.1);
+            // Translation shifts the phase only when it lands between device pixels.
+            let raster_origin_x = (self.view.origin.x * ppp).rem_euclid(1.0);
             let batch_key = (Arc::as_ptr(&self.text) as usize, self.slot);
 
             // Apply surgical script translations directly to cached GPU text vertices.
-            let mut text_rev_desync = false;
+            let mut text_rev_desync = gpu.text_batches.get(&batch_key).is_some_and(|batch| {
+                batch.zoom_state.built_scale == effective_scale
+                    && batch.raster_origin_x != raster_origin_x
+            });
             if let Some(existing) = gpu.text_batches.get_mut(&batch_key)
                 && existing.zoom_state.atlas_generation == atlas.shelf.generation
                 && existing.uploaded_revision != self.text.revision
+                && !text_rev_desync
             {
                 let first_logged = self
                     .text
                     .translated_scripts
                     .first()
                     .map_or(u64::MAX, |&(rev, _, _)| rev);
-                if existing.uploaded_revision.wrapping_add(1) >= first_logged {
-                    for &(rev, script_idx, delta) in &self.text.translated_scripts {
-                        if rev <= existing.uploaded_revision {
-                            continue;
-                        }
+                let uploaded_revision = existing.uploaded_revision;
+                let updates = self
+                    .text
+                    .translated_scripts
+                    .iter()
+                    .filter(|&&(rev, _, _)| rev > uploaded_revision);
+                // A subpixel move can change a glyph's raster phase. Rebuild
+                // that batch so its quads point at the correct atlas cells.
+                if existing.uploaded_revision.wrapping_add(1) >= first_logged
+                    && updates.clone().all(|&(_, _, delta)| {
+                        (delta.x * existing.zoom_state.built_scale).fract() == 0.0
+                    })
+                {
+                    for &(_, script_idx, delta) in updates {
                         if let Some(v_range) = existing.script_vertex_ranges.get(script_idx).cloned()
                             && v_range.start < v_range.end
                             && v_range.end <= existing.cpu_verts.len()
@@ -1206,6 +1304,7 @@ impl CallbackTrait for PaintWorkspace {
                     self.pack_world,
                     &self.pack_script_ids,
                     build_scale,
+                    raster_origin_x,
                     self.now,
                     preserve_debounce,
                 )
@@ -1629,6 +1728,7 @@ fn build_text_batch(
     pack_world: Rect,
     pack_script_ids: &[usize],
     build_scale: f32,
+    raster_origin_x: f32,
     now: f64,
     preserve_debounce: Option<(f32, f64)>,
 ) -> Option<GpuTextBatch> {
@@ -1650,19 +1750,15 @@ fn build_text_batch(
 
     // 1. Collect unique (string_id, world_size) pairs and tile oversized strings into chunks
     // so arbitrarily long labels render continuously at arbitrary zoom * DPR without clamping.
-    struct ChunkInfo {
-        key: AtlasKey,
-        x_offset_wu: f32,
-        raster_scale: f32,
-    }
-
     #[derive(Default)]
     struct RasterRun {
         center_offset: f32,
-        chunks: Vec<ChunkInfo>,
+        chunks: Vec<PackItem>,
     }
+    #[derive(Clone)]
     struct PackItem {
         key: AtlasKey,
+        x_offset_wu: f32,
         style: TextStyle,
         raster_scale: f32,
         ink: text::TextInk,
@@ -1680,9 +1776,7 @@ fn build_text_batch(
                       x_offset_wu: f32,
                       world_size: f32,
                       size_bits: u32,
-                      chunks: &mut Vec<ChunkInfo>,
-                      to_pack: &mut Vec<PackItem>,
-                      seen_pack: &mut FxHashMap<AtlasKey, ()>| {
+                      chunks: &mut Vec<PackItem>| {
         if chunk_text.is_empty() {
             return;
         }
@@ -1747,42 +1841,31 @@ fn build_text_batch(
             return;
         };
         let key_scale_q = (build_scale * raster_scale * 1000.0).round().max(1.0) as u32;
-        let key = AtlasKey {
-            text: chunk_text.to_owned(),
-            weight: scene.weight,
-            scale_q: key_scale_q,
-            font_size_bits: size_bits,
-        };
-        if seen_pack.insert(key.clone(), ()).is_none() {
-            to_pack.push(PackItem {
-                key: key.clone(),
-                style,
-                raster_scale,
-                ink,
-                left,
-                top,
-                w,
-                h,
-            });
-        }
-        chunks.push(ChunkInfo {
-            key,
+        chunks.push(PackItem {
+            key: AtlasKey {
+                text: chunk_text.to_owned(),
+                weight: scene.weight,
+                scale_q: key_scale_q,
+                font_size_bits: size_bits,
+                phase_x: 0,
+            },
             x_offset_wu,
+            style,
             raster_scale,
+            ink,
+            left,
+            top,
+            w,
+            h,
         });
     };
 
-    let mut collect_run = |run: &crate::layout::TextRun| {
-        let pair = (run.string_id, run.world_size.to_bits());
-        if chunk_map.contains_key(&pair) {
-            return;
-        }
+    let raster_run = |run: &crate::layout::TextRun, size_bits| {
         let Some(full_text) = scene.unique_strings.get(run.string_id as usize) else {
-            return;
+            return RasterRun::default();
         };
         if full_text.is_empty() {
-            chunk_map.insert(pair, RasterRun::default());
-            return;
+            return RasterRun::default();
         }
         let world_size = run.world_size;
         let style = TextStyle::new(Font::Blocks, world_size * build_scale).weight(scene.weight);
@@ -1795,15 +1878,7 @@ fn build_text_batch(
                 && (ink.ink_left + ink.ink_right + pad_f) <= max_chunk_w
         });
         if fits_single {
-            push_chunk(
-                full_text,
-                0.0,
-                world_size,
-                pair.1,
-                &mut chunks,
-                &mut to_pack,
-                &mut seen_pack,
-            );
+            push_chunk(full_text, 0.0, world_size, size_bits, &mut chunks);
         } else {
             // Greedy binary split along char boundaries so each chunk fits in `max_chunk_w`.
             let char_starts: Vec<usize> = full_text
@@ -1837,15 +1912,7 @@ fn build_text_batch(
                     }
                 }
                 let slice = &full_text[start_byte..char_starts[best]];
-                push_chunk(
-                    slice,
-                    x_offset_wu,
-                    world_size,
-                    pair.1,
-                    &mut chunks,
-                    &mut to_pack,
-                    &mut seen_pack,
-                );
+                push_chunk(slice, x_offset_wu, world_size, size_bits, &mut chunks);
                 let advance_px = text::measure_ink(slice, style)
                     .map(|ink| ink.width)
                     .filter(|a| a.is_finite() && *a > 0.0)
@@ -1859,7 +1926,32 @@ fn build_text_batch(
             .map_or(0.0, |ink| {
                 centered_text_offset(run.world_advance, ink.width as f32 / build_scale)
             });
-        chunk_map.insert(pair, RasterRun { center_offset, chunks });
+        RasterRun { center_offset, chunks }
+    };
+
+    let chunk_key = |chunk: &PackItem, x: f32| {
+        let mut key = chunk.key.clone();
+        if chunk.raster_scale == 1.0 {
+            let x_px = f64::from(x) * f64::from(build_scale) + f64::from(raster_origin_x);
+            key.phase_x = text_x_phase(x_px);
+        }
+        key
+    };
+    let mut collect_run = |run: &crate::layout::TextRun| {
+        let pair = (run.string_id, run.world_size.to_bits());
+        let raster = chunk_map
+            .entry(pair)
+            .or_insert_with(|| raster_run(run, pair.1));
+        for chunk in &raster.chunks {
+            let x = run.world_pos.x + raster.center_offset + chunk.x_offset_wu;
+            let key = chunk_key(chunk, x);
+            if seen_pack.insert(key.clone(), ()).is_none() {
+                to_pack.push(PackItem {
+                    key,
+                    ..chunk.clone()
+                });
+            }
+        }
     };
 
     if full_scene {
@@ -1942,7 +2034,8 @@ fn build_text_batch(
                 text::AtlasDraw {
                     text: &p.key.text,
                     style: p.style,
-                    origin_x: f64::from(p.atlas_x) - f64::from(p.ink_left),
+                    origin_x: f64::from(p.atlas_x) - f64::from(p.ink_left)
+                        + f64::from(text_phase_offset(p.key.phase_x)),
                     origin_y: f64::from(rel_y) - f64::from(p.ink_top),
                     scale: 1.0,
                     // Inset clip by 1px inside `CELL_BORDER = 2` so every cell's outermost
@@ -2147,9 +2240,17 @@ fn build_text_batch(
                 band_max_y = band_max_y.max(ay + h);
             }
 
+            let raster_scale = build_scale * item.raster_scale;
             let svg_baseline = *baseline_cache
                 .entry(item.style.size.to_bits())
-                .or_insert_with(|| svg_middle_baseline(item.style));
+                .or_insert_with(|| {
+                    let world_style = TextStyle {
+                        size: f32::from_bits(item.key.font_size_bits),
+                        ..item.style
+                    };
+                    svg_baseline_offset(world_style, raster_scale, "middle")
+                        .map(|offset| offset * raster_scale)
+                });
             let baseline_from_center = svg_baseline.unwrap_or_else(|| {
                 let sample_style = TextStyle {
                     size: item.style.size * X_HEIGHT_SAMPLE_SCALE,
@@ -2162,12 +2263,12 @@ fn build_text_batch(
                     item.ink.baseline,
                 )
             });
-            let inv_scale = 1.0 / (build_scale * item.raster_scale).max(0.001);
+            let inv_scale = 1.0 / raster_scale.max(0.001);
             let glyph = AtlasGlyph {
                 uv_min: [ax as f32 * inv_w, ay as f32 * inv_h],
                 uv_max: [(ax + w) as f32 * inv_w, (ay + h) as f32 * inv_h],
                 offset_min: [
-                    item.left as f32 * inv_scale,
+                    (item.left as f32 - text_phase_offset(item.key.phase_x)) * inv_scale,
                     (baseline_from_center + item.top as f32) * inv_scale,
                 ],
                 size: [w as f32 * inv_scale, h as f32 * inv_scale],
@@ -2242,11 +2343,11 @@ fn build_text_batch(
                 continue;
             };
             for chunk in &raster.chunks {
-                let _ = chunk.raster_scale;
-                let Some(&g) = atlas.entries.get(&chunk.key) else {
+                let x = run.world_pos.x + raster.center_offset + chunk.x_offset_wu;
+                let Some(&g) = atlas.entries.get(&chunk_key(chunk, x)) else {
                     continue;
                 };
-                let x0 = run.world_pos.x + raster.center_offset + chunk.x_offset_wu + g.offset_min[0];
+                let x0 = x + g.offset_min[0];
                 let y0 = run.world_pos.y + g.offset_min[1];
                 let x1 = x0 + g.size[0];
                 let y1 = y0 + g.size[1];
@@ -2337,6 +2438,7 @@ fn build_text_batch(
         },
         uploaded_revision: scene.revision,
         cpu_verts: verts,
+        raster_origin_x,
         vertices,
         indices,
         index_count: idxs.len() as u32,
@@ -2638,12 +2740,36 @@ fn extension_image(ctx: &egui::Context, url: &str) -> Option<egui::ImageSource<'
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     #[test]
+    fn horizontal_text_phase_is_stable_under_integer_device_pixel_translation() {
+        use super::{BLOCK_BASE_FONT_SIZE_WU, text_x_phase};
+
+        // 12pt labels at the Scratch GUI default zoom (scratch-blocks/core/
+        // css.js:471, scratch-gui/src/lib/layout-constants.js:39). Moving the
+        // matching SVG transform by a whole pixel must reuse the atlas entry.
+        let x = f64::from(BLOCK_BASE_FONT_SIZE_WU * crate::DEFAULT_START_ZOOM);
+        assert_eq!(text_x_phase(x), 3);
+        assert_eq!(text_x_phase(x - f64::from(BLOCK_BASE_FONT_SIZE_WU)), 3);
+        assert_eq!(text_x_phase(x + 0.25), 0);
+    }
+
+    #[test]
     fn workspace_shader_parses_and_validates() {
         use wgpu::naga::{front::wgsl, valid};
         let module = wgsl::parse_str(include_str!("blocks.wgsl")).unwrap();
         valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
             .validate(&module)
             .unwrap();
+    }
+
+    #[test]
+    fn svg_baseline_delta_uses_box_positions_and_accepts_zero_offset() {
+        use super::svg_baseline_delta;
+
+        // Synthetic extents at the same y anchor (field.js:247-255). The box
+        // moves down by a fractional amount even though neither top is positive.
+        assert_eq!(svg_baseline_delta(-24.0, -15.75), Some(8.25));
+        assert_eq!(svg_baseline_delta(-24.0, -24.0), Some(0.0));
+        assert_eq!(svg_baseline_delta(-24.0, f64::NAN), None);
     }
 
     #[test]
