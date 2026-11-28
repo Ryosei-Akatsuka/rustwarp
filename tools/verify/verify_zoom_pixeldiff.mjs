@@ -1336,7 +1336,11 @@ async function waitForReferenceReady(page, timeout = 30000) {
 }
 
 async function loadFixtureIntoReference(page, sb3Bytes) {
-    await page.evaluate(async bytes => {
+    // containers/watermark.jsx:68 throttles costume updates for 500ms.
+    // components/watermark/watermark.jsx:9 loads the resulting image lazily.
+    const watermarkSettleMs = 650;
+    const watermarkSelector = 'img[class*="watermark_sprite-image"]';
+    const src = await page.evaluate(async ({ bytes, watermarkSettleMs, watermarkSelector }) => {
         const el = document.querySelector('[class*="gui_page-wrapper_"]');
         const fk = Object.keys(el).find(k => k.startsWith('__reactInternalInstance$'));
         let vm = null;
@@ -1350,16 +1354,30 @@ async function loadFixtureIntoReference(page, sb3Bytes) {
         if (!vm) throw new Error('Could not locate TurboWarp Redux VM');
         await vm.loadProject(Uint8Array.from(bytes));
         const sprite = vm.runtime.targets.find(t => !t.isStage);
-        if (sprite) {
-            vm.setEditingTarget(sprite.id);
-            vm.emitWorkspaceUpdate();
-        }
+        if (!sprite) throw new Error('Reference fixture has no sprite for its watermark');
+        vm.setEditingTarget(sprite.id);
+        vm.emitWorkspaceUpdate();
         vm.runtime.renderer?.draw?.();
         await document.fonts.ready;
         await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-    }, sb3Bytes);
-    await waitForFrames(page, 8);
-    await page.waitForTimeout(250);
+        const expectedSrc = sprite.getCostumes()[sprite.currentCostume].asset.encodeDataURI();
+        await new Promise(r => setTimeout(r, watermarkSettleMs));
+        if (document.querySelector(watermarkSelector)?.getAttribute('src') !== expectedSrc) {
+            // lib/throttled-property-hoc.jsx:26-34 drops an update during the
+            // throttle window. Selecting the sprite again delivers a new asset update.
+            vm.setEditingTarget(vm.runtime.getTargetForStage().id);
+            await new Promise(r => setTimeout(r, watermarkSettleMs));
+            vm.setEditingTarget(sprite.id);
+        }
+        return expectedSrc;
+    }, { bytes: sb3Bytes, watermarkSettleMs, watermarkSelector });
+    await page.waitForFunction(({ selector, src }) => {
+        const imgs = document.querySelectorAll(selector);
+        return imgs.length > 0 && Array.from(imgs).every(img =>
+            img.getAttribute('src') === src && img.complete && img.naturalWidth > 0
+        );
+    }, { selector: watermarkSelector, src }, { timeout: 5000 });
+    await waitForFrames(page, 2);
 }
 
 async function loadFixtureIntoRustWarp(page, sb3Bytes) {
