@@ -2009,20 +2009,19 @@ impl Editor {
                 });
                 let is_stage = state.editing().is_some_and(|t| t.is_stage);
                 if let Some(block_at) = self.layout.block(&id).map(|b| b.at) {
+                    let source = self.workspace.duplicate_source(&id);
                     if touch {
+                        // scratch-blocks core/scratch_blocks_utils.js:214–217
                         let offset = if rtl {
                             vec2(-100.0, 100.0)
                         } else {
                             vec2(100.0, 100.0)
                         };
-                        let source = self.workspace.clone();
                         self.paste_blocks(&source, &id, block_at + offset, true, is_stage, rt);
                     } else {
-                        // Attach duplicated stack to pointer as an active click-to-drop drag!
-                        let before_dup = self.workspace.clone();
                         let mut floating = Workspace::default();
                         if let Some(root) =
-                            floating.import(&before_dup, &id, Pos2::ZERO, true, || self.new_id())
+                            floating.import(&source, &id, Pos2::ZERO, true, || self.new_id())
                         {
                             let drag_layout = Layout::build(
                                 ui.ctx(),
@@ -2042,7 +2041,7 @@ impl Editor {
                                 root,
                                 workspace: floating,
                                 layout: drag_layout,
-                                before: Some(before_dup),
+                                before: Some(self.workspace.clone()),
                                 offset: vec2(12.0, 12.0),
                                 at,
                                 origin_at: block_at,
