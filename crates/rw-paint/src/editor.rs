@@ -1,11 +1,13 @@
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     sync::Arc,
 };
 
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use egui::{Color32, Ui};
 use image::RgbaImage;
 use kurbo::{Affine, Point, Rect, Shape, Vec2};
+use rw_addons::paint::{PaintSnapState, SnapGuide, StageColorPatch, compute_snap_move, compute_snap_scale};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, Costume, Event};
 use rw_theme::Theme;
@@ -14,10 +16,12 @@ use serde_json::json;
 use crate::{
     ARTBOARD,
     bitmap::{self, Bitmap},
-    canvas, fonts, geometry, toolbar,
-    vector::{self, Element, Item, Paint, Scene, Vector},
+    canvas, fonts, geometry, text_raster, toolbar,
+    vector::{self, Element, EndpointHit, Gradient, Item, NodePath, Paint, Scene, Vector},
     workspace,
 };
+
+const SCRATCH_PURPLE: Color32 = Color32::from_rgb(153, 102, 255);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Mode {
@@ -76,9 +80,35 @@ impl Selection {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct AnchorRef {
+    pub path: NodePath,
+    pub index: usize,
+}
+
 #[derive(Clone)]
-struct FloatingBitmap {
+pub(crate) enum FloatingKind {
+    Pixels,
+    Shape {
+        oval: bool,
+        filled: bool,
+        thickness: f64,
+        paint: Paint,
+        local_rect: Rect,
+    },
+    Text {
+        text: String,
+        font: String,
+        size: f64,
+        paint: Paint,
+        anchor: Point,
+    },
+}
+
+#[derive(Clone)]
+pub(crate) struct FloatingBitmap {
     base: Bitmap,
+    pub(crate) kind: FloatingKind,
     pixels: Arc<RgbaImage>,
     transform: Affine,
 }
@@ -87,8 +117,96 @@ impl FloatingBitmap {
     fn new(base: Bitmap, pixels: RgbaImage, origin: Point) -> Self {
         Self {
             base,
+            kind: FloatingKind::Pixels,
             pixels: Arc::new(pixels),
             transform: Affine::translate(origin.to_vec2()),
+        }
+    }
+
+    fn new_shape(
+        base: Bitmap,
+        rect: Rect,
+        oval: bool,
+        filled: bool,
+        thickness: f64,
+        paint: Paint,
+    ) -> Option<Self> {
+        let (pixels, origin) = bitmap::render_shape_image(rect, oval, filled, thickness, paint)?;
+        let local_rect = Rect::from_origin_size(Point::ORIGIN, rect.abs().size());
+        Some(Self {
+            base,
+            kind: FloatingKind::Shape {
+                oval,
+                filled,
+                thickness,
+                paint,
+                local_rect,
+            },
+            pixels: Arc::new(pixels),
+            transform: Affine::translate(origin.to_vec2()),
+        })
+    }
+
+    fn new_text(
+        base: Bitmap,
+        anchor: Point,
+        text: String,
+        font: String,
+        size: f64,
+        paint: Paint,
+        board: Rect,
+        project_fonts: &fonts::ProjectFonts,
+    ) -> Option<Self> {
+        let (pixels, rect) = render_bitmap_text_image(anchor, &text, &font, size, paint, board, project_fonts)?;
+        Some(Self {
+            base,
+            kind: FloatingKind::Text {
+                text,
+                font,
+                size,
+                paint,
+                anchor,
+            },
+            pixels: Arc::new(pixels),
+            transform: Affine::translate(rect.origin().to_vec2()),
+        })
+    }
+
+    fn rerender(&mut self, board: Rect, project_fonts: &fonts::ProjectFonts) -> bool {
+        match &self.kind {
+            FloatingKind::Pixels => false,
+            FloatingKind::Shape {
+                oval,
+                filled,
+                thickness,
+                paint,
+                local_rect,
+            } => {
+                if let Some((img, _)) =
+                    bitmap::render_shape_image(*local_rect, *oval, *filled, *thickness, *paint)
+                {
+                    self.pixels = Arc::new(img);
+                    true
+                } else {
+                    false
+                }
+            }
+            FloatingKind::Text {
+                text,
+                font,
+                size,
+                paint,
+                anchor,
+            } => {
+                if let Some((img, _)) =
+                    render_bitmap_text_image(*anchor, text, font, *size, *paint, board, project_fonts)
+                {
+                    self.pixels = Arc::new(img);
+                    true
+                } else {
+                    false
+                }
+            }
         }
     }
 
@@ -107,9 +225,40 @@ impl FloatingBitmap {
     }
 }
 
+fn render_bitmap_text_image(
+    anchor: Point,
+    text: &str,
+    font: &str,
+    size: f64,
+    paint: Paint,
+    board: Rect,
+    project_fonts: &fonts::ProjectFonts,
+) -> Option<(RgbaImage, Rect)> {
+    if let Some((img, rect)) =
+        text_raster::rasterize_bitmap_text(anchor, text, font, size, paint, project_fonts)
+    {
+        return Some((img, rect));
+    }
+    let mut layer = Vector::new(board);
+    let mut node = Element::text(anchor, text, font);
+    node.set("font-size", vector::format_num(size));
+    let (val, op) = layer.paint_parts(paint);
+    node.set_paint_attr("fill", &val, op.as_deref());
+    layer.items.push(Item::new(node));
+    let tree = layer.tree_with_fonts(project_fonts).ok()?;
+    let bounds = vector::visual_bounds(&tree, 0)?;
+    let x0 = bounds.x0.floor();
+    let y0 = bounds.y0.floor();
+    let w = (bounds.x1.ceil() - x0).max(1.0) as u32;
+    let h = (bounds.y1.ceil() - y0).max(1.0) as u32;
+    let pixmap = vector::render(&tree, w, h, 1.0, -x0 as f32, -y0 as f32)?;
+    let img = Bitmap::from_pixmap(pixmap).pixels().clone();
+    Some((img, Rect::from_origin_size(Point::new(x0, y0), (f64::from(w), f64::from(h)))))
+}
+
 #[derive(Clone)]
 enum Clipboard {
-    Vector(Vector),
+    Vector(Vector, Rect),
     Bitmap(RgbaImage, Point),
 }
 
@@ -148,6 +297,12 @@ pub(crate) enum GestureKind {
         current: Point,
         constrain: bool,
         centered: bool,
+        line_start_hit: Option<EndpointHit>,
+        last_bitmap_point: Point,
+        stroke_mask: Vec<u8>,
+    },
+    BitFill {
+        last_pixel: (i32, i32),
     },
     Marquee {
         end: Point,
@@ -159,8 +314,8 @@ pub(crate) enum GestureKind {
         last: Point,
     },
     Anchor {
-        item: usize,
-        index: usize,
+        primary: AnchorRef,
+        anchors: Vec<AnchorRef>,
         control: Option<geometry::Control>,
     },
     Pan {
@@ -187,6 +342,12 @@ pub(crate) struct TextEntry {
     pub size: f32,
     pub item: Option<usize>,
     original: Option<(Document, String)>,
+}
+
+pub(crate) struct FontPreview {
+    font: String,
+    saved_fonts: Vec<(usize, Option<String>)>,
+    before_doc: Option<Document>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -247,8 +408,10 @@ pub struct Editor {
     pub(crate) view: View,
     pub(crate) generation: u64,
     pub(crate) texture: Option<canvas::CanvasTexture>,
+    pub(crate) bitmap_dirty: Option<Rect>,
     pub(crate) gesture: Option<Gesture>,
-    pub(crate) anchor: Option<(usize, usize)>,
+    pub(crate) reshape_target: Option<NodePath>,
+    pub(crate) anchors: Vec<AnchorRef>,
     pub(crate) text: Option<TextEntry>,
     pub(crate) fill: Paint,
     pub(crate) fill_mixed: bool,
@@ -264,20 +427,32 @@ pub struct Editor {
     pub(crate) project_fonts: fonts::ProjectFonts,
     pub(crate) dark: Option<bool>,
     pub(crate) eyedropper: Option<(ColorField, usize)>,
+    pub(crate) stage_rect: Option<egui::Rect>,
+    pub(crate) pick_stage_enabled: bool,
+    pub(crate) stage_loupe: Option<(egui::Pos2, StageColorPatch)>,
+    eyedropper_pressed_in_stage: bool,
     pub(crate) error: Option<String>,
     active: Option<ActiveCostume>,
     undo: Vec<Document>,
     redo: Vec<Document>,
     clipboard: Option<Clipboard>,
+    paste_offset_count: usize,
     views: HashMap<String, View>,
     awaiting_asset: Option<(CostumeKey, String)>,
-    floating: Option<FloatingBitmap>,
+    pub(crate) floating: Option<FloatingBitmap>,
     dirty: bool,
     fit_next: bool,
     fit_conversion_bounds: Option<Rect>,
     capture_state: Option<(bool, Mode)>,
     pub(crate) capture_picker: Option<ColorField>,
-    pub(crate) font_preview: Option<(String, Document)>,
+    pub(crate) font_preview: Option<FontPreview>,
+    pub(crate) color_preview: Option<Document>,
+    pub(crate) popover_open: bool,
+    pub(crate) font_dropdown_active: bool,
+    pub(crate) font_dropdown_rect: Option<egui::Rect>,
+    pub(crate) open_fonts_modal: bool,
+    pub(crate) snap_state: Option<PaintSnapState>,
+    pub(crate) snap_guides: Vec<SnapGuide>,
     pub(crate) last_click: Option<(f64, egui::Pos2)>,
 }
 
@@ -297,10 +472,12 @@ impl Default for Editor {
             view: View::default(),
             generation: 0,
             texture: None,
+            bitmap_dirty: None,
             gesture: None,
-            anchor: None,
+            reshape_target: None,
+            anchors: Vec::new(),
             text: None,
-            fill: Paint::solid(Some(Color32::from_rgb(153, 102, 255))),
+            fill: Paint::solid(Some(SCRATCH_PURPLE)),
             fill_mixed: false,
             stroke: Paint::solid(Some(Color32::BLACK)),
             stroke_mixed: false,
@@ -314,11 +491,16 @@ impl Default for Editor {
             project_fonts: fonts::ProjectFonts::default(),
             dark: None,
             eyedropper: None,
+            stage_rect: None,
+            pick_stage_enabled: false,
+            stage_loupe: None,
+            eyedropper_pressed_in_stage: false,
             error: None,
             active: None,
             undo: Vec::new(),
             redo: Vec::new(),
             clipboard: None,
+            paste_offset_count: 0,
             views: HashMap::new(),
             awaiting_asset: None,
             floating: None,
@@ -328,12 +510,48 @@ impl Default for Editor {
             capture_state: None,
             capture_picker: None,
             font_preview: None,
+            color_preview: None,
+            popover_open: false,
+            font_dropdown_active: false,
+            font_dropdown_rect: None,
+            open_fonts_modal: false,
+            snap_state: None,
+            snap_guides: Vec::new(),
             last_click: None,
         }
     }
 }
 
 impl Editor {
+    /// True while the paint eyedropper is active (used by `rw-app` to guard Stage clicks).
+    pub fn is_eyedropper_active(&self) -> bool {
+        self.eyedropper.is_some()
+    }
+
+    /// Consume a request from the Paint font dropdown to open `tw-fonts-modal`.
+    pub fn take_open_fonts_modal(&mut self) -> bool {
+        std::mem::take(&mut self.open_fonts_modal)
+    }
+
+    /// Clean up all transient edit state and flush pending costume updates when leaving Costumes tab.
+    pub fn hide(&mut self, runtime: &mut dyn Runtime) {
+        self.cancel_font_preview();
+        self.commit_style();
+        self.commit_text();
+        self.commit_floating();
+        if let Some(gesture) = self.gesture.take() {
+            self.document = gesture.original;
+            self.invalidate();
+        }
+        self.eyedropper = None;
+        self.stage_loupe = None;
+        self.eyedropper_pressed_in_stage = false;
+        self.snap_guides.clear();
+        self.popover_open = false;
+        self.font_dropdown_active = false;
+        self.flush(runtime);
+    }
+
     /// Select the costume format, tool, and optional color picker for a capture.
     pub fn test_state(&mut self, name: &str) {
         self.capture_state = None;
@@ -400,6 +618,17 @@ impl Editor {
     ) {
         self.addon_settings = rw_addons::Addons::settings_for(ui.ctx());
         self.input_blocked = state.modals.blocks_input() || state.fullscreen;
+        self.stage_rect = state
+            .stage_rect
+            .map(|[l, t, w, h]| egui::Rect::from_min_size(egui::pos2(l, t), egui::vec2(w, h)));
+        self.pick_stage_enabled = self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|s| s.enabled("pick-colors-from-stage"));
+        self.stage_loupe = None;
+        self.popover_open = false;
+        self.font_dropdown_active = false;
+        self.font_dropdown_rect = None;
         let costume = state.editing().and_then(|target| {
             let index = selected_index
                 .unwrap_or(target.current_costume)
@@ -432,36 +661,80 @@ impl Editor {
             }
             self.mode = mode;
         }
-        let defaults = self.addon_settings.as_deref().and_then(rw_addons::SettingsStore::paint_defaults);
+        let defaults = self
+            .addon_settings
+            .as_deref()
+            .and_then(rw_addons::SettingsStore::paint_defaults);
         if let Some(defaults) = defaults
-            && (self.addon_defaults != Some(defaults) || !defaults.persist_last_colors
-                && previous.as_ref().map(|key| (&key.target, key.index))
-                    != self.active.as_ref().map(|active| (&active.key.target, active.key.index)))
+            && (self.addon_defaults != Some(defaults)
+                || (!defaults.persist_last_colors
+                    && previous.as_ref().map(|key| (&key.target, key.index))
+                        != self
+                            .active
+                            .as_ref()
+                            .map(|active| (&active.key.target, active.key.index))))
         {
-            self.fill = Paint::solid(Some(defaults.fill));
-            self.stroke = Paint::solid(Some(defaults.stroke));
-            self.stroke_width = f64::from(defaults.stroke_width);
+            self.fill = Paint::solid((defaults.fill.a() > 0).then_some(defaults.fill));
+            self.stroke = Paint::solid((defaults.stroke.a() > 0).then_some(defaults.stroke));
+            self.stroke_width = f64::from(defaults.stroke_width).clamp(0.0, 100.0);
         }
         self.addon_defaults = defaults;
+
+        // Stage eyedropper (`pick-colors-from-stage`): normal click + live Stage loupe
         if let Some((field, stop)) = self.eyedropper
-            && let Some([left, top, width, height]) = state.stage_rect
-            && let Some(pointer) = ui.input(|input| {
-                input.pointer.primary_released().then(|| input.pointer.interact_pos()).flatten()
-            })
-            && let Some(color) = addons.as_ref().and_then(|addons| {
-                addons.pick_stage_color(egui::Rect::from_min_size(egui::pos2(left, top), egui::vec2(width, height)), pointer)
-            })
+            && self.pick_stage_enabled
+            && let Some(stage_rect) = self.stage_rect
         {
-            self.eyedropper = None;
-            self.apply_sample(field, stop, color);
+            let (pointer, pressed, released) = ui.input(|input| {
+                (
+                    input.pointer.interact_pos(),
+                    input.pointer.primary_pressed(),
+                    input.pointer.primary_released(),
+                )
+            });
+            if let Some(pointer) = pointer
+                && stage_rect.contains(pointer)
+            {
+                if let Some(patch) = addons
+                    .as_ref()
+                    .and_then(|a| a.stage_color_patch(stage_rect, pointer, 20))
+                {
+                    self.stage_loupe = Some((pointer, patch));
+                }
+                if pressed {
+                    self.eyedropper_pressed_in_stage = true;
+                }
+                if released {
+                    self.eyedropper_pressed_in_stage = false;
+                    if let Some(color) = addons
+                        .as_ref()
+                        .and_then(|addons| addons.pick_stage_color(stage_rect, pointer))
+                    {
+                        self.eyedropper = None;
+                        self.stage_loupe = None;
+                        self.apply_sample(field, stop, color);
+                    }
+                }
+            } else if released {
+                self.eyedropper_pressed_in_stage = false;
+            }
+        } else {
+            self.eyedropper_pressed_in_stage = false;
         }
-        let mut onion = addons.as_mut().map(|addons| addons.paint());
-        let layers = match (&mut onion, costume, state.editing()) {
-            (Some((settings, tools)), Some((_, index, _)), Some(target)) => tools.onion_layers(settings, index, target.costumes.len()),
+
+        let mut paint_addons = addons.as_mut().map(|addons| addons.paint());
+        self.snap_state = match &mut paint_addons {
+            Some((settings, tools)) => tools.snap_active(settings),
+            None => None,
+        };
+        let layers = match (&mut paint_addons, costume, state.editing()) {
+            (Some((settings, tools)), Some((_, index, _)), Some(target)) => {
+                tools.onion_layers(settings, index, target.costumes.len())
+            }
             _ => Vec::new(),
         };
         self.onions.update(state.editing(), layers, runtime);
-        toolbar::show(self, ui, theme, onion);
+        toolbar::show(self, ui, theme, paint_addons);
         let folders_enabled = self
             .addon_settings
             .as_deref()
@@ -504,6 +777,10 @@ impl Editor {
             }
         }
         self.flush(runtime);
+    }
+
+    pub(crate) fn stage_pick_rect(&self) -> Option<egui::Rect> {
+        self.pick_stage_enabled.then_some(self.stage_rect).flatten()
     }
 
     /// Handle the costume asset reply outside the egui frame.
@@ -572,11 +849,13 @@ impl Editor {
 
     fn resize_board(&mut self, board: Rect) {
         self.commit_text();
+        self.commit_floating();
         if let Some(gesture) = self.gesture.take() {
             self.document = gesture.original;
         }
         self.clear_selection();
-        self.anchor = None;
+        self.anchors.clear();
+        self.reshape_target = None;
         let offset = board.center() - self.board.center();
         let shift = Affine::translate(offset);
         for document in std::iter::once(&mut self.document)
@@ -639,7 +918,10 @@ impl Editor {
         };
         let changed = self.active.as_ref().is_none_or(|active| active.key != key);
         if changed {
+            self.cancel_font_preview();
+            self.commit_style();
             self.commit_text();
+            self.commit_floating();
             self.flush(runtime);
             if let Some(active) = &self.active {
                 self.views.insert(active.key.target.clone(), self.view);
@@ -681,18 +963,35 @@ impl Editor {
                         .map(Document::Bitmap)
                 }
             });
+            // Always clear transient state referencing item indices before replacing `self.document`!
+            self.clear_selection();
+            self.anchors.clear();
+            self.reshape_target = None;
+            self.text = None;
+            self.gesture = None;
+            self.font_preview = None;
+            self.color_preview = None;
+            self.snap_guides.clear();
             match result {
                 Ok(document) => {
                     self.document = document;
                     if self.mode == Mode::Reshape && self.document.is_bitmap() {
                         self.mode = Mode::Select;
                     }
+                    self.error = None;
                     self.invalidate();
                     if let Some(active) = &mut self.active {
                         active.loaded = true;
                     }
                 }
-                Err(error) => self.error = Some(error),
+                Err(error) => {
+                    self.document = Document::Vector(Vector::new(self.board));
+                    self.error = Some(error);
+                    self.invalidate();
+                    if let Some(active) = &mut self.active {
+                        active.loaded = true;
+                    }
+                }
             }
         }
     }
@@ -701,11 +1000,18 @@ impl Editor {
         self.document = document;
         self.view = view;
         self.clear_selection();
-        self.anchor = None;
+        self.anchors.clear();
+        self.reshape_target = None;
         self.gesture = None;
         self.text = None;
+        self.font_preview = None;
+        self.color_preview = None;
+        self.snap_guides.clear();
         self.error = None;
         self.eyedropper = None;
+        self.stage_loupe = None;
+        self.eyedropper_pressed_in_stage = false;
+        self.paste_offset_count = 0;
         self.undo.clear();
         self.redo.clear();
         self.dirty = false;
@@ -721,7 +1027,36 @@ impl Editor {
         self.stroke_mixed = false;
     }
 
+    /// Commit any live floating bitmap selection/shape/text onto `self.document` and clear selection.
+    pub(crate) fn commit_floating(&mut self) {
+        if self.floating.take().is_some() {
+            self.selection = Selection::None;
+            self.fill_mixed = false;
+            self.stroke_mixed = false;
+        }
+    }
+
+    /// True only when selection is a single editable vector `<text>` or a floating Bitmap Text.
+    pub(crate) fn has_text_selection(&self) -> bool {
+        match &self.selection {
+            Selection::Vector(items) => items.len() == 1 && self.is_editable_text(items[0]),
+            Selection::Bitmap(_) => matches!(
+                self.floating,
+                Some(FloatingBitmap {
+                    kind: FloatingKind::Text { .. },
+                    ..
+                })
+            ),
+            Selection::None => false,
+        }
+    }
+
     fn refresh_styles(&mut self) {
+        if self.selection.is_empty() {
+            self.fill_mixed = false;
+            self.stroke_mixed = false;
+            return;
+        }
         let style = self
             .scene
             .as_deref()
@@ -786,6 +1121,7 @@ impl Editor {
 
     pub(crate) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.bitmap_dirty = None;
         self.scene = match &self.document {
             Document::Vector(vector) => match vector.tree_with_fonts(&self.project_fonts) {
                 Ok(tree) => Some(Arc::new(tree)),
@@ -796,6 +1132,15 @@ impl Editor {
             },
             Document::Bitmap(_) => None,
         };
+    }
+
+    /// Increment generation with a tight dirty rect for `set_partial` Bitmap GPU uploads.
+    pub(crate) fn invalidate_bitmap_rect(&mut self, rect: Rect) {
+        self.generation = self.generation.wrapping_add(1);
+        self.bitmap_dirty = Some(match self.bitmap_dirty {
+            Some(prev) => prev.union(rect),
+            None => rect,
+        });
     }
 
     fn record(&mut self, before: Document) {
@@ -810,17 +1155,91 @@ impl Editor {
         self.dirty = true;
     }
 
-    pub(crate) fn style(&mut self, field: ColorField, paint: Paint) {
-        let (slot, mixed) = match field {
-            ColorField::Fill => (&mut self.fill, &mut self.fill_mixed),
-            ColorField::Stroke => (&mut self.stroke, &mut self.stroke_mixed),
+    fn sync_floating_style(&mut self) {
+        let Some(floating) = &mut self.floating else {
+            return;
         };
-        if *slot == paint && !*mixed {
+        let changed = match &mut floating.kind {
+            FloatingKind::Shape {
+                filled,
+                thickness,
+                paint,
+                ..
+            } => {
+                let mut ch = false;
+                if *filled != self.filled {
+                    *filled = self.filled;
+                    ch = true;
+                }
+                if (*thickness - self.bitmap_brush).abs() > 1e-6 {
+                    *thickness = self.bitmap_brush;
+                    ch = true;
+                }
+                if *paint != self.fill {
+                    *paint = self.fill;
+                    ch = true;
+                }
+                ch
+            }
+            FloatingKind::Text { font, paint, .. } => {
+                let mut ch = false;
+                if *font != self.font {
+                    *font = self.font.clone();
+                    ch = true;
+                }
+                if *paint != self.fill {
+                    *paint = self.fill;
+                    ch = true;
+                }
+                ch
+            }
+            FloatingKind::Pixels => false,
+        };
+        if changed && floating.rerender(self.board, &self.project_fonts) {
+            if let Document::Bitmap(bitmap) = &mut self.document {
+                let rect = floating.compose(bitmap);
+                self.selection = Selection::Bitmap(rect);
+                self.invalidate();
+            }
+        }
+    }
+
+    /// Live-update color/gradient without pushing undo or exporting SVG (used while dragging HSB sliders).
+    pub(crate) fn preview_style(&mut self, field: ColorField, paint: Paint) {
+        let old = match field {
+            ColorField::Fill => self.fill,
+            ColorField::Stroke => self.stroke,
+        };
+        let mixed = match field {
+            ColorField::Fill => &mut self.fill_mixed,
+            ColorField::Stroke => &mut self.stroke_mixed,
+        };
+        if old == paint && !*mixed {
             return;
         }
-        *slot = paint;
+        if self.color_preview.is_none() {
+            self.color_preview = Some(self.document.clone());
+        }
+        match field {
+            ColorField::Fill => self.fill = paint,
+            ColorField::Stroke => self.stroke = paint,
+        }
         *mixed = false;
-        let before = self.document.clone();
+
+        // Outline No-Fill <-> stroke_width 0/1 sync (matches color-indicator.jsx:44-66).
+        let mut synced_width: Option<f64> = None;
+        if field == ColorField::Stroke {
+            let old_none = old.is_transparent();
+            let new_none = paint.is_transparent();
+            if !old_none && new_none {
+                self.stroke_width = 0.0;
+                synced_width = Some(0.0);
+            } else if (old_none || self.stroke_width <= 0.0) && !new_none {
+                self.stroke_width = 1.0;
+                synced_width = Some(1.0);
+            }
+        }
+
         if let Document::Vector(vector) = &mut self.document
             && !self.selection.is_empty()
         {
@@ -830,9 +1249,33 @@ impl Editor {
                 "stroke"
             };
             vector.apply_paint(self.selection.items(), property, paint);
+            if let Some(w) = synced_width {
+                vector.set_outline_width(self.selection.items(), w);
+            }
+            self.invalidate();
+        } else if self.document.is_bitmap() && field == ColorField::Fill {
+            self.sync_floating_style();
+        }
+    }
+
+    /// Commit any pending live color/gradient slider drag into 1 undo step and 1 export.
+    pub(crate) fn commit_style(&mut self) {
+        let Some(before) = self.color_preview.take() else {
+            return;
+        };
+        if let Document::Vector(vector) = &mut self.document {
+            vector.prune_unused_resources();
+        }
+        if before != self.document {
             self.invalidate();
             self.record(before);
         }
+    }
+
+    /// Discrete color/gradient change (clicks on gradient mode, Swap, Transparent, Eyedropper).
+    pub(crate) fn style(&mut self, field: ColorField, paint: Paint) {
+        self.preview_style(field, paint);
+        self.commit_style();
     }
 
     pub(crate) fn outline_width(&mut self, width: f64) {
@@ -840,7 +1283,7 @@ impl Editor {
         self.stroke_width = width;
         if let Document::Vector(vector) = &mut self.document {
             vector.set_outline_width(self.selection.items(), width);
-            if width > 0.0 && self.stroke == Paint::solid(None) && !self.stroke_mixed {
+            if width > 0.0 && self.stroke.is_transparent() && !self.stroke_mixed {
                 self.stroke = Paint::solid(Some(Color32::BLACK));
                 vector.apply_paint(self.selection.items(), "stroke", self.stroke);
             }
@@ -851,10 +1294,116 @@ impl Editor {
         }
     }
 
+    pub(crate) fn set_bitmap_filled(&mut self, filled: bool) {
+        if self.filled == filled {
+            return;
+        }
+        let before = self.document.clone();
+        self.filled = filled;
+        self.sync_floating_style();
+        if before != self.document {
+            self.record(before);
+        }
+    }
+
+    pub(crate) fn set_bitmap_brush_width(&mut self, width: f64) {
+        if (self.bitmap_brush - width).abs() < 1e-6 {
+            return;
+        }
+        let before = self.document.clone();
+        self.bitmap_brush = width;
+        self.sync_floating_style();
+        if before != self.document {
+            self.record(before);
+        }
+    }
+
+    /// Ensure visible default fill/stroke colors when entering drawing tools (matches scratch-paint
+    /// `validateColorState()` in line/brush/rect/oval/text modes).
+    fn validate_color_state(&mut self) {
+        let default_fill = self
+            .addon_defaults
+            .map(|d| d.fill)
+            .filter(|c| c.a() > 0)
+            .unwrap_or(SCRATCH_PURPLE);
+        let default_stroke = self
+            .addon_defaults
+            .map(|d| d.stroke)
+            .filter(|c| c.a() > 0)
+            .unwrap_or(Color32::BLACK);
+
+        if self.document.is_bitmap() {
+            match self.mode {
+                Mode::Brush | Mode::Line | Mode::Text => {
+                    self.fill.gradient = Gradient::Solid;
+                    self.fill.colors[1] = None;
+                    if self.fill_mixed || self.fill.colors[0].is_none() {
+                        self.fill = Paint::solid(Some(default_fill));
+                        self.fill_mixed = false;
+                    }
+                }
+                Mode::Fill | Mode::Rectangle | Mode::Oval => {
+                    if self.fill_mixed || self.fill.is_transparent() {
+                        self.fill = Paint::solid(Some(default_fill));
+                        self.fill_mixed = false;
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
+
+        match self.mode {
+            Mode::Line => {
+                if self.stroke_mixed || self.stroke.is_transparent() {
+                    self.stroke = Paint::solid(Some(default_stroke));
+                    self.stroke_mixed = false;
+                }
+                if self.stroke_width <= 0.0 {
+                    self.stroke_width = 1.0;
+                }
+            }
+            Mode::Brush => {
+                self.fill.gradient = Gradient::Solid;
+                self.fill.colors[1] = None;
+                if self.fill_mixed || self.fill.colors[0].is_none() {
+                    self.fill = Paint::solid(Some(default_fill));
+                    self.fill_mixed = false;
+                }
+            }
+            Mode::Rectangle | Mode::Oval => {
+                let fill_missing = self.fill_mixed || self.fill.is_transparent();
+                let stroke_missing =
+                    self.stroke_mixed || self.stroke_width <= 0.0 || self.stroke.is_transparent();
+                if fill_missing && stroke_missing {
+                    self.fill = Paint::solid(Some(default_fill));
+                    self.fill_mixed = false;
+                    self.stroke = Paint::solid(None);
+                    self.stroke_mixed = false;
+                } else if fill_missing {
+                    self.fill = Paint::solid(None);
+                    self.fill_mixed = false;
+                } else if stroke_missing {
+                    self.stroke = Paint::solid(None);
+                    self.stroke_mixed = false;
+                }
+            }
+            Mode::Text => {
+                if self.fill_mixed || self.fill.is_transparent() {
+                    self.fill = Paint::solid(Some(default_fill));
+                    self.fill_mixed = false;
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(crate) fn set_mode(&mut self, mode: Mode) {
         if self.mode != mode {
             self.cancel_font_preview();
+            self.commit_style();
             self.commit_text();
+            self.commit_floating();
             let single_text = (mode == Mode::Text)
                 .then(|| match self.selection.items() {
                     &[idx] => Some(idx).filter(|&idx| self.is_editable_text(idx)),
@@ -862,20 +1411,53 @@ impl Editor {
                 })
                 .flatten();
             let keep_selection = mode == Mode::Eraser && !self.document.is_bitmap();
+            let prev_sel = self.selection.items().to_vec();
             self.mode = mode;
             if let Some(index) = single_text {
                 self.open_text_item(index);
             } else if !keep_selection {
                 self.clear_selection();
             }
-            self.anchor = None;
+            self.anchors.clear();
+            self.reshape_target = None;
+            if mode == Mode::Reshape
+                && let Document::Vector(vector) = &self.document
+                && prev_sel.len() == 1
+                && let Some(leaf) = vector.single_leaf_path(prev_sel[0])
+            {
+                self.selection = Selection::Vector(prev_sel);
+                self.reshape_target = Some(leaf);
+            }
+            self.validate_color_state();
         }
     }
 
     pub(crate) fn begin_font_preview(&mut self) {
-        if self.font_preview.is_none() {
-            self.font_preview = Some((self.font.clone(), self.document.clone()));
+        if self.font_preview.is_some() {
+            return;
         }
+        if self.text.is_some() {
+            self.font_preview = Some(FontPreview {
+                font: self.font.clone(),
+                saved_fonts: Vec::new(),
+                before_doc: None,
+            });
+            return;
+        }
+        let saved_fonts = if let Document::Vector(vector) = &self.document {
+            self.selection
+                .items()
+                .iter()
+                .map(|&idx| (idx, vector.items.get(idx).and_then(|item| item.text_font())))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        self.font_preview = Some(FontPreview {
+            font: self.font.clone(),
+            saved_fonts,
+            before_doc: Some(self.document.clone()),
+        });
     }
 
     pub(crate) fn preview_font(&mut self, font: &str) {
@@ -893,17 +1475,22 @@ impl Editor {
         {
             vector.apply_property(self.selection.items(), "font-family", font);
             self.invalidate();
+        } else if self.document.is_bitmap() {
+            self.sync_floating_style();
         }
     }
 
     pub(crate) fn commit_font(&mut self, font: &str) {
         let saved = self.font_preview.take();
         self.font = font.to_owned();
-        if self.text.is_some() {
+        if let Some(entry) = &mut self.text {
+            entry.focus = true;
             self.preview_text();
             return;
         }
-        let before = saved.map_or_else(|| self.document.clone(), |(_, doc)| doc);
+        let before = saved
+            .and_then(|s| s.before_doc)
+            .unwrap_or_else(|| self.document.clone());
         if let Document::Vector(vector) = &mut self.document
             && !self.selection.items().is_empty()
         {
@@ -912,17 +1499,59 @@ impl Editor {
                 self.invalidate();
                 self.record(before);
             }
+        } else if self.document.is_bitmap() {
+            self.sync_floating_style();
+            if self.document != before {
+                self.record(before);
+            }
         }
     }
 
     pub(crate) fn cancel_font_preview(&mut self) {
-        if let Some((font, doc)) = self.font_preview.take() {
-            self.font = font;
-            if self.document != doc {
-                self.document = doc;
+        let Some(preview) = self.font_preview.take() else {
+            return;
+        };
+        self.font = preview.font;
+        if self.text.is_some() {
+            self.preview_text();
+            return;
+        }
+        if let Document::Vector(vector) = &mut self.document {
+            let mut changed = false;
+            for (idx, orig_font) in preview.saved_fonts {
+                if let Some(orig) = orig_font
+                    && idx < vector.items.len()
+                {
+                    vector.apply_property(&[idx], "font-family", &orig);
+                    changed = true;
+                }
+            }
+            if changed {
                 self.invalidate();
             }
+        } else if self.document.is_bitmap() {
+            self.sync_floating_style();
         }
+    }
+
+    fn is_empty_artwork(&self) -> bool {
+        match &self.document {
+            Document::Vector(v) => v.items.is_empty(),
+            Document::Bitmap(b) => b.bounds().is_none(),
+        }
+    }
+
+    fn next_paste_offset(&mut self) -> Vec2 {
+        let disabled = self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|s| s.enabled("disable-paste-offset"));
+        if disabled {
+            return Vec2::ZERO;
+        }
+        let step = (self.paste_offset_count as f64) * 10.0;
+        self.paste_offset_count += 1;
+        Vec2::new(step, step)
     }
 
     pub(crate) fn can(&self, action: Action) -> bool {
@@ -939,35 +1568,44 @@ impl Editor {
             Action::Order { forward, .. } => {
                 if let Document::Vector(vector) = &self.document {
                     let items = self.selection.items();
+                    if items.is_empty() || items.len() > vector.items.len() {
+                        return false;
+                    }
+                    let tail = vector.items.len() - items.len();
                     items.iter().enumerate().any(|(i, &index)| {
-                        if forward {
-                            index != vector.items.len() - items.len() + i
-                        } else {
-                            index != i
-                        }
+                        index < vector.items.len()
+                            && if forward {
+                                index != tail + i
+                            } else {
+                                index != i
+                            }
                     })
                 } else {
                     false
                 }
             }
-            Action::Copy => !self.selection.is_empty(),
-            Action::Paste => matches!(
-                (&self.clipboard, &self.document),
-                (Some(Clipboard::Vector(_)), Document::Vector(_))
-                    | (Some(Clipboard::Bitmap(..)), Document::Bitmap(_))
-            ),
-            Action::Delete => !self.selection.is_empty(),
+            Action::Copy => self.ready() && (!self.selection.is_empty() || !self.is_empty_artwork()),
+            Action::Paste => self.ready() && self.clipboard.is_some(),
+            Action::Delete => {
+                self.ready()
+                    && (!self.selection.is_empty()
+                        || !self.anchors.is_empty()
+                        || !self.is_empty_artwork())
+            }
             Action::Flip(_) => self.ready(),
-            Action::Curve(_) => self.anchor.is_some(),
+            Action::Curve(_) => !self.anchors.is_empty(),
             Action::Convert => self.ready(),
         }
     }
 
     pub(crate) fn action(&mut self, action: Action) {
+        // Always finalize active text BEFORE checking `can(action)` so empty text removal
+        // cannot invalidate selection indices between `can()` and execution!
+        self.commit_text();
+        self.commit_style();
         if !self.can(action) {
             return;
         }
-        self.commit_text();
         let before = self.document.clone();
         match action {
             Action::Undo | Action::Redo => {
@@ -980,7 +1618,8 @@ impl Editor {
                     dest.push(std::mem::replace(&mut self.document, document));
                     self.dirty = true;
                     self.clear_selection();
-                    self.anchor = None;
+                    self.anchors.clear();
+                    self.reshape_target = None;
                     if self.document.is_bitmap() && self.mode == Mode::Reshape {
                         self.mode = Mode::Select;
                     }
@@ -988,91 +1627,217 @@ impl Editor {
                 }
                 return;
             }
-            Action::Copy => match (&self.document, &self.selection) {
-                (Document::Vector(vector), Selection::Vector(indices)) => {
-                    self.clipboard = Some(Clipboard::Vector(vector.copy(indices)))
-                }
-                (Document::Bitmap(bitmap), Selection::Bitmap(rect)) => {
-                    let pixels = if let Some(floating) = &self.floating {
-                        let mut selected = Bitmap::new(self.board);
-                        selected.place(&floating.pixels, floating.transform);
-                        selected.copy(*rect)
-                    } else {
-                        bitmap.copy(*rect)
-                    };
-                    if let Some(settings) = self.addon_settings.as_deref().filter(|settings| settings.enabled("bitmap-copy"))
-                        && let Ok(png) = bitmap::png_bytes(&pixels)
-                    {
-                        settings.copy_selected_bitmap(&png);
-                    }
-                    self.clipboard = Some(Clipboard::Bitmap(pixels, rect.origin()));
-                }
-                _ => {}
-            },
-            Action::Paste => match (&self.clipboard, &mut self.document) {
-                (Some(Clipboard::Vector(copy)), Document::Vector(vector)) => {
-                    self.selection = Selection::Vector(vector.paste(copy, Vec2::new(10.0, 10.0)));
-                }
-                (Some(Clipboard::Bitmap(copy, origin)), Document::Bitmap(bitmap)) => {
-                    let default = egui::vec2(10.0, 10.0);
-                    let offset = self.addon_settings.as_deref().map_or(default, |settings| settings.paste_offset(default));
-                    let origin = *origin + Vec2::new(f64::from(offset.x), f64::from(offset.y));
-                    let selection = FloatingBitmap::new(bitmap.clone(), copy.clone(), origin);
-                    self.selection = Selection::Bitmap(selection.compose(bitmap));
-                    self.floating = Some(selection);
-                }
-                _ => {}
-            },
-            Action::Delete => {
-                match (&mut self.document, &self.selection) {
-                    (Document::Vector(vector), Selection::Vector(indices)) => {
-                        if let Some((item, index)) = self.anchor {
-                            if let Some((path, _)) = vector.anchors(item) {
-                                if let Some(next) = geometry::remove_anchor(&path, index) {
-                                    vector.replace_path(item, &next);
-                                } else {
-                                    vector.delete(&[item]);
-                                    self.clear_selection();
-                                }
-                                self.anchor = None;
-                            }
+            Action::Copy => {
+                self.paste_offset_count = 1;
+                match &self.document {
+                    Document::Vector(vector) => {
+                        let all: Vec<usize>;
+                        let indices = if self.selection.is_empty() {
+                            all = (0..vector.items.len()).collect();
+                            &all[..]
                         } else {
-                            vector.delete(indices);
-                            self.clear_selection();
+                            self.selection.items()
+                        };
+                        if !indices.is_empty() {
+                            let bounds = self
+                                .scene
+                                .as_deref()
+                                .and_then(|tree| {
+                                    vector::union_bounds(
+                                        indices.iter().filter_map(|&i| vector::visual_bounds(tree, i)),
+                                    )
+                                })
+                                .unwrap_or(self.board);
+                            self.clipboard = Some(Clipboard::Vector(vector.copy(indices), bounds));
                         }
                     }
-                    (Document::Bitmap(bitmap), Selection::Bitmap(rect)) => {
+                    Document::Bitmap(bitmap) => {
+                        let rect = match self.selection {
+                            Selection::Bitmap(rect) if rect.area() > 0.0 => Some(rect),
+                            _ => bitmap.bounds(),
+                        };
+                        if let Some(rect) = rect {
+                            let pixels = if let Some(floating) = &self.floating {
+                                let mut selected = Bitmap::new(self.board);
+                                selected.place(&floating.pixels, floating.transform);
+                                selected.copy(rect)
+                            } else {
+                                bitmap.copy(rect)
+                            };
+                            if let Some(settings) = self
+                                .addon_settings
+                                .as_deref()
+                                .filter(|settings| settings.enabled("bitmap-copy"))
+                                && let Ok(png) = bitmap::png_bytes(&pixels)
+                            {
+                                settings.copy_selected_bitmap(&png);
+                            }
+                            self.clipboard = Some(Clipboard::Bitmap(pixels, rect.origin()));
+                        }
+                    }
+                }
+            }
+            Action::Paste => {
+                let offset = self.next_paste_offset();
+                let clip = self.clipboard.clone();
+                if self.document.is_bitmap() && clip.is_some() {
+                    self.commit_floating();
+                }
+                match (clip, &mut self.document) {
+                    (Some(Clipboard::Vector(copy, _)), Document::Vector(vector)) => {
+                        self.selection = Selection::Vector(vector.paste(&copy, offset));
+                        self.mode = Mode::Select;
+                    }
+                    (Some(Clipboard::Bitmap(copy, origin)), Document::Bitmap(bitmap)) => {
+                        let pos = origin + offset;
+                        let selection = FloatingBitmap::new(bitmap.clone(), copy, pos);
+                        self.selection = Selection::Bitmap(selection.compose(bitmap));
+                        self.floating = Some(selection);
+                        self.mode = Mode::Select;
+                    }
+                    // Cross-mode Vector -> Bitmap
+                    (Some(Clipboard::Vector(copy, fallback_bounds)), Document::Bitmap(bitmap)) => {
+                        if let Ok(tree) = copy.tree_with_options(&self.project_fonts, true) {
+                            let tight = vector::union_bounds(
+                                (0..copy.items.len())
+                                    .filter_map(|i| vector::visual_bounds(&tree, i)),
+                            )
+                            .unwrap_or(fallback_bounds);
+                            let x0 = tight.x0.floor();
+                            let y0 = tight.y0.floor();
+                            let w = (tight.x1.ceil() - x0).clamp(1.0, 4096.0) as u32;
+                            let h = (tight.y1.ceil() - y0).clamp(1.0, 4096.0) as u32;
+                            if let Some(pixmap) =
+                                vector::render(&tree, w, h, 1.0, -x0 as f32, -y0 as f32)
+                            {
+                                let pixels = Bitmap::from_pixmap(pixmap).pixels().clone();
+                                let pos = Point::new(x0, y0) + offset;
+                                let selection = FloatingBitmap::new(bitmap.clone(), pixels, pos);
+                                self.selection = Selection::Bitmap(selection.compose(bitmap));
+                                self.floating = Some(selection);
+                                self.mode = Mode::Select;
+                            }
+                        }
+                    }
+                    // Cross-mode Bitmap -> Vector
+                    (Some(Clipboard::Bitmap(copy, origin)), Document::Vector(vector)) => {
+                        if let Ok(png) = bitmap::png_bytes(&copy) {
+                            let url = format!("data:image/png;base64,{}", STANDARD.encode(&png));
+                            let rect = Rect::from_origin_size(
+                                origin + offset,
+                                (f64::from(copy.width()), f64::from(copy.height())),
+                            );
+                            let idx = vector.items.len();
+                            vector.items.push(Vector::raster_item(&url, rect));
+                            self.selection = Selection::Vector(vec![idx]);
+                            self.mode = Mode::Select;
+                        }
+                    }
+                    (None, _) => {}
+                }
+            }
+            Action::Delete => {
+                match &mut self.document {
+                    Document::Vector(vector) => {
+                        if self.mode == Mode::Reshape && !self.anchors.is_empty() {
+                            let mut by_path: BTreeMap<NodePath, Vec<usize>> = BTreeMap::new();
+                            for a in std::mem::take(&mut self.anchors) {
+                                by_path.entry(a.path).or_default().push(a.index);
+                            }
+                            let mut removed_paths = Vec::new();
+                            for (path, mut idxs) in by_path {
+                                idxs.sort_unstable();
+                                idxs.dedup();
+                                if let Some((mut bez, _)) = vector.anchors_at(&path) {
+                                    let mut deleted_item = false;
+                                    for idx in idxs.into_iter().rev() {
+                                        if let Some(next) = geometry::remove_anchor(&bez, idx) {
+                                            bez = next;
+                                        } else {
+                                            deleted_item = true;
+                                            break;
+                                        }
+                                    }
+                                    if deleted_item {
+                                        removed_paths.push(path);
+                                    } else {
+                                        vector.replace_path_at(&path, &bez);
+                                    }
+                                }
+                            }
+                            // Remove emptied paths in reverse order so earlier indices remain valid.
+                            removed_paths.sort();
+                            for path in removed_paths.into_iter().rev() {
+                                vector.remove_node_at(&path);
+                                if self.reshape_target.as_ref() == Some(&path) {
+                                    self.reshape_target = None;
+                                }
+                            }
+                            if self.reshape_target.is_none() {
+                                self.clear_selection();
+                            }
+                        } else if !self.selection.is_empty() {
+                            let indices = self.selection.items().to_vec();
+                            vector.delete(&indices);
+                            self.clear_selection();
+                            self.reshape_target = None;
+                        } else {
+                            // No selection -> delete entire vector costume
+                            vector.items.clear();
+                            vector.prune_unused_resources();
+                            self.clear_selection();
+                            self.reshape_target = None;
+                        }
+                    }
+                    Document::Bitmap(bitmap) => {
                         if let Some(selection) = self.floating.take() {
                             *bitmap = selection.base;
+                        } else if let Selection::Bitmap(rect) = self.selection {
+                            bitmap.clear(rect);
                         } else {
-                            bitmap.clear(*rect);
+                            bitmap.clear(self.board);
                         }
                         self.clear_selection();
                     }
-                    _ => {}
                 }
                 if self.selection.is_empty() {
-                    self.anchor = None;
+                    self.anchors.clear();
                 }
             }
             Action::Flip(horizontal) => {
                 if self.selection.is_empty() {
-                    self.select_all();
-                }
-                if let Some(bounds) = self.selection_bounds() {
+                    match &mut self.document {
+                        Document::Bitmap(bitmap) => {
+                            // Whole-canvas flip across artboard center (x=480 / y=360), no selection box!
+                            bitmap.flip_canvas(horizontal);
+                        }
+                        Document::Vector(_) => {
+                            self.select_all();
+                            if let Some(bounds) = self.selection_bounds() {
+                                let (x, y) = if horizontal { (-1.0, 1.0) } else { (1.0, -1.0) };
+                                self.transform(around(
+                                    Affine::scale_non_uniform(x, y),
+                                    bounds.center(),
+                                ));
+                            }
+                            self.clear_selection();
+                        }
+                    }
+                } else if let Some(bounds) = self.selection_bounds() {
                     let (x, y) = if horizontal { (-1.0, 1.0) } else { (1.0, -1.0) };
                     self.transform(around(Affine::scale_non_uniform(x, y), bounds.center()));
                 }
             }
             Action::Convert => {
+                self.commit_floating();
                 match &self.document {
-                    Document::Vector(_) => {
-                        let bitmap = self
-                            .scene
-                            .as_deref()
+                    Document::Vector(vector) => {
+                        let bitmap = vector
+                            .tree_with_options(&self.project_fonts, true)
+                            .ok()
                             .and_then(|tree| {
                                 vector::render(
-                                    tree,
+                                    &tree,
                                     self.board.width() as u32,
                                     self.board.height() as u32,
                                     1.0,
@@ -1098,25 +1863,34 @@ impl Editor {
                     },
                 }
                 self.clear_selection();
-                self.anchor = None;
+                self.anchors.clear();
+                self.reshape_target = None;
             }
             Action::Group | Action::Ungroup | Action::Order { .. } | Action::Curve(_) => {
                 if let Document::Vector(vector) = &mut self.document {
-                    let indices = self.selection.items();
+                    let indices = self.selection.items().to_vec();
                     let selected = match action {
-                        Action::Group => vector.group(indices),
-                        Action::Ungroup => vector.ungroup(indices),
-                        Action::Order { forward, end } => vector.order(indices, forward, end),
+                        Action::Group => vector.group(&indices),
+                        Action::Ungroup => vector.ungroup(&indices),
+                        Action::Order { forward, end } => vector.order(&indices, forward, end),
                         Action::Curve(curved) => {
-                            if let Some((item, index)) = self.anchor
-                                && let Some((path, _)) = vector.anchors(item)
-                            {
-                                vector.replace_path(
-                                    item,
-                                    &geometry::set_curved(&path, index, curved),
-                                );
+                            let mut by_path: BTreeMap<NodePath, Vec<usize>> = BTreeMap::new();
+                            for a in &self.anchors {
+                                by_path.entry(a.path.clone()).or_default().push(a.index);
                             }
-                            indices.to_vec()
+                            for (path, mut idxs) in by_path {
+                                idxs.sort_unstable();
+                                idxs.dedup();
+                                if let Some((mut bez, _)) = vector.anchors_at(&path) {
+                                    // Apply in descending index order so inserting an explicit
+                                    // closing segment doesn't shift earlier anchor indices!
+                                    for idx in idxs.into_iter().rev() {
+                                        bez = geometry::set_curved(&bez, idx, curved);
+                                    }
+                                    vector.replace_path_at(&path, &bez);
+                                }
+                            }
+                            indices
                         }
                         _ => unreachable!(),
                     };
@@ -1128,7 +1902,9 @@ impl Editor {
             self.invalidate();
             self.record(before);
         }
-        self.refresh_styles();
+        if !self.selection.is_empty() {
+            self.refresh_styles();
+        }
     }
 
     pub(crate) fn selection_bounds(&self) -> Option<Rect> {
@@ -1137,13 +1913,54 @@ impl Editor {
             Selection::Bitmap(rect) => Some(*rect),
             Selection::Vector(indices) => {
                 let tree = self.scene.as_deref()?;
-                vector::union_bounds(indices.iter().filter_map(|&i| vector::bounds(tree, i)))
+                vector::union_bounds(
+                    indices
+                        .iter()
+                        .filter_map(|&i| vector::geometry_bounds(tree, i)),
+                )
             }
         }
     }
 
+    fn sibling_bounds(&self) -> Vec<[f64; 4]> {
+        let (Document::Vector(vector), Some(tree)) = (&self.document, self.scene.as_deref()) else {
+            return Vec::new();
+        };
+        let sel = self.selection.items();
+        (0..vector.items.len())
+            .filter(|i| !sel.contains(i))
+            .filter_map(|i| vector::geometry_bounds(tree, i))
+            .map(|r| [r.x0, r.y0, r.x1, r.y1])
+            .collect()
+    }
+
     fn select_all(&mut self) {
-        self.floating = None;
+        self.cancel_font_preview();
+        self.commit_floating();
+        if self.mode == Mode::Reshape
+            && let Document::Vector(vector) = &self.document
+        {
+            let paths = if let Some(target) = &self.reshape_target {
+                vec![target.clone()]
+            } else {
+                vector.all_leaf_paths()
+            };
+            let mut all_anchors = Vec::new();
+            for p in &paths {
+                if let Some((bez, _)) = vector.anchors_at(p) {
+                    for (idx, _) in geometry::unique_anchors(&bez) {
+                        all_anchors.push(AnchorRef {
+                            path: p.clone(),
+                            index: idx,
+                        });
+                    }
+                }
+            }
+            self.anchors = all_anchors;
+            self.selection = Selection::Vector((0..vector.items.len()).collect());
+            self.refresh_styles();
+            return;
+        }
         self.selection = match &self.document {
             Document::Vector(vector) => Selection::Vector((0..vector.items.len()).collect()),
             Document::Bitmap(bitmap) => bitmap.bounds().map_or(Selection::None, Selection::Bitmap),
@@ -1155,7 +1972,9 @@ impl Editor {
         match (&mut self.document, &mut self.selection) {
             (Document::Vector(vector), Selection::Vector(indices)) => {
                 for &index in indices.iter() {
-                    vector.items[index].transform = transform * vector.items[index].transform;
+                    if let Some(item) = vector.items.get_mut(index) {
+                        item.apply_transform(transform);
+                    }
                 }
             }
             (Document::Bitmap(bitmap), Selection::Bitmap(rect)) => {
@@ -1176,7 +1995,7 @@ impl Editor {
         match &self.document {
             Document::Vector(vector) => self.scene.as_deref().and_then(|tree| {
                 vector::union_bounds(
-                    (0..vector.items.len()).filter_map(|index| vector::bounds(tree, index)),
+                    (0..vector.items.len()).filter_map(|index| vector::visual_bounds(tree, index)),
                 )
             }),
             Document::Bitmap(bitmap) => bitmap.bounds(),
@@ -1237,6 +2056,13 @@ impl Editor {
         vector::hit(tree, vector.items.len(), point, tolerance / self.view.zoom)
     }
 
+    pub(crate) fn hit_leaf(&self, point: Point) -> Option<NodePath> {
+        let Document::Vector(vector) = &self.document else {
+            return None;
+        };
+        vector.hit_leaf(point, 6.25 / self.view.zoom)
+    }
+
     pub(crate) fn select_hit(&mut self, index: usize, extend: bool) -> bool {
         let mut items = self.selection.items().to_vec();
         if let Ok(at) = items.binary_search(&index) {
@@ -1258,6 +2084,7 @@ impl Editor {
     }
 
     pub(crate) fn begin(&mut self, point: Point, kind: GestureKind) {
+        self.snap_guides.clear();
         self.gesture = Some(Gesture {
             start: point,
             original: self.document.clone(),
@@ -1270,25 +2097,50 @@ impl Editor {
         });
     }
 
+    pub(crate) fn begin_bit_fill(&mut self, point: Point, global: bool) {
+        let before = self.document.clone();
+        let px = (point.x.floor() as i32, point.y.floor() as i32);
+        if let Document::Bitmap(bitmap) = &mut self.document
+            && let Some(dirty) = bitmap.fill(point, self.fill, global)
+        {
+            self.invalidate_bitmap_rect(dirty);
+        }
+        self.gesture = Some(Gesture {
+            start: point,
+            original: before,
+            floating: self.floating.clone(),
+            selection: self.selection.clone(),
+            restore_selection: None,
+            last_modifiers: egui::Modifiers::NONE,
+            clone_selection: false,
+            kind: GestureKind::BitFill { last_pixel: px },
+        });
+    }
+
     pub(crate) fn insert_anchor(
         &mut self,
-        item: usize,
-        path: &kurbo::BezPath,
+        path: NodePath,
+        bez: &kurbo::BezPath,
         index: usize,
         world: Point,
     ) {
         let before = self.document.clone();
         if let Document::Vector(vector) = &mut self.document {
-            vector.replace_path(item, path);
+            vector.replace_path_at(&path, bez);
         }
-        self.anchor = Some((item, index));
+        let anchor_ref = AnchorRef {
+            path: path.clone(),
+            index,
+        };
+        self.reshape_target = Some(path);
+        self.anchors = vec![anchor_ref.clone()];
         self.invalidate();
         self.record(before);
         self.begin(
             world,
             GestureKind::Anchor {
-                item,
-                index,
+                primary: anchor_ref.clone(),
+                anchors: vec![anchor_ref],
                 control: None,
             },
         );
@@ -1333,6 +2185,17 @@ impl Editor {
                 self.view.center =
                     *center - Vec2::new(f64::from(delta.x), f64::from(delta.y)) / self.view.zoom;
             }
+            GestureKind::BitFill { last_pixel } => {
+                let px = (point.x.floor() as i32, point.y.floor() as i32);
+                if px != *last_pixel {
+                    *last_pixel = px;
+                    if let Document::Bitmap(bitmap) = &mut self.document
+                        && let Some(dirty) = bitmap.fill(point, self.fill, modifiers.shift)
+                    {
+                        self.invalidate_bitmap_rect(dirty);
+                    }
+                }
+            }
             GestureKind::Marquee { end, .. } => *end = point,
             GestureKind::Transform {
                 handle,
@@ -1343,11 +2206,29 @@ impl Editor {
                     self.document = gesture.original.clone();
                     self.floating = gesture.floating.clone();
                     self.selection = gesture.selection.clone();
+                    self.snap_guides.clear();
                     let transform = match *handle {
                         Handle::Move => {
                             let offset = self.board.center() - bounds.center();
                             let mut movement = if modifiers.shift {
                                 snap_angle(delta)
+                            } else if let Some(snap) = &self.snap_state {
+                                let moved = Rect::new(
+                                    bounds.x0 + delta.x,
+                                    bounds.y0 + delta.y,
+                                    bounds.x1 + delta.x,
+                                    bounds.y1 + delta.y,
+                                );
+                                let siblings = self.sibling_bounds();
+                                let ([sx, sy], guides) = compute_snap_move(
+                                    snap,
+                                    [moved.x0, moved.y0, moved.x1, moved.y1],
+                                    [self.board.x0, self.board.y0, self.board.x1, self.board.y1],
+                                    &siblings,
+                                    self.view.zoom,
+                                );
+                                self.snap_guides = guides;
+                                delta + Vec2::new(sx, sy)
                             } else if (offset - delta).hypot() <= 4.0 / self.view.zoom {
                                 offset
                             } else {
@@ -1382,16 +2263,42 @@ impl Editor {
                             }
                             Affine::translate(movement)
                         }
-                        Handle::Scale { x, y } => self.skew(*bounds, x, y, delta, modifiers).unwrap_or_else(|| {
-                            scale(
-                                *bounds,
-                                x,
-                                y,
-                                delta,
-                                x != 0 && y != 0 && !modifiers.shift,
-                                modifiers.alt,
-                            )
-                        }),
+                        Handle::Scale { x, y } => {
+                            self.skew(*bounds, x, y, delta, modifiers).unwrap_or_else(|| {
+                                let effective_delta = if !modifiers.shift
+                                    && let Some(snap) = &self.snap_state
+                                {
+                                    let siblings = self.sibling_bounds();
+                                    let ([dx, dy], guides) = compute_snap_scale(
+                                        snap,
+                                        [bounds.x0, bounds.y0, bounds.x1, bounds.y1],
+                                        x,
+                                        y,
+                                        [delta.x, delta.y],
+                                        [
+                                            self.board.x0,
+                                            self.board.y0,
+                                            self.board.x1,
+                                            self.board.y1,
+                                        ],
+                                        &siblings,
+                                        self.view.zoom,
+                                    );
+                                    self.snap_guides = guides;
+                                    Vec2::new(dx, dy)
+                                } else {
+                                    delta
+                                };
+                                scale(
+                                    *bounds,
+                                    x,
+                                    y,
+                                    effective_delta,
+                                    x != 0 && y != 0 && !modifiers.shift,
+                                    modifiers.alt,
+                                )
+                            })
+                        }
                         Handle::Rotate => {
                             let center = bounds.center();
                             let start = gesture.start - center;
@@ -1411,40 +2318,60 @@ impl Editor {
                 }
             }
             GestureKind::Anchor {
-                item,
-                index,
+                primary,
+                anchors,
                 control,
             } => {
-                if let Document::Vector(vector) = &gesture.original
-                    && let Some((path, transform)) = vector.anchors(*item)
-                    && transform.determinant().abs() > 1e-9
-                {
-                    let moved = if let Some(control) = control {
-                        let point = transform.inverse() * (transform * control.point + delta);
-                        geometry::move_control(&path, *index, *control, point, modifiers.alt)
+                if let Document::Vector(orig_vector) = &gesture.original {
+                    if let Some(ctrl) = *control {
+                        if let Some((path, transform)) = orig_vector.anchors_at(&primary.path)
+                            && transform.determinant().abs() > 1e-9
+                        {
+                            let target_pt =
+                                transform.inverse() * (transform * ctrl.point + delta);
+                            let moved = geometry::move_control(
+                                &path,
+                                primary.index,
+                                ctrl,
+                                target_pt,
+                                modifiers.alt,
+                            );
+                            self.document = gesture.original.clone();
+                            if let Document::Vector(vector) = &mut self.document {
+                                vector.replace_path_at(&primary.path, &moved);
+                            }
+                            self.invalidate();
+                        }
                     } else {
-                        let Some(anchor) = path
-                            .elements()
-                            .get(*index)
-                            .copied()
-                            .and_then(geometry::endpoint)
-                        else {
-                            self.gesture = Some(gesture);
-                            return;
-                        };
                         let movement = if modifiers.shift {
                             snap_angle(delta)
                         } else {
                             delta
                         };
-                        let point = transform.inverse() * (transform * anchor + movement);
-                        geometry::move_point(&path, *index, point)
-                    };
-                    self.document = gesture.original.clone();
-                    if let Document::Vector(vector) = &mut self.document {
-                        vector.replace_path(*item, &moved);
+                        let mut by_path: BTreeMap<NodePath, Vec<usize>> = BTreeMap::new();
+                        for a in anchors.iter() {
+                            by_path.entry(a.path.clone()).or_default().push(a.index);
+                        }
+                        self.document = gesture.original.clone();
+                        let mut updated = false;
+                        if let Document::Vector(vector) = &mut self.document {
+                            for (node_path, indices) in by_path {
+                                if let Some((bez, transform)) = orig_vector.anchors_at(&node_path)
+                                    && transform.determinant().abs() > 1e-9
+                                {
+                                    let inv = transform.inverse();
+                                    let local_delta = inv * (Point::ORIGIN + movement)
+                                        - inv * Point::ORIGIN;
+                                    let moved = geometry::move_points(&bez, &indices, local_delta);
+                                    vector.replace_path_at(&node_path, &moved);
+                                    updated = true;
+                                }
+                            }
+                        }
+                        if updated {
+                            self.invalidate();
+                        }
                     }
-                    self.invalidate();
                 }
             }
             GestureKind::Paint {
@@ -1452,17 +2379,68 @@ impl Editor {
                 current,
                 constrain,
                 centered,
+                line_start_hit,
+                last_bitmap_point,
+                stroke_mask,
             } => {
                 *current = point;
                 *constrain = modifiers.shift;
                 *centered = modifiers.alt;
-                if matches!(self.mode, Mode::Brush | Mode::Eraser)
-                    && points.last().is_none_or(|last| last.distance(point) > 0.25)
-                {
-                    points.push(point);
+
+                // O(1) incremental Bitmap Brush & Eraser (with dirty rect for set_partial!)
+                if self.document.is_bitmap() && matches!(self.mode, Mode::Brush | Mode::Eraser) {
+                    if last_bitmap_point.distance(point) > 0.25 {
+                        points.push(point);
+                        let prev = *last_bitmap_point;
+                        *last_bitmap_point = point;
+                        let is_erase = self.mode == Mode::Eraser;
+                        let width = if is_erase {
+                            self.bitmap_eraser
+                        } else {
+                            self.bitmap_brush
+                        };
+                        let color = if is_erase { None } else { self.fill.colors[0] };
+                        if let (Document::Bitmap(bitmap), Document::Bitmap(orig)) =
+                            (&mut self.document, &gesture.original)
+                            && let Some(dirty) = bitmap.brush_segment(
+                                orig,
+                                stroke_mask,
+                                prev,
+                                point,
+                                width,
+                                color,
+                                is_erase,
+                            )
+                        {
+                            self.invalidate_bitmap_rect(dirty);
+                        }
+                    }
+                    self.gesture = Some(gesture);
+                    return;
                 }
+
+                // O(1) live Vector Brush & Eraser: collect points and paint live overlay in canvas.rs,
+                // deferring full SVG path construction & resvg rebuild to pointerup (`end_gesture`).
+                if !self.document.is_bitmap() && matches!(self.mode, Mode::Brush | Mode::Eraser) {
+                    let min_step = (1.5 / self.view.zoom).clamp(0.5, 3.0);
+                    if points.last().is_none_or(|last| last.distance(point) > min_step) {
+                        points.push(point);
+                    }
+                    self.gesture = Some(gesture);
+                    return;
+                }
+
                 self.document = gesture.original.clone();
-                self.apply_draw(gesture.start, point, points, *constrain, *centered, false);
+                let start_hit = *line_start_hit;
+                self.apply_draw(
+                    gesture.start,
+                    point,
+                    points,
+                    *constrain,
+                    *centered,
+                    start_hit,
+                    false,
+                );
             }
         }
         self.gesture = Some(gesture);
@@ -1475,39 +2453,115 @@ impl Editor {
     }
 
     pub(crate) fn end_gesture(&mut self) {
+        self.snap_guides.clear();
         let Some(gesture) = self.gesture.take() else {
             return;
         };
+        let was_line = self.mode == Mode::Line;
         match gesture.kind {
             GestureKind::Paint {
                 points,
                 current,
                 constrain,
                 centered,
+                line_start_hit,
+                ..
             } => {
-                self.document = gesture.original.clone();
-                self.apply_draw(gesture.start, current, &points, constrain, centered, true);
+                // Incremental bitmap brush already wrote all segments directly into `self.document`!
+                if self.document.is_bitmap() && matches!(self.mode, Mode::Brush | Mode::Eraser) {
+                    if points.len() == 1 {
+                        // Single click dot
+                        let is_erase = self.mode == Mode::Eraser;
+                        let width = if is_erase {
+                            self.bitmap_eraser
+                        } else {
+                            self.bitmap_brush
+                        };
+                        let color = if is_erase { None } else { self.fill.colors[0] };
+                        if let Document::Bitmap(bitmap) = &mut self.document {
+                            bitmap.brush(&points, width, color, is_erase);
+                            self.invalidate();
+                        }
+                    }
+                } else {
+                    self.document = gesture.original.clone();
+                    self.apply_draw(
+                        gesture.start,
+                        current,
+                        &points,
+                        constrain,
+                        centered,
+                        line_start_hit,
+                        true,
+                    );
+                }
             }
+            GestureKind::BitFill { .. } => {}
             GestureKind::Marquee { end, extend } => {
                 let rect = Rect::from_points(gesture.start, end);
                 match &self.document {
                     Document::Vector(vector) => {
-                        let mut indices = if extend {
-                            gesture.selection.items().to_vec()
+                        if self.mode == Mode::Reshape {
+                            let mut selected_anchors = if extend {
+                                self.anchors.clone()
+                            } else {
+                                Vec::new()
+                            };
+                            let paths = if let Some(t) = &self.reshape_target {
+                                vec![t.clone()]
+                            } else {
+                                vector.all_leaf_paths()
+                            };
+                            for p in paths {
+                                if let Some((bez, tr)) = vector.anchors_at(&p) {
+                                    for (idx, local_pt) in geometry::unique_anchors(&bez) {
+                                        if rect.contains(tr * local_pt) {
+                                            let r = AnchorRef {
+                                                path: p.clone(),
+                                                index: idx,
+                                            };
+                                            if !selected_anchors.contains(&r) {
+                                                selected_anchors.push(r);
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            selected_anchors.sort();
+                            selected_anchors.dedup();
+                            if self.reshape_target.is_none()
+                                && let Some(first) = selected_anchors.first()
+                            {
+                                self.reshape_target = Some(first.path.clone());
+                            }
+                            self.anchors = selected_anchors;
                         } else {
-                            Vec::new()
-                        };
-                        if let Some(tree) = self.scene.as_deref() {
-                            indices.extend((0..vector.items.len()).filter(|&i| {
-                                vector::bounds(tree, i).is_some_and(|bounds| {
-                                    rect.contains(bounds.origin())
-                                        && rect.contains(Point::new(bounds.x1, bounds.y1))
-                                })
-                            }));
+                            let mut indices = if extend {
+                                gesture.selection.items().to_vec()
+                            } else {
+                                Vec::new()
+                            };
+                            if let Some(tree) = self.scene.as_deref() {
+                                for i in 0..vector.items.len() {
+                                    if vector.item_intersects_marquee(tree, i, rect) {
+                                        if extend {
+                                            if let Some(pos) =
+                                                indices.iter().position(|&idx| idx == i)
+                                            {
+                                                indices.remove(pos);
+                                            } else {
+                                                indices.push(i);
+                                            }
+                                        } else {
+                                            indices.push(i);
+                                        }
+                                    }
+                                }
+                            }
+                            indices.sort_unstable();
+                            indices.dedup();
+                            self.selection = Selection::Vector(indices);
                         }
-                        indices.sort_unstable();
-                        indices.dedup();
-                        self.selection = Selection::Vector(indices);
                     }
                     Document::Bitmap(bitmap) => {
                         self.floating = None;
@@ -1527,18 +2581,23 @@ impl Editor {
             _ => {}
         }
         self.record(gesture.original);
-        self.refresh_styles();
+        if !was_line && !self.selection.is_empty() {
+            self.refresh_styles();
+        }
     }
 
     pub(crate) fn cancel(&mut self) {
+        self.snap_guides.clear();
         if let Some(gesture) = self.gesture.take() {
             self.document = gesture.original;
             self.floating = gesture.floating;
             self.selection = gesture.restore_selection.unwrap_or(gesture.selection);
             self.invalidate();
         } else {
+            self.commit_floating();
             self.clear_selection();
-            self.anchor = None;
+            self.anchors.clear();
+            self.reshape_target = None;
         }
         if let Some(entry) = self.text.take()
             && let Some((before, font)) = entry.original
@@ -1548,8 +2607,11 @@ impl Editor {
             self.invalidate();
         }
         self.eyedropper = None;
+        self.stage_loupe = None;
+        self.eyedropper_pressed_in_stage = false;
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn apply_draw(
         &mut self,
         start: Point,
@@ -1557,6 +2619,7 @@ impl Editor {
         points: &[Point],
         constrain: bool,
         centered: bool,
+        line_start_hit: Option<EndpointHit>,
         finished: bool,
     ) {
         let end = if constrain {
@@ -1565,13 +2628,149 @@ impl Editor {
             current
         };
         let threshold = 6.0 / self.view.zoom;
-        let (start, end) = if self.mode == Mode::Line
-            && let Document::Vector(vector) = &self.document
+
+        // Vector Line tool: polyline continuation, self-closing polygons, and joining two open paths!
+        if self.mode == Mode::Line
+            && let Document::Vector(vector) = &mut self.document
         {
-            let start = vector.snap_endpoint(start, threshold).unwrap_or(start);
-            let end = vector.snap_endpoint(end, threshold).unwrap_or(end);
-            (start, end)
-        } else if centered && matches!(self.mode, Mode::Oval | Mode::Rectangle) {
+            let start_pt = line_start_hit.map_or(start, |h| h.point);
+            let mut end_pt = end;
+            let active_item = line_start_hit.map(|h| h.item);
+
+            // Check self-close first (when continuing an open path with >= 2 segments -> >= 3 vertices)
+            let mut self_close = false;
+            let mut join_hit: Option<EndpointHit> = None;
+
+            let allow_snap = |candidate: Point| -> bool {
+                if !constrain {
+                    return true;
+                }
+                let d_cand = candidate - start_pt;
+                let d_end = end - start_pt;
+                let l1 = d_cand.hypot();
+                let l2 = d_end.hypot();
+                if l1 < 1e-6 || l2 < 1e-6 {
+                    return true;
+                }
+                let cos = d_cand.dot(d_end) / (l1 * l2);
+                (1.0 - cos).abs() < 1e-2
+            };
+
+            if let Some(hit) = line_start_hit
+                && let Some((_, _, first_pt, last_pt, elem_count)) = vector.open_path_info(hit.item)
+            {
+                let close_target = if hit.is_first { last_pt } else { first_pt };
+                if elem_count >= 3 && close_target.distance(end) < threshold && allow_snap(close_target) {
+                    end_pt = close_target;
+                    self_close = true;
+                }
+            }
+            if !self_close
+                && let Some(hit) = vector.snap_endpoint(end, threshold, active_item)
+                && allow_snap(hit.point)
+            {
+                end_pt = hit.point;
+                join_hit = Some(hit);
+            }
+
+            if finished && start_pt.distance(end_pt) < 0.5 && !self_close && join_hit.is_none() {
+                self.invalidate();
+                return;
+            }
+            if !finished && start_pt.distance(end_pt) < 0.01 && !self_close {
+                self.invalidate();
+                return;
+            }
+
+            let (stroke_val, stroke_op) = vector.paint_parts(self.stroke);
+            let sw = self.stroke_width;
+
+            if let Some(start_hit) = line_start_hit
+                && let Some((orig_path, transform, _, _, _)) = vector.open_path_info(start_hit.item)
+                && transform.determinant().abs() > 1e-9
+            {
+                let mut path = if start_hit.is_first {
+                    geometry::reverse_path(&orig_path)
+                } else {
+                    orig_path
+                };
+                let inv = transform.inverse();
+                if finished && self_close {
+                    geometry::close_line_path(&mut path);
+                } else if finished
+                    && let Some(other) = join_hit
+                    && other.item != start_hit.item
+                    && let Some((other_path, other_tr, _, _, _)) = vector.open_path_info(other.item)
+                {
+                    let mut mapped_other = if !other.is_first {
+                        geometry::reverse_path(&other_path)
+                    } else {
+                        other_path
+                    };
+                    mapped_other.apply_affine(inv * other_tr);
+                    path = geometry::join_open_paths(&path, &mapped_other);
+                    vector.replace_path(start_hit.item, &path);
+                    let target_idx = start_hit.item;
+                    if let Some(item) = vector.items.get_mut(target_idx) {
+                        item.node.set_paint_attr("stroke", &stroke_val, stroke_op.as_deref());
+                        let scale = transform.determinant().abs().sqrt().max(1e-6);
+                        item.node.set("stroke-width", vector::format_num(sw / scale));
+                    }
+                    vector.items.remove(other.item);
+                    self.invalidate();
+                    return;
+                } else {
+                    geometry::append_line_segment(&mut path, inv * end_pt);
+                }
+                vector.replace_path(start_hit.item, &path);
+                if let Some(item) = vector.items.get_mut(start_hit.item) {
+                    item.node.set_paint_attr("stroke", &stroke_val, stroke_op.as_deref());
+                    let scale = transform.determinant().abs().sqrt().max(1e-6);
+                    item.node.set("stroke-width", vector::format_num(sw / scale));
+                }
+                self.invalidate();
+                return;
+            }
+
+            // Starting fresh, possibly ending on an existing open path `join_hit`
+            if finished
+                && let Some(other) = join_hit
+                && let Some((other_path, other_tr, _, _, _)) = vector.open_path_info(other.item)
+                && other_tr.determinant().abs() > 1e-9
+            {
+                let mut existing = if other.is_first {
+                    other_path
+                } else {
+                    geometry::reverse_path(&other_path)
+                };
+                let mut prefix = geometry::line(other_tr.inverse() * start_pt, other_tr.inverse() * end_pt);
+                prefix = geometry::join_open_paths(&prefix, &existing);
+                existing = prefix;
+                vector.replace_path(other.item, &existing);
+                if let Some(item) = vector.items.get_mut(other.item) {
+                    item.node.set_paint_attr("stroke", &stroke_val, stroke_op.as_deref());
+                    let scale = other_tr.determinant().abs().sqrt().max(1e-6);
+                    item.node.set("stroke-width", vector::format_num(sw / scale));
+                }
+                self.invalidate();
+                return;
+            }
+
+            let path = geometry::line(start_pt, end_pt);
+            let mut node = Element::path(&path);
+            node.set_paint_attr("fill", "none", None);
+            if sw > 0.0 {
+                node.set_paint_attr("stroke", &stroke_val, stroke_op.as_deref());
+                node.set("stroke-width", vector::format_num(sw));
+                node.set("stroke-linejoin", "round");
+                node.set("stroke-linecap", "round");
+            }
+            vector.items.push(Item::new(node));
+            self.invalidate();
+            return;
+        }
+
+        let (start, end) = if centered && matches!(self.mode, Mode::Oval | Mode::Rectangle) {
             let half = (end - start) / 2.0;
             (start - half, start + half)
         } else {
@@ -1597,33 +2796,33 @@ impl Editor {
                         self.invalidate();
                         return;
                     }
-                    Mode::Line => geometry::line(start, end),
                     Mode::Oval => geometry::ellipse(start, end),
                     Mode::Rectangle => geometry::rectangle(start, end),
                     _ => return,
                 };
-                if (matches!(self.mode, Mode::Oval | Mode::Rectangle)
-                    && path.bounding_box().area() < 0.01)
-                    || (self.mode == Mode::Line && start.distance(end) < 0.01)
+                if matches!(self.mode, Mode::Oval | Mode::Rectangle)
+                    && path.bounding_box().area() < 0.01
                 {
                     self.invalidate();
                     return;
                 }
                 let mut node = Element::path(&path);
-                let fill = if self.mode == Mode::Line {
-                    "none".to_owned()
-                } else {
-                    vector.paint(self.fill)
-                };
-                node.set("fill", fill);
-                if self.mode != Mode::Brush && self.stroke_width > 0.0 {
-                    node.set("stroke", vector.paint(self.stroke));
-                    node.set("stroke-width", self.stroke_width.to_string());
-                    node.set("stroke-linejoin", "round");
-                    node.set("stroke-linecap", "round");
+                let (fill_val, fill_op) = vector.paint_parts(self.fill);
+                node.set_paint_attr("fill", &fill_val, fill_op.as_deref());
+                if self.mode != Mode::Brush && self.stroke_width > 0.0 && !self.stroke.is_transparent()
+                {
+                    let (stroke_val, stroke_op) = vector.paint_parts(self.stroke);
+                    node.set_paint_attr("stroke", &stroke_val, stroke_op.as_deref());
+                    node.set("stroke-width", vector::format_num(self.stroke_width));
+                    // Rectangle & Oval use sharp miter/butt corners (only Line uses round/round).
+                    node.set("stroke-linejoin", "miter");
+                    node.set("stroke-linecap", "butt");
                 }
                 let index = vector.items.len();
                 vector.items.push(Item::new(node));
+                if finished && self.mode == Mode::Brush {
+                    vector.merge_brush(index);
+                }
                 Some(index)
             }
             Document::Bitmap(bitmap) => {
@@ -1635,20 +2834,39 @@ impl Editor {
                     Mode::Line => {
                         bitmap.brush(&[start, end], self.bitmap_brush, self.fill.colors[0], false)
                     }
-                    Mode::Oval | Mode::Rectangle => bitmap.shape(
-                        Rect::from_points(start, end),
-                        self.mode == Mode::Oval,
-                        self.filled,
-                        self.bitmap_brush,
-                        self.fill,
-                    ),
+                    Mode::Oval | Mode::Rectangle => {
+                        let rect = Rect::from_points(start, end);
+                        if finished {
+                            if let Some(floating) = FloatingBitmap::new_shape(
+                                bitmap.clone(),
+                                rect,
+                                self.mode == Mode::Oval,
+                                self.filled,
+                                self.bitmap_brush,
+                                self.fill,
+                            ) {
+                                let bounds = floating.compose(bitmap);
+                                self.selection = Selection::Bitmap(bounds);
+                                self.floating = Some(floating);
+                            }
+                        } else {
+                            bitmap.shape(
+                                rect,
+                                self.mode == Mode::Oval,
+                                self.filled,
+                                self.bitmap_brush,
+                                self.fill,
+                            );
+                        }
+                    }
                     _ => {}
                 }
                 None
             }
         };
+        // Only auto-select newly created Oval & Rectangle (NEVER Line!).
         if finished
-            && matches!(self.mode, Mode::Oval | Mode::Rectangle | Mode::Line)
+            && matches!(self.mode, Mode::Oval | Mode::Rectangle)
             && let Some(index) = item
         {
             self.selection = Selection::Vector(vec![index]);
@@ -1663,7 +2881,9 @@ impl Editor {
             Document::Vector(vector) => {
                 vector.fill_at(point, self.fill, 2.0 / self.view.zoom, hit);
             }
-            Document::Bitmap(bitmap) => bitmap.fill(point, self.fill, global),
+            Document::Bitmap(bitmap) => {
+                bitmap.fill(point, self.fill, global);
+            }
         }
         if before != self.document {
             self.invalidate();
@@ -1698,7 +2918,19 @@ impl Editor {
 
     pub(crate) fn begin_text(&mut self, point: Point) {
         let was_editing = self.text.is_some();
+        let was_floating_text = matches!(
+            self.floating,
+            Some(FloatingBitmap {
+                kind: FloatingKind::Text { .. },
+                ..
+            })
+        );
         self.commit_text();
+        if was_floating_text {
+            self.commit_floating();
+            return;
+        }
+        self.commit_floating();
         let existing = match (&self.document, self.scene.as_deref()) {
             (Document::Vector(vector), Some(tree)) => vector
                 .items
@@ -1706,7 +2938,7 @@ impl Editor {
                 .enumerate()
                 .rev()
                 .find_map(|(index, item)| {
-                    vector::bounds(tree, index)
+                    vector::visual_bounds(tree, index)
                         .filter(|bounds| {
                             bounds
                                 .inflate(2.0 / self.view.zoom, 2.0 / self.view.zoom)
@@ -1754,6 +2986,7 @@ impl Editor {
             if entry.text.trim().is_empty()
                 && let Document::Vector(vector) = &mut self.document
                 && let Some(index) = entry.item
+                && index < vector.items.len()
             {
                 vector.items.remove(index);
                 self.clear_selection();
@@ -1766,35 +2999,30 @@ impl Editor {
             return;
         }
         let before = self.document.clone();
-        let node = Element::text(entry.point, &entry.text, &self.font);
         match &mut self.document {
             Document::Vector(vector) => {
-                let mut node = node;
-                node.set("fill", vector.paint(self.fill));
+                let mut node = Element::text(entry.point, &entry.text, &self.font);
+                let (fill_val, fill_op) = vector.paint_parts(self.fill);
+                node.set_paint_attr("fill", &fill_val, fill_op.as_deref());
                 vector.items.push(Item::new(node));
                 self.selection = Selection::Vector(vec![vector.items.len() - 1]);
             }
             Document::Bitmap(bitmap) => {
-                let mut layer = Vector::new(self.board);
-                let mut node = node;
-                node.set("fill", layer.paint(self.fill));
-                layer.items.push(Item::new(node));
-                if let Some(pixmap) =
-                    layer
-                        .tree_with_fonts(&self.project_fonts)
-                        .ok()
-                        .and_then(|tree| {
-                            vector::render(
-                                &tree,
-                                self.board.width() as u32,
-                                self.board.height() as u32,
-                                1.0,
-                                0.0,
-                                0.0,
-                            )
-                        })
-                {
-                    bitmap.place(Bitmap::from_pixmap(pixmap).pixels(), Affine::IDENTITY);
+                // Keep newly typed Bitmap text as a selected FloatingBitmap so the user can
+                // nudge, drag, resize, rotate, or change color/font before clicking outside again!
+                if let Some(floating) = FloatingBitmap::new_text(
+                    bitmap.clone(),
+                    entry.point,
+                    entry.text,
+                    self.font.clone(),
+                    f64::from(entry.size),
+                    self.fill,
+                    self.board,
+                    &self.project_fonts,
+                ) {
+                    let rect = floating.compose(bitmap);
+                    self.selection = Selection::Bitmap(rect);
+                    self.floating = Some(floating);
                 }
             }
         }
@@ -1844,15 +3072,38 @@ impl Editor {
         self.style(field, paint);
     }
 
-    fn skew(&self, bounds: Rect, x: i8, y: i8, delta: Vec2, modifiers: egui::Modifiers) -> Option<Affine> {
-        if self.document.is_bitmap() || x != 0 && y != 0 || !(modifiers.ctrl || modifiers.mac_cmd) {
+    fn skew(
+        &self,
+        bounds: Rect,
+        x: i8,
+        y: i8,
+        delta: Vec2,
+        modifiers: egui::Modifiers,
+    ) -> Option<Affine> {
+        // Enabled for BOTH Vector and Bitmap modes!
+        if (x != 0 && y != 0) || !(modifiers.ctrl || modifiers.mac_cmd) {
             return None;
         }
-        let area = egui::Rect::from_min_max(egui::pos2(bounds.x0 as f32, bounds.y0 as f32), egui::pos2(bounds.x1 as f32, bounds.y1 as f32));
-        let handle = area.center() + egui::vec2(area.width() * f32::from(x), area.height() * f32::from(y)) / 2.0;
-        let (pivot, shear) = self.addon_settings.as_deref()?.paint_shear(area, handle, egui::vec2(delta.x as f32, delta.y as f32), modifiers.alt)?;
-        Some(Affine::new([1.0, f64::from(shear.y), f64::from(shear.x), 1.0,
-            -f64::from(shear.x * pivot.y), -f64::from(shear.y * pivot.x)]))
+        let area = egui::Rect::from_min_max(
+            egui::pos2(bounds.x0 as f32, bounds.y0 as f32),
+            egui::pos2(bounds.x1 as f32, bounds.y1 as f32),
+        );
+        let handle = area.center()
+            + egui::vec2(area.width() * f32::from(x), area.height() * f32::from(y)) / 2.0;
+        let (pivot, shear) = self.addon_settings.as_deref()?.paint_shear(
+            area,
+            handle,
+            egui::vec2(delta.x as f32, delta.y as f32),
+            modifiers.alt,
+        )?;
+        Some(Affine::new([
+            1.0,
+            f64::from(shear.y),
+            f64::from(shear.x),
+            1.0,
+            -f64::from(shear.x * pivot.y),
+            -f64::from(shear.y * pivot.x),
+        ]))
     }
 
     pub(crate) fn keys(&mut self, ui: &mut Ui, visible: Rect) {
@@ -1862,37 +3113,86 @@ impl Editor {
         }
         let mut action = None;
         let mut delta = Vec2::ZERO;
+        let mut close_popover_only = false;
+        let popover_open = self.popover_open || egui::Popup::is_any_open(ui.ctx());
+
+        let consume_cmd = |input: &mut egui::InputState, key: Key, shift: bool| -> bool {
+            let cmd_mod = if shift {
+                Modifiers::COMMAND | Modifiers::SHIFT
+            } else {
+                Modifiers::COMMAND
+            };
+            let ctrl_mod = if shift {
+                Modifiers::CTRL | Modifiers::SHIFT
+            } else {
+                Modifiers::CTRL
+            };
+            input.consume_key(cmd_mod, key) || input.consume_key(ctrl_mod, key)
+        };
+
         ui.input_mut(|input| {
-            let cmd = Modifiers::COMMAND;
-            let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
-            if input.consume_key(cmd_shift, Key::Z) || input.consume_key(cmd, Key::Y) {
-                action = Some(Action::Redo);
-            } else if input.consume_key(cmd, Key::Z) {
-                action = Some(Action::Undo);
-            }
-            if input.consume_key(cmd, Key::C) {
+            // Handle egui Clipboard events emitted by browser shortcuts on wasm32.
+            let mut copy_ev = false;
+            let mut cut_ev = false;
+            let mut paste_ev = false;
+            input.events.retain(|ev| match ev {
+                egui::Event::Copy => {
+                    copy_ev = true;
+                    false
+                }
+                egui::Event::Cut => {
+                    cut_ev = true;
+                    false
+                }
+                egui::Event::Paste(_) => {
+                    paste_ev = true;
+                    false
+                }
+                _ => true,
+            });
+            if copy_ev {
                 action = Some(Action::Copy);
             }
-            if input.consume_key(cmd, Key::V) {
+            if paste_ev {
                 action = Some(Action::Paste);
             }
-            if input.consume_key(cmd_shift, Key::G) {
+            if cut_ev {
+                self.action(Action::Copy);
+                action = Some(Action::Delete);
+            }
+
+            if consume_cmd(input, Key::Z, true) || consume_cmd(input, Key::Y, false) {
+                action = Some(Action::Redo);
+            } else if consume_cmd(input, Key::Z, false) {
+                action = Some(Action::Undo);
+            }
+            if consume_cmd(input, Key::C, false) {
+                action = Some(Action::Copy);
+            }
+            if consume_cmd(input, Key::V, false) {
+                action = Some(Action::Paste);
+            }
+            if consume_cmd(input, Key::G, true) {
                 action = Some(Action::Ungroup);
-            } else if input.consume_key(cmd, Key::G) {
+            } else if consume_cmd(input, Key::G, false) {
                 action = Some(Action::Group);
             }
-            if input.consume_key(cmd, Key::A) {
+            if consume_cmd(input, Key::A, false) {
                 if self.mode != Mode::Reshape {
                     self.set_mode(Mode::Select);
                 }
                 self.select_all();
             }
-            if input.consume_key(cmd, Key::X) {
+            if consume_cmd(input, Key::X, false) {
                 self.action(Action::Copy);
                 action = Some(Action::Delete);
             }
             if input.consume_key(Modifiers::NONE, Key::Escape) {
-                self.cancel();
+                if popover_open {
+                    close_popover_only = true;
+                } else {
+                    self.cancel();
+                }
             }
             if input.consume_key(Modifiers::NONE, Key::Delete)
                 || input.consume_key(Modifiers::NONE, Key::Backspace)
@@ -1930,51 +3230,67 @@ impl Editor {
                 }
             }
         });
+        if close_popover_only {
+            egui::Popup::close_all(ui.ctx());
+            self.commit_style();
+            self.cancel_font_preview();
+            return;
+        }
         if let Some(action) = action {
             self.action(action);
         }
-        if delta != Vec2::ZERO
-            && let Some(selection) = self.selection_bounds()
-        {
-            let bounds = self.action_bounds(visible);
-            let limit = |movement: f64, low: f64, high: f64| {
-                if movement == 0.0 {
-                    0.0
-                } else {
-                    movement.clamp(low.min(high), high.max(low))
-                }
-            };
-            let delta = Vec2::new(
-                limit(
-                    delta.x,
-                    bounds.x0 - selection.x1 + 1.0,
-                    bounds.x1 - selection.x0 - 1.0,
-                ),
-                limit(
-                    delta.y,
-                    bounds.y0 - selection.y1 + 1.0,
-                    bounds.y1 - selection.y0 - 1.0,
-                ),
-            );
-            let before = self.document.clone();
+        if delta != Vec2::ZERO {
             if self.mode == Mode::Reshape
-                && let Some((item, index)) = self.anchor
+                && !self.anchors.is_empty()
                 && let Document::Vector(vector) = &mut self.document
-                && let Some((path, transform)) = vector.anchors(item)
-                && transform.determinant().abs() > 1e-9
-                && let Some(point) = path
-                    .elements()
-                    .get(index)
-                    .copied()
-                    .and_then(geometry::endpoint)
             {
-                let point = transform.inverse() * (transform * point + delta);
-                vector.replace_path(item, &geometry::move_point(&path, index, point));
-            } else {
+                let before = Document::Vector(vector.clone());
+                let mut by_path: BTreeMap<NodePath, Vec<usize>> = BTreeMap::new();
+                for a in &self.anchors {
+                    by_path.entry(a.path.clone()).or_default().push(a.index);
+                }
+                let mut moved_any = false;
+                for (path, indices) in by_path {
+                    if let Some((bez, transform)) = vector.anchors_at(&path)
+                        && transform.determinant().abs() > 1e-9
+                    {
+                        let inv = transform.inverse();
+                        let local_delta = inv * (Point::ORIGIN + delta) - inv * Point::ORIGIN;
+                        let moved = geometry::move_points(&bez, &indices, local_delta);
+                        vector.replace_path_at(&path, &moved);
+                        moved_any = true;
+                    }
+                }
+                if moved_any {
+                    self.invalidate();
+                    self.record(before);
+                }
+            } else if let Some(selection) = self.selection_bounds() {
+                let bounds = self.action_bounds(visible);
+                let limit = |movement: f64, low: f64, high: f64| {
+                    if movement == 0.0 {
+                        0.0
+                    } else {
+                        movement.clamp(low.min(high), high.max(low))
+                    }
+                };
+                let delta = Vec2::new(
+                    limit(
+                        delta.x,
+                        bounds.x0 - selection.x1 + 1.0,
+                        bounds.x1 - selection.x0 - 1.0,
+                    ),
+                    limit(
+                        delta.y,
+                        bounds.y0 - selection.y1 + 1.0,
+                        bounds.y1 - selection.y0 - 1.0,
+                    ),
+                );
+                let before = self.document.clone();
                 self.transform(Affine::translate(delta));
+                self.invalidate();
+                self.record(before);
             }
-            self.invalidate();
-            self.record(before);
         }
     }
 
@@ -2094,7 +3410,7 @@ mod tests {
     }
 
     #[test]
-    fn font_preview_cancel_restores_original_font_and_document() {
+    fn font_preview_cancel_restores_original_font_without_losing_new_text() {
         let original = Element::text(Point::new(100.0, 100.0), "Test", "Sans Serif");
         let mut vector = Vector::default();
         vector.items.push(Item::new(original));
@@ -2275,6 +3591,9 @@ mod tests {
                 current: (520.0, 400.0).into(),
                 constrain: false,
                 centered: false,
+                line_start_hit: None,
+                last_bitmap_point: (500.0, 380.0).into(),
+                stroke_mask: Vec::new(),
             },
         );
         editor.end_gesture();
