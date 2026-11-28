@@ -41,19 +41,25 @@ struct VertexOutput {
     @location(2) extrude: vec2<f32>,
     @location(3) color: vec4<f32>,
 ) -> VertexOutput {
+    // Match scratch-blocks SVG `<g transform="translate(...) scale(zoom)">` with
+    // `.blocklyPath { stroke-width: 1px; }` (scratch-blocks core/css.js:385,
+    // core/workspace_svg.js:878-880): every stroke scales linearly with `zoom * ppp`.
+    // Analytical 1px box-filter AA ramps (`world_aa = 1 / px_per_wu`) preserve exact
+    // integrated physical pixel width (`stroke_wu * px_per_wu`) at every zoom level,
+    // including subpixel attenuation (`clamp(stroke_px, 0, 1)`) when zoomed out (`stroke_px < 1`).
     let px_per_wu = max(view.zoom * view.ppp, 0.001);
-    let hairline = (view.srgb & 2u) != 0u;
-    // In dark blocks, match scratch-blocks' crisp 1wu (0.675px at default zoom) hairline outline
-    // via exact integrated optical coverage: (2 * world_half + world_aa) * px_per_wu == px_per_wu.
-    let world_half = select(
-        max(0.5, 0.5 / px_per_wu),
-        max(0.05, 0.5 - 0.25 / px_per_wu),
-        hairline
-    );
-    let world_aa = select(0.75 / px_per_wu, 0.5 / px_per_wu, hairline);
-    let world_pos = position + normal * (extrude.x * world_half + extrude.y * world_aa);
+    let stroke_wu = abs(extrude.x);
+    var world_pos = position;
+    var out_color = color;
+    if stroke_wu > 0.0 {
+        let stroke_px = stroke_wu * px_per_wu;
+        let world_half = max(0.0, 0.5 - 0.5 / stroke_px);
+        let world_aa = 1.0 / px_per_wu;
+        world_pos = position + normal * (extrude.x * world_half + extrude.y * world_aa);
+        out_color = color * clamp(stroke_px, 0.0, 1.0);
+    }
     let xy = (world_pos * view.zoom + view.pan) / view.size;
-    return VertexOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), color);
+    return VertexOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), out_color);
 }
 
 @fragment fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
@@ -87,6 +93,9 @@ fn overlap1d(d: f32, half_extent: f32, half_px: f32) -> f32 {
 }
 
 @fragment fn fs_grid(input: GridOutput) -> @location(0) vec4<f32> {
+    // Procedural workspace grid matching scratch-blocks `Blockly.Grid.prototype.update`
+    // (scratch-blocks core/grid.js:136-175) and scratch-gui `Blocks.defaultOptions.grid`
+    // (`{ spacing: 40, length: 2, colour: '#ddd' }`, scratch-gui containers/blocks.jsx:787-791).
     if view.grid_size <= 0.0 || view.grid_color.a <= 0.0 {
         discard;
     }
@@ -94,11 +103,14 @@ fn overlap1d(d: f32, half_extent: f32, half_px: f32) -> f32 {
     if spacing < 2.0 {
         discard;
     }
-    let offset = (view.grid_size * 0.5 + 0.5) * view.grid_zoom;
+    // scratch-blocks core/grid.js:144: `var half = Math.floor(this.spacing_ / 2) + 0.5;`
+    let offset = (floor(view.grid_size * 0.5) + 0.5) * view.grid_zoom;
     let rel = input.local - view.grid_pan - vec2<f32>(offset, offset);
     let wrapped = rel - floor(rel / spacing + 0.5) * spacing;
     let d = abs(wrapped);
 
+    // scratch-gui containers/blocks.jsx:789 (`length: 2`) -> half arm length = 1.0 * scale;
+    // scratch-blocks core/grid.js:152-153,169 (`stroke-width = scale`) -> half stroke = 0.5 * scale.
     let half_len = view.grid_zoom;
     let half_w = 0.5 * view.grid_zoom;
     let half_px = 0.5 / max(view.ppp, 1.0);

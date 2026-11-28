@@ -18,6 +18,245 @@ use crate::{
     layout::{Layout, SolidBatch, TextScene},
 };
 
+/// Block label base font size in workspace units: `.blocklyText { font-size: 12pt; }` = 16px at 96dpi
+/// (reference/scratch-blocks/core/css.js:471).
+const BLOCK_BASE_FONT_SIZE_WU: f32 = 16.0;
+/// `custom-block-text` addon text shadow: `text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.4)`
+/// (reference/scratch-gui/src/addons/addons/custom-block-text/userscript.js:42).
+const TEXT_SHADOW_ALPHA: u8 = 102;
+const TEXT_SHADOW_OFFSET_WU: f32 = 1.0;
+
+/// Debounce window before re-rasterizing the GPU text atlas at a new settled zoom scale.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+const ATLAS_ZOOM_DEBOUNCE_SECS: f64 = 0.12;
+#[cfg(target_arch = "wasm32")]
+const ATLAS_ZOOM_REPAINT_MS: u64 = 135;
+
+/// Small/unzoomed scenes (such as the flyout) pack all unique labels once; larger or zoomed
+/// workspaces pack only runs inside the margin-expanded viewport and append incrementally on pan.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+const FULL_SCENE_MAX_STRINGS: usize = 200;
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+const FULL_SCENE_MAX_RUNS: usize = 500;
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+const FULL_SCENE_MAX_SCALE: f32 = 2.0;
+
+/// 5 mip levels (0..=4) mean level 4 averages 16×16 level-0 texels; 16px transparent gutter
+/// between every shelf/cell guarantees zero mipmap cross-bleed across all 5 levels.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+const ATLAS_MIPS: u32 = 5;
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+const ATLAS_PAD: u32 = 1 << (ATLAS_MIPS - 1);
+/// Per-cell padding around `actualBoundingBox` ink bounds: 1px ink/AA slack + 1px guaranteed
+/// transparent border ring enforced by Canvas2D `ctx.clip()`.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+const CELL_BORDER: i32 = 2;
+
+/// Exact box-filtered stroke extrusion parameters matching scratch-blocks SVG
+/// `<g transform="translate(...) scale(zoom)">` with `.blocklyPath { stroke-width: 1px; }`
+/// (reference/scratch-blocks/core/css.js:385, core/workspace_svg.js:878-880).
+///
+/// Returns `(world_half, world_aa, coverage)` such that for any stroke of world width
+/// `stroke_wu` at `px_per_wu = zoom * ppp`, the integrated physical pixel width is
+/// `coverage * (2 * stroke_wu * world_half + world_aa) * px_per_wu == stroke_wu * px_per_wu`.
+pub(crate) fn stroke_params(stroke_wu: f32, px_per_wu: f32) -> (f32, f32, f32) {
+    if stroke_wu <= 0.0 {
+        return (0.0, 0.0, 1.0);
+    }
+    let px_per_wu = px_per_wu.max(0.001);
+    let stroke_px = stroke_wu * px_per_wu;
+    let world_half = (0.5 - 0.5 / stroke_px).max(0.0);
+    let world_aa = 1.0 / px_per_wu;
+    let coverage = stroke_px.clamp(0.0, 1.0);
+    (world_half, world_aa, coverage)
+}
+
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+fn expand_pack_world(world: Rect) -> Rect {
+    let mx = (world.width() * 0.5).max(256.0);
+    let my = (world.height() * 0.5).max(256.0);
+    Rect::from_min_max(
+        pos2(world.min.x - mx, world.min.y - my),
+        pos2(world.max.x + mx, world.max.y + my),
+    )
+}
+
+/// Labels are left-anchored (`Align2::LEFT_CENTER`), so expand further left than right
+/// to include long labels that begin left of the viewport and extend into it.
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+fn run_query_rect(world: Rect) -> Rect {
+    Rect::from_min_max(
+        pos2(world.min.x - 1024.0, world.min.y - 128.0),
+        pos2(world.max.x + 128.0, world.max.y + 128.0),
+    )
+}
+
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+fn should_pack_full_scene(unique_strings: usize, runs: usize, build_scale: f32) -> bool {
+    unique_strings <= FULL_SCENE_MAX_STRINGS
+        && runs <= FULL_SCENE_MAX_RUNS
+        && build_scale <= FULL_SCENE_MAX_SCALE
+}
+
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+struct AtlasShelf {
+    width: u32,
+    height: u32,
+    cursor_x: u32,
+    cursor_y: u32,
+    shelf_h: u32,
+    generation: u64,
+}
+
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+impl AtlasShelf {
+    fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            cursor_x: ATLAS_PAD,
+            cursor_y: ATLAS_PAD,
+            shelf_h: 0,
+            generation: 1,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.cursor_x = ATLAS_PAD;
+        self.cursor_y = ATLAS_PAD;
+        self.shelf_h = 0;
+        self.generation = self.generation.wrapping_add(1);
+    }
+
+    fn peek_next_y(&self, w: u32) -> u32 {
+        if self.cursor_x + w + ATLAS_PAD > self.width {
+            self.cursor_y + self.shelf_h + ATLAS_PAD
+        } else {
+            self.cursor_y
+        }
+    }
+
+    fn alloc(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
+        if w == 0
+            || h == 0
+            || w.saturating_add(ATLAS_PAD * 2) > self.width
+            || h.saturating_add(ATLAS_PAD * 2) > self.height
+        {
+            return None;
+        }
+        if self.cursor_x + w + ATLAS_PAD > self.width {
+            self.cursor_x = ATLAS_PAD;
+            self.cursor_y += self.shelf_h + ATLAS_PAD;
+            self.shelf_h = 0;
+        }
+        if self.cursor_y + h + ATLAS_PAD > self.height {
+            return None;
+        }
+        let x = self.cursor_x;
+        let y = self.cursor_y;
+        self.cursor_x += w + ATLAS_PAD;
+        self.shelf_h = self.shelf_h.max(h);
+        Some((x, y))
+    }
+}
+
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug)]
+struct BatchZoomState {
+    atlas_generation: u64,
+    built_scale: f32,
+    last_requested_scale: f32,
+    scale_changed_at: f64,
+    packed_world: Option<Rect>,
+}
+
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TextBatchBuild {
+    Keep,
+    Rebuild {
+        scale: f32,
+        preserve_debounce: Option<(f32, f64)>,
+    },
+}
+
+#[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+fn decide_text_batch_build(
+    existing: Option<&mut BatchZoomState>,
+    atlas_generation: u64,
+    text_rev_desync: bool,
+    world: Rect,
+    missing_visible_script: bool,
+    effective_scale: f32,
+    now: f64,
+) -> TextBatchBuild {
+    if text_rev_desync {
+        return TextBatchBuild::Rebuild {
+            scale: effective_scale,
+            preserve_debounce: None,
+        };
+    }
+    let Some(state) = existing else {
+        return TextBatchBuild::Rebuild {
+            scale: effective_scale,
+            preserve_debounce: None,
+        };
+    };
+    if state.atlas_generation != atlas_generation {
+        return TextBatchBuild::Rebuild {
+            scale: effective_scale,
+            preserve_debounce: None,
+        };
+    }
+
+    let viewport_uncovered =
+        state.packed_world.is_some_and(|pw| !pw.contains_rect(world)) || missing_visible_script;
+    let scale_matches = (effective_scale - state.built_scale).abs() < 0.01;
+
+    if scale_matches {
+        state.last_requested_scale = effective_scale;
+        state.scale_changed_at = now;
+        return if viewport_uncovered {
+            TextBatchBuild::Rebuild {
+                scale: state.built_scale,
+                preserve_debounce: None,
+            }
+        } else {
+            TextBatchBuild::Keep
+        };
+    }
+
+    // Never rebuild mid-gesture just because zoom jumped past 2x: keep scaling the mipmapped
+    // atlas smoothly until zoom settles for `ATLAS_ZOOM_DEBOUNCE_SECS`.
+    if (effective_scale - state.last_requested_scale).abs() > 0.005 {
+        state.last_requested_scale = effective_scale;
+        state.scale_changed_at = now;
+        return if viewport_uncovered {
+            TextBatchBuild::Rebuild {
+                scale: state.built_scale,
+                preserve_debounce: Some((state.last_requested_scale, state.scale_changed_at)),
+            }
+        } else {
+            TextBatchBuild::Keep
+        };
+    }
+
+    if now - state.scale_changed_at >= ATLAS_ZOOM_DEBOUNCE_SECS {
+        TextBatchBuild::Rebuild {
+            scale: effective_scale,
+            preserve_debounce: None,
+        }
+    } else if viewport_uncovered {
+        TextBatchBuild::Rebuild {
+            scale: state.built_scale,
+            preserve_debounce: Some((state.last_requested_scale, state.scale_changed_at)),
+        }
+    } else {
+        TextBatchBuild::Keep
+    }
+}
+
 fn active_block_theme(ctx: &egui::Context) -> BlockTheme {
     ctx.data(|data| data.get_temp::<BlockTheme>(egui::Id::unique("rw_block_theme")))
         .unwrap_or(BlockTheme::Three)
@@ -73,31 +312,58 @@ pub(crate) fn draw(
     }
     let painter = painter.with_clip_rect(clip);
     let world = Rect::from_min_max(view.world(clip.min), view.world(clip.max)).expand(2.0);
+    let pack_world = expand_pack_world(world);
     let now = painter.ctx().input(|i| i.time);
 
     // Schedule a repaint after the 120 ms atlas debounce window whenever zoom changes on wasm32.
+    // Re-arm remaining delay on intermediate frames (e.g. pointer moves) so the settled crisp
+    // rebuild is always guaranteed to run once zooming stops.
     #[cfg(target_arch = "wasm32")]
     {
         let zoom_q = (view.zoom * painter.pixels_per_point() * 1000.0).round() as u32;
-        let zoom_key = slot.with("rw_zoom_q");
-        let prev = painter.ctx().data(|d| d.get_temp::<u32>(zoom_key));
-        if prev != Some(zoom_q) {
-            painter.ctx().data_mut(|d| d.insert_temp(zoom_key, zoom_q));
-            if prev.is_some() {
+        let zoom_key = slot.with("rw_zoom_debounce");
+        let prev = painter.ctx().data(|d| d.get_temp::<(u32, f64)>(zoom_key));
+        match prev {
+            Some((prev_q, _)) if prev_q != zoom_q => {
                 painter
                     .ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(135));
+                    .data_mut(|d| d.insert_temp(zoom_key, (zoom_q, now)));
+                painter
+                    .ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(ATLAS_ZOOM_REPAINT_MS));
+            }
+            Some((_, changed_at)) => {
+                let elapsed = now - changed_at;
+                let target = ATLAS_ZOOM_DEBOUNCE_SECS + 0.015;
+                if elapsed >= 0.0 && elapsed < target {
+                    let remaining_ms = ((target - elapsed) * 1000.0).ceil().max(1.0) as u64;
+                    painter
+                        .ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(remaining_ms));
+                }
+            }
+            None => {
+                painter
+                    .ctx()
+                    .data_mut(|d| d.insert_temp(zoom_key, (zoom_q, now - 1.0)));
             }
         }
     }
 
     // Coalesce visible script index ranges into minimal draw ranges (1 range when zoomed out!).
-    // Also detect overlapping visible scripts so back-to-front solid+text layering preserves
-    // exact Z-order without paying any extra draw calls on non-overlapping workspaces.
+    // Also collect scripts inside the expanded `pack_world` margin for viewport-culled text
+    // atlas packing, and detect overlapping visible scripts for exact back-to-front Z-order.
     let mut visible_ranges: Vec<Range<u32>> = Vec::new();
     let mut visible_scripts: Vec<(usize, Rect)> = Vec::new();
+    let mut pack_script_ids: Vec<usize> = Vec::new();
     for (idx, script) in layout.scripts.iter().enumerate() {
-        if skip_script == Some(idx) || !script.bounds.intersects(world) {
+        if skip_script == Some(idx) {
+            continue;
+        }
+        if script.bounds.intersects(pack_world) {
+            pack_script_ids.push(idx);
+        }
+        if !script.bounds.intersects(world) {
             continue;
         }
         let Some(range) = layout.solid.script_index_ranges.get(idx).cloned() else {
@@ -162,8 +428,6 @@ pub(crate) fn draw(
         }
     }
 
-    let dark_blocks = active_block_theme(painter.ctx()) == BlockTheme::Dark;
-
     if let Some(format) = format {
         let has_grid = grid.is_some();
         let has_solid = !visible_ranges.is_empty();
@@ -176,6 +440,9 @@ pub(crate) fn draw(
                     glow_solid,
                     visible_ranges,
                     visible_script_ids,
+                    pack_script_ids,
+                    world,
+                    pack_world,
                     overlap_layers,
                     text: Arc::clone(&layout.text),
                     draw_text: has_text && cfg!(target_arch = "wasm32"),
@@ -185,7 +452,6 @@ pub(crate) fn draw(
                     slot,
                     grid,
                     now,
-                    dark_blocks,
                 },
             ));
         }
@@ -201,28 +467,25 @@ pub(crate) fn draw(
             draw_grid_fallback(&painter, clip, g.view, g);
         }
         let px_per_wu = (view.zoom * painter.pixels_per_point()).max(0.001);
-        let (world_half, world_aa) = if dark_blocks {
-            ((0.5 - 0.25 / px_per_wu).max(0.05), 0.5 / px_per_wu)
-        } else {
-            (0.5_f32.max(0.5 / px_per_wu), 0.75 / px_per_wu)
-        };
         let emit_solid_mesh = |batch: &SolidBatch, ranges: &[Range<u32>]| {
             let mut mesh = egui::Mesh::default();
             mesh.vertices.reserve(batch.vertices.len());
             for v in &batch.vertices {
+                let (world_half, world_aa, coverage) = stroke_params(v.extrude[0].abs(), px_per_wu);
                 let offset = v.extrude[0] * world_half + v.extrude[1] * world_aa;
                 let p = view.point(pos2(
                     v.pos[0] + v.normal[0] * offset,
                     v.pos[1] + v.normal[1] * offset,
                 ));
+                let scale_ch = |c: u8| (f32::from(c) * coverage).round() as u8;
                 mesh.vertices.push(egui::epaint::Vertex {
                     pos: p,
                     uv: egui::epaint::WHITE_UV,
                     color: Color32::from_rgba_premultiplied(
-                        v.color[0],
-                        v.color[1],
-                        v.color[2],
-                        v.color[3],
+                        scale_ch(v.color[0]),
+                        scale_ch(v.color[1]),
+                        scale_ch(v.color[2]),
+                        scale_ch(v.color[3]),
                     ),
                 });
             }
@@ -273,7 +536,7 @@ fn draw_text_fallback(
     skip_script: Option<usize>,
 ) {
     // Skip illegible sub-2.5px text when zoomed all the way out.
-    if 16.0 * view.zoom * painter.pixels_per_point() < 2.5 {
+    if BLOCK_BASE_FONT_SIZE_WU * view.zoom * painter.pixels_per_point() < 2.5 {
         return;
     }
     let text_scene = &layout.text;
@@ -292,11 +555,11 @@ fn draw_text_fallback(
             if text_scene.shadow {
                 paint_text(
                     painter,
-                    view.point(run.world_pos) + egui::Vec2::splat(view.zoom),
+                    view.point(run.world_pos) + egui::Vec2::splat(TEXT_SHADOW_OFFSET_WU * view.zoom),
                     Align2::LEFT_CENTER,
                     text,
                     style,
-                    Color32::from_black_alpha(102),
+                    Color32::from_black_alpha(TEXT_SHADOW_ALPHA),
                 );
             }
             paint_text(
@@ -312,13 +575,19 @@ fn draw_text_fallback(
 }
 
 fn draw_grid_fallback(painter: &Painter, rect: Rect, view: View, grid: GridSpec) {
+    // Matches scratch-blocks `Blockly.Grid.prototype.update` (core/grid.js:136-175)
+    // and scratch-gui `Blocks.defaultOptions.grid` (`{ spacing: 40, length: 2, colour: '#ddd' }`,
+    // containers/blocks.jsx:787-791).
     let spacing = grid.size * view.zoom;
     if spacing < 2.0 {
         return;
     }
+    // scratch-gui containers/blocks.jsx:789 (`length: 2`) -> half arm = 1.0 * scale;
+    // scratch-blocks core/grid.js:152-153,169 (`stroke-width = scale`) -> half stroke = 0.5 * scale.
     let half_len = view.zoom;
     let half_w = 0.5 * view.zoom;
-    let offset = (grid.size * 0.5 + 0.5) * view.zoom;
+    // scratch-blocks core/grid.js:144: `var half = Math.floor(this.spacing_ / 2) + 0.5;`
+    let offset = ((grid.size * 0.5).floor() + 0.5) * view.zoom;
     let mut x = rect.left() + (view.origin.x - rect.left() + offset).rem_euclid(spacing);
     let start_y = rect.top() + (view.origin.y - rect.top() + offset).rem_euclid(spacing);
     while x < rect.right() {
@@ -457,8 +726,6 @@ const MAX_ATLAS_WIDTH: u32 = 2048;
 const MAX_ATLAS_HEIGHT: u32 = 4096;
 #[cfg(target_arch = "wasm32")]
 const STRIP_MAX_HEIGHT: u32 = 2048;
-#[cfg(target_arch = "wasm32")]
-const ATLAS_MIPS: u32 = 5;
 
 #[cfg(target_arch = "wasm32")]
 #[derive(Clone, Copy)]
@@ -483,27 +750,20 @@ struct AtlasKey {
 
 #[cfg(target_arch = "wasm32")]
 struct GpuTextAtlas {
-    width: u32,
-    height: u32,
+    shelf: AtlasShelf,
     texture: wgpu::Texture,
     mip_views: Vec<wgpu::TextureView>,
     bind_group: wgpu::BindGroup,
     mip_sampler: wgpu::Sampler,
     entries: FxHashMap<AtlasKey, AtlasGlyph>,
-    cursor_x: u32,
-    cursor_y: u32,
-    shelf_h: u32,
-    generation: u64,
+    last_used: f64,
 }
 
 #[cfg(target_arch = "wasm32")]
 struct GpuTextBatch {
     source: Weak<TextScene>,
-    atlas_generation: u64,
-    built_scale: f32,
+    zoom_state: BatchZoomState,
     uploaded_revision: u64,
-    last_requested_scale: f32,
-    scale_changed_at: f64,
     cpu_verts: Vec<TextVertex>,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -537,8 +797,10 @@ struct Gpu {
     solid_batches: FxHashMap<usize, GpuSolidBatch>,
     glow_overlays: FxHashMap<egui::Id, GpuGlowOverlay>,
     uniforms: FxHashMap<(egui::Id, wgpu::TextureFormat), Uniforms>,
+    /// Dedicated GPU text atlas per render slot (workspace, flyout, drag, preview) so
+    /// separate slots can never clobber or ping-pong reset each other's texture.
     #[cfg(target_arch = "wasm32")]
-    atlas: Option<GpuTextAtlas>,
+    atlases: FxHashMap<egui::Id, GpuTextAtlas>,
     #[cfg(target_arch = "wasm32")]
     text_batches: FxHashMap<(usize, egui::Id), GpuTextBatch>,
 }
@@ -555,6 +817,12 @@ struct PaintWorkspace {
     visible_ranges: Vec<Range<u32>>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     visible_script_ids: Vec<usize>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pack_script_ids: Vec<usize>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    world: Rect,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pack_world: Rect,
     overlap_layers: Vec<DrawLayer>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     text: Arc<TextScene>,
@@ -567,7 +835,6 @@ struct PaintWorkspace {
     grid: Option<GridSpec>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     now: f64,
-    dark_blocks: bool,
 }
 
 impl CallbackTrait for PaintWorkspace {
@@ -589,10 +856,19 @@ impl CallbackTrait for PaintWorkspace {
             .get_mut::<Gpu>()
             .expect("block renderer initialized");
 
-        // Auto-GC GPU buffers whose CPU `Layout` was dropped.
+        // Auto-GC GPU buffers whose CPU `Layout` was dropped, plus stale per-slot atlases.
         gpu.solid_batches.retain(|_, b| b.source.strong_count() != 0);
         #[cfg(target_arch = "wasm32")]
-        gpu.text_batches.retain(|_, b| b.source.strong_count() != 0);
+        {
+            gpu.text_batches.retain(|_, b| b.source.strong_count() != 0);
+            let now = self.now;
+            let active_slot = self.slot;
+            gpu.atlases.retain(|slot, atlas| {
+                *slot == active_slot
+                    || now - atlas.last_used < 30.0
+                    || gpu.text_batches.keys().any(|(_, s)| s == slot)
+            });
+        }
 
         let pipelines = gpu
             .pipelines
@@ -686,7 +962,7 @@ impl CallbackTrait for PaintWorkspace {
             gpu.glow_overlays.remove(&self.slot);
         }
 
-        // 2. On wasm32, prepare/cache the world-space GPU Text Atlas & single quad buffer!
+        // 2. On wasm32, prepare/cache the per-slot world-space GPU Text Atlas & quad buffer!
         let ppp = screen.pixels_per_point.max(0.001);
         #[cfg(target_arch = "wasm32")]
         let mut snap_text = false;
@@ -698,8 +974,10 @@ impl CallbackTrait for PaintWorkspace {
             let mip_pipeline = &pipelines.mip;
             let mip_bgl = &pipelines.mip_bgl;
             let atlas = gpu
-                .atlas
-                .get_or_insert_with(|| GpuTextAtlas::new(device, atlas_bgl));
+                .atlases
+                .entry(self.slot)
+                .or_insert_with(|| GpuTextAtlas::new(device, atlas_bgl, self.now));
+            atlas.last_used = self.now;
 
             let effective_scale = (self.view.zoom * ppp).max(0.1);
             let batch_key = (Arc::as_ptr(&self.text) as usize, self.slot);
@@ -707,7 +985,7 @@ impl CallbackTrait for PaintWorkspace {
             // Apply surgical script translations directly to cached GPU text vertices.
             let mut text_rev_desync = false;
             if let Some(existing) = gpu.text_batches.get_mut(&batch_key)
-                && existing.atlas_generation == atlas.generation
+                && existing.zoom_state.atlas_generation == atlas.shelf.generation
                 && existing.uploaded_revision != self.text.revision
             {
                 let first_logged = self
@@ -742,39 +1020,41 @@ impl CallbackTrait for PaintWorkspace {
                 }
             }
 
-            // Debounce atlas re-rasterization during continuous wheel/pinch zoom:
-            // keep mipmapped cached text for 120 ms unless zoom jumped > 2.0x / < 0.5x.
-            let needs_build = if text_rev_desync {
-                true
-            } else {
-                match gpu.text_batches.get_mut(&batch_key) {
-                    Some(existing) if existing.atlas_generation == atlas.generation => {
-                        let ratio = effective_scale / existing.built_scale.max(0.001);
-                        if ratio <= 1.45 && ratio >= 0.25 {
-                            existing.last_requested_scale = effective_scale;
-                            existing.scale_changed_at = self.now;
-                            false
-                        } else if ratio > 2.0 || ratio < 0.5 {
-                            true
-                        } else if (effective_scale - existing.last_requested_scale).abs() > 0.005 {
-                            existing.last_requested_scale = effective_scale;
-                            existing.scale_changed_at = self.now;
-                            false
-                        } else {
-                            self.now - existing.scale_changed_at >= 0.12
-                        }
-                    }
-                    _ => true,
-                }
-            };
+            let missing_visible_script = gpu
+                .text_batches
+                .get(&batch_key)
+                .is_some_and(|existing| {
+                    existing.zoom_state.packed_world.is_some()
+                        && self.visible_script_ids.iter().any(|&idx| {
+                            !self
+                                .text
+                                .script_run_ranges
+                                .get(idx)
+                                .is_none_or(Range::is_empty)
+                                && existing
+                                    .script_vertex_ranges
+                                    .get(idx)
+                                    .is_none_or(Range::is_empty)
+                        })
+                });
 
-            if needs_build {
-                let build_scale = if effective_scale < 0.5 {
-                    crate::toolbox::START_SCALE * ppp
-                } else {
-                    effective_scale.min(3.0)
-                };
-                if let Some(batch) = build_text_batch(
+            let decision = decide_text_batch_build(
+                gpu.text_batches
+                    .get_mut(&batch_key)
+                    .map(|b| &mut b.zoom_state),
+                atlas.shelf.generation,
+                text_rev_desync,
+                self.world,
+                missing_visible_script,
+                effective_scale,
+                self.now,
+            );
+
+            if let TextBatchBuild::Rebuild {
+                scale: build_scale,
+                preserve_debounce,
+            } = decision
+                && let Some(batch) = build_text_batch(
                     device,
                     queue,
                     encoder,
@@ -782,14 +1062,20 @@ impl CallbackTrait for PaintWorkspace {
                     mip_pipeline,
                     mip_bgl,
                     &self.text,
+                    self.world,
+                    self.pack_world,
+                    &self.pack_script_ids,
                     build_scale,
                     self.now,
-                ) {
-                    gpu.text_batches.insert(batch_key, batch);
-                }
+                    preserve_debounce,
+                )
+            {
+                gpu.text_batches.insert(batch_key, batch);
             }
-            if let Some(batch) = gpu.text_batches.get(&batch_key) {
-                snap_text = (effective_scale - batch.built_scale).abs() < 0.02;
+            if let Some(batch) = gpu.text_batches.get(&batch_key)
+                && batch.zoom_state.atlas_generation == atlas.shelf.generation
+            {
+                snap_text = (effective_scale - batch.zoom_state.built_scale).abs() < 0.02;
             }
         }
 
@@ -823,7 +1109,7 @@ impl CallbackTrait for PaintWorkspace {
             }
             None => (0.0, [0.0; 4], [0.0, 0.0], 1.0),
         };
-        let flags = u32::from(self.format.is_srgb()) | if self.dark_blocks { 2 } else { 0 };
+        let flags = u32::from(self.format.is_srgb());
         let uniform = Uniform {
             size: vp_size,
             pan: [pan.x, pan.y],
@@ -890,12 +1176,16 @@ impl CallbackTrait for PaintWorkspace {
             // lower scripts' text never bleeds through higher scripts' bodies.
             let solid_batch = gpu.solid_batches.get(&(Arc::as_ptr(&self.solid) as usize));
             #[cfg(target_arch = "wasm32")]
-            let text_ready = if self.draw_text && 16.0 * self.view.zoom >= 1.8 {
-                gpu.atlas.as_ref().zip(
+            let text_ready = if self.draw_text && BLOCK_BASE_FONT_SIZE_WU * self.view.zoom >= 1.8 {
+                gpu.atlases.get(&self.slot).and_then(|atlas| {
                     gpu.text_batches
                         .get(&(Arc::as_ptr(&self.text) as usize, self.slot))
-                        .filter(|b| b.index_count > 0),
-                )
+                        .filter(|b| {
+                            b.index_count > 0
+                                && b.zoom_state.atlas_generation == atlas.shelf.generation
+                        })
+                        .map(|b| (atlas, b))
+                })
             } else {
                 None
             };
@@ -975,15 +1265,16 @@ impl CallbackTrait for PaintWorkspace {
             pass.draw_indexed(0..glow.index_count, 0, 0..1);
         }
 
-        // Pass 3: World-space GPU Text Atlas (frustum-culled to visible scripts!)
+        // Pass 3: World-space GPU Text Atlas (per-slot atlas + generation guard, frustum-culled!)
         #[cfg(target_arch = "wasm32")]
         if self.draw_text
-            && 16.0 * self.view.zoom >= 1.8
-            && let Some(atlas) = &gpu.atlas
+            && BLOCK_BASE_FONT_SIZE_WU * self.view.zoom >= 1.8
+            && let Some(atlas) = gpu.atlases.get(&self.slot)
             && let Some(batch) = gpu
                 .text_batches
                 .get(&(Arc::as_ptr(&self.text) as usize, self.slot))
             && batch.index_count > 0
+            && batch.zoom_state.atlas_generation == atlas.shelf.generation
         {
             let mut text_ranges: Vec<Range<u32>> = Vec::new();
             for &script_idx in &self.visible_script_ids {
@@ -1017,7 +1308,7 @@ impl CallbackTrait for PaintWorkspace {
 
 #[cfg(target_arch = "wasm32")]
 impl GpuTextAtlas {
-    fn new(device: &wgpu::Device, atlas_bgl: &wgpu::BindGroupLayout) -> Self {
+    fn new(device: &wgpu::Device, atlas_bgl: &wgpu::BindGroupLayout, now: f64) -> Self {
         let max_dim = device.limits().max_texture_dimension_2d;
         let width = max_dim.min(MAX_ATLAS_WIDTH);
         let height = max_dim.min(MAX_ATLAS_HEIGHT);
@@ -1077,46 +1368,55 @@ impl GpuTextAtlas {
             ],
         });
         Self {
-            width,
-            height,
+            shelf: AtlasShelf::new(width, height),
             texture,
             mip_views,
             bind_group,
             mip_sampler,
             entries: FxHashMap::default(),
-            cursor_x: 1,
-            cursor_y: 1,
-            shelf_h: 0,
-            generation: 1,
+            last_used: now,
         }
     }
 
-    fn reset(&mut self) {
+    /// Clear all mip levels to transparent and submit immediately so the clear executes
+    /// strictly BEFORE subsequent `queue.write_texture` / `copy_external_image_to_texture` calls.
+    fn clear_all_mips(&self, device: &wgpu::Device, queue: &wgpu::Queue) {
+        let mut clear_encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("RustWarp block text atlas clear"),
+        });
+        for view in &self.mip_views {
+            let _rpass = clear_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("RustWarp atlas mip clear pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+        }
+        queue.submit(std::iter::once(clear_encoder.finish()));
+    }
+
+    fn reset(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.entries.clear();
-        self.cursor_x = 1;
-        self.cursor_y = 1;
-        self.shelf_h = 0;
-        self.generation = self.generation.wrapping_add(1);
+        self.shelf.reset();
+        self.clear_all_mips(device, queue);
+    }
+
+    fn peek_next_y(&self, w: u32) -> u32 {
+        self.shelf.peek_next_y(w)
     }
 
     fn alloc(&mut self, w: u32, h: u32) -> Option<(u32, u32)> {
-        let pad = 2u32;
-        if w + pad * 2 > self.width || h + pad * 2 > self.height {
-            return None;
-        }
-        if self.cursor_x + w + pad > self.width {
-            self.cursor_x = 1;
-            self.cursor_y += self.shelf_h + pad;
-            self.shelf_h = 0;
-        }
-        if self.cursor_y + h + pad > self.height {
-            return None;
-        }
-        let x = self.cursor_x;
-        let y = self.cursor_y;
-        self.cursor_x += w + pad;
-        self.shelf_h = self.shelf_h.max(h);
-        Some((x, y))
+        self.shelf.alloc(w, h)
     }
 
     fn generate_mipmaps(
@@ -1174,17 +1474,31 @@ fn build_text_batch(
     mip_pipeline: &wgpu::RenderPipeline,
     mip_bgl: &wgpu::BindGroupLayout,
     scene: &Arc<TextScene>,
+    world: Rect,
+    pack_world: Rect,
+    pack_script_ids: &[usize],
     build_scale: f32,
     now: f64,
+    preserve_debounce: Option<(f32, f64)>,
 ) -> Option<GpuTextBatch> {
-    let scale_q = (build_scale * 1000.0).round().max(1.0) as u32;
-    let atlas_w = atlas.width;
-    let atlas_h = atlas.height;
-    let max_chunk_w = f64::from(atlas_w.saturating_sub(16).max(64));
-    let max_chunk_h = f64::from(STRIP_MAX_HEIGHT.min(atlas_h).saturating_sub(8).max(32));
+    let atlas_w = atlas.shelf.width;
+    let atlas_h = atlas.shelf.height;
+    let max_cell_w = atlas_w.saturating_sub(ATLAS_PAD * 2).max(64);
+    let max_cell_h = STRIP_MAX_HEIGHT
+        .min(atlas_h)
+        .saturating_sub(ATLAS_PAD * 2)
+        .max(32);
+    let cell_border_px = (CELL_BORDER as u32) * 2;
+    let max_chunk_w = f64::from(max_cell_w.saturating_sub(cell_border_px + 2).max(32));
+    let max_chunk_h = f64::from(max_cell_h.saturating_sub(cell_border_px + 2).max(24));
+
+    let full_scene = should_pack_full_scene(scene.unique_strings.len(), scene.runs.len(), build_scale);
+    let pack_world_opt = (!full_scene).then_some(pack_world);
+    let visible_query = run_query_rect(world);
+    let margin_query = run_query_rect(pack_world);
 
     // 1. Collect unique (string_id, world_size) pairs and tile oversized strings into chunks
-    // so arbitrarily long labels render continuously instead of being dropped.
+    // so arbitrarily long labels render continuously at arbitrary zoom * DPR without clamping.
     struct ChunkInfo {
         key: AtlasKey,
         x_offset_wu: f32,
@@ -1230,10 +1544,23 @@ fn build_text_batch(
             return;
         }
         let mut raster_scale = 1.0_f32;
-        let raw_h = ink.ink_ascent + ink.ink_descent + 4.0;
+        let pad_f = f64::from(CELL_BORDER * 2) + 2.0;
+        let raw_w = ink.ink_left + ink.ink_right + pad_f;
+        let raw_h = ink.ink_ascent + ink.ink_descent + pad_f;
         let mut style = base_style;
-        if raw_h > max_chunk_h && raw_h > 0.0 {
-            raster_scale = (max_chunk_h / raw_h).clamp(0.1, 1.0) as f32;
+        let scale_w = if raw_w > max_chunk_w && raw_w > 0.0 {
+            max_chunk_w / raw_w
+        } else {
+            1.0
+        };
+        let scale_h = if raw_h > max_chunk_h && raw_h > 0.0 {
+            max_chunk_h / raw_h
+        } else {
+            1.0
+        };
+        let min_dim_scale = scale_w.min(scale_h);
+        if min_dim_scale < 1.0 {
+            raster_scale = min_dim_scale.clamp(0.05, 1.0) as f32;
             style = TextStyle::new(Font::Blocks, world_size * build_scale * raster_scale)
                 .weight(scene.weight);
             let Some(scaled_ink) = text::measure_ink(chunk_text, style) else {
@@ -1244,21 +1571,21 @@ fn build_text_batch(
         if ink.ink_left + ink.ink_right <= 0.0 || ink.ink_ascent + ink.ink_descent <= 0.0 {
             return;
         }
-        let left = (-ink.ink_left).floor() as i32 - 1;
-        let right = ink.ink_right.ceil() as i32 + 1;
-        let top = (-ink.ink_ascent).floor() as i32 - 1;
-        let bottom = ink.ink_descent.ceil() as i32 + 1;
+        let left = (-ink.ink_left).floor() as i32 - CELL_BORDER;
+        let right = ink.ink_right.ceil() as i32 + CELL_BORDER;
+        let top = (-ink.ink_ascent).floor() as i32 - CELL_BORDER;
+        let bottom = ink.ink_descent.ceil() as i32 + CELL_BORDER;
         let Some(w) = right
             .checked_sub(left)
             .and_then(|d| u32::try_from(d).ok())
-            .filter(|&v| v > 0 && v <= atlas_w.saturating_sub(4))
+            .filter(|&v| v >= 4 && v <= max_cell_w)
         else {
             return;
         };
         let Some(h) = bottom
             .checked_sub(top)
             .and_then(|d| u32::try_from(d).ok())
-            .filter(|&v| v > 0 && v <= STRIP_MAX_HEIGHT.min(atlas_h).saturating_sub(4))
+            .filter(|&v| v >= 4 && v <= max_cell_h)
         else {
             return;
         };
@@ -1288,25 +1615,26 @@ fn build_text_batch(
         });
     };
 
-    for run in &scene.runs {
+    let mut collect_run = |run: &crate::layout::TextRun| {
         let pair = (run.string_id, run.world_size.to_bits());
         if chunk_map.contains_key(&pair) {
-            continue;
+            return;
         }
         let Some(full_text) = scene.unique_strings.get(run.string_id as usize) else {
-            continue;
+            return;
         };
         if full_text.is_empty() {
             chunk_map.insert(pair, Vec::new());
-            continue;
+            return;
         }
         let world_size = run.world_size;
         let style = TextStyle::new(Font::Blocks, world_size * build_scale).weight(scene.weight);
         let mut chunks = Vec::new();
+        let pad_f = f64::from(CELL_BORDER * 2) + 2.0;
         let fits_single = text::measure_ink(full_text, style).is_some_and(|ink| {
             ink.ink_left.is_finite()
                 && ink.ink_right.is_finite()
-                && (ink.ink_left + ink.ink_right + 4.0) <= max_chunk_w
+                && (ink.ink_left + ink.ink_right + pad_f) <= max_chunk_w
         });
         if fits_single {
             push_chunk(
@@ -1338,7 +1666,7 @@ fn build_text_batch(
                     let fits = text::measure_ink(slice, style).is_some_and(|ink| {
                         ink.ink_left.is_finite()
                             && ink.ink_right.is_finite()
-                            && (ink.ink_left + ink.ink_right + 4.0) <= max_chunk_w
+                            && (ink.ink_left + ink.ink_right + pad_f) <= max_chunk_w
                     });
                     if fits {
                         best = mid;
@@ -1369,6 +1697,40 @@ fn build_text_batch(
             }
         }
         chunk_map.insert(pair, chunks);
+    };
+
+    if full_scene {
+        for run in &scene.runs {
+            collect_run(run);
+        }
+    } else {
+        // Pack on-screen runs first so visible labels are always prioritized over off-screen margin.
+        for &script_idx in pack_script_ids {
+            let Some(run_range) = scene.script_run_ranges.get(script_idx) else {
+                continue;
+            };
+            let Some(runs_slice) = scene.runs.get(run_range.clone()) else {
+                continue;
+            };
+            for run in runs_slice {
+                if visible_query.contains(run.world_pos) {
+                    collect_run(run);
+                }
+            }
+        }
+        for &script_idx in pack_script_ids {
+            let Some(run_range) = scene.script_run_ranges.get(script_idx) else {
+                continue;
+            };
+            let Some(runs_slice) = scene.runs.get(run_range.clone()) else {
+                continue;
+            };
+            for run in runs_slice {
+                if margin_query.contains(run.world_pos) && !visible_query.contains(run.world_pos) {
+                    collect_run(run);
+                }
+            }
+        }
     }
 
     // 2. Pack missing entries directly into horizontal atlas bands; restart cleanly on reset.
@@ -1412,12 +1774,23 @@ fn build_text_batch(
             .clamp(1, STRIP_MAX_HEIGHT.min(atlas_h.saturating_sub(y0).max(1)));
         let draws: Vec<text::AtlasDraw<'_>> = pending
             .iter()
-            .map(|p| text::AtlasDraw {
-                text: &p.key.text,
-                style: p.style,
-                origin_x: f64::from(p.atlas_x) - f64::from(p.ink_left),
-                origin_y: f64::from(p.atlas_y.saturating_sub(y0)) - f64::from(p.ink_top),
-                scale: 1.0,
+            .map(|p| {
+                let rel_y = p.atlas_y.saturating_sub(y0);
+                text::AtlasDraw {
+                    text: &p.key.text,
+                    style: p.style,
+                    origin_x: f64::from(p.atlas_x) - f64::from(p.ink_left),
+                    origin_y: f64::from(rel_y) - f64::from(p.ink_top),
+                    scale: 1.0,
+                    // Inset clip by 1px inside `CELL_BORDER = 2` so every cell's outermost
+                    // 1px border is strictly transparent and tall glyphs cannot leak out.
+                    clip_rect: [
+                        f64::from(p.atlas_x) + 1.0,
+                        f64::from(rel_y) + 1.0,
+                        f64::from(p.w.saturating_sub(2)),
+                        f64::from(p.h.saturating_sub(2)),
+                    ],
+                }
             })
             .collect();
 
@@ -1549,6 +1922,7 @@ fn build_text_batch(
     };
 
     let mut did_reset = false;
+    let mut overflowed_after_reset = false;
     'pack: loop {
         for item in &to_pack {
             if atlas.entries.contains_key(&item.key) {
@@ -1559,11 +1933,7 @@ fn build_text_batch(
 
             // Flush before allocating if the next glyph would push the current band past STRIP_MAX_HEIGHT.
             if !pending.is_empty() {
-                let next_y = if atlas.cursor_x + w + 2 > atlas_w {
-                    atlas.cursor_y + atlas.shelf_h + 2
-                } else {
-                    atlas.cursor_y
-                };
+                let next_y = atlas.peek_next_y(w);
                 if next_y + h > band_y0 + STRIP_MAX_HEIGHT {
                     flush_band(
                         &mut pending,
@@ -1577,17 +1947,18 @@ fn build_text_batch(
                 }
             }
 
-            let prev_x = atlas.cursor_x;
-            let prev_y = atlas.cursor_y;
+            let prev_x = atlas.shelf.cursor_x;
+            let prev_y = atlas.shelf.cursor_y;
             let (ax, ay) = match atlas.alloc(w, h) {
                 Some(pos) => pos,
                 None => {
                     if did_reset {
                         // Atlas genuinely cannot fit more unique strings in a single build; stop safely.
+                        overflowed_after_reset = true;
                         break 'pack;
                     }
-                    // Restart full `to_pack` from scratch after resetting so earlier entries are preserved!
-                    atlas.reset();
+                    // Clear GPU texture to transparent and restart `to_pack` from scratch.
+                    atlas.reset(device, queue);
                     pending.clear();
                     band_y0 = 0;
                     band_first_x0 = 0;
@@ -1600,7 +1971,11 @@ fn build_text_batch(
 
             if pending.is_empty() {
                 band_y0 = ay;
-                band_first_x0 = if ay == prev_y && prev_x > 1 { ax } else { 0 };
+                band_first_x0 = if ay == prev_y && prev_x > ATLAS_PAD {
+                    ax
+                } else {
+                    0
+                };
                 band_max_x = ax + w;
                 band_max_y = ay + h;
             } else {
@@ -1646,25 +2021,44 @@ fn build_text_batch(
     if uploaded_any {
         atlas.generate_mipmaps(device, encoder, mip_pipeline, mip_bgl);
     }
-    let _ = scale_q;
 
-    // 3. Emit ALL world-space text quads into ONE static GPU vertex + index buffer!
+    // 3. Emit world-space text quads into a GPU vertex + index buffer (all runs for small
+    // scenes, or only runs inside the expanded viewport for large/zoomed workspaces).
     let quad_mult = if scene.shadow { 2 } else { 1 };
-    let mut verts: Vec<TextVertex> = Vec::with_capacity(scene.runs.len() * 4 * quad_mult);
-    let mut idxs: Vec<u32> = Vec::with_capacity(scene.runs.len() * 6 * quad_mult);
+    let est_runs = if full_scene {
+        scene.runs.len()
+    } else {
+        scene.runs.len().min(512)
+    };
+    let mut verts: Vec<TextVertex> = Vec::with_capacity(est_runs * 4 * quad_mult);
+    let mut idxs: Vec<u32> = Vec::with_capacity(est_runs * 6 * quad_mult);
 
-    let shadow_col = Color32::from_black_alpha(102).to_array();
+    let shadow_col = Color32::from_black_alpha(TEXT_SHADOW_ALPHA).to_array();
     let mut script_vertex_ranges = Vec::with_capacity(scene.script_run_ranges.len());
     let mut script_index_ranges = Vec::with_capacity(scene.script_run_ranges.len());
-    for run_range in &scene.script_run_ranges {
+    let mut pack_cursor = 0usize;
+    for (script_idx, run_range) in scene.script_run_ranges.iter().enumerate() {
         let v_start = verts.len();
         let i_start = idxs.len() as u32;
+        if !full_scene {
+            while pack_cursor < pack_script_ids.len() && pack_script_ids[pack_cursor] < script_idx {
+                pack_cursor += 1;
+            }
+            if pack_script_ids.get(pack_cursor) != Some(&script_idx) {
+                script_vertex_ranges.push(v_start..v_start);
+                script_index_ranges.push(i_start..i_start);
+                continue;
+            }
+        }
         let Some(runs_slice) = scene.runs.get(run_range.clone()) else {
             script_vertex_ranges.push(v_start..v_start);
             script_index_ranges.push(i_start..i_start);
             continue;
         };
         for run in runs_slice {
+            if !full_scene && !margin_query.contains(run.world_pos) {
+                continue;
+            }
             let pair = (run.string_id, run.world_size.to_bits());
             let Some(chunks) = chunk_map.get(&pair) else {
                 continue;
@@ -1683,22 +2077,22 @@ fn build_text_batch(
                     let base = verts.len() as u32;
                     verts.extend_from_slice(&[
                         TextVertex {
-                            pos: [x0 + 1.0, y0 + 1.0],
+                            pos: [x0 + TEXT_SHADOW_OFFSET_WU, y0 + TEXT_SHADOW_OFFSET_WU],
                             uv: [g.uv_min[0], g.uv_min[1]],
                             color: shadow_col,
                         },
                         TextVertex {
-                            pos: [x1 + 1.0, y0 + 1.0],
+                            pos: [x1 + TEXT_SHADOW_OFFSET_WU, y0 + TEXT_SHADOW_OFFSET_WU],
                             uv: [g.uv_max[0], g.uv_min[1]],
                             color: shadow_col,
                         },
                         TextVertex {
-                            pos: [x1 + 1.0, y1 + 1.0],
+                            pos: [x1 + TEXT_SHADOW_OFFSET_WU, y1 + TEXT_SHADOW_OFFSET_WU],
                             uv: [g.uv_max[0], g.uv_max[1]],
                             color: shadow_col,
                         },
                         TextVertex {
-                            pos: [x0 + 1.0, y1 + 1.0],
+                            pos: [x0 + TEXT_SHADOW_OFFSET_WU, y1 + TEXT_SHADOW_OFFSET_WU],
                             uv: [g.uv_min[0], g.uv_max[1]],
                             color: shadow_col,
                         },
@@ -1747,13 +2141,23 @@ fn build_text_batch(
         contents: bytemuck::cast_slice(&idxs),
         usage: wgpu::BufferUsages::INDEX,
     });
+    let (last_requested_scale, scale_changed_at) =
+        preserve_debounce.unwrap_or((build_scale, now));
+    let packed_world = if overflowed_after_reset {
+        Some(world)
+    } else {
+        pack_world_opt
+    };
     Some(GpuTextBatch {
         source: Arc::downgrade(scene),
-        atlas_generation: atlas.generation,
-        built_scale: build_scale,
+        zoom_state: BatchZoomState {
+            atlas_generation: atlas.shelf.generation,
+            built_scale: build_scale,
+            last_requested_scale,
+            scale_changed_at,
+            packed_world,
+        },
         uploaded_revision: scene.revision,
-        last_requested_scale: build_scale,
-        scale_changed_at: now,
         cpu_verts: verts,
         vertices,
         indices,
@@ -2080,5 +2484,218 @@ mod tests {
                 "unexpected uri {uri}"
             );
         }
+    }
+
+    #[test]
+    fn uniform_stroke_scaling_matches_svg_across_zoom_levels() {
+        use super::stroke_params;
+
+        // Fill vertices (`stroke_wu == 0`) are never extruded or attenuated.
+        assert_eq!(stroke_params(0.0, 0.3), (0.0, 0.0, 1.0));
+        assert_eq!(stroke_params(0.0, 3.0), (0.0, 0.0, 1.0));
+
+        // `.blocklyPath { stroke-width: 1px; }` (scratch-blocks core/css.js:385) scaled uniformly
+        // across min/default/1x/2x/max zoom (options.js:184,189; layout-constants.js:39) at DPR 1 & 2.
+        let zooms = [0.3_f32, 0.675, 1.0, 2.0, 3.0];
+        let ppps = [1.0_f32, 2.0];
+        for &ppp in &ppps {
+            for &zoom in &zooms {
+                let px_per_wu = zoom * ppp;
+                let (world_half, world_aa, coverage) = stroke_params(1.0, px_per_wu);
+                let integrated_px = coverage * (2.0 * world_half + world_aa) * px_per_wu;
+                assert!(
+                    (integrated_px - px_per_wu).abs() < 1e-4,
+                    "zoom={zoom} ppp={ppp}: expected integrated physical stroke width {px_per_wu}, got {integrated_px}"
+                );
+                // When zoomed out (`px_per_wu < 1.0`), core never inflates beyond 0 and coverage attenuates linearly.
+                if px_per_wu < 1.0 {
+                    assert_eq!(world_half, 0.0, "zoom={zoom} ppp={ppp}: subpixel core must not inflate");
+                    assert!((coverage - px_per_wu).abs() < 1e-5);
+                } else {
+                    assert!((coverage - 1.0).abs() < 1e-5);
+                }
+
+                // Verify discrete pixel-center sum across subpixel offsets is invariant == `px_per_wu`.
+                let core_half_px = world_half * px_per_wu;
+                let aa_px = world_aa * px_per_wu;
+                for &subpixel in &[0.0_f32, 0.25, 0.5, 0.75] {
+                    let mut sum = 0.0_f32;
+                    for pixel in -8..=8 {
+                        let d = ((pixel as f32 + 0.5) - subpixel).abs();
+                        let alpha = if d <= core_half_px {
+                            coverage
+                        } else if d < core_half_px + aa_px {
+                            coverage * (1.0 - (d - core_half_px) / aa_px)
+                        } else {
+                            0.0
+                        };
+                        sum += alpha;
+                    }
+                    assert!(
+                        (sum - px_per_wu).abs() < 1e-4,
+                        "zoom={zoom} ppp={ppp} subpixel={subpixel}: discrete sum {sum} != {px_per_wu}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn atlas_shelf_enforces_mip_safe_padding_and_reset() {
+        use super::{ATLAS_MIPS, ATLAS_PAD, AtlasShelf, CELL_BORDER};
+
+        assert_eq!(ATLAS_PAD, 1 << (ATLAS_MIPS - 1));
+        assert_eq!(ATLAS_PAD, 16);
+        assert!(CELL_BORDER >= 2, "cell border must leave >=1px transparent guard ring inside clip");
+
+        let mut shelf = AtlasShelf::new(256, 256);
+        assert_eq!(shelf.generation, 1);
+
+        let (x0, y0) = shelf.alloc(100, 32).expect("first alloc fits");
+        assert_eq!((x0, y0), (ATLAS_PAD, ATLAS_PAD));
+
+        let (x1, y1) = shelf.alloc(80, 40).expect("second alloc fits on same shelf");
+        assert_eq!(y1, y0);
+        assert!(
+            x1 >= x0 + 100 + ATLAS_PAD,
+            "horizontal gutter must be >= {ATLAS_PAD}px"
+        );
+
+        // Next 80px-wide entry wraps to a new shelf; peek_next_y must agree with alloc.
+        let predicted_y = shelf.peek_next_y(80);
+        let (x2, y2) = shelf.alloc(80, 24).expect("third alloc wraps shelf");
+        assert_eq!(y2, predicted_y);
+        assert_eq!(x2, ATLAS_PAD);
+        assert!(
+            y2 >= y0 + 40 + ATLAS_PAD,
+            "vertical shelf gutter must be >= {ATLAS_PAD}px"
+        );
+
+        // Oversized entry exceeding width - 2*ATLAS_PAD is rejected cleanly.
+        assert!(shelf.alloc(256 - ATLAS_PAD, 16).is_none());
+
+        shelf.reset();
+        assert_eq!(shelf.generation, 2);
+        assert_eq!(shelf.alloc(32, 32), Some((ATLAS_PAD, ATLAS_PAD)));
+    }
+
+    #[test]
+    fn zoom_debounce_waits_for_settle_without_mid_gesture_rebuilds_or_scale_cap() {
+        use super::{
+            ATLAS_ZOOM_DEBOUNCE_SECS, BatchZoomState, TextBatchBuild, decide_text_batch_build,
+        };
+        use egui::{Rect, pos2};
+
+        let world = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 300.0));
+        let packed = Rect::from_min_max(pos2(-200.0, -150.0), pos2(600.0, 450.0));
+
+        // Initial build when no batch exists uses exact `effective_scale` (even at min zoom 0.3).
+        assert_eq!(
+            decide_text_batch_build(None, 1, false, world, false, 0.3, 1.0),
+            TextBatchBuild::Rebuild {
+                scale: 0.3,
+                preserve_debounce: None,
+            }
+        );
+
+        // At min zoom 0.3, staying at 0.3 must NOT trigger repeated rebuilds!
+        let mut min_state = BatchZoomState {
+            atlas_generation: 1,
+            built_scale: 0.3,
+            last_requested_scale: 0.3,
+            scale_changed_at: 1.0,
+            packed_world: Some(packed),
+        };
+        assert_eq!(
+            decide_text_batch_build(Some(&mut min_state), 1, false, world, false, 0.3, 2.0),
+            TextBatchBuild::Keep
+        );
+
+        // Continuous zoom from 1.0 -> 3.0 -> 6.0 (Retina maxScale 3.0 * DPR 2.0) must NOT
+        // trigger mid-gesture rebuilds even when ratio > 2.0!
+        let mut state = BatchZoomState {
+            atlas_generation: 1,
+            built_scale: 1.0,
+            last_requested_scale: 1.0,
+            scale_changed_at: 10.0,
+            packed_world: Some(packed),
+        };
+        for (i, &scale) in [1.5_f32, 2.5, 4.0, 6.0].iter().enumerate() {
+            let t = 10.0 + (i as f64 + 1.0) * 0.016;
+            assert_eq!(
+                decide_text_batch_build(Some(&mut state), 1, false, world, false, scale, t),
+                TextBatchBuild::Keep,
+                "active zoom to {scale} must not rebuild mid-gesture"
+            );
+        }
+        // Before debounce completes (e.g. +50ms), still Keep.
+        assert_eq!(
+            decide_text_batch_build(Some(&mut state), 1, false, world, false, 6.0, 10.114),
+            TextBatchBuild::Keep
+        );
+        // Once debounce settles (>= 120ms), rebuild ONCE at exact 6.0 (no 3.0 cap!).
+        assert_eq!(
+            decide_text_batch_build(
+                Some(&mut state),
+                1,
+                false,
+                world,
+                false,
+                6.0,
+                10.064 + ATLAS_ZOOM_DEBOUNCE_SECS + 0.001,
+            ),
+            TextBatchBuild::Rebuild {
+                scale: 6.0,
+                preserve_debounce: None,
+            }
+        );
+
+        // Panning outside `packed_world` at the settled scale appends at `built_scale` (6.0).
+        let mut settled = BatchZoomState {
+            atlas_generation: 1,
+            built_scale: 6.0,
+            last_requested_scale: 6.0,
+            scale_changed_at: 11.0,
+            packed_world: Some(packed),
+        };
+        let panned_world = Rect::from_min_max(pos2(500.0, 0.0), pos2(900.0, 300.0));
+        assert_eq!(
+            decide_text_batch_build(Some(&mut settled), 1, false, panned_world, false, 6.0, 12.0),
+            TextBatchBuild::Rebuild {
+                scale: 6.0,
+                preserve_debounce: None,
+            }
+        );
+
+        // Atlas generation mismatch forces immediate rebuild.
+        assert_eq!(
+            decide_text_batch_build(Some(&mut settled), 2, false, world, false, 6.0, 12.0),
+            TextBatchBuild::Rebuild {
+                scale: 6.0,
+                preserve_debounce: None,
+            }
+        );
+    }
+
+    #[test]
+    fn viewport_pack_policy_culls_large_or_zoomed_scenes() {
+        use super::{expand_pack_world, run_query_rect, should_pack_full_scene};
+        use egui::{Rect, pos2};
+
+        // Small flyout at 1.35x packs full scene.
+        assert!(should_pack_full_scene(80, 120, 1.35));
+        // Large workspace (e.g. Somato Labyrinth) or heavily zoomed scene uses viewport culling.
+        assert!(!should_pack_full_scene(1500, 15000, 1.35));
+        assert!(!should_pack_full_scene(80, 120, 6.0));
+
+        let world = Rect::from_min_max(pos2(100.0, 200.0), pos2(500.0, 500.0));
+        let pack = expand_pack_world(world);
+        assert!(pack.contains_rect(world));
+        assert!(pack.width() >= world.width() * 2.0);
+        assert!(pack.height() >= world.height() * 2.0);
+
+        // Left-anchored labels starting left of `pack.min.x` are still captured by `run_query_rect`.
+        let query = run_query_rect(pack);
+        assert!(query.contains(pos2(pack.min.x - 500.0, pack.center().y)));
     }
 }
