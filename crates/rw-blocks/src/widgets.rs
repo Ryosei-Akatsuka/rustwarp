@@ -977,6 +977,10 @@ impl Editor {
                 continue;
             }
             let hover = pointer.is_some_and(|p| row.contains(p));
+            if hover {
+                // scratch-blocks/core/css.js:1332 (.scratchCategoryMenuItem { cursor: pointer })
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
             if i == selected {
                 inner.rect_filled(row, if columns { 4.0 } else { 0.0 }, palette.get("toolboxSelected"));
             }
@@ -1067,19 +1071,30 @@ impl Editor {
                         );
                     }
                 }
+                let label_style = TextStyle::gui(if compact.active { 9.5 } else { 10.4 });
                 let label_layout = rw_theme::text::layout(
                     ui.ctx(),
                     &category.name,
-                    TextStyle::gui(if compact.active { 9.5 } else { 10.4 }),
+                    label_style,
                     rw_theme::text::Overflow::Wrap(56.0),
                 );
                 let label_y = if compact.active {
                     (row.top() + 26.0 - label_layout.size.y * 0.5).max(row.top() + 20.0)
+                } else if label_layout.lines.len() >= 2 {
+                    let content_top = row.top() + 26.0;
+                    let avail = (row.bottom() - content_top).max(label_layout.size.y);
+                    content_top + (avail - label_layout.size.y) * 0.5
                 } else {
                     (row.top() + 34.0 - label_layout.size.y * 0.5).max(row.top() + 26.0)
                 };
-                let label_pos = pos2(center.x - label_layout.size.x * 0.5, label_y);
-                label_layout.paint(&inner, label_pos, label_color);
+                toolbox::paint_centered_category_label(
+                    &inner,
+                    center.x,
+                    label_y,
+                    &label_layout,
+                    label_style,
+                    label_color,
+                );
             }
         }
         cp.rect_filled(extension, 0.0, theme.looks_secondary);
@@ -2476,32 +2491,125 @@ impl Editor {
         // Only shadow blocks (e.g. sound_sounds_menu, math_number) inherit their parent input
         // block's color. Non-shadow blocks (e.g. event_whenkeypressed, or a block stacked under
         // an Events hat via `next`) must always use their own block color!
-        let keypad_colors = if block.shadow {
-            model
-                .parents()
-                .get(edit.block.as_str())
-                .and_then(|parent| model.blocks.get(parent.parent()))
-                .and_then(|parent| definitions::definition(&self.definitions, &parent.opcode))
-                .map_or([primary, secondary, tertiary], |definition| {
-                    palette.block(definition)
-                })
-        } else {
-            [primary, secondary, tertiary]
-        };
-        let active_zoom = active_view.zoom;
-        let inline_is_round = placed.map_or(block.shadow, |p| {
-            block.shadow && p.measure.outline.shape == definitions::Shape::Round
-        });
-        let inline_border_color = if block.shadow {
+        let parent_placed = if block.shadow {
             model
                 .parents()
                 .get(edit.block.as_str())
                 .and_then(|parent| active_layout.block(parent.parent()))
+        } else {
+            None
+        };
+        let keypad_colors = if block.shadow {
+            parent_placed.map(|p| p.measure.colors).unwrap_or_else(|| {
+                model
+                    .parents()
+                    .get(edit.block.as_str())
+                    .and_then(|parent| model.blocks.get(parent.parent()))
+                    .and_then(|parent| definitions::definition(&self.definitions, &parent.opcode))
+                    .map_or([primary, secondary, tertiary], |definition| {
+                        palette.block(definition)
+                    })
+            })
+        } else {
+            placed
+                .map(|p| p.measure.colors)
+                .unwrap_or([primary, secondary, tertiary])
+        };
+        let active_zoom = active_view.zoom;
+        let is_shadow = block.shadow;
+        let inline_is_round = placed.map_or(is_shadow, |p| {
+            is_shadow && p.measure.outline.shape == definitions::Shape::Round
+        });
+        let inline_border_color = if block.shadow {
+            parent_placed
                 .map(|parent| parent.measure.colors[2])
                 .unwrap_or(keypad_colors[2])
         } else {
             placed.map(|p| p.measure.colors[2]).unwrap_or(tertiary)
         };
+        // Open dropdown trigger pill highlight (`scratch-blocks/core/field_dropdown.js:250-258`):
+        // shadow dropdowns fill with `quaternary` (`setShadowColour`), and non-shadow boxed
+        // dropdowns fill `box_` with `quaternary` while the menu is open (e.g. Dark blocks `#4C97FF`).
+        if menu
+            && arg.kind != "field_numberdropdown"
+            && let Some(placed) = placed
+        {
+            let clip_rect = if edit.from_flyout { flyout } else { workspace };
+            let pill_painter = ui
+                .painter()
+                .with_clip_rect(ui.clip_rect().intersect(clip_rect));
+            let open_fill = if block.shadow {
+                parent_placed
+                    .map(|p| p.measure.quaternary)
+                    .unwrap_or(placed.measure.quaternary)
+            } else {
+                placed.measure.quaternary
+            };
+            let trigger_rect = if block.shadow {
+                active_view.rect(placed.bounds)
+            } else {
+                active_view.rect(edit.field.rect.translate(placed.at.to_vec2()))
+            };
+            let radius = if block.shadow && placed.measure.outline.shape == definitions::Shape::Round {
+                trigger_rect.height() * 0.5
+            } else {
+                geometry::CORNER * active_zoom
+            };
+            pill_painter.rect(
+                trigger_rect,
+                radius,
+                open_fill,
+                Stroke::new(1.0 * active_zoom, inline_border_color),
+                StrokeKind::Middle,
+            );
+            let world_text_style =
+                layout::block_text_style(settings.as_deref(), geometry::FIELD_TEXT_FONT_SIZE);
+            let trigger_world = if block.shadow {
+                placed.bounds
+            } else {
+                edit.field.rect.translate(placed.at.to_vec2())
+            };
+            for decoration in &placed.measure.decorations {
+                match decoration {
+                    layout::Visual::Text {
+                        text,
+                        at,
+                        size,
+                        color,
+                    } => {
+                        let world_pos = *at + placed.at.to_vec2();
+                        if !text.is_empty() && trigger_world.expand(2.0).contains(world_pos) {
+                            let screen_pos = active_view.point(world_pos);
+                            let style = TextStyle {
+                                size: (*size * active_zoom).max(1.0),
+                                ..world_text_style
+                            };
+                            render::paint_text(
+                                &pill_painter,
+                                screen_pos,
+                                Align2::LEFT_CENTER,
+                                text,
+                                style,
+                                *color,
+                            );
+                        }
+                    }
+                    layout::Visual::Image { source, rect, .. }
+                        if source == "dropdown-arrow.svg" =>
+                    {
+                        let world_rect = rect.translate(placed.at.to_vec2());
+                        if trigger_world.expand(2.0).intersects(world_rect) {
+                            paint_dropdown_chevron(
+                                &pill_painter,
+                                active_view.rect(world_rect),
+                                placed.measure.arrow_color,
+                            );
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
         let (dd_fill, dd_border, dd_text) = if color {
             (
                 palette.get("valueReportBackground"),
@@ -2557,6 +2665,7 @@ impl Editor {
                 arg,
                 base_inline_rect,
                 active_zoom,
+                is_shadow,
                 inline_is_round,
                 numeric,
                 bounds,
@@ -3212,6 +3321,7 @@ impl Editor {
                 arg,
                 base_inline_rect,
                 active_zoom,
+                is_shadow,
                 inline_is_round,
                 numeric,
                 bounds,
@@ -4483,8 +4593,8 @@ fn inline_corner_radius(height: f32, zoom: f32, is_round: bool) -> f32 {
     if is_round {
         height * 0.5
     } else {
-        // Scratch Blocks `TEXT_FIELD_CORNER_RADIUS = 1 * GRID_UNIT = 4px` (pre-scale).
-        geometry::GRID_UNIT * zoom
+        // Scratch Blocks `TEXT_FIELD_CORNER_RADIUS = 1 * GRID_UNIT = 4wu` (block_render_svg_vertical.js:390).
+        geometry::TEXT_FIELD_CORNER_RADIUS * zoom
     }
 }
 
@@ -4513,27 +4623,63 @@ fn inline_field_colors(
     (bg, fg, shadow)
 }
 
+/// Paint the `dropdown-arrow.svg` chevron directly with `egui::Painter`
+/// (`scratch-blocks/media/dropdown-arrow.svg`, `dropdown-arrow-dark.svg`,
+/// `high-contrast-media/blocks-media/dropdown-arrow.svg`).
+fn paint_dropdown_chevron(painter: &Painter, rect: Rect, color: Color32) {
+    let mut verts = Vec::with_capacity(20);
+    let mut idxs = Vec::with_capacity(48);
+    geometry::push_dropdown_arrow(&mut verts, &mut idxs, rect, 1.0, color);
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.extend(verts.into_iter().map(|v| {
+        egui::epaint::Vertex {
+            pos: pos2(v.pos[0], v.pos[1]),
+            uv: egui::epaint::WHITE_UV,
+            color: Color32::from_rgba_premultiplied(v.color[0], v.color[1], v.color[2], v.color[3]),
+        }
+    }));
+    mesh.indices.extend(idxs);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
 /// Compute the screen-space rect for an inline text/number field editor matching
-/// `scratch-blocks`'s `FieldTextInput.resizeEditor_` and RustWarp's `layout.rs` pill metrics.
+/// `scratch-blocks`'s `FieldTextInput.resizeEditor_` (`field_textinput.js:495-530`)
+/// and RustWarp's `layout.rs` pill metrics.
 fn inline_pill_rect(
     base_rect: Rect,
     text_width: f32,
     zoom: f32,
     bounds: Rect,
     rtl: bool,
+    is_shadow: bool,
     has_arrow: bool,
 ) -> Rect {
     let zoom = zoom.max(0.05);
-    // Match `layout.rs` field sizing:
-    //   base = text_width + 6.0; field_width = base.max(24.0);
-    //   pill_w = (field_width + 2 * PADDING).max(SHADOW_WIDTH)
-    // Add small caret breathing room (4px pre-scale) so the cursor never clips or scrolls early.
-    let editable_pad = 6.0 * zoom;
-    let caret_room = 4.0 * zoom;
-    let min_field_w = 24.0 * zoom;
-    let arrow_w = if has_arrow { 20.0 * zoom } else { 0.0 };
-    let outer_pad = 2.0 * geometry::PADDING * zoom;
-    let min_pill_w = geometry::SHADOW_WIDTH * zoom;
+    // Match `layout.rs` field sizing (`scratch-blocks/core/block_render_svg_vertical.js:45,69,336,342,360`):
+    //   base = text_width + EDITABLE_FIELD_PADDING (6wu);
+    //   field_width = base.max(FIELD_WIDTH (24wu));
+    //   pill_w = (field_width + arrow + 2 * PADDING (16wu)).max(min_edit_w)
+    // Add small caret breathing room (GRID_UNIT = 4wu) so the cursor never clips or scrolls early.
+    let editable_pad = geometry::EDITABLE_FIELD_PADDING * zoom;
+    let caret_room = geometry::GRID_UNIT * zoom;
+    let min_field_w = geometry::FIELD_WIDTH * zoom;
+    let arrow_w = if has_arrow {
+        (geometry::DROPDOWN_ARROW_PADDING + geometry::FIELD_DROPDOWN_ARROW_SIZE) * zoom
+    } else {
+        0.0
+    };
+    let outer_pad = if is_shadow {
+        2.0 * geometry::PADDING * zoom
+    } else {
+        0.0
+    };
+    // Shadow outputs use MIN_BLOCK_X_SHADOW_OUTPUT (40wu); standalone text fields use FIELD_WIDTH_MIN_EDIT (32wu)
+    // (scratch-blocks/core/block_render_svg_vertical.js:69,360; field_textinput.js:504).
+    let min_pill_w = if is_shadow {
+        geometry::SHADOW_WIDTH * zoom
+    } else {
+        geometry::FIELD_WIDTH_MIN_EDIT * zoom
+    };
     let measured_w =
         ((text_width + editable_pad + caret_room).max(min_field_w) + arrow_w + outer_pad)
             .max(min_pill_w);
@@ -4562,7 +4708,9 @@ fn inline_pill_rect(
         left
     };
 
-    Rect::from_min_size(pos2(min_x, base_rect.top()), vec2(width, base_rect.height()))
+    // scratch-blocks/core/field_textinput.js:505 (FIELD_HEIGHT_MAX_EDIT = 32wu)
+    let height = base_rect.height().min(geometry::FIELD_HEIGHT_MAX_EDIT * zoom);
+    Rect::from_min_size(pos2(min_x, base_rect.top()), vec2(width, height))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4576,6 +4724,7 @@ fn show_inline_field_editor(
     arg: &definitions::Arg,
     base_rect: Rect,
     zoom: f32,
+    is_shadow: bool,
     is_round: bool,
     numeric: bool,
     bounds: Rect,
@@ -4606,7 +4755,7 @@ fn show_inline_field_editor(
 
     let (field_bg, field_fg, field_shadow) = inline_field_colors(palette, settings);
     let (selection_bg, selection_fg) = inline_selection_colors(field_bg, field_fg);
-    let world_text_style = layout::block_text_style(settings, 16.0);
+    let world_text_style = layout::block_text_style(settings, geometry::FIELD_TEXT_FONT_SIZE);
     let screen_text_style = TextStyle {
         size: (world_text_style.size * zoom).max(1.0),
         ..world_text_style
@@ -4626,10 +4775,12 @@ fn show_inline_field_editor(
     let text_w = canvas_w.max(egui_w);
     let rtl = rw_i18n::is_rtl();
     let has_arrow = arg.kind == "field_numberdropdown";
-    let pill_rect = inline_pill_rect(base_rect, text_w, zoom, bounds, rtl, has_arrow);
+    let pill_rect = inline_pill_rect(base_rect, text_w, zoom, bounds, rtl, is_shadow, has_arrow);
     let corner_radius = inline_corner_radius(pill_rect.height(), zoom, is_round);
-    let glow_spread = 4.0 * zoom;
-    let border_width = (1.0 * zoom).max(1.0);
+    // scratch-blocks/core/css.js:750 (`box-shadow: 0px 0px 0px 4px $colour_fieldShadow`)
+    let glow_spread = geometry::GRID_UNIT * zoom;
+    // Scale 1wu border proportionally with zoom (`scratch-blocks/core/field_textinput.js:509`).
+    let border_width = 1.0 * zoom;
 
     if fresh {
         let len = value.chars().count();
@@ -4646,9 +4797,11 @@ fn show_inline_field_editor(
     }
 
     let max_pad = ((pill_rect.width() * 0.25).floor() as i32).clamp(1, 64);
-    let side_pad = ((6.0 * zoom).round() as i32).clamp(2, max_pad) as i8;
+    let side_pad = ((geometry::EDITABLE_FIELD_PADDING * zoom).round() as i32).clamp(2, max_pad) as i8;
     let arrow_pad = if has_arrow {
-        ((20.0 * zoom).round() as i32).clamp(8, max_pad.max(8)) as i8
+        (((geometry::DROPDOWN_ARROW_PADDING + geometry::FIELD_DROPDOWN_ARROW_SIZE) * zoom).round()
+            as i32)
+            .clamp(8, max_pad.max(8)) as i8
     } else {
         side_pad
     };
@@ -4690,7 +4843,7 @@ fn show_inline_field_editor(
             // 2. Opaque field pill background covering the static block field text underneath.
             ui.painter()
                 .rect_filled(pill_rect, corner_radius.min(255.0), field_bg);
-            // 3. 1px (scaled) stroke matching the shadow block's tertiary outline.
+            // 3. 1wu (scaled) stroke matching the shadow block's tertiary outline.
             ui.painter().rect_stroke(
                 pill_rect,
                 corner_radius.min(255.0),
@@ -4712,7 +4865,7 @@ fn show_inline_field_editor(
             visuals.ime_composition.inactive_underline_stroke =
                 Stroke::new((1.0 * zoom).clamp(1.0, 2.0), field_fg.gamma_multiply(0.7));
 
-            ui.add(
+            let resp = ui.add(
                 egui::TextEdit::singleline(value)
                     .id(edit_id)
                     .frame(Frame::NONE.inner_margin(inner_margin))
@@ -4723,7 +4876,25 @@ fn show_inline_field_editor(
                     .min_size(pill_rect.size())
                     .desired_width(pill_rect.width())
                     .clip_text(true),
-            )
+            );
+            if has_arrow {
+                // scratch-blocks/core/field_textdropdown.js:99, field_dropdown.js:125,129
+                let arrow_size = geometry::FIELD_DROPDOWN_ARROW_SIZE * zoom;
+                let arrow_pad_edge =
+                    (geometry::PADDING + geometry::DROPDOWN_ARROW_PADDING * 0.5) * zoom;
+                let arrow_x = if rtl {
+                    pill_rect.left() + arrow_pad_edge
+                } else {
+                    pill_rect.right() - arrow_pad_edge - arrow_size
+                };
+                let arrow_y = pill_rect.top() + geometry::FIELD_DROPDOWN_ARROW_Y * zoom;
+                paint_dropdown_chevron(
+                    ui.painter(),
+                    Rect::from_min_size(pos2(arrow_x, arrow_y), Vec2::splat(arrow_size)),
+                    field_fg,
+                );
+            }
+            resp
         })
         .inner;
 
@@ -5118,29 +5289,52 @@ mod tests {
     #[test]
     fn inline_pill_rect_matches_base_and_expands_dynamically() {
         let bounds = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
-        let base = Rect::from_min_size(pos2(200.0, 150.0), vec2(48.0, 32.0));
+        let base = Rect::from_min_size(pos2(200.0, 150.0), vec2(40.0, 32.0));
 
         // Short / empty text never shrinks below base_rect (covers static field text cleanly).
-        let empty_rect = inline_pill_rect(base, 0.0, 1.0, bounds, false, false);
-        assert_eq!(empty_rect, base);
+        let empty_rect = inline_pill_rect(base, 0.0, 1.0, bounds, false, true, false);
+        assert_eq!(empty_rect.width(), geometry::SHADOW_WIDTH);
+        assert_eq!(empty_rect.height(), geometry::SHADOW_HEIGHT);
+
+        // Standalone non-shadow field uses FIELD_WIDTH_MIN_EDIT (32wu) minimum width.
+        let standalone_base = Rect::from_min_size(pos2(200.0, 150.0), vec2(24.0, 32.0));
+        let standalone = inline_pill_rect(standalone_base, 0.0, 1.0, bounds, false, false, false);
+        assert_eq!(standalone.width(), geometry::FIELD_WIDTH_MIN_EDIT);
+
+        // field_numberdropdown adds DROPDOWN_ARROW_PADDING + FIELD_DROPDOWN_ARROW_SIZE (20wu).
+        let with_arrow = inline_pill_rect(base, 12.0, 1.0, bounds, false, true, true);
+        let without_arrow = inline_pill_rect(base, 12.0, 1.0, bounds, false, true, false);
+        assert!(
+            (with_arrow.width() - without_arrow.width() - 20.0).abs() < 1e-3,
+            "with_arrow={} without_arrow={}",
+            with_arrow.width(),
+            without_arrow.width()
+        );
 
         // Longer typed text expands rightward in LTR while keeping exact top/bottom & left.
-        let long_rect = inline_pill_rect(base, 120.0, 1.0, bounds, false, false);
+        let long_rect = inline_pill_rect(base, 120.0, 1.0, bounds, false, true, false);
         assert_eq!(long_rect.left(), base.left());
         assert_eq!(long_rect.top(), base.top());
         assert_eq!(long_rect.height(), base.height());
         assert!(long_rect.width() > base.width());
 
         // In RTL mode, expanding keeps the right edge anchored.
-        let rtl_rect = inline_pill_rect(base, 120.0, 1.0, bounds, true, false);
+        let rtl_rect = inline_pill_rect(base, 120.0, 1.0, bounds, true, true, false);
         assert_eq!(rtl_rect.right(), base.right());
         assert!(rtl_rect.width() > base.width());
 
-        // Zoomed workspace scales pill width proportionally.
-        let base_2x = Rect::from_min_size(pos2(200.0, 150.0), vec2(96.0, 64.0));
-        let long_2x = inline_pill_rect(base_2x, 240.0, 2.0, bounds, false, false);
-        assert!((long_2x.width() - long_rect.width() * 2.0).abs() < 1e-3);
-        assert_eq!(long_2x.height(), 64.0);
+        // Scales proportionally across the full scratch-blocks zoom range (0.3 ..= 3.0).
+        for zoom in [0.3_f32, 0.675, 1.0, 2.0, 3.0] {
+            let base_z = Rect::from_min_size(pos2(200.0, 150.0), vec2(40.0 * zoom, 32.0 * zoom));
+            let long_z = inline_pill_rect(base_z, 120.0 * zoom, zoom, bounds, false, true, false);
+            assert!(
+                (long_z.width() - long_rect.width() * zoom).abs() < 1e-2,
+                "zoom={zoom}: got {}, expected {}",
+                long_z.width(),
+                long_rect.width() * zoom
+            );
+            assert!((long_z.height() - 32.0 * zoom).abs() < 1e-3);
+        }
     }
 
     #[test]

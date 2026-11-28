@@ -249,7 +249,7 @@ impl Layout {
     ) -> Self {
         let block_count = workspace.blocks.len();
         let settings = rw_addons::Addons::settings_for(ctx);
-        let text_style = block_text_style(settings.as_deref(), 16.0);
+        let text_style = block_text_style(settings.as_deref(), FIELD_TEXT_FONT_SIZE);
         let shadow_text = settings.as_deref().is_some_and(|settings| {
             settings.enabled("custom-block-text")
                 && settings.bool_setting("custom-block-text", "shadow")
@@ -514,7 +514,7 @@ impl Layout {
                                 &mut solid.vertices,
                                 &mut solid.indices,
                                 rect.translate(at.to_vec2()),
-                                4.0,
+                                CORNER, // scratch-blocks/core/field_dropdown.js:186 (rx = 4 = CORNER_RADIUS)
                                 *fill,
                                 Stroke::new(1.0, *border),
                                 &mut scratch,
@@ -854,17 +854,43 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
     rows
 }
 
+/// Outer-edge padding for reporters based on `SHAPE_IN_SHAPE_PADDING`
+/// (`scratch-blocks/core/block_render_svg_vertical.js:448-467`).
 fn output_padding(outer: Shape, inner: Option<Shape>, height: f32, m: BlockMetrics) -> f32 {
     let p = m.scale.padding;
     match (outer, inner) {
-        (Shape::Boolean, Some(Shape::Boolean)) => 8.0 * p,
-        (Shape::Boolean, None) => 20.0 * p,
-        (Shape::Boolean, _) => 20.0 * p + (height - m.reporter_height).max(0.0) / 2.0,
-        (Shape::Round, Some(Shape::Round)) => 4.0 * p,
-        (Shape::Round, Some(Shape::Square)) => 8.0 * p,
-        (Shape::Round, _) => 12.0 * p,
-        (Shape::Square, _) => 8.0 * p,
+        (Shape::Boolean, Some(Shape::Boolean)) => 2.0 * GRID_UNIT * p, // 8wu (block_render_svg_vertical.js:452)
+        (Shape::Boolean, None) => 5.0 * GRID_UNIT * p, // 20wu (block_render_svg_vertical.js:451)
+        (Shape::Boolean, _) => 5.0 * GRID_UNIT * p + (height - m.reporter_height).max(0.0) / 2.0,
+        (Shape::Round, Some(Shape::Round)) => 1.0 * GRID_UNIT * p, // 4wu (block_render_svg_vertical.js:459)
+        (Shape::Round, Some(Shape::Square)) => 2.0 * GRID_UNIT * p, // 8wu (block_render_svg_vertical.js:460)
+        (Shape::Round, _) => 3.0 * GRID_UNIT * p, // 12wu (block_render_svg_vertical.js:457-458)
+        (Shape::Square, _) => 2.0 * GRID_UNIT * p, // 8wu (block_render_svg_vertical.js:463-466)
         _ => m.padding,
+    }
+}
+
+/// High-contrast `quaternary` color table matching
+/// `scratch-gui/src/lib/themes/blocks/high-contrast.js:13-82,135-140`.
+fn high_contrast_quaternary(category: &str, primary: Color32) -> Color32 {
+    match category {
+        "motion" => Color32::from_rgb(0xCC, 0xE1, 0xFF),      // high-contrast.js:17
+        "looks" => Color32::from_rgb(0xEE, 0xE5, 0xFF),       // high-contrast.js:23
+        "sounds" => Color32::from_rgb(0xFF, 0xCC, 0xFF),      // high-contrast.js:29
+        "control" => Color32::from_rgb(0xFF, 0xE3, 0xB3),     // high-contrast.js:35
+        "event" => Color32::from_rgb(0xFF, 0xF2, 0xCC),       // high-contrast.js:41
+        "sensing" => Color32::from_rgb(0xC2, 0xE2, 0xF0),     // high-contrast.js:47
+        "pen" => Color32::from_rgb(0xA3, 0xF5, 0xDE),         // high-contrast.js:53
+        "operators" => Color32::from_rgb(0xDA, 0xF1, 0xDA),   // high-contrast.js:59
+        "data" => Color32::from_rgb(0xFF, 0xE5, 0xCC),        // high-contrast.js:65
+        "data_lists" => Color32::from_rgb(0xFF, 0xDD, 0xCC),  // high-contrast.js:71
+        "more" => Color32::from_rgb(0xFF, 0xE5, 0xEA),        // high-contrast.js:77
+        "addons" => Color32::from_rgb(0x9E, 0xE2, 0xDB),      // high-contrast.js:82
+        _ => {
+            // Custom extensions lighten primary by blending 60% white (high-contrast.js:135-140).
+            let mix = |c: u8| ((c as f32) * 0.4 + 255.0 * 0.6).round() as u8;
+            Color32::from_rgb(mix(primary.r()), mix(primary.g()), mix(primary.b()))
+        }
     }
 }
 
@@ -1055,8 +1081,16 @@ impl Measure {
             .filter(|s| s.enabled("editor-theme3"))
             .map(|s| s.string_setting("editor-theme3", "text"));
         let colored_text_mode = matches!(theme3_text_mode, Some("colorOnWhite" | "colorOnBlack"));
+        let is_high_contrast = palette.get("text") == Color32::BLACK;
         let mut empty_color = colors[2];
-        let mut quaternary = colors[1];
+        // Three and Dark themes use tertiary (`colors[2]`) as `quaternary` for open dropdown fill
+        // (scratch-gui/src/lib/themes/blocks/three.js, dark.js); HighContrast defines explicit light
+        // `quaternary` colors (scratch-gui/src/lib/themes/blocks/high-contrast.js:13-82).
+        let mut quaternary = if is_high_contrast {
+            high_contrast_quaternary(&def.category, colors[0])
+        } else {
+            colors[2]
+        };
         if let Some(custom) = block_colors {
             colors = [custom.primary, custom.secondary, custom.tertiary];
             quaternary = custom.quaternary;
@@ -1085,8 +1119,14 @@ impl Measure {
         } else {
             block_colors.map_or_else(|| palette.get("text"), |custom| custom.text)
         };
+        // Dropdown chevron color:
+        // - White (`dropdown-arrow.svg`) by default on colored blocks (`scratch-blocks/media/dropdown-arrow.svg`)
+        // - Black (`#000`) under High Contrast (`scratch-gui/src/lib/themes/blocks/high-contrast-media/blocks-media/dropdown-arrow.svg`)
+        // - `textFieldText` (`#575E75` light / `#E5E5E5` dark / `#000` HC) on `field_numberdropdown` (`scratch-blocks/core/field_textdropdown.js:99`)
         let arrow_color = if field_colors.is_some_and(|fc| fc.dark_icons)
-            || (!input_text && text_color == Color32::BLACK)
+            || input_text
+            || is_high_contrast
+            || text_color == Color32::BLACK
         {
             text_color
         } else {
@@ -1105,7 +1145,7 @@ impl Measure {
         let mut width = if has_mouth {
             m.mouth_width
         } else if shape == Shape::Hat {
-            100.0 * shape_scale.padding.max(1.0)
+            START_HAT_MIN_WIDTH * shape_scale.padding.max(1.0)
         } else if shape.reporter() {
             if shadow_field {
                 m.shadow_width
@@ -1268,9 +1308,15 @@ impl Measure {
                     },
                     |(_, cm)| cm.outline.shape,
                 );
-                let size = child.map_or(vec2(48.0 * shape_scale.padding, m.socket_height), |(_, cm)| {
-                    vec2(cm.stack_width, cm.stack_height)
-                });
+                let empty_width = match shape {
+                    Shape::Square => INPUT_SHAPE_SQUARE_WIDTH, // scratch-blocks/core/block_render_svg_vertical.js:297,938
+                    Shape::Boolean => INPUT_SHAPE_HEXAGONAL_WIDTH, // scratch-blocks/core/block_render_svg_vertical.js:276,936
+                    _ => INPUT_SHAPE_ROUND_WIDTH, // scratch-blocks/core/block_render_svg_vertical.js:318,940
+                };
+                let size = child.map_or(
+                    vec2(empty_width * shape_scale.padding, m.socket_height),
+                    |(_, cm)| vec2(cm.stack_width, cm.stack_height),
+                );
                 (child, shape, size)
             };
             for token in &row.inline {
@@ -1313,7 +1359,8 @@ impl Measure {
                     }
                     Token::Arg(arg) if arg.kind == "input_value" => {
                         if shape.previous() {
-                            x = x.max(48.0 * shape_scale.padding);
+                            // scratch-blocks/core/block_render_svg_vertical.js:409,901
+                            x = x.max(INPUT_AND_FIELD_MIN_X * shape_scale.padding);
                         }
                         let (child, slot_shape, size) = input(arg);
                         ports.push(Port {
@@ -1364,8 +1411,13 @@ impl Measure {
                     }
                     Token::Arg(arg) if arg.kind == "field_vertical_separator" => {
                         let is_hat = !shape.previous() && shape.next();
-                        let sep_h = if is_hat { 36.0 } else { 40.0 };
-                        let sep_top = cy - 20.0;
+                        // scratch-blocks/core/block_render_svg_vertical.js:149 (ICON_SEPARATOR_HEIGHT = 40wu)
+                        let sep_h = if is_hat {
+                            ICON_SEPARATOR_HEIGHT - CORNER
+                        } else {
+                            ICON_SEPARATOR_HEIGHT
+                        };
+                        let sep_top = cy - ICON_SEPARATOR_HEIGHT * 0.5;
                         decorations.push(Visual::Separator {
                             rect: Rect::from_min_size(pos2(x - 0.5, sep_top), vec2(1.0, sep_h)),
                             color: colors[1],
@@ -1379,7 +1431,8 @@ impl Measure {
                                 "field_label" | "field_label_serializable"
                             )
                         {
-                            x = x.max(48.0);
+                            // scratch-blocks/core/block_render_svg_vertical.js:409,901
+                            x = x.max(INPUT_AND_FIELD_MIN_X * shape_scale.padding);
                         }
                         let start = x;
                         let field = block.fields.get(&arg.name);
@@ -1394,6 +1447,7 @@ impl Measure {
                         };
                         if arg.kind == "field_matrix" {
                             let width = crate::special_fields::MATRIX_WIDTH;
+                            // scratch-blocks/core/field_matrix.js:230-245
                             decorations.push(Visual::Matrix {
                                 at: pos2(x + 4.0, cy - 13.0),
                                 cells: crate::special_fields::matrix(&text),
@@ -1402,14 +1456,21 @@ impl Measure {
                             decorations.push(Visual::Image {
                                 source: "dropdown-arrow.svg".into(),
                                 rect: Rect::from_min_size(
-                                    pos2(x + 38.0, cy - 5.0),
-                                    Vec2::splat(12.0),
+                                    pos2(
+                                        x + 38.0,
+                                        cy - FIELD_HEIGHT * 0.5
+                                            + (FIELD_HEIGHT - FIELD_DROPDOWN_ARROW_SIZE) * 0.5,
+                                    ),
+                                    Vec2::splat(FIELD_DROPDOWN_ARROW_SIZE),
                                 ),
                                 flip_x: false,
                             });
                             fields.push(FieldHit {
                                 arg: arg.as_ref().clone(),
-                                rect: Rect::from_min_size(pos2(x, cy - 16.0), vec2(width, 32.0)),
+                                rect: Rect::from_min_size(
+                                    pos2(x, cy - FIELD_HEIGHT * 0.5),
+                                    vec2(width, FIELD_HEIGHT),
+                                ),
                             });
                             x += width
                                 + if i + 1 == row.inline.len() {
@@ -1436,27 +1497,40 @@ impl Measure {
                             display.as_str()
                         };
                         let text_width = cached_width(ctx, measured_text, text_style, width_cache);
-                        let base = text_width + if editable { 6.0 } else { 0.0 };
-                        let arrow = if menu { 20.0 } else { 0.0 };
+                        // scratch-blocks/core/block_render_svg_vertical.js:336,342,348,354
+                        let base = text_width + if editable { EDITABLE_FIELD_PADDING } else { 0.0 };
+                        // Dropdown arrow span: DROPDOWN_ARROW_PADDING(8) + ARROW_SIZE(12) = 20wu
+                        // (scratch-blocks/core/field_dropdown.js:125, block_render_svg_vertical.js:354)
+                        let arrow = if menu {
+                            DROPDOWN_ARROW_PADDING + FIELD_DROPDOWN_ARROW_SIZE
+                        } else {
+                            0.0
+                        };
                         let boxed = menu && !block.shadow;
-                        let box_padding = if boxed { 16.0 } else { 0.0 };
+                        // BOX_FIELD_PADDING (8wu) on left and right = 16wu (field_dropdown.js:433)
+                        let box_padding = if boxed { 2.0 * BOX_FIELD_PADDING } else { 0.0 };
                         let field_width = if color {
-                            24.0
+                            FIELD_WIDTH
+                        } else if menu && input_text {
+                            // field_numberdropdown / field_textdropdown: text pill + dropdown arrow
+                            // (scratch-blocks/core/field_textdropdown.js:76)
+                            (base + arrow).max(FIELD_WIDTH)
                         } else if input_text {
-                            base.max(24.0)
+                            base.max(FIELD_WIDTH)
                         } else if menu {
                             base + arrow + box_padding
                         } else {
                             base
                         };
-                        if input_text && row.inline.len() == 1 {
+                        if input_text && !menu && row.inline.len() == 1 {
                             x = x.max((SHADOW_WIDTH - field_width) / 2.0);
                         }
+                        let field_left = x;
                         if boxed {
                             decorations.push(Visual::DropdownBox {
                                 rect: Rect::from_min_size(
-                                    pos2(x, cy - 16.0),
-                                    vec2(field_width, 32.0),
+                                    pos2(field_left, cy - FIELD_HEIGHT * 0.5),
+                                    vec2(field_width, FIELD_HEIGHT),
                                 ),
                                 fill: dropdown_fill,
                                 border: colors[2],
@@ -1464,16 +1538,24 @@ impl Measure {
                         }
                         decorations.push(Visual::Text {
                             text: display,
-                            at: pos2(x + (field_width - text_width - arrow) / 2.0, cy),
+                            at: pos2(field_left + (field_width - text_width - arrow) / 2.0, cy),
                             size: text_style.size,
                             color: text_color,
                         });
                         if menu {
+                            // scratch-blocks/core/field_dropdown.js:125,129 (ARROW_SIZE=12, ARROW_Y=11)
+                            let arrow_x = if input_text {
+                                field_left + field_width
+                                    - FIELD_DROPDOWN_ARROW_SIZE
+                                    - DROPDOWN_ARROW_PADDING * 0.5
+                            } else {
+                                field_left + base + DROPDOWN_ARROW_PADDING * 0.5 + box_padding * 0.5
+                            };
                             decorations.push(Visual::Image {
                                 source: "dropdown-arrow.svg".into(),
                                 rect: Rect::from_min_size(
-                                    pos2(x + base + 4.0 + box_padding / 2.0, cy - 5.0),
-                                    vec2(12.0, 12.0),
+                                    pos2(arrow_x, cy - FIELD_HEIGHT * 0.5 + FIELD_DROPDOWN_ARROW_Y),
+                                    Vec2::splat(FIELD_DROPDOWN_ARROW_SIZE),
                                 ),
                                 flip_x: false,
                             });
@@ -1482,12 +1564,29 @@ impl Measure {
                         if arg.kind != "field_variable_getter"
                             && arg.kind != "field_label_serializable"
                         {
+                            // scratch-blocks/core/field.js:689: shadow input click target is the full shadow block.
+                            let hit_rect = if shadow_field && row.inline.len() == 1 {
+                                Rect::from_min_max(
+                                    pos2(0.0, cy - FIELD_HEIGHT * 0.5),
+                                    pos2(
+                                        (x + m.padding).max(m.shadow_width),
+                                        cy + FIELD_HEIGHT * 0.5,
+                                    ),
+                                )
+                            } else if boxed {
+                                Rect::from_min_size(
+                                    pos2(field_left, cy - FIELD_HEIGHT * 0.5),
+                                    vec2(field_width, FIELD_HEIGHT),
+                                )
+                            } else {
+                                Rect::from_min_max(
+                                    pos2(start - 2.0, cy - FIELD_HEIGHT * 0.5),
+                                    pos2(x + 2.0, cy + FIELD_HEIGHT * 0.5),
+                                )
+                            };
                             fields.push(FieldHit {
                                 arg: arg.as_ref().clone(),
-                                rect: Rect::from_min_max(
-                                    pos2(start - 2.0, cy - 16.0),
-                                    pos2(x + 2.0, cy + 16.0),
-                                ),
+                                rect: hit_rect,
                             });
                         }
                     }
@@ -1514,7 +1613,9 @@ impl Measure {
             y = m.stack_height;
         }
         if shape.reporter() {
-            width = width.max(y + 2.0);
+            // Reporters must be at least as wide as tall so rounded/hexagonal endcaps never overlap
+            // (scratch-blocks/core/block_render_svg_vertical.js:1232-1237).
+            width = width.max(y);
         }
         for aligned in aligned_rows {
             let extra = (width - aligned.row_end).max(0.0);

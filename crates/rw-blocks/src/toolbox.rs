@@ -15,10 +15,10 @@ use crate::{
     model::{Field, Id, ProcPart, Variable, Workspace, escape, is_valid_xml_char, parse_proccode},
 };
 
-pub(crate) const CATEGORY_WIDTH: f32 = 60.0;
-pub(crate) const FLYOUT_WIDTH: f32 = 250.0;
-pub(crate) const START_SCALE: f32 = 0.675;
-pub(crate) const MARGIN: f32 = 12.0;
+pub(crate) const CATEGORY_WIDTH: f32 = 60.0; // scratch-blocks/core/css.js:1300 (.scratchCategoryMenu width)
+pub(crate) const FLYOUT_WIDTH: f32 = 250.0; // scratch-blocks/core/flyout_vertical.js:82 (DEFAULT_WIDTH)
+pub(crate) const START_SCALE: f32 = 0.675; // scratch-gui/src/lib/layout-constants.js:39 (BLOCKS_DEFAULT_SCALE)
+pub(crate) const MARGIN: f32 = 12.0; // scratch-blocks/core/flyout_base.js:183 (MARGIN)
 
 #[derive(Clone)]
 pub(crate) enum FlyoutAction {
@@ -1249,7 +1249,6 @@ fn prepare_extension_category_chunks(safe_ext: &str) -> Vec<String> {
 
 impl Flyout {
     /// Compute `(flyout_scroll, category_scroll)` to jump directly to `category_id` (`WP-7`).
-    #[allow(dead_code)]
     pub(crate) fn category_scroll_target(
         &self,
         category_id: &str,
@@ -1263,7 +1262,13 @@ impl Flyout {
             .iter()
             .enumerate()
             .find(|(_, c)| c.id == category_id)?;
-        let max_flyout = (self.scroll_height * START_SCALE - flyout_height).max(0.0);
+        let last = self
+            .categories
+            .last()
+            .map_or(0.0, |c| c.y * START_SCALE);
+        let max_flyout = (self.scroll_height * START_SCALE - flyout_height)
+            .max(last)
+            .max(0.0);
         let flyout_scroll = (cat.y * START_SCALE).clamp(0.0, max_flyout);
         let category_scroll = ensure_category_visible(
             idx,
@@ -1277,7 +1282,6 @@ impl Flyout {
 }
 
 /// Adjust `category_scroll` so `category_index` stays inside the visible rail viewport (`NEW-EXT-6`).
-#[allow(dead_code)]
 pub(crate) fn ensure_category_visible(
     category_index: usize,
     row_height: f32,
@@ -1304,7 +1308,6 @@ pub(crate) fn ensure_category_visible(
 
 /// Compute category rail row height matching Reference TurboWarp (~46px single-line EN,
 /// ~49px when wrapped 2-line Japanese labels like `ブロック定義` appear).
-#[allow(dead_code)]
 pub(crate) fn category_row_height(ctx: &Context, categories: &[Category]) -> f32 {
     let style = rw_theme::text::TextStyle::gui(10.4);
     let mut max_lines = 1usize;
@@ -1325,7 +1328,6 @@ pub(crate) fn category_row_height(ctx: &Context, categories: &[Category]) -> f32
 
 /// Paint a wrapped category label with each line centered around `center_x`
 /// (centers wrapped 2nd-line CJK characters such as `義` in `ブロック定義`).
-#[allow(dead_code)]
 pub(crate) fn paint_centered_category_label(
     painter: &egui::Painter,
     center_x: f32,
