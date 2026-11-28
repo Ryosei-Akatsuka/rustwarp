@@ -2583,7 +2583,7 @@ mod tests {
     fn green_flag_result_uses_the_green_marker_not_event_yellow() {
         with_locale("en", || {
             let settings = SettingsStore::default();
-            let theme = Theme::new(Mode::Light, Accent::Red, BlockTheme::Three);
+            let theme = Theme::new(Mode::Light, rw_theme::Accent::Red, BlockTheme::Three);
             let mut item = dummy_item("when flag clicked", "event", FindKind::Event);
             // `.sa-find-flag` (scratch-gui addons/find-bar/userstyle.css:108-116) is applied when
             // the procedure class is `flag`, keyed on the localized green-flag label.
