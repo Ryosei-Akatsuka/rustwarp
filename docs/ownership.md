@@ -1,20 +1,46 @@
 # Ownership
 
-Each task owns the paths listed. Branch names are the ones the integrator merges.
+RustWarp is split into crates and directories with clear owners. A task may edit only the paths it owns; anything
+else needs the smallest additive, backward-compatible change and a note in the task report.
 
-| Task | Branch | Owns | Upstream reference |
-|---|---|---|---|
-| H1 runtime bridge & web host | `feat/bridge` | `web/`, `crates/rw-bridge/`, `docs/bridge.md`, `start()` in `crates/rw-app/src/lib.rs` | scratch-gui `src/lib/vm-*`, `containers/gui.jsx`, `lib/project-saver-hoc.jsx`, `lib/sb-file-uploader-hoc.jsx`, `reducers/vm.js` |
-| H2 block editor | `feat/blocks` | `crates/rw-blocks/` | scratch-blocks (all), scratch-gui `containers/blocks.jsx`, `lib/blocks.js`, `lib/make-toolbox-xml.js`, `lib/themes/blocks` |
-| H3 costume editor | `feat/paint` | `crates/rw-paint/` | scratch-paint (all), scratch-gui `containers/costume-tab.jsx`, `containers/paint-editor-wrapper.jsx` |
-| H4 addons | `feat/addons` | `crates/rw-addons/`, `docs/addons.md` | scratch-gui `src/addons/` |
-| H5 pixel harness | `feat/pixeldiff` | `tools/pixeldiff/`, `docs/pixel-parity.md` | running TurboWarp in a browser |
-| H6 theme, fonts, text | `feat/theme` | `crates/rw-theme/`, `RustWarpApp::new` font/theme setup in `crates/rw-app/src/lib.rs` | scratch-gui `src/css/`, `src/lib/themes/` |
-| L1 menu bar | `feat/menu-bar` | `crates/rw-gui/src/menu_bar.rs`, `crates/rw-gui/src/menu_bar/` | `components/menu-bar/`, `components/tw-*` menus |
-| L2 layout & stage header | `feat/layout` | `fn ui` body in `crates/rw-app/src/lib.rs`, `crates/rw-gui/src/stage_header.rs`, `crates/rw-gui/src/stage_header/` | `components/gui/`, `components/stage-header/`, `components/stage/`, `components/stage-wrapper/` |
-| L3 target pane & asset list | `feat/target-pane` | `crates/rw-gui/src/target_pane.rs`, `target_pane/`, `asset_list.rs`, `asset_list/` | `components/target-pane/`, `sprite-selector*/`, `sprite-info/`, `stage-selector/`, `asset-panel/`, `action-menu/` |
-| L4 sound editor | `feat/sound` | `crates/rw-sound/` | `containers/sound-editor.jsx`, `components/sound-editor/`, `lib/audio/` |
-| L5 modals & libraries | `feat/modals` | `crates/rw-gui/src/modals.rs`, `crates/rw-gui/src/modals/` | `components/library*/`, `containers/*-library.jsx`, `components/tw-settings-modal/`, `components/loader/`, `components/prompt/`, `components/alerts/`, `lib/libraries/` |
-| L6 i18n | `feat/i18n` | `crates/rw-i18n/` | scratch-gui `translations`, `@turbowarp/scratch-l10n` |
+## Crate and path map
 
-The integrator (main session) owns `Cargo.toml`, `AGENTS.md`, this file, and merges branches into `integration`.
+| Path | Role | Upstream reference |
+|---|---|---|
+| `crates/rw-core` | Shared state (`AppState`), `Command` (UI → runtime) and `Event` (runtime → UI). No UI dependencies. | scratch-gui reducers, `containers/gui.jsx` |
+| `crates/rw-bridge` | `Runtime` trait; `WebRuntime` talks to `window.rustwarpHost`; `NullRuntime` for tests. | scratch-gui `src/lib/vm-*`, `lib/project-saver-hoc.jsx` |
+| `crates/rw-host-core` | Native host orchestration: `.sb3` ZIP IO, security policy, monitor layout, restore points. | `lib/tw-restore-point-api.js`, `lib/security-manager.js`, `containers/monitor.jsx` |
+| `crates/rw-theme` | Colors, metrics, fonts, text helpers and the `gui_asset!` macro. | scratch-gui `src/css/`, `src/lib/themes/` |
+| `crates/rw-i18n` | Localized strings and block messages using scratch-gui's message ids. | scratch-gui `translations`, `@turbowarp/scratch-l10n` |
+| `crates/rw-gui` | Menu bar, stage header, target pane, asset list, modals and libraries. | scratch-gui `components/`, `containers/` |
+| `crates/rw-blocks` | Block workspace (scratch-blocks parity), toolbox and flyout. | scratch-blocks, scratch-gui `containers/blocks.jsx`, `lib/make-toolbox-xml.js` |
+| `crates/rw-paint` | Costume editor. | scratch-paint, scratch-gui `containers/costume-tab.jsx` |
+| `crates/rw-sound` | Sound editor. | scratch-gui `containers/sound-editor.jsx`, `components/sound-editor/` |
+| `crates/rw-addons` | Reimplementation of the addons bundled with TurboWarp. | scratch-gui `src/addons/` |
+| `crates/rw-stage-render` | Shared Rust/wgpu port of `scratch-render`: drawables, skins, effects, bounds, pen, touching. | scratch-render |
+| `crates/rw-native-runtime` | Embedded V8 + `scratch-vm` runtime implementing `rw-bridge::Runtime`. | scratch-vm (pinned bundle) |
+| `crates/rw-native-audio` | Native audio engine (CPAL) implementing `scratch-audio` semantics. | scratch-audio |
+| `crates/rw-native-extensions` | Native implementations of the six built-in software/hardware extensions. | scratch-vm extension sources |
+| `crates/rw-app` | App shell and layout; native binary and wasm entry `start(canvas_id)`. | scratch-gui `containers/gui.jsx` |
+| `web/` | JS host page, TurboWarp runtime wiring and the webpack build. | scratch-gui `src/` runtime code |
+| `assets/gui/` | Images mirrored from `reference/scratch-gui/src` at the same relative paths. | scratch-gui assets |
+| `tools/pixeldiff/` | Reference TurboWarp captures and pixel comparison. | running TurboWarp in a browser |
+| `tools/verify/` | Portable Playwright verification suites used by the Verify workflow. | — |
+| `tools/native-parity/` | Native stage parity harness. | — |
+| `tools/e2e/` | Production browser flows used by the production E2E workflow. | — |
+| `tools/perf/` | Load and startup benchmarks. | — |
+| `tools/paper-minecraft/` | CI gate for the Paper Minecraft native/web play-through harness. | — |
+| `tools/disk-guard/` | Local disk cleanup guard run by launchd. | — |
+| `.github/workflows/` | CI, deploy, verification, release and benchmark workflows. | — |
+| `docs/` | Architecture, native, parity, performance, addons, bridge, release and ownership notes. | — |
+
+## Rules
+
+- Branch from the latest `origin/integration`; never commit directly to `main` or rewrite shared history.
+- Edit only the paths your task owns. For a required change elsewhere, keep it additive and backward compatible and
+  list it under "Cross-boundary edits" in the task report.
+- Pixel values must cite their TurboWarp source. Copy exact numbers from `reference/scratch-gui/src` (and
+  scratch-blocks / scratch-paint) and leave the file and line in a comment.
+- Open a pull request into `integration`. CI on the pull request is the gate; the integrator merges it when green.
+- Shared files — `Cargo.toml`, `README.md`, `AGENTS.md`, `CLAUDE.md` and this file — belong to the integrator unless
+  a task is explicitly assigned one of them.
