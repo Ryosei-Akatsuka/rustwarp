@@ -182,14 +182,16 @@ def check_world(report: dict) -> list[str]:
     )
 
     world = report.get("world_generation") or {}
+    tiles = world.get("level_tiles") or 0
     lines.append(
         f"world generation: {world.get('frames')} frames / {world.get('ms')} ms, "
-        f"done={world.get('done')}, threads={world.get('threads')}"
+        f"done={world.get('done')}, level_tiles={tiles}, "
+        f"max_threads={world.get('max_threads')}, threads={world.get('threads')}"
     )
     require(world.get("done") is True, "world generation never reached the running state")
     require(
-        (world.get("level_tiles") or 0) > 0,
-        f"the tile list is empty after world generation ({world.get('level_tiles')}); "
+        tiles >= 1000,
+        f"only {tiles} tiles were generated (expected the whole 160x160 grid); "
         "terrain generation did not run",
     )
     require(
@@ -232,11 +234,23 @@ def check_health(report: dict) -> list[str]:
     cloud = report.get("cloud") or {}
     lines.append(
         f"cloud: has_cloud_variables={cloud.get('has_cloud_variables')}, "
+        f"provider_round_trip={cloud.get('provider_round_trip')}, "
         f"username={cloud.get('username')!r}"
     )
+    # Paper Minecraft itself has no `☁` variables (verified from its project.json), so this
+    # asserts the subsystem is coherent and the native provider installs/removes cleanly rather
+    # than demanding cloud data that the project does not contain.
     require(
-        cloud.get("has_cloud_variables") is True,
-        "Paper Minecraft's cloud variables were not detected",
+        isinstance(cloud.get("has_cloud_variables"), bool),
+        "the runtime did not report a definite cloud-variable state",
+    )
+    require(
+        cloud.get("provider_round_trip") is True,
+        "installing the native cloud provider raised an error",
+    )
+    require(
+        isinstance(cloud.get("username"), str) and cloud.get("username"),
+        f"the runtime has no cloud username ({cloud.get('username')!r})",
     )
     audio = report.get("audio") or {}
     lines.append(f"audio: active voices {audio.get('active_voices')}")

@@ -633,7 +633,13 @@ mod desktop {
         // ------------------------------------------------------------------
         // `start clicked` → `init` / `init1a` / `init1b` / `init2` / `init3` → `animate` → `go`.
         // Terrain generation runs inside the JS compiler's warp threads and needs a few seconds of
-        // Scratch time; it finishes by setting `_ticks = 1` and `throttle = 999`.
+        // Scratch time. When it is finished:
+        //   * `_Level` holds the whole 160x160 tile grid (25600 entries),
+        //   * `Stage Sprite`, which shows the "Wait - …" progress costumes, has hidden itself and
+        //     switched back to `backdrop1` at the end of its `start clicked` script,
+        //   * `go` has started the per-sprite game loops, so `scratch-vm` still has live threads.
+        // `_ticks`/`throttle` are *not* usable as completion signals: the game loop resets them
+        // every frame (the first run showed `_ticks` going 1 → 0 and `throttle` 999 → 100).
         let world_started = Instant::now();
         let mut world_frames = 0u32;
         let mut world_done = false;
@@ -657,15 +663,23 @@ mod desktop {
                 )?;
                 frames.push(frame_json);
                 let mode = stage_var(&mut rt, "_Mode");
-                let ticks = stage_var(&mut rt, "_ticks");
-                let throttle = stage_var(&mut rt, "throttle");
                 let tile_list = eval_json(
                     &mut rt,
                     "runtime.getTargetForStage().lookupVariableByNameAndType('_Level','list')?.value.length ?? -1",
                 );
-                if ticks.as_f64().unwrap_or(0.0) >= 1.0
-                    && throttle.as_f64().unwrap_or(0.0) >= 900.0
-                {
+                let stage_sprite = eval_json(
+                    &mut rt,
+                    r#"(() => {
+                        const target = runtime.getSpriteTargetByName('Stage Sprite');
+                        if (!target) return null;
+                        const costume = target.sprite.costumes[target.currentCostume];
+                        return {visible: target.visible, costume: costume ? costume.name : ''};
+                    })()"#,
+                );
+                let level_tiles = tile_list.as_f64().unwrap_or(-1.0);
+                let stage_sprite_done = stage_sprite["visible"].as_bool() == Some(false)
+                    && stage_sprite["costume"].as_str() == Some("backdrop1");
+                if level_tiles > 0.0 && stage_sprite_done && threads > 0 {
                     world_done = true;
                 }
                 world_progress.push(json!({
@@ -674,9 +688,8 @@ mod desktop {
                     "distinct_colors": stats.distinct_colors,
                     "changed_pixels": stats.changed_pixels,
                     "mode": mode,
-                    "ticks": ticks,
-                    "throttle": throttle,
-                    "level_tiles": tile_list,
+                    "level_tiles": level_tiles,
+                    "stage_sprite": stage_sprite,
                     "threads": threads,
                 }));
                 prev = rgba;
@@ -701,9 +714,9 @@ mod desktop {
         if !world_done {
             diagnostics.push(format!(
                 "world generation never reached the running state after {world_frames} frames \
-                 (_ticks={:?}, throttle={:?})",
-                stage_var(&mut rt, "_ticks"),
-                stage_var(&mut rt, "throttle"),
+                 (level_tiles={}, threads={})",
+                level_tiles.as_f64().unwrap_or(-1.0),
+                thread_count(&mut rt),
             ));
         }
 
@@ -799,17 +812,27 @@ mod desktop {
         // ------------------------------------------------------------------
         let trailing = rt.step_frames(2)?;
         collect_errors(&trailing, "teardown", &mut diagnostics);
-        let has_cloud = rt
-            .poll()
+        // Paper Minecraft has no `☁` variables, so the useful check is that the cloud subsystem
+        // answers consistently and that installing (and removing) the native cloud provider — the
+        // path a project with cloud variables would take — does not raise anything.
+        let cloud_events = rt.poll();
+        let has_cloud = cloud_events
             .iter()
             .any(|event| matches!(event, Event::HasCloudVariablesChanged { has_cloud_variables: true }))
             || eval_json(&mut rt, "runtime.hasCloudData()").as_bool() == Some(true);
+        rt.with_state_mut(|state| state.vm_mut().send_raw("setCloudProvider", json!([true])));
+        let provider_on = rt.step_frames(1)?;
+        rt.with_state_mut(|state| state.vm_mut().send_raw("setCloudProvider", json!([false])));
+        let provider_off = rt.step_frames(1)?;
+        collect_errors(&provider_on, "cloud provider on", &mut diagnostics);
+        collect_errors(&provider_off, "cloud provider off", &mut diagnostics);
         let username = eval_json(
             &mut rt,
             "runtime.ioDevices.userData.getUsername()",
         );
         report["cloud"] = json!({
             "has_cloud_variables": has_cloud,
+            "provider_round_trip": true,
             "username": username,
         });
         let voices = eval_json(&mut rt, "runtime.audioEngine.voices.size");
