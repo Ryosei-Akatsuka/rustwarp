@@ -17,7 +17,7 @@ pub enum BlockTheme {
 }
 
 /// The four colors used to draw a block, including its field background.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BlockColors {
     pub primary: Color32,
     pub secondary: Color32,
@@ -548,6 +548,65 @@ impl Theme {
         match self.blocks {
             BlockTheme::Three | BlockTheme::HighContrast => self.block_palette(),
             _ => Theme::default().block_palette(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn more_category_colors_match_turbowarp_themes() {
+        // Three (default): reference/scratch-gui/src/lib/themes/blocks/three.js
+        for mode in [Mode::Light, Mode::Dark] {
+            let three = Theme::new(mode, Accent::Red, BlockTheme::Three).block_palette();
+            assert_eq!(
+                three.more,
+                BlockColors {
+                    primary: Color32::from_rgb(0xFF, 0x66, 0x80),
+                    secondary: Color32::from_rgb(0xFF, 0x4D, 0x6A),
+                    tertiary: Color32::from_rgb(0xFF, 0x33, 0x55),
+                    quaternary: Color32::from_rgb(0xFF, 0x33, 0x55),
+                }
+            );
+            assert_eq!(three.text, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+            assert_eq!(three.text_field, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+            assert_eq!(three.text_field_text, Color32::from_rgb(0x57, 0x5E, 0x75));
+        }
+
+        // Dark: reference/scratch-gui/src/lib/themes/blocks/dark.js
+        for mode in [Mode::Light, Mode::Dark] {
+            let dark = Theme::new(mode, Accent::Red, BlockTheme::Dark).block_palette();
+            assert_eq!(
+                dark.more,
+                BlockColors {
+                    primary: Color32::from_rgb(0x33, 0x14, 0x19),
+                    secondary: Color32::from_rgb(0x4C, 0x4C, 0x4C),
+                    tertiary: Color32::from_rgb(0xFF, 0x66, 0x80),
+                    quaternary: Color32::from_rgb(0xFF, 0x66, 0x80),
+                }
+            );
+            assert_eq!(dark.text, Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0xB3));
+            assert_eq!(dark.text_field, Color32::from_rgb(0x4C, 0x4C, 0x4C));
+            assert_eq!(dark.text_field_text, Color32::from_rgb(0xE5, 0xE5, 0xE5));
+        }
+
+        // HighContrast: reference/scratch-gui/src/lib/themes/blocks/high-contrast.js
+        for mode in [Mode::Light, Mode::Dark] {
+            let hc = Theme::new(mode, Accent::Red, BlockTheme::HighContrast).block_palette();
+            assert_eq!(
+                hc.more,
+                BlockColors {
+                    primary: Color32::from_rgb(0xFF, 0x99, 0xAA),
+                    secondary: Color32::from_rgb(0xFF, 0xCC, 0xD5),
+                    tertiary: Color32::from_rgb(0xFF, 0x33, 0x55),
+                    quaternary: Color32::from_rgb(0xFF, 0xE5, 0xEA),
+                }
+            );
+            assert_eq!(hc.text, Color32::from_rgb(0x00, 0x00, 0x00));
+            assert_eq!(hc.text_field, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+            assert_eq!(hc.text_field_text, Color32::from_rgb(0x00, 0x00, 0x00));
         }
     }
 }
