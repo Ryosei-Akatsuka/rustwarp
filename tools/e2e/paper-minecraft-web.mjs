@@ -42,6 +42,9 @@ const LOAD_TIMEOUT = Number(process.env.E2E_LOAD_TIMEOUT_MS ?? 420_000);
 const PROJECT_HOST = 'https://projects.scratch.mit.edu';
 const ASSET_HOST = 'https://assets.scratch.mit.edu';
 const METADATA_HOSTS = ['trampoline.turbowarp.org', 'trampoline.turbowarp.xyz'];
+// Optional cross-check against the pinned TurboWarp reference build (see docs/pixel-parity.md and
+// .github/workflows/verify.yml's `build-reference` job for how that build is produced).
+const REFERENCE_URL = process.env.PAPER_MINECRAFT_REFERENCE_URL ?? '';
 
 // Canonical comparison viewport (docs/pixel-parity.md) so the stage rect and the stage-header
 // button positions match the TurboWarp layout the pixel tests use.
@@ -64,6 +67,17 @@ const notes = [];
 function record(name, passed, detail = '') {
     results.push({name, passed, detail: typeof detail === 'string' ? detail : JSON.stringify(detail)});
     console.log(`${passed ? 'PASS' : 'FAIL'}  ${name}${detail ? ` — ${typeof detail === 'string' ? detail : JSON.stringify(detail)}` : ''}`);
+    return passed;
+}
+
+/**
+ * Records an informational result. A soft failure is shown in the table but does not fail the run:
+ * used for the TurboWarp cross-check, where an environment problem (reference build missing, its
+ * own CDN hiccup) must not gate RustWarp.
+ */
+function recordSoft(name, passed, detail = '') {
+    results.push({name, passed, soft: true, detail: typeof detail === 'string' ? detail : JSON.stringify(detail)});
+    console.log(`${passed ? 'PASS' : 'WARN'}  ${name}${detail ? ` — ${typeof detail === 'string' ? detail : JSON.stringify(detail)}` : ''}`);
     return passed;
 }
 
@@ -615,6 +629,70 @@ function installFrameTools() {
         }
         return out;
     };
+    /**
+     * Decodes every sound asset with the browser's own WAV decoder. This is the check that matters:
+     * a fetched-but-undecodable sound (truncated body, wrong container, CORS-tainted bytes) shows up
+     * here even when the network log is clean.
+     */
+    pm.soundAudit = async () => {
+        const runtime = window.vm?.runtime;
+        if (!runtime) return null;
+        const sounds = [];
+        for (const target of runtime.targets) {
+            if (target.isOriginal === false) continue;
+            for (const sound of target.getSounds?.() ?? []) sounds.push({target, sound});
+        }
+        const AudioCtor = window.OfflineAudioContext ?? window.webkitOfflineAudioContext ?? window.AudioContext;
+        const context = new AudioCtor(1, 1, 44100);
+        let decoded = 0;
+        let empty = 0;
+        let withoutAsset = 0;
+        const failures = [];
+        const shape = new Set();
+        for (const {target, sound} of sounds) {
+            const label = `${target.getName()}/${sound.name}`;
+            const data = sound.asset?.data;
+            const bytes = data?.byteLength ?? data?.length ?? 0;
+            if (!sound.asset) {
+                withoutAsset++;
+                if (failures.length < 12) failures.push(`${label}: no asset`);
+                continue;
+            }
+            if (!bytes) {
+                empty++;
+                if (failures.length < 12) failures.push(`${label}: empty asset`);
+                continue;
+            }
+            try {
+                const copy = new Uint8Array(bytes);
+                copy.set(data);
+                const buffer = await context.decodeAudioData(copy.buffer);
+                const valid = buffer.numberOfChannels > 0 && buffer.length > 0 && buffer.sampleRate > 0;
+                if (!valid) {
+                    if (failures.length < 12) failures.push(`${label}: decoded empty buffer`);
+                    continue;
+                }
+                decoded++;
+                shape.add(`${buffer.numberOfChannels}ch@${buffer.sampleRate}`);
+            } catch (error) {
+                if (failures.length < 12) failures.push(`${label}: ${error?.message ?? error}`);
+            }
+        }
+        try {
+            await context.close?.();
+        } catch {
+            // OfflineAudioContext has no close(); ignore.
+        }
+        return {
+            total: sounds.length,
+            decoded,
+            empty,
+            withoutAsset,
+            failed: sounds.length - decoded - empty - withoutAsset,
+            shapes: [...shape].sort(),
+            failures,
+        };
+    };
     pm.costumeAudit = () => {
         const runtime = window.vm?.runtime;
         if (!runtime) return null;
@@ -723,6 +801,138 @@ async function clickScratch(page, rect, x, y) {
     await sleep(400);
 }
 
+/**
+ * Optional TurboWarp cross-check. When `PAPER_MINECRAFT_REFERENCE_URL` points at the pinned
+ * reference build (`tools/pixeldiff/out/scratch-gui/build/editor.html#<id>`), the same project is
+ * loaded there and its splash frame statistics and error counts are compared with RustWarp's.
+ *
+ * The reference editor draws the stage with the same `scratch-render`, so `renderer.requestSnapshot`
+ * returns a frame of exactly the same native size (480x360) and the same RGBA statistics apply.
+ * Only gross divergences fail: the two builds sample the splash at slightly different animation
+ * phases, so `mean`/`sd` are compared with a wide tolerance and the colour count only has to be in
+ * the same order of magnitude.
+ */
+async function runReferenceComparison(browser, referenceUrl, rustwarpSplash) {
+    const info = {url: referenceUrl, ok: false};
+    const state = {pageErrors: [], consoleErrors: [], consoleWarnings: [], failedRequests: [], badResponses: [], assets: new Map()};
+    let page = null;
+    try {
+        const context = await browser.newContext({
+            viewport: VIEWPORT,
+            locale: 'en-US',
+            deviceScaleFactor: 1,
+            timezoneId: 'UTC',
+            colorScheme: 'light',
+            serviceWorkers: 'block',
+        });
+        page = await context.newPage();
+        page.setDefaultTimeout(TIMEOUT);
+        page.on('pageerror', error => state.pageErrors.push(error.message));
+        page.on('requestfailed', request => state.failedRequests.push({
+            url: request.url(), error: request.failure()?.errorText ?? '',
+        }));
+        page.on('response', response => {
+            const url = response.url();
+            if (response.status() >= 400) state.badResponses.push({url, status: response.status()});
+            if (url.startsWith(`${ASSET_HOST}/`)) {
+                const match = /\/internalapi\/asset\/([0-9a-f]{32}\.[a-z0-9]+)\//i.exec(url);
+                if (match && response.status() === 200) state.assets.set(match[1], true);
+            }
+        });
+        page.on('console', message => {
+            if (message.type() === 'error') state.consoleErrors.push(message.text());
+            else if (message.type() === 'warning') state.consoleWarnings.push(message.text());
+        });
+        await page.addInitScript(pageInit);
+        await page.addInitScript(installFrameTools);
+
+        await page.goto(referenceUrl, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+        const booted = await page
+            .waitForFunction(() => (window.vm?.runtime?.targets?.length ?? 0) > 1, undefined, {timeout: LOAD_TIMEOUT})
+            .then(() => true)
+            .catch(() => false);
+        info.booted = booted;
+        if (!booted) {
+            recordSoft('reference: TurboWarp loaded the project', false, `${referenceUrl} did not finish booting`);
+            return info;
+        }
+        // Wait for the same asset set the RustWarp pass enumerated.
+        const deadline = Date.now() + LOAD_TIMEOUT;
+        while (Date.now() < deadline) {
+            if (state.assets.size >= 700) break;
+            await sleep(1000);
+        }
+        info.assets = state.assets.size;
+        const info1 = await page.evaluate(() => window.__pm.vmState());
+        info.targets = info1?.targets;
+
+        const before = await page.evaluate(() => window.__pm.capture('reference-before-flag'));
+        // TurboWarp renders the green flag as an <img class="green-flag_green-flag_*"> in the stage header.
+        const flag = page.locator('img[class*="green-flag_"]').first();
+        let clicked = false;
+        try {
+            await flag.waitFor({state: 'visible', timeout: 30_000});
+            await flag.click();
+            clicked = true;
+        } catch {
+            // Fall back to the VM directly so the frame comparison still runs.
+            await page.evaluate(() => window.vm?.greenFlag?.());
+        }
+        info.clickedGreenFlag = clicked;
+        const started = await page
+            .waitForFunction(() => window.__pm.runStarts > 0 || (window.vm?.runtime?.threads?.length ?? 0) > 0, undefined, {timeout: 30_000})
+            .then(() => true)
+            .catch(() => false);
+        info.started = started;
+        await sleep(2500);
+        const splash = await page.evaluate(() => window.__pm.compare('reference-splash'));
+        info.splash = {
+            colors: splash.colors,
+            sd: splash.sd,
+            mean: splash.mean,
+            changedPx: splash.changedPx,
+        };
+        info.beforeFlag = {colors: before.colors, sd: before.sd};
+        info.errors = {page: state.pageErrors.length, console: state.consoleErrors.length};
+        info.consoleWarnings = state.consoleWarnings.length;
+        info.badResponses = state.badResponses.length;
+        info.failedRequests = state.failedRequests.length;
+        info.ok = true;
+
+        // Gross-divergence gate: the same static splash must produce a comparable frame.
+        const colorRatio = rustwarpSplash?.colors ? splash.colors / rustwarpSplash.colors : 0;
+        const sdRatio = rustwarpSplash?.sd ? splash.sd / rustwarpSplash.sd : 0;
+        const meanDelta = rustwarpSplash?.mean ? Math.abs(splash.mean - rustwarpSplash.mean) : 99;
+        record(
+            'reference: splash frame matches TurboWarp (colours/sd/mean)',
+            colorRatio > 0.5 && sdRatio > 0.7 && sdRatio < 1.4 && meanDelta < 20,
+            JSON.stringify({
+                rustwarp: rustwarpSplash && {colors: rustwarpSplash.colors, sd: rustwarpSplash.sd, mean: rustwarpSplash.mean},
+                reference: info.splash,
+                colorRatio: Number(colorRatio.toFixed(2)),
+                sdRatio: Number(sdRatio.toFixed(2)),
+                meanDelta: Number(meanDelta.toFixed(1)),
+            }),
+        );
+        recordSoft('reference: TurboWarp renders the title screen without errors',
+            state.pageErrors.length === 0 && state.consoleErrors.length === 0,
+            JSON.stringify({page: state.pageErrors.slice(0, 4), console: state.consoleErrors.slice(0, 4)}));
+        await writeFile(join(OUT, 'reference.json'), JSON.stringify(info, null, 2) + '\n');
+        if (page) {
+            const saved = await page.evaluate(() => window.__pm?.last?.dataUrl ?? null).catch(() => null);
+            if (saved) {
+                await writeFile(join(OUT, 'reference-frame.png'), Buffer.from(saved.slice(saved.indexOf(',') + 1), 'base64')).catch(() => {});
+            }
+        }
+    } catch (error) {
+        info.error = String(error?.message ?? error);
+        recordSoft('reference: TurboWarp cross-check completed', false, info.error);
+    } finally {
+        await page?.context?.().close().catch(() => {});
+    }
+    return info;
+}
+
 async function main() {
     await mkdir(OUT, {recursive: true});
     const manifest = await readProjectManifest();
@@ -749,6 +959,7 @@ async function main() {
     });
     let state = null;
     let page = null;
+    let splashStats = null;
     try {
         const context = await browser.newContext({
             viewport: VIEWPORT,
@@ -822,6 +1033,7 @@ async function main() {
 
         await sleep(2500);
         const splash = await page.evaluate(() => window.__pm.compare('splash'));
+        splashStats = splash;
         record('title screen: frame is not a single flat colour', splash.colors >= 32 && splash.sd > 4, `${splash.colors} colours, sd ${splash.sd}, mean ${splash.mean}`);
         record('title screen: frame changed after green flag', splash.changedPx > 500, `${splash.changedPx} px changed (${splash.changedGrid} grid cells)`);
         const beat = await page.evaluate(() => window.__pm.heartbeat(1600));
@@ -1089,26 +1301,11 @@ async function main() {
         const finalState = await page.evaluate(() => window.__pm.vmState());
         record('health: VM still running after gameplay', finalState.threads > 0, JSON.stringify({threads: finalState.threads, clones: finalState.clones, running: finalState.running}));
         record('health: clones created and managed', finalState.clones > 0, `${finalState.clones} clones`);
-        const soundAudit = await page.evaluate(async () => {
-            const runtime = window.vm?.runtime;
-            const sounds = [];
-            for (const target of runtime.targets) {
-                if (target.isOriginal === false) continue;
-                for (const sound of target.getSounds?.() ?? []) sounds.push({target, sound});
-            }
-            const sample = sounds.slice(0, 12);
-            const failures = [];
-            for (const {target, sound} of sample) {
-                try {
-                    const player = target.sprite?.soundBank?.soundPlayers?.[sound.soundId];
-                    if (player && typeof player._rwEnsureDecoded === 'function') await player._rwEnsureDecoded();
-                } catch (error) {
-                    failures.push(`${target.getName()}/${sound.name}: ${error?.message ?? error}`);
-                }
-            }
-            return {total: sounds.length, sampled: sample.length, failures};
-        });
-        record('health: sound buffers decode', soundAudit.failures.length === 0 && soundAudit.total === 90, JSON.stringify(soundAudit));
+        const soundAudit = await page.evaluate(() => window.__pm.soundAudit());
+        record('health: all 90 sound assets decode with the browser WAV decoder',
+            Boolean(soundAudit) && soundAudit.total === 90 && soundAudit.decoded === 90 &&
+                soundAudit.failed === 0 && soundAudit.empty === 0 && soundAudit.withoutAsset === 0,
+            JSON.stringify(soundAudit));
         const finalFrame = await page.evaluate(() => window.__pm.compare('final'));
         record('health: stage still updates at the end of the run', finalFrame.changedPx > 0, `${finalFrame.changedPx} px changed`);
 
@@ -1165,20 +1362,26 @@ async function main() {
                 await writeFile(join(OUT, 'final-frame.png'), Buffer.from(base64, 'base64')).catch(() => {});
             }
         }
-        await browser.close();
     }
+    // Optional TurboWarp cross-check: same project, same capture path, compared numerically.
+    if (REFERENCE_URL && splashStats) {
+        await runReferenceComparison(browser, REFERENCE_URL, splashStats);
+    }
+    await browser.close();
 
-    const failed = results.filter(result => !result.passed);
+    const failed = results.filter(result => !result.passed && !result.soft);
+    const warned = results.filter(result => !result.passed && result.soft);
     const summary = [
         `# Paper Minecraft (#${PROJECT_ID}) web E2E`,
         '',
         `- checks: ${results.length}`,
         `- passed: ${results.filter(result => result.passed).length}`,
         `- failed: ${failed.length}`,
+        `- informational warnings: ${warned.length}`,
         '',
         '| check | result | detail |',
         '| --- | --- | --- |',
-        ...results.map(result => `| ${result.name} | ${result.passed ? 'PASS' : 'FAIL'} | ${(result.detail ?? '').replace(/\|/g, '\\|').slice(0, 300)} |`),
+        ...results.map(result => `| ${result.name} | ${result.passed ? 'PASS' : (result.soft ? 'WARN' : 'FAIL')} | ${(result.detail ?? '').replace(/\|/g, '\\|').slice(0, 300)} |`),
         '',
         ...notes.map(note => `- ${note}`),
         '',

@@ -1,3 +1,38 @@
+# Paper Minecraft (real-project) E2E
+
+[`paper-minecraft-web.mjs`](paper-minecraft-web.mjs) loads griffpatch's **Paper Minecraft**
+(Scratch `#10128407`, 30 targets / 748 costumes / 90 sounds / 4.8 MB `project.json`) through the
+normal `/#10128407` hash route of the RustWarp web build and plays it, run by
+[`.github/workflows/paper-minecraft-web.yml`](../../.github/workflows/paper-minecraft-web.yml).
+
+It is the regression gate for the parts a small fixture cannot reach: the real trampoline metadata
+lookup, a 4.8 MB project JSON, 745 distinct remote assets, 31 vector + 717 bitmap skins, a project
+with ~15 000 blocks and 259 live clones.
+
+Checks:
+
+1. **Load** — metadata, `project.json` and every distinct asset fetched with HTTP 200; no 404/CORS/
+   failed request; every costume has asset bytes plus a renderer skin (0×0 only for the project's
+   own zero-area `viewBox` costume).
+2. **Green flag** — real click on the egui stage-header button; `PROJECT_RUN_START`, threads > 0,
+   and a heartbeat proving the runtime keeps stepping without a blocking step.
+3. **Title screen** — frame captured with `renderer.requestSnapshot` and reduced to RGBA numbers
+   (colour count, luminance mean/σ, 32×24 grid signature, pixel diff); hovering "New Game" must
+   redraw via the project's own hover-pop script.
+4. **Gameplay** — New Game → world options → Done, world generation (25 600-tile `_Level`),
+   `d`/`a` (`_sx = ±0.15` and position change), `w`/`Space` jump arc, world click (dig/place),
+   hotbar `2` (`_HeldInvID`), inventory `e` (`_Mode = "i"`), pause `p`.
+5. **Health** — VM alive, clones alive, all 90 WAVs decode through `decodeAudioData`, and zero
+   pageerror / unhandledrejection / VM runtime error / console.error / crash overlay.
+
+Frames are never judged by eye: statistics are computed in-page from the renderer's own pixels, and
+PNGs are only written as failure artifacts. `report.json` / `paper-minecraft.md` are uploaded with
+the workflow run.
+
+`compare-reference` re-runs the same project in the pinned TurboWarp build (shared with
+`verify.yml`) and compares the splash frame statistics numerically; its findings are recorded as
+`WARN` rows so a reference-build problem cannot fail the RustWarp gate.
+
 # Production E2E
 
 Real-browser checks against the deployed site (`https://rustwarp.1zworks.com/` by default),
