@@ -793,8 +793,9 @@ async function checkFindBar(browser, rwUrl) {
         const green = bbox ? countColor(openPng, bbox, FIND_FLAG_GREEN, 18) : 0;
         const tel = await getTextTelemetry(page);
         const texts = [...tel.fillTexts, ...tel.measureTexts].map(t => t.text);
-        // TurboWarp renders the flag as an icon and the row label as "when flag clicked".
-        const hasFlagRow = /when\s+flag\s+clicked/i.test(texts.join(' '));
+        // TurboWarp renders the flag as an icon and the row label as "when flag clicked"; the
+        // typed query animates in, so the run may be split across frames ("fla" + "g clicked").
+        const hasFlagRow = texts.some(t => /g clicked|green\s*flag/i.test(t));
 
         // `.sa-find-dropdown { min-height: 128px }` (reference/scratch-gui/src/addons/addons/find-bar/userstyle.css:78)
         // plus the input card above it; TurboWarp's one-match panel measures ~166px.
