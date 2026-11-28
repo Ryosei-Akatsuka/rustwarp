@@ -77,6 +77,16 @@ struct AssetSource {
 struct SpriteSource(String);
 
 #[derive(Clone)]
+struct SpriteFolderSource {
+    name: String,
+    sprite_ids: Vec<String>,
+}
+
+fn folder_confirm_id() -> Id {
+    Id::unique("rw-backpack-folder-confirm")
+}
+
+#[derive(Clone)]
 struct DraggedItem {
     id: u64,
     kind: Kind,
@@ -122,6 +132,32 @@ pub(crate) fn drag_asset(ctx: &Context, kind: Kind, target: &str, index: usize, 
 
 pub(crate) fn drag_sprite(ctx: &Context, target: &str) {
     DragAndDrop::set_payload(ctx, SpriteSource(target.to_owned()));
+}
+
+pub(crate) fn drag_sprite_folder(ctx: &Context, name: &str, sprite_ids: Vec<String>) {
+    DragAndDrop::set_payload(
+        ctx,
+        SpriteFolderSource {
+            name: name.to_owned(),
+            sprite_ids,
+        },
+    );
+}
+
+pub(crate) fn take_pending_folder_save(ctx: &Context) -> Option<(String, Vec<String>)> {
+    ctx.data_mut(|data| {
+        let pending = data.get_temp::<(String, Vec<String>)>(folder_confirm_id());
+        if pending.is_some() {
+            data.remove::<(String, Vec<String>)>(folder_confirm_id());
+        }
+        pending
+    })
+}
+
+pub(crate) fn save_sprites(ctx: &Context, sprite_ids: &[String]) {
+    for id in sprite_ids {
+        enqueue(ctx, "save", json!({ "kind": Kind::Sprite, "target": id }));
+    }
 }
 
 pub(crate) fn is_drop_area(ctx: &Context, pointer: Pos2) -> bool {
@@ -317,6 +353,7 @@ impl Backpack {
 
         let asset = DragAndDrop::payload::<AssetSource>(&ctx);
         let sprite = DragAndDrop::payload::<SpriteSource>(&ctx);
+        let folder = DragAndDrop::payload::<SpriteFolderSource>(&ctx);
         let (over, released) = ctx.input(|input| {
             (
                 input
@@ -337,6 +374,15 @@ impl Backpack {
                     "save",
                     json!({ "kind": Kind::Sprite, "target": sprite.0 }),
                 );
+                DragAndDrop::clear_payload(&ctx);
+            }
+            if let Some(folder) = &folder {
+                ctx.data_mut(|data| {
+                    data.insert_temp(
+                        folder_confirm_id(),
+                        (folder.name.clone(), folder.sprite_ids.clone()),
+                    );
+                });
                 DragAndDrop::clear_payload(&ctx);
             }
         }
@@ -361,7 +407,7 @@ impl Backpack {
         } else {
             self.tiles(ui, rect, theme, settings);
         }
-        if over && (asset.is_some() || sprite.is_some() || dragging_script) {
+        if over && (asset.is_some() || sprite.is_some() || folder.is_some() || dragging_script) {
             ui.painter()
                 .rect_filled(rect, 0, theme.drop_highlight.gamma_multiply(0.75));
         }
@@ -422,6 +468,8 @@ impl Backpack {
                                     bytes: item.thumbnail.clone(),
                                 }),
                                 placeholder: None,
+                                background_tint: None,
+                                collage: None,
                             };
                             let response = selector_item::draw_with_thumbnail_limit(
                                 ui,

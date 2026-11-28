@@ -20,6 +20,10 @@ pub struct ItemOptions<'a> {
     pub thumbnail: Option<ImageSource<'static>>,
     /// サムネイルが無いときの代わり。`None` なら灰色の四角。
     pub placeholder: Option<ImageSource<'static>>,
+    /// Folder / member tile background tint (`hsla(hue, 100%, 85%, 0.5)`).
+    pub background_tint: Option<Color32>,
+    /// Optional 2x2 collage thumbnails for collapsed folder tiles (up to 4 items).
+    pub collage: Option<[Option<ImageSource<'static>>; 4]>,
 }
 
 pub struct ItemResponse {
@@ -74,6 +78,9 @@ pub(crate) fn draw_with_thumbnail_limit(
         black_transparent(theme)
     };
     painter.rect_filled(rect, 8.0, fill);
+    if let Some(tint) = options.background_tint {
+        painter.rect_filled(rect, 8.0, tint);
+    }
 
     let inner = rect.shrink(2.0);
     // `.sprite-info`: padding 0.25rem (4px) + 10px line (~12px) = 20px;
@@ -85,12 +92,26 @@ pub(crate) fn draw_with_thumbnail_limit(
     );
     let info_area = Rect::from_min_max(Pos2::new(inner.left(), image_area.bottom()), inner.max);
 
-    // サムネイル（最大 32x32、中央）
+    // サムネイル（最大 32x32、中央）または折りたたみフォルダの 2x2 コラージュ
     let image_size = thumbnail_limit.map_or(image_area.size() * 0.95, |limit| {
         image_area.size().min(Vec2::splat(limit))
     });
     let image_rect = Rect::from_center_size(image_area.center(), image_size);
-    if let Some(source) = options.thumbnail.clone() {
+    if let Some(collage) = &options.collage {
+        let side = image_rect.width().min(image_rect.height());
+        if side > 1.0 {
+            let grid = Rect::from_center_size(image_area.center(), Vec2::splat(side));
+            let half = side * 0.5;
+            let offsets = [(0.0, 0.0), (half, 0.0), (0.0, half), (half, half)];
+            for (slot, (dx, dy)) in collage.iter().zip(offsets) {
+                if let Some(source) = slot.clone() {
+                    let quad =
+                        Rect::from_min_size(grid.min + Vec2::new(dx, dy), Vec2::splat(half));
+                    widgets::paint_image_contained_in(painter, quad, source);
+                }
+            }
+        }
+    } else if let Some(source) = options.thumbnail.clone() {
         if image_rect.width() > 0.0 && image_rect.height() > 0.0 {
             widgets::paint_image_contained_in(painter, image_rect, source);
         }

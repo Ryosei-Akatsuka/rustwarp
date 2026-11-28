@@ -76,6 +76,7 @@ export function installAddons(vm, host) {
     scripts.set("vol-slider", ({ addon }) => runtime.enableVolume(addon));
     scripts.set("debugger", ({ addon }) => runtime.enableDebugger(addon));
     scripts.set("editor-stepping", ({ addon }) => runtime.enableStepping(addon));
+    scripts.set("folders", ({ addon }) => runtime.enableFolders(addon));
     scripts.set("remove-sprite-confirm", ({ addon }) => {
         const remove = vm.deleteSprite;
         vm.deleteSprite = function (...args) {
@@ -218,6 +219,9 @@ export function installAddons(vm, host) {
                 record.addon.tab.dispatchEvent(new Event("mode-changed"));
                 run(record, true);
             }
+        },
+        isEnabled(id) {
+            return Boolean(records.get(id)?.enabled);
         },
         invoke: runtime.invoke,
         state: runtime.state,

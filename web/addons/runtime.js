@@ -2,9 +2,67 @@
 import * as pause from "./upstream/addons/debugger/module.js";
 import * as volume from "./upstream/addons/vol-slider/module.js";
 
+const FOLDER_DIVIDER = "//";
+const RESERVED_SPRITE_NAMES = ["_mouse_", "_stage_", "_edge_", "_myself_", "_random_"];
+
+export function getFolderFromName(name) {
+    if (typeof name !== "string") return null;
+    const idx = name.indexOf(FOLDER_DIVIDER);
+    if (idx <= 0) return null;
+    return name.slice(0, idx);
+}
+
+export function getNameWithoutFolder(name) {
+    if (typeof name !== "string") return "";
+    const idx = name.indexOf(FOLDER_DIVIDER);
+    if (idx <= 0) return name;
+    return name.slice(idx + FOLDER_DIVIDER.length);
+}
+
+export function ensureNotReservedSpriteName(name) {
+    if (name === "" || RESERVED_SPRITE_NAMES.includes(name)) return `${name}2`;
+    return name;
+}
+
+export function setFolderOfName(name, folder, isSprite = false) {
+    const base = getNameWithoutFolder(name);
+    const next = folder ? `${folder}${FOLDER_DIVIDER}${base}` : base;
+    return isSprite ? ensureNotReservedSpriteName(next) : next;
+}
+
+// Groups items sharing the same folder contiguously at the first occurrence of each folder,
+// preserving relative order (exact port of folders/userscript.js:fixOrderOfItemsInFolders).
+export function fixOrderOfItemsInFolders(items, getName) {
+    const buckets = new Map();
+    const order = [];
+    for (const item of items) {
+        const folder = getFolderFromName(getName(item));
+        if (folder === null) {
+            order.push({ folder: null, item });
+        } else {
+            let bucket = buckets.get(folder);
+            if (!bucket) {
+                bucket = [];
+                buckets.set(folder, bucket);
+                order.push({ folder, bucket });
+            }
+            bucket.push(item);
+        }
+    }
+    const result = [];
+    for (const entry of order) {
+        if (entry.folder === null) result.push(entry.item);
+        else result.push(...entry.bucket);
+    }
+    return result;
+}
+
 export function installEditorRuntime(vm, host) {
     const runtime = vm.runtime;
     let generation = 0;
+    let currentSpriteFolder = null;
+    let currentAssetFolder = null;
+    let foldersAddon = null;
     let gamepad = null;
     let gamepadComment;
     let storeGamepad;
@@ -164,6 +222,13 @@ export function installEditorRuntime(vm, host) {
         }
         case "storeGamepad":
             storeGamepad?.(gamepad?.gamepads.get(args.id), args.enabled);
+            break;
+        case "setCurrentFolder":
+            if (args.kind === "sprite") {
+                currentSpriteFolder = args.folder || null;
+            } else {
+                currentAssetFolder = args.folder || null;
+            }
             break;
         }
     }
@@ -346,6 +411,87 @@ export function installEditorRuntime(vm, host) {
             register("\u200B\u200Blog\u200B\u200B %s", "log");
             register("\u200B\u200Bwarn\u200B\u200B %s", "warn");
             register("\u200B\u200Berror\u200B\u200B %s", "error");
+        },
+        enableFolders(addon) {
+            foldersAddon = addon;
+            const isEnabled = () => Boolean(foldersAddon && !foldersAddon.self.disabled);
+            const fixSprites = () => {
+                const stage = runtime.targets.filter(t => t.isStage);
+                const sprites = runtime.targets.filter(t => !t.isStage);
+                const fixed = fixOrderOfItemsInFolders(sprites, t => t.getName());
+                runtime.targets = [...stage, ...fixed];
+            };
+            const fixCostumes = target => {
+                const current = target.sprite.costumes[target.currentCostume];
+                target.sprite.costumes = fixOrderOfItemsInFolders(target.sprite.costumes, c => c.name);
+                if (current) {
+                    const nextIdx = target.sprite.costumes.indexOf(current);
+                    if (nextIdx !== -1) target.currentCostume = nextIdx;
+                }
+            };
+            const fixSounds = target => {
+                target.sprite.sounds = fixOrderOfItemsInFolders(target.sprite.sounds, s => s.name);
+            };
+
+            const origInstallTargets = vm.installTargets.bind(vm);
+            vm.installTargets = function (targets, wholeProject, ...rest) {
+                if (isEnabled() && !wholeProject && currentSpriteFolder && Array.isArray(targets)) {
+                    for (const t of targets) {
+                        if (t && !t.isStage && t.sprite && getFolderFromName(t.sprite.name) === null) {
+                            t.sprite.name = setFolderOfName(t.sprite.name, currentSpriteFolder, true);
+                        }
+                    }
+                }
+                const res = origInstallTargets(targets, wholeProject, ...rest);
+                return Promise.resolve(res).then(val => {
+                    if (isEnabled() && !wholeProject) {
+                        fixSprites();
+                        vm.emitTargetsUpdate();
+                    }
+                    return val;
+                });
+            };
+
+            const origDuplicateSprite = vm.duplicateSprite.bind(vm);
+            vm.duplicateSprite = function (...args) {
+                return Promise.resolve(origDuplicateSprite(...args)).then(val => {
+                    if (isEnabled()) {
+                        fixSprites();
+                        vm.emitTargetsUpdate();
+                    }
+                    return val;
+                });
+            };
+
+            const sampleTarget = runtime.targets[0];
+            const TargetProto = sampleTarget ? Object.getPrototypeOf(sampleTarget) : null;
+            if (TargetProto && !TargetProto._rwFoldersPatched) {
+                TargetProto._rwFoldersPatched = true;
+                const origAddCostume = TargetProto.addCostume;
+                if (typeof origAddCostume === "function") {
+                    TargetProto.addCostume = function (costumeObject, optIndex) {
+                        if (isEnabled() && currentAssetFolder && costumeObject
+                            && getFolderFromName(costumeObject.name) === null) {
+                            costumeObject.name = setFolderOfName(costumeObject.name, currentAssetFolder, false);
+                        }
+                        const res = origAddCostume.call(this, costumeObject, optIndex);
+                        if (isEnabled()) fixCostumes(this);
+                        return res;
+                    };
+                }
+                const origAddSound = TargetProto.addSound;
+                if (typeof origAddSound === "function") {
+                    TargetProto.addSound = function (soundObject, optIndex) {
+                        if (isEnabled() && currentAssetFolder && soundObject
+                            && getFolderFromName(soundObject.name) === null) {
+                            soundObject.name = setFolderOfName(soundObject.name, currentAssetFolder, false);
+                        }
+                        const res = origAddSound.call(this, soundObject, optIndex);
+                        if (isEnabled()) fixSounds(this);
+                        return res;
+                    };
+                }
+            }
         },
     };
 }

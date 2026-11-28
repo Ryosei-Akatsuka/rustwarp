@@ -365,6 +365,7 @@ pub struct Editor {
     last_key: Option<(TargetId, usize)>,
     requested: Option<(TargetId, usize)>,
     demo_enabled: bool,
+    folders_enabled: bool,
     name_input_id: Id,
     #[cfg(target_arch = "wasm32")]
     test_load_sound: bool,
@@ -395,6 +396,7 @@ impl Default for Editor {
             last_key: None,
             requested: None,
             demo_enabled: demo_enabled_by_env(),
+            folders_enabled: false,
             name_input_id: Id::unique("rw_sound_name_input"),
             #[cfg(target_arch = "wasm32")]
             test_load_sound: false,
@@ -412,6 +414,13 @@ fn demo_enabled_by_env() -> bool {
     #[cfg(target_arch = "wasm32")]
     {
         false
+    }
+}
+
+fn split_folder_name(name: &str) -> (Option<&str>, &str) {
+    match name.find("//") {
+        Some(idx) if idx > 0 => (Some(&name[..idx]), &name[idx + 2..]),
+        _ => (None, name),
     }
 }
 
@@ -464,6 +473,10 @@ impl Editor {
 
     pub fn selected_index(&self) -> usize {
         self.selected
+    }
+
+    pub fn set_folders_enabled(&mut self, enabled: bool) {
+        self.folders_enabled = enabled;
     }
 
     /// サウンド一覧から選択が変わったときに呼ぶ。undo/redo・選択範囲をリセットする。
@@ -612,6 +625,11 @@ impl Editor {
             self.selected = sound.index;
         }
         let key = (sound.target_id.clone(), sound.index);
+        let display_name = if self.folders_enabled {
+            split_folder_name(&sound.name).1
+        } else {
+            sound.name.as_str()
+        };
         if self.last_key.as_ref() != Some(&key) {
             let keep_loaded = self
                 .loaded
@@ -620,7 +638,7 @@ impl Editor {
             self.reset_for_sound_change(keep_loaded);
             self.last_key = Some(key.clone());
             self.asset_id = Some(sound.asset_id.clone());
-            self.name_buffer.clone_from(&sound.name);
+            self.name_buffer = display_name.to_owned();
         }
 
         if sound.demo {
@@ -656,9 +674,11 @@ impl Editor {
             return;
         }
 
-        if !self.name_input_active && !self.name_input_focused(ui) && self.name_buffer != sound.name
+        if !self.name_input_active
+            && !self.name_input_focused(ui)
+            && self.name_buffer != display_name
         {
-            self.name_buffer = sound.name.clone();
+            self.name_buffer = display_name.to_owned();
         }
 
         let label = rw_i18n::t("gui.soundEditor.sound", "Sound");
@@ -1115,11 +1135,19 @@ impl Editor {
 
     fn rename(&mut self, rt: &mut dyn Runtime) {
         let Some(loaded) = &self.loaded else { return };
-        if self.name_buffer != loaded.name {
+        let next_name = if self.folders_enabled
+            && split_folder_name(&self.name_buffer).0.is_none()
+            && let Some(folder) = split_folder_name(&loaded.name).0
+        {
+            format!("{folder}//{}", self.name_buffer)
+        } else {
+            self.name_buffer.clone()
+        };
+        if next_name != loaded.name {
             send_json(
                 rt,
                 "renameSound",
-                &serde_json::json!([loaded.index, self.name_buffer, loaded.target]),
+                &serde_json::json!([loaded.index, next_name, loaded.target]),
             );
         }
     }

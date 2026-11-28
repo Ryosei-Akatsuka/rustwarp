@@ -199,6 +199,7 @@ struct CostumeKey {
 struct ActiveCostume {
     key: CostumeKey,
     loaded: bool,
+    full_name: String,
     last_name: String,
     pending_updates: VecDeque<ExpectedUpdate>,
 }
@@ -236,6 +237,7 @@ pub struct Editor {
     pub(crate) addon_settings: Option<std::sync::Arc<rw_addons::SettingsStore>>,
     pub(crate) onions: crate::onion::OnionSkins,
     addon_defaults: Option<rw_addons::paint::PaintDefaults>,
+    input_blocked: bool,
     pub(crate) document: Document,
     pub(crate) board: Rect,
     pub(crate) scene: Option<Scene>,
@@ -285,6 +287,7 @@ impl Default for Editor {
             addon_settings: None,
             onions: Default::default(),
             addon_defaults: None,
+            input_blocked: false,
             document: Document::default(),
             board: ARTBOARD,
             scene: None,
@@ -396,6 +399,7 @@ impl Editor {
         mut addons: Option<&mut rw_addons::Addons>,
     ) {
         self.addon_settings = rw_addons::Addons::settings_for(ui.ctx());
+        self.input_blocked = state.modals.blocks_input() || state.fullscreen;
         let costume = state.editing().and_then(|target| {
             let index = selected_index
                 .unwrap_or(target.current_costume)
@@ -458,6 +462,10 @@ impl Editor {
         };
         self.onions.update(state.editing(), layers, runtime);
         toolbar::show(self, ui, theme, onion);
+        let folders_enabled = self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|settings| settings.enabled("folders"));
         if let Some(active) = &mut self.active
             && active.loaded
             && self.name != active.last_name
@@ -467,12 +475,32 @@ impl Editor {
             if self.name.trim().is_empty() {
                 self.name.clone_from(&active.last_name);
             } else {
+                let existing_folder = folders_enabled
+                    .then(|| rw_addons::folders::split_name(&active.full_name).0)
+                    .flatten();
+                let next_full = if folders_enabled
+                    && rw_addons::folders::split_name(&self.name).0.is_none()
+                    && existing_folder.is_some()
+                {
+                    rw_addons::folders::set_folder_of_name(&self.name, existing_folder)
+                } else {
+                    self.name.clone()
+                };
                 raw(
                     runtime,
                     "renameCostume",
-                    json!([active.key.index, self.name, active.key.target]),
+                    json!([active.key.index, next_full, active.key.target]),
                 );
-                active.last_name.clone_from(&self.name);
+                active.full_name = next_full;
+                let displayed = if folders_enabled {
+                    rw_addons::folders::split_name(&active.full_name)
+                        .1
+                        .to_owned()
+                } else {
+                    active.full_name.clone()
+                };
+                self.name.clone_from(&displayed);
+                active.last_name = displayed;
             }
         }
         self.flush(runtime);
@@ -600,6 +628,15 @@ impl Editor {
             index,
             asset_id: costume.asset_id.clone(),
         };
+        let folders_enabled = self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|settings| settings.enabled("folders"));
+        let display_name = if folders_enabled {
+            rw_addons::folders::split_name(&costume.name).1
+        } else {
+            costume.name.as_str()
+        };
         let changed = self.active.as_ref().is_none_or(|active| active.key != key);
         if changed {
             self.commit_text();
@@ -610,11 +647,12 @@ impl Editor {
             let remembered = self.views.get(target).copied();
             self.reset_active_document(remembered);
             self.fit_next = remembered.is_none();
-            self.name.clone_from(&costume.name);
+            self.name = display_name.to_owned();
             self.active = Some(ActiveCostume {
                 key: key.clone(),
                 loaded: false,
-                last_name: costume.name.clone(),
+                full_name: costume.name.clone(),
+                last_name: display_name.to_owned(),
                 pending_updates: VecDeque::new(),
             });
             runtime.send(Command::GetCostumeAsset {
@@ -624,10 +662,11 @@ impl Editor {
         }
         if let Some(active) = &mut self.active
             && self.name == active.last_name
-            && active.last_name != costume.name
+            && (active.full_name != costume.name || active.last_name != display_name)
         {
-            self.name.clone_from(&costume.name);
-            active.last_name.clone_from(&costume.name);
+            self.name = display_name.to_owned();
+            active.full_name.clone_from(&costume.name);
+            active.last_name = display_name.to_owned();
         }
         if let Some((received, data_url)) = self.awaiting_asset.take()
             && received == key
@@ -1818,7 +1857,7 @@ impl Editor {
 
     pub(crate) fn keys(&mut self, ui: &mut Ui, visible: Rect) {
         use egui::{Key, Modifiers};
-        if ui.ctx().text_edit_focused() || self.text.is_some() {
+        if self.input_blocked || ui.ctx().text_edit_focused() || self.text.is_some() {
             return;
         }
         let mut action = None;

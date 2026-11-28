@@ -447,6 +447,29 @@ pub struct ContextMenuItem {
     pub dangerous: bool,
     pub bordered: bool,
     pub command: Command,
+    /// When `Some`, clicking returns `MenuResult::Local(tag)` without dispatching `command`.
+    pub local_action: Option<String>,
+}
+
+impl ContextMenuItem {
+    pub fn local(label: impl Into<String>, bordered: bool, action: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            dangerous: false,
+            bordered,
+            command: Command::Raw {
+                method: String::new(),
+                args_json: String::new(),
+            },
+            local_action: Some(action.into()),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub enum MenuResult {
+    Command(Command),
+    Local(String),
 }
 
 #[derive(Clone)]
@@ -472,27 +495,41 @@ pub fn open_context_menu(ui: &Ui, id: egui::Id, pos: Pos2, items: Vec<ContextMen
 }
 
 /// 開いていればメニューを描く。クリックされたコマンドはここで送る。
+#[allow(dead_code)]
 pub fn show_context_menu(
     ui: &Ui,
     id: egui::Id,
     theme: &Theme,
     rt: &mut dyn Runtime,
 ) -> Option<Command> {
+    match show_context_menu_ext(ui, id, theme, rt) {
+        Some(MenuResult::Command(cmd)) => Some(cmd),
+        _ => None,
+    }
+}
+
+/// 開いていればメニューを描く。通常コマンドは送信し、ローカルアクションはそのまま返す。
+pub fn show_context_menu_ext(
+    ui: &Ui,
+    id: egui::Id,
+    theme: &Theme,
+    rt: &mut dyn Runtime,
+) -> Option<MenuResult> {
     let menu = ui.data(|d| d.get_temp::<OpenContextMenu>(id))?;
     let ctx = ui.ctx().clone();
-    let mut selected = None;
+    let mut selected: Option<MenuResult> = None;
+    let rtl = rw_i18n::is_rtl();
     let area = egui::Area::new(id.with("area"))
         .order(egui::Order::Foreground)
         .fixed_pos(menu.pos)
         .show(&ctx, |ui| {
-            // `.context-menu { min-width: 130px; }`。Area の available_width は
-            // egui の既定サイズ (600px) になるので、中身の幅から決める。
+            // `.context-menu { min-width: 130px; }`, `.sa-folders-contextmenu-item { max-width: 250px; }`.
             let text_width = menu
                 .items
                 .iter()
                 .map(|item| text::measure(ui.ctx(), &item.label, TextStyle::gui(13.6)).x)
                 .fold(0.0_f32, f32::max);
-            let width = (text_width + 24.0).max(130.0);
+            let width = (text_width + 24.0).clamp(130.0, 250.0);
             ui.set_min_width(width);
             egui::Frame::NONE
                 .fill(theme.ui_white)
@@ -535,27 +572,38 @@ pub fn show_context_menu(
                         } else {
                             theme.text_primary
                         };
-                        draw_text(
-                            ui.painter(),
-                            Pos2::new(rect.left() + 12.0, rect.center().y),
-                            Align2::LEFT_CENTER,
+                        let layout = text::layout(
+                            ui.ctx(),
                             &item.label,
-                            13.6,
-                            color,
-                            false,
+                            TextStyle::gui(13.6),
+                            Overflow::Ellipsis((width - 24.0).max(20.0)),
                         );
+                        let pos = if rtl {
+                            Pos2::new(
+                                (rect.right() - 12.0 - layout.size.x).max(rect.left() + 12.0),
+                                rect.center().y - layout.size.y * 0.5,
+                            )
+                        } else {
+                            Pos2::new(rect.left() + 12.0, rect.center().y - layout.size.y * 0.5)
+                        };
+                        layout.paint(ui.painter(), pos, color);
                         if response.clicked() {
-                            selected = Some(item.command.clone());
+                            selected = Some(match &item.local_action {
+                                Some(action) => MenuResult::Local(action.clone()),
+                                None => MenuResult::Command(item.command.clone()),
+                            });
                         }
                     }
                 });
         });
     let menu_rect = area.response.rect;
     let pass = ctx.cumulative_pass_nr();
-    if let Some(command) = selected {
-        rt.send(command.clone());
+    if let Some(result) = selected {
+        if let MenuResult::Command(command) = &result {
+            rt.send(command.clone());
+        }
         ui.data_mut(|d| d.remove::<OpenContextMenu>(id));
-        return Some(command);
+        return Some(result);
     }
     // 開いたフレームのクリックでは閉じない。
     if pass > menu.pass {

@@ -32,12 +32,13 @@
 
 use egui::{CornerRadius, Pos2, Rect, Ui};
 use rw_bridge::Runtime;
-use rw_core::{AppState, Target};
+use rw_core::AppState;
 #[cfg(not(target_arch = "wasm32"))]
-use rw_core::{Costume, Sound};
+use rw_core::{Costume, Sound, Target};
 use rw_theme::{Theme, metrics};
 
 pub(crate) mod action_menu;
+pub(crate) mod folders_ui;
 pub(crate) mod selector_item;
 mod sprite_info;
 mod sprite_list;
@@ -77,10 +78,15 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
 
     thumbnails::request_visible(ui.ctx(), state, rt);
 
-    // ステージ以外のスプライト参照とインデックス（毎フレームの Target 二重クローンを回避）。
-    let sprites: Vec<&Target> = state.targets.iter().filter(|t| !t.is_stage).collect();
+    // ステージ以外のスプライトインデックス（state を可変参照で sprite_list へ渡せるように分離）。
+    let sprite_indices: Vec<usize> = state
+        .targets
+        .iter()
+        .enumerate()
+        .filter_map(|(i, t)| (!t.is_stage).then_some(i))
+        .collect();
     let stage_index = state.targets.iter().position(|t| t.is_stage);
-    let editing = state.editing().filter(|t| !t.is_stage);
+    let editing = state.editing().filter(|t| !t.is_stage).cloned();
 
     let content = full;
     if content.width() <= 100.0 || content.height() <= 20.0 {
@@ -110,6 +116,10 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         );
         (selector_rect, stage_rect)
     };
+    crate::drop_zones::DropZones::update(ui.ctx(), |zones| {
+        zones.sprite_selector = Some(selector_rect);
+        zones.stage_selector = Some(stage_rect);
+    });
 
     // sprite-selector: 上角丸 8、1px の枠、下は枠なし、背景 ui-secondary。
     let outer_radius = CornerRadius {
@@ -139,18 +149,10 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         inner.min,
         egui::vec2(inner.width(), sprite_info::HEIGHT.min(inner.height())),
     );
-    sprite_info::show(ui, info_rect, editing, rt, theme);
+    sprite_info::show(ui, info_rect, editing.as_ref(), rt, theme);
 
     let list_rect = Rect::from_min_max(Pos2::new(inner.left(), info_rect.bottom()), inner.max);
-    sprite_list::show(
-        ui,
-        list_rect,
-        &sprites,
-        state.editing_target.as_deref(),
-        state,
-        rt,
-        theme,
-    );
+    sprite_list::show(ui, list_rect, &sprite_indices, state, rt, theme);
     crate::backpack::accept(ui.ctx(), selector_rect, None, &[crate::backpack::Kind::Sprite], None);
 
     // 追加ボタン（LTR: `bottom: .75rem; right: 1rem;`, RTL: `left: 1rem;`）

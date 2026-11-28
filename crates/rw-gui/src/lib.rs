@@ -2,6 +2,7 @@
 
 pub mod asset_list;
 pub mod backpack;
+pub mod drop_zones;
 pub mod menu_bar;
 pub mod modals;
 pub mod stage_header;

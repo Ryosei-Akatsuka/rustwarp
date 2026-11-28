@@ -146,12 +146,19 @@ fn row_primary(
             Vec2::new(InputStyle::NORMAL.width, 32.0),
         )
     };
-    let name = target.map(|t| t.name.as_str()).unwrap_or("");
+    let folders_enabled = rw_addons::Addons::settings_for(ui.ctx())
+        .as_deref()
+        .is_some_and(|settings| settings.enabled("folders"));
+    let (existing_folder, display_name) = match target {
+        Some(t) if folders_enabled => rw_addons::folders::split_name(&t.name),
+        Some(t) => (None, t.name.as_str()),
+        None => (None, ""),
+    };
     let events = buffered_input(
         ui,
         ui.make_persistent_id(("sprite_name", id)),
         name_rect,
-        name,
+        display_name,
         &rw_i18n::t("gui.SpriteInfo.spritePlaceholder", "Name"),
         InputStyle::NORMAL,
         disabled,
@@ -160,16 +167,25 @@ fn row_primary(
     if let Some(value) = events.submitted
         && let Some(target) = target
         && !value.is_empty()
-        && value != target.name
     {
-        rt.send(raw(
-            "renameSprite",
-            format!(
-                "[{},{}]",
-                json_string(&target.id),
-                json_string(&value)
-            ),
-        ));
+        let final_name = if folders_enabled
+            && rw_addons::folders::split_name(&value).0.is_none()
+            && existing_folder.is_some()
+        {
+            rw_addons::folders::set_folder_of_sprite_name(&value, existing_folder)
+        } else {
+            value
+        };
+        if final_name != target.name {
+            rt.send(raw(
+                "renameSprite",
+                format!(
+                    "[{},{}]",
+                    json_string(&target.id),
+                    json_string(&final_name)
+                ),
+            ));
+        }
     }
 
     // x / y（ステージが small 以外のときアイコン付き）

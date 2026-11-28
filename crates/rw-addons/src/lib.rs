@@ -298,6 +298,13 @@ impl Addons {
         }
     }
 
+    pub fn set_current_folder(kind: &str, folder: Option<&str>) {
+        Platform::new().invoke(
+            "setCurrentFolder",
+            &serde_json::json!({ "kind": kind, "folder": folder }),
+        );
+    }
+
     pub fn set_browser_fullscreen(&self, enabled: bool) {
         self.invoke(
             "browserFullscreen",

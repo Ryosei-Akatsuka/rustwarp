@@ -1,15 +1,17 @@
 //! `components/sprite-selector/sprite-list.jsx`。
 //!
-//! 5 列のスプライトタイル。ドラッグで並べ替え（`reorderTarget`）、
-//! 右クリックで複製 / 書き出し / 削除。
+//! 5 列のスプライトタイル。ドラッグで並べ替え（`reorderTarget` / `folders`）、
+//! 右クリックで複製 / 書き出し / 削除 / フォルダ操作。
 
 use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
+use rw_addons::folders::{self, DisplayItem};
 use rw_bridge::Runtime;
-use rw_core::{AppState, Command, Target};
+use rw_core::{AppState, Command, ConfirmRequest};
 use rw_theme::Theme;
 
+use super::folders_ui::{self, FolderTargetKind};
 use super::selector_item::{self, ItemOptions};
-use super::widgets::{self, json_string, raw};
+use super::widgets::{self, MenuResult, json_string, raw};
 use super::{ContextMenuItem, thumbnails};
 
 const MARGIN: f32 = 4.0;
@@ -23,17 +25,22 @@ struct ScrollState {
 
 #[derive(Clone, Default)]
 struct DragState {
-    from: usize,
+    from_display: usize,
     active: bool,
     pos: Pos2,
+}
+
+#[derive(Clone)]
+struct PendingBackpackConfirm {
+    request_id: u64,
+    sprite_ids: Vec<String>,
 }
 
 pub fn show(
     ui: &mut Ui,
     list_rect: Rect,
-    sprites: &[&Target],
-    selected: Option<&str>,
-    state: &AppState,
+    sprite_indices: &[usize],
+    state: &mut AppState,
     rt: &mut dyn Runtime,
     theme: &Theme,
 ) {
@@ -41,16 +48,129 @@ pub fn show(
         return;
     }
     let settings = rw_addons::Addons::settings_for(ui.ctx());
+    let folders_enabled = settings
+        .as_deref()
+        .is_some_and(|settings| settings.enabled("folders"));
     let search_id = ui.make_persistent_id("sprite-list-search");
-    let (list_rect, query) = if settings.as_deref().is_some_and(|settings| settings.enabled("search-sprites")) {
-        show_search(ui, list_rect, search_id, theme)
+    let (list_rect, query) =
+        if settings.as_deref().is_some_and(|settings| settings.enabled("search-sprites")) {
+            show_search(ui, list_rect, search_id, theme)
+        } else {
+            ui.data_mut(|data| data.remove::<String>(search_id));
+            (list_rect, String::new())
+        };
+
+    // Snapshot minimal sprite metadata so `state` can be mutated cleanly for modals.
+    struct SpriteEntry {
+        id: String,
+        name: String,
+        current_costume: usize,
+    }
+    let sprites: Vec<SpriteEntry> = sprite_indices
+        .iter()
+        .filter_map(|&idx| state.targets.get(idx))
+        .map(|t| SpriteEntry {
+            id: t.id.clone(),
+            name: t.name.clone(),
+            current_costume: t.current_costume,
+        })
+        .collect();
+
+    let selected = state.editing_target.clone();
+    let selected_folder = selected
+        .as_deref()
+        .and_then(|sel| sprites.iter().find(|s| s.id == sel))
+        .and_then(|s| folders::split_name(&s.name).0)
+        .map(ToOwned::to_owned);
+
+    let pane_id = ui.make_persistent_id("rw_folders_sprites");
+    let mut pane = folders_ui::load_pane_state(
+        ui,
+        pane_id,
+        state.thumbnail_project_gen,
+        selected.clone(),
+        selected_folder.as_deref(),
+    );
+    folders_ui::poll_folder_prompt(state, &mut pane, rt);
+
+    // Handle backpack folder drop confirmation if user dragged a folder onto Backpack.
+    let bp_confirm_id = ui.make_persistent_id("rw_backpack_folder_confirm_req");
+    if let Some((folder_name, sprite_ids)) = crate::backpack::take_pending_folder_save(ui.ctx()) {
+        let title = rw_i18n::addon_msg_or("folders/confirm-backpack-title", "Save Folder");
+        let translated = rw_i18n::addon_msg_args(
+            "folders/confirm-backpack-message",
+            &[("folder", &folder_name)],
+        );
+        let message = if translated.is_empty() || translated == "folders/confirm-backpack-message" {
+            format!("Save entire folder \"{folder_name}\" to backpack?")
+        } else {
+            translated
+        };
+        let req_id = state.modals.request_confirm(ConfirmRequest {
+            id: 0,
+            title: title.to_owned(),
+            message,
+            confirm_label: rw_i18n::t("gui.prompt.ok", "OK"),
+            danger: false,
+        });
+        ui.data_mut(|d| {
+            d.insert_temp(
+                bp_confirm_id,
+                PendingBackpackConfirm {
+                    request_id: req_id,
+                    sprite_ids,
+                },
+            )
+        });
+    }
+    if let Some(pending) = ui.data(|d| d.get_temp::<PendingBackpackConfirm>(bp_confirm_id)) {
+        if let Some(outcome) = state.modals.take_confirm_result() {
+            if outcome.id == pending.request_id {
+                if outcome.confirmed {
+                    crate::backpack::save_sprites(ui.ctx(), &pending.sprite_ids);
+                }
+                ui.data_mut(|d| d.remove::<PendingBackpackConfirm>(bp_confirm_id));
+            }
+        } else if !state.modals.is_open(rw_core::ModalKind::Confirm) {
+            ui.data_mut(|d| d.remove::<PendingBackpackConfirm>(bp_confirm_id));
+        }
+    }
+
+    let names: Vec<&str> = sprites.iter().map(|s| s.name.as_str()).collect();
+    let display_items = if let Some(settings) = settings.as_deref() {
+        settings.folder_display_items(&names, &pane.open_folders)
     } else {
-        ui.data_mut(|data| data.remove::<String>(search_id));
-        (list_rect, String::new())
+        names
+            .iter()
+            .enumerate()
+            .map(|(real_index, &name)| DisplayItem::Item {
+                real_index,
+                label: name.to_owned(),
+                in_folder: None,
+            })
+            .collect()
     };
-    let visible: Vec<_> = sprites.iter().enumerate().filter(|(_, sprite)| {
-        query.is_empty() || sprite.name.to_lowercase().contains(&query)
-    }).collect();
+    let all_folders = folders::all_folder_names(&display_items);
+
+    let visible: Vec<(usize, &DisplayItem)> = display_items
+        .iter()
+        .enumerate()
+        .filter(|(_, item)| {
+            if query.is_empty() {
+                return true;
+            }
+            match item {
+                DisplayItem::Item { label, .. } => label.to_lowercase().contains(&query),
+                DisplayItem::Folder { name, open, .. } => {
+                    name.to_lowercase().contains(&query)
+                        || folders_ui::folder_details(*open)
+                            .to_lowercase()
+                            .contains(&query)
+                }
+            }
+        })
+        .collect();
+
     let scroll_id = ui.make_persistent_id("sprite_list_scroll");
     let drag_id = ui.make_persistent_id("sprite_list_drag");
     let menu_id = egui::Id::unique("rw_sprite_context_menu");
@@ -83,9 +203,9 @@ pub fn show(
     let mut drag_from: Option<usize> = None;
 
     let rtl = rw_i18n::is_rtl();
-    for (display, &(index, sprite)) in visible.iter().enumerate() {
-        let col = display % columns;
-        let row = display / columns;
+    for (vis_idx, &(disp_idx, display_item)) in visible.iter().enumerate() {
+        let col = vis_idx % columns;
+        let row = vis_idx / columns;
         let x = if rtl {
             list_rect.right() - 2.0 * MARGIN - tile_w - col as f32 * step_x
         } else {
@@ -96,129 +216,296 @@ pub fn show(
         if rect.bottom() < list_rect.top() || rect.top() > list_rect.bottom() {
             continue;
         }
-        let item_id = ui.make_persistent_id(("sprite_tile", &sprite.id));
-        let thumbnail = thumbnails::source(state, &sprite.id, sprite.current_costume);
-        let options = ItemOptions {
-            name: &sprite.name,
-            details: None,
-            number: None,
-            selected: selected == Some(sprite.id.as_str()),
-            show_delete: settings.as_deref()
-                .is_none_or(|settings| settings.show_asset_delete(rw_addons::theme::AssetKind::Sprite)),
-            thumbnail,
-            placeholder: None,
-        };
-        let item = selector_item::draw(ui, &painter, rect, item_id, &options, theme);
 
-        if item.delete_clicked {
-            rt.send(raw(
-                "deleteSprite",
-                format!("[{}]", json_string(&sprite.id)),
-            ));
-            continue;
-        }
-        let menu_position = if index == 0 && crate::take_pixel_action(ui.ctx(), "context-sprite") {
-            Some(rect.center())
-        } else if item.response.secondary_clicked() {
-            ui.ctx().pointer_interact_pos()
-        } else {
-            None
-        };
-        if let Some(pos) = menu_position {
-            let id = sprite.id.clone();
-            super::widgets::open_context_menu(
-                ui,
-                menu_id,
-                pos,
-                vec![
-                    ContextMenuItem {
-                        label: rw_i18n::t(
-                            "gui.spriteSelectorItem.contextMenuDuplicate",
-                            "duplicate",
-                        ),
-                        dangerous: false,
-                        bordered: false,
-                        command: raw("duplicateSprite", format!("[{}]", json_string(&id))),
-                    },
-                    ContextMenuItem {
-                        label: rw_i18n::t("gui.spriteSelectorItem.contextMenuExport", "export"),
-                        dangerous: false,
-                        bordered: false,
-                        command: raw("exportSprite", format!("[{}]", json_string(&id))),
-                    },
-                    ContextMenuItem {
-                        label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDelete", "delete"),
-                        dangerous: true,
-                        bordered: true,
-                        command: raw("deleteSprite", format!("[{}]", json_string(&id))),
-                    },
-                ],
-            );
-        }
-        if item.response.drag_started() {
-            crate::backpack::drag_sprite(ui.ctx(), &sprite.id);
-            drag = DragState {
-                from: index,
-                active: true,
-                pos: rect.center(),
-            };
-            drag_from = Some(index);
-        }
-        if item.response.dragged()
-            && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
-        {
-            drag.pos = p;
-            drag.active = true;
-            drag_from = Some(drag.from);
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        }
-        if item.response.drag_stopped()
-            && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
-        {
-            let target = visible[index_at(p, list_rect, scroll.offset, tile_w, visible.len())].0;
-            if !crate::backpack::is_drop_area(ui.ctx(), p) && target != drag.from {
-                // scratch-gui: ステージを数えないよう +1 した 1 始まりの index。
-                rt.send(raw(
-                    "reorderTarget",
-                    format!(
-                        "[{},{}]",
-                        drag.from + 1,
-                        target + 1
-                    ),
-                ));
-            }
-            drag.active = false;
-        }
-        if item.response.clicked() && !item.response.dragged() {
-            if ui.input(|input| input.modifiers.shift) {
-                rw_addons::Addons::move_sprite_to_front(ui.ctx(), &sprite.id);
-            }
-            rt.send(Command::SetEditingTarget {
-                id: sprite.id.clone(),
-            });
-        }
-        crate::backpack::accept(
-            ui.ctx(), rect.intersect(list_rect), Some(&sprite.id),
-            &[crate::backpack::Kind::Costume, crate::backpack::Kind::Sound, crate::backpack::Kind::Script],
-            Some(egui::pos2(30.0 / 0.675, 30.0 / 0.675)),
-        );
+        match display_item {
+            DisplayItem::Folder {
+                name,
+                occurrence,
+                open,
+                members,
+            } => {
+                let item_id = ui.make_persistent_id(("sprite_folder", name, occurrence));
+                let details = folders_ui::folder_details(*open);
+                let (thumbnail, collage) = if *open {
+                    (Some(folders::folder_icon()), None)
+                } else {
+                    let mut slots = [None, None, None, None];
+                    for (slot, &member_idx) in slots.iter_mut().zip(members.iter().take(4)) {
+                        if let Some(sp) = sprites.get(member_idx) {
+                            *slot = thumbnails::source(state, &sp.id, sp.current_costume);
+                        }
+                    }
+                    (None, Some(slots))
+                };
+                let options = ItemOptions {
+                    name,
+                    details: Some(details),
+                    number: None,
+                    selected: false,
+                    show_delete: false,
+                    thumbnail,
+                    placeholder: None,
+                    background_tint: Some(folders::folder_color(name)),
+                    collage,
+                };
+                let item = selector_item::draw(ui, &painter, rect, item_id, &options, theme);
 
-        // ドラッグ中のドロップ先ハイライト
-        if drag.active && drag_from.is_some() {
-            if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
-                let target = index_at(p, list_rect, scroll.offset, tile_w, visible.len());
-                if target == display {
-                    painter.rect_stroke(
-                        rect.expand(2.0),
-                        10.0,
-                        Stroke::new(2.0, theme.looks_secondary),
-                        StrokeKind::Outside,
-                    );
+                if item.response.secondary_clicked()
+                    && let Some(pos) = ui.ctx().pointer_interact_pos()
+                {
+                    folders_ui::open_folder_context_menu(ui, menu_id, pos, name);
+                }
+                if item.response.drag_started() {
+                    let ids: Vec<String> = members
+                        .iter()
+                        .filter_map(|&idx| sprites.get(idx).map(|s| s.id.clone()))
+                        .collect();
+                    crate::backpack::drag_sprite_folder(ui.ctx(), name, ids);
+                    drag = DragState {
+                        from_display: disp_idx,
+                        active: true,
+                        pos: rect.center(),
+                    };
+                    drag_from = Some(disp_idx);
+                }
+                if item.response.dragged()
+                    && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+                {
+                    drag.pos = p;
+                    drag.active = true;
+                    drag_from = Some(drag.from_display);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+                if item.response.drag_stopped()
+                    && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+                {
+                    let target_vis = index_at(p, list_rect, scroll.offset, tile_w, visible.len());
+                    let target_disp = visible[target_vis].0;
+                    if !crate::backpack::is_drop_area(ui.ctx(), p)
+                        && target_disp != drag.from_display
+                        && let Some(plan) = folders::plan_reorder(
+                            &display_items,
+                            sprites.len(),
+                            drag.from_display,
+                            target_disp,
+                        )
+                    {
+                        folders_ui::send_folder_reorder(rt, FolderTargetKind::Sprite, None, &plan);
+                    }
+                    drag.active = false;
+                }
+                if item.response.clicked() && !item.response.dragged() {
+                    if !pane.open_folders.remove(name) {
+                        pane.open_folders.insert(name.clone());
+                    }
+                    ui.ctx().request_repaint();
+                }
+
+                if drag.active && drag_from.is_some() {
+                    if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                        let target_vis =
+                            index_at(p, list_rect, scroll.offset, tile_w, visible.len());
+                        if target_vis == vis_idx {
+                            painter.rect_stroke(
+                                rect.expand(2.0),
+                                10.0,
+                                Stroke::new(2.0, theme.looks_secondary),
+                                StrokeKind::Outside,
+                            );
+                        }
+                    }
+                    if drag.from_display == disp_idx {
+                        painter.rect_filled(
+                            rect,
+                            8.0,
+                            Color32::from_rgba_unmultiplied(0, 0, 0, 38),
+                        );
+                    }
                 }
             }
-            // 元の場所は 15% の黒（`.placeholder > .sprite`）
-            if drag.from == index {
-                painter.rect_filled(rect, 8.0, Color32::from_rgba_unmultiplied(0, 0, 0, 38));
+            DisplayItem::Item {
+                real_index,
+                label,
+                in_folder,
+            } => {
+                let Some(sprite) = sprites.get(*real_index) else {
+                    continue;
+                };
+                let item_id = ui.make_persistent_id(("sprite_tile", &sprite.id));
+                let thumbnail = thumbnails::source(state, &sprite.id, sprite.current_costume);
+                let options = ItemOptions {
+                    name: label,
+                    details: None,
+                    number: None,
+                    selected: selected.as_deref() == Some(sprite.id.as_str()),
+                    show_delete: settings.as_deref().is_none_or(|settings| {
+                        settings.show_asset_delete(rw_addons::theme::AssetKind::Sprite)
+                    }),
+                    thumbnail,
+                    placeholder: None,
+                    background_tint: in_folder.as_deref().map(folders::folder_color),
+                    collage: None,
+                };
+                let item = selector_item::draw(ui, &painter, rect, item_id, &options, theme);
+
+                if item.delete_clicked {
+                    rt.send(raw(
+                        "deleteSprite",
+                        format!("[{}]", json_string(&sprite.id)),
+                    ));
+                    continue;
+                }
+                let menu_position =
+                    if *real_index == 0 && crate::take_pixel_action(ui.ctx(), "context-sprite") {
+                        Some(rect.center())
+                    } else if item.response.secondary_clicked() {
+                        ui.ctx().pointer_interact_pos()
+                    } else {
+                        None
+                    };
+                if let Some(pos) = menu_position {
+                    let id = sprite.id.clone();
+                    let mut items = vec![
+                        ContextMenuItem {
+                            label: rw_i18n::t(
+                                "gui.spriteSelectorItem.contextMenuDuplicate",
+                                "duplicate",
+                            ),
+                            dangerous: false,
+                            bordered: false,
+                            command: raw("duplicateSprite", format!("[{}]", json_string(&id))),
+                            local_action: None,
+                        },
+                        ContextMenuItem {
+                            label: rw_i18n::t("gui.spriteSelectorItem.contextMenuExport", "export"),
+                            dangerous: false,
+                            bordered: false,
+                            command: raw("exportSprite", format!("[{}]", json_string(&id))),
+                            local_action: None,
+                        },
+                        ContextMenuItem {
+                            label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDelete", "delete"),
+                            dangerous: true,
+                            bordered: true,
+                            command: raw("deleteSprite", format!("[{}]", json_string(&id))),
+                            local_action: None,
+                        },
+                    ];
+                    if folders_enabled {
+                        folders_ui::append_asset_folder_menu_items(
+                            &mut items,
+                            in_folder.as_deref(),
+                            &all_folders,
+                            &id,
+                        );
+                    }
+                    super::widgets::open_context_menu(ui, menu_id, pos, items);
+                }
+                if item.response.drag_started() {
+                    crate::backpack::drag_sprite(ui.ctx(), &sprite.id);
+                    drag = DragState {
+                        from_display: disp_idx,
+                        active: true,
+                        pos: rect.center(),
+                    };
+                    drag_from = Some(disp_idx);
+                }
+                if item.response.dragged()
+                    && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+                {
+                    drag.pos = p;
+                    drag.active = true;
+                    drag_from = Some(drag.from_display);
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+                if item.response.drag_stopped()
+                    && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+                {
+                    let target_vis = index_at(p, list_rect, scroll.offset, tile_w, visible.len());
+                    let target_disp = visible[target_vis].0;
+                    if !crate::backpack::is_drop_area(ui.ctx(), p)
+                        && target_disp != drag.from_display
+                    {
+                        if folders_enabled {
+                            if let Some(plan) = folders::plan_reorder(
+                                &display_items,
+                                sprites.len(),
+                                drag.from_display,
+                                target_disp,
+                            ) {
+                                folders_ui::send_folder_reorder(
+                                    rt,
+                                    FolderTargetKind::Sprite,
+                                    None,
+                                    &plan,
+                                );
+                            }
+                        } else if let (
+                            Some(DisplayItem::Item {
+                                real_index: from_real,
+                                ..
+                            }),
+                            Some(DisplayItem::Item {
+                                real_index: to_real,
+                                ..
+                            }),
+                        ) = (
+                            display_items.get(drag.from_display),
+                            display_items.get(target_disp),
+                        ) && from_real != to_real
+                        {
+                            // scratch-gui: ステージを数えないよう +1 した 1 始まりの index。
+                            rt.send(raw(
+                                "reorderTarget",
+                                format!("[{},{}]", from_real + 1, to_real + 1),
+                            ));
+                        }
+                    }
+                    drag.active = false;
+                }
+                if item.response.clicked() && !item.response.dragged() {
+                    if ui.input(|input| input.modifiers.shift) {
+                        rw_addons::Addons::move_sprite_to_front(ui.ctx(), &sprite.id);
+                    }
+                    rt.send(Command::SetEditingTarget {
+                        id: sprite.id.clone(),
+                    });
+                }
+                crate::backpack::accept(
+                    ui.ctx(),
+                    rect.intersect(list_rect),
+                    Some(&sprite.id),
+                    &[
+                        crate::backpack::Kind::Costume,
+                        crate::backpack::Kind::Sound,
+                        crate::backpack::Kind::Script,
+                    ],
+                    Some(egui::pos2(30.0 / 0.675, 30.0 / 0.675)),
+                );
+
+                // ドラッグ中のドロップ先ハイライト
+                if drag.active && drag_from.is_some() {
+                    if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                        let target_vis =
+                            index_at(p, list_rect, scroll.offset, tile_w, visible.len());
+                        if target_vis == vis_idx {
+                            painter.rect_stroke(
+                                rect.expand(2.0),
+                                10.0,
+                                Stroke::new(2.0, theme.looks_secondary),
+                                StrokeKind::Outside,
+                            );
+                        }
+                    }
+                    // 元の場所は 15% の黒（`.placeholder > .sprite`）
+                    if drag.from_display == disp_idx {
+                        painter.rect_filled(
+                            rect,
+                            8.0,
+                            Color32::from_rgba_unmultiplied(0, 0, 0, 38),
+                        );
+                    }
+                }
             }
         }
     }
@@ -227,34 +514,81 @@ pub fn show(
     if drag.active {
         let rect = Rect::from_center_size(drag.pos, Vec2::new(tile_w, TILE_HEIGHT));
         painter.rect_filled(rect, 8.0, Color32::from_white_alpha(230));
+        match display_items.get(drag.from_display) {
+            Some(DisplayItem::Folder { name, .. }) => {
+                painter.rect_filled(rect, 8.0, folders::folder_color(name));
+                widgets::paint_image_contained(
+                    ui,
+                    Rect::from_center_size(rect.center(), Vec2::splat(32.0)),
+                    folders::folder_icon(),
+                );
+            }
+            Some(DisplayItem::Item { real_index, .. }) => {
+                if let Some(sprite) = sprites.get(*real_index)
+                    && let Some(source) = thumbnails::source(state, &sprite.id, sprite.current_costume)
+                {
+                    widgets::paint_image_contained(
+                        ui,
+                        Rect::from_center_size(rect.center(), Vec2::splat(32.0)),
+                        source,
+                    );
+                }
+            }
+            None => {}
+        }
         painter.rect_stroke(
             rect,
             8.0,
             Stroke::new(2.0, theme.looks_secondary),
             StrokeKind::Inside,
         );
-        if let Some(sprite) = sprites.get(drag.from)
-            && let Some(source) = thumbnails::source(state, &sprite.id, sprite.current_costume)
-        {
-            widgets::paint_image_contained(
-                ui,
-                Rect::from_center_size(rect.center(), Vec2::splat(32.0)),
-                source,
-            );
-        }
     }
     if !drag.active {
-        drag.from = 0;
+        drag.from_display = 0;
     }
     ui.data_mut(|d| d.insert_temp(drag_id, drag));
 
-    let _ = widgets::show_context_menu(ui, menu_id, theme, rt);
+    if let Some(MenuResult::Local(action)) = widgets::show_context_menu_ext(ui, menu_id, theme, rt)
+    {
+        folders_ui::handle_folder_menu_action(
+            &action,
+            FolderTargetKind::Sprite,
+            None,
+            selected.as_deref(),
+            |sprite_id| {
+                sprites
+                    .iter()
+                    .find(|s| s.id == sprite_id)
+                    .map(|s| folders::split_name(&s.name).1.to_owned())
+                    .unwrap_or_default()
+            },
+            state,
+            &mut pane,
+            rt,
+        );
+    }
+
+    folders_ui::sync_current_folder(
+        &mut pane,
+        FolderTargetKind::Sprite,
+        selected_folder.as_deref(),
+        folders_enabled,
+    );
+    folders_ui::save_pane_state(ui, pane_id, pane);
 }
 
 fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, String) {
-    let mut query = ui.data(|data| data.get_temp::<String>(id)).unwrap_or_default();
-    let field = Rect::from_min_size(list.min, egui::vec2(list.width(), 27.0_f32.min(list.height())));
-    let input = Rect::from_min_max(field.min + egui::vec2(10.0, 3.0), field.right_bottom() - egui::vec2(20.0, 3.0));
+    let mut query = ui
+        .data(|data| data.get_temp::<String>(id))
+        .unwrap_or_default();
+    let field = Rect::from_min_size(
+        list.min,
+        egui::vec2(list.width(), 27.0_f32.min(list.height())),
+    );
+    let input = Rect::from_min_max(
+        field.min + egui::vec2(10.0, 3.0),
+        field.right_bottom() - egui::vec2(20.0, 3.0),
+    );
     ui.add(
         rw_theme::TextInput::unframed(
             &mut query,
@@ -263,11 +597,18 @@ fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, S
             theme.text_primary,
         )
         .id(id.with("input"))
-        .hint_text(rw_i18n::addon_msg_or("search-sprites/placeholder", "Search sprites...")),
+        .hint_text(rw_i18n::addon_msg_or(
+            "search-sprites/placeholder",
+            "Search sprites...",
+        )),
     );
     if !query.is_empty() {
-        let clear = Rect::from_min_max(field.right_top() - egui::vec2(20.0, 0.0), field.right_bottom());
-        if ui.interact(clear, id.with("clear"), egui::Sense::click()).clicked() {
+        let clear =
+            Rect::from_min_max(field.right_top() - egui::vec2(20.0, 0.0), field.right_bottom());
+        if ui
+            .interact(clear, id.with("clear"), egui::Sense::click())
+            .clicked()
+        {
             query.clear();
         }
         widgets::draw_text(
@@ -280,7 +621,11 @@ fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, S
             false,
         );
     }
-    ui.painter().hline(field.x_range(), field.bottom() - 0.5, Stroke::new(1.0, theme.ui_black_transparent));
+    ui.painter().hline(
+        field.x_range(),
+        field.bottom() - 0.5,
+        Stroke::new(1.0, theme.ui_black_transparent),
+    );
     let matching = query.to_lowercase();
     ui.data_mut(|data| data.insert_temp(id, query));
     (Rect::from_min_max(field.left_bottom(), list.max), matching)

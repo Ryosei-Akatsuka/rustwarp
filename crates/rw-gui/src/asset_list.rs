@@ -37,13 +37,15 @@
 //! `Event::CostumeThumbnail` を使う。サウンドは固定アイコン。
 
 use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
+use rw_addons::folders::{self, DisplayItem};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Costume, Sound};
 use rw_theme::{Theme, metrics};
 
 use crate::target_pane::action_menu::{self, ActionMenuSpec, MoreButton};
+use crate::target_pane::folders_ui::{self, FolderTargetKind};
 use crate::target_pane::selector_item::{self, ItemOptions};
-use crate::target_pane::widgets::{self, MAIN_BUTTON, TooltipPlace, raw};
+use crate::target_pane::widgets::{self, MAIN_BUTTON, MenuResult, TooltipPlace, raw};
 use crate::target_pane::{ContextMenuItem, thumbnails};
 
 /// `selector.css` の `.wrapper { width: 150px; }`。
@@ -145,6 +147,10 @@ pub fn show_kind(
     if rect.width() < 20.0 || rect.height() < 20.0 {
         return selected;
     }
+    crate::drop_zones::DropZones::update(ui.ctx(), |zones| match kind {
+        AssetKind::Costumes => zones.costumes_list = Some(rect),
+        AssetKind::Sounds => zones.sounds_list = Some(rect),
+    });
     ui.painter().rect_filled(rect, 0.0, theme.ui_tertiary);
 
     // 編集対象（ステージなら背景）と、そのアセット。
@@ -157,6 +163,13 @@ pub fn show_kind(
     };
     let is_stage = target.is_stage;
     let settings = rw_addons::Addons::settings_for(ui.ctx());
+    let folders_enabled = settings
+        .as_deref()
+        .is_some_and(|settings| settings.enabled("folders"));
+    let folder_kind = match kind {
+        AssetKind::Costumes => FolderTargetKind::Costume,
+        AssetKind::Sounds => FolderTargetKind::Sound,
+    };
     let count = match kind {
         AssetKind::Costumes => target.costumes.len(),
         AssetKind::Sounds => target.sounds.len(),
@@ -184,6 +197,44 @@ pub fn show_kind(
             0
         });
 
+    let selected_name = match kind {
+        AssetKind::Costumes => target.costumes.get(selected).map(|c| c.name.clone()),
+        AssetKind::Sounds => target.sounds.get(selected).map(|s| s.name.clone()),
+    };
+    let selected_folder = selected_name
+        .as_deref()
+        .and_then(|n| folders::split_name(n).0)
+        .map(ToOwned::to_owned);
+    let pane_id = ui.make_persistent_id(("rw_folders_assets", kind == AssetKind::Sounds, &target.id));
+    let mut pane = folders_ui::load_pane_state(
+        ui,
+        pane_id,
+        state.thumbnail_project_gen,
+        selected_name.clone(),
+        selected_folder.as_deref(),
+    );
+    folders_ui::poll_folder_prompt(state, &mut pane, rt);
+
+    let asset_names: Vec<&str> = match kind {
+        AssetKind::Costumes => target.costumes.iter().map(|c| c.name.as_str()).collect(),
+        AssetKind::Sounds => target.sounds.iter().map(|s| s.name.as_str()).collect(),
+    };
+    let display_items = if let Some(settings) = settings.as_deref() {
+        settings.folder_display_items(&asset_names, &pane.open_folders)
+    } else {
+        asset_names
+            .iter()
+            .enumerate()
+            .map(|(real_index, &name)| DisplayItem::Item {
+                real_index,
+                label: name.to_owned(),
+                in_folder: None,
+            })
+            .collect()
+    };
+    let all_folders = folders::all_folder_names(&display_items);
+    let display_count = display_items.len();
+
     let scroll_id = ui.make_persistent_id(("asset_list_scroll", kind == AssetKind::Sounds));
     let drag_id = ui.make_persistent_id(("asset_list_drag", kind == AssetKind::Sounds));
     let menu_id = ui.make_persistent_id((
@@ -191,7 +242,8 @@ pub fn show_kind(
         (kind == AssetKind::Sounds).then_some(&target.id),
     ));
 
-    let content_h = ITEM_MARGIN + count as f32 * (ITEM_HEIGHT + ITEM_MARGIN * 2.0) + AFTER_SPACER;
+    let content_h =
+        ITEM_MARGIN + display_count as f32 * (ITEM_HEIGHT + ITEM_MARGIN * 2.0) + AFTER_SPACER;
     let mut scroll = ui
         .data(|d| d.get_temp::<ScrollState>(scroll_id))
         .unwrap_or_default();
@@ -226,20 +278,44 @@ pub fn show_kind(
     let stride = ITEM_HEIGHT + ITEM_MARGIN * 2.0;
     let first_visible = ((scroll.offset - ITEM_MARGIN) / stride).floor().max(0.0) as usize;
     let last_visible =
-        (((scroll.offset + rect.height()) / stride).ceil().max(0.0) as usize + 1).min(count);
+        (((scroll.offset + rect.height()) / stride).ceil().max(0.0) as usize + 1).min(display_count);
 
-    // Request thumbnails only for visible rows plus a small lookahead window
-    // (never eagerly for all 1,000+ costumes in a sprite).
-    if kind == AssetKind::Costumes && count > 0 {
+    // Request thumbnails only for visible rows + collapsed folder 2x2 collage members.
+    if kind == AssetKind::Costumes && display_count > 0 {
         let prefetch_start = first_visible.saturating_sub(2);
-        let prefetch_end = (last_visible + 4).min(count);
-        for index in prefetch_start..prefetch_end {
-            thumbnails::request(state, rt, &target, index);
+        let prefetch_end = (last_visible + 4).min(display_count);
+        for item in &display_items[prefetch_start..prefetch_end] {
+            match item {
+                DisplayItem::Item { real_index, .. } => {
+                    thumbnails::request(state, rt, &target, *real_index);
+                }
+                DisplayItem::Folder {
+                    open: false,
+                    members,
+                    ..
+                } => {
+                    for &m in members.iter().take(4) {
+                        thumbnails::request(state, rt, &target, m);
+                    }
+                }
+                DisplayItem::Folder { open: true, .. } => {}
+            }
         }
     }
 
-    for index in first_visible..last_visible {
-        let top = rect.top() + ITEM_MARGIN + index as f32 * stride - scroll.offset;
+    let sound_icon = if rw_i18n::is_rtl() {
+        rw_theme::gui_asset!("components/asset-panel/icon--sound-rtl.svg")
+    } else {
+        rw_theme::gui_asset!("components/asset-panel/icon--sound.svg")
+    };
+
+    for (disp_idx, display_item) in display_items
+        .iter()
+        .enumerate()
+        .take(last_visible)
+        .skip(first_visible)
+    {
+        let top = rect.top() + ITEM_MARGIN + disp_idx as f32 * stride - scroll.offset;
         let item_rect = Rect::from_min_size(
             Pos2::new(rect.center().x - item_w / 2.0, top),
             Vec2::new(item_w, ITEM_HEIGHT),
@@ -247,131 +323,297 @@ pub fn show_kind(
         if item_rect.bottom() < rect.top() || item_rect.top() > rect.bottom() {
             continue;
         }
-        let item_id = ui.make_persistent_id(("asset_item", kind == AssetKind::Sounds, index));
-        let (name, details, thumbnail, placeholder) = match kind {
-            AssetKind::Costumes => {
-                let Some(costume) = target.costumes.get(index) else {
-                    continue;
-                };
-                (
-                    costume.name.as_str(),
-                    costume_details(costume),
-                    thumbnails::source(state, &target.id, index),
-                    None,
-                )
-            }
-            AssetKind::Sounds => {
-                let Some(sound) = target.sounds.get(index) else {
-                    continue;
-                };
-                (
-                    sound.name.as_str(),
-                    Some(sound_details(sound)),
-                    None,
-                    Some(if rw_i18n::is_rtl() {
-                        rw_theme::gui_asset!("components/asset-panel/icon--sound-rtl.svg")
-                    } else {
-                        rw_theme::gui_asset!("components/asset-panel/icon--sound.svg")
-                    }),
-                )
-            }
-        };
-        let show_delete = (match kind {
-            AssetKind::Costumes => count > 1,
-            AssetKind::Sounds => true,
-        }) && settings.as_ref().is_none_or(|settings| settings.show_asset_delete(match kind {
-            AssetKind::Costumes => rw_addons::theme::AssetKind::Costume,
-            AssetKind::Sounds => rw_addons::theme::AssetKind::Sound,
-        }));
-        let options = ItemOptions {
-            name,
-            details: details.as_deref(),
-            number: Some(index + 1),
-            selected: index == selected,
-            show_delete,
-            thumbnail,
-            placeholder,
-        };
-        let item = selector_item::draw(ui, &painter, item_rect, item_id, &options, theme);
-        let delete_this = item.delete_clicked;
 
-        if delete_this {
-            delete_index = Some(index);
-        }
-        let menu_position = if index == 0
-            && crate::take_pixel_action(
-                ui.ctx(),
-                match kind {
-                    AssetKind::Costumes => "context-costume",
-                    AssetKind::Sounds => "context-sound",
-                },
-            ) {
-            Some(item_rect.center())
-        } else if item.response.secondary_clicked() {
-            ui.ctx().pointer_interact_pos()
-        } else {
-            None
-        };
-        if !delete_this && let Some(pos) = menu_position {
-            open_item_menu(ui, menu_id, pos, kind, index, (count, &target.id));
-        }
-        if item.response.drag_started() {
-            let (backpack_kind, asset_id) = match kind {
-                AssetKind::Costumes => (crate::backpack::Kind::Costume, &target.costumes[index].asset_id),
-                AssetKind::Sounds => (crate::backpack::Kind::Sound, &target.sounds[index].asset_id),
-            };
-            crate::backpack::drag_asset(ui.ctx(), backpack_kind, &target.id, index, asset_id);
-            drag = DragState {
-                from: index,
-                active: true,
-                pos: item_rect.center(),
-            };
-        }
-        if item.response.dragged() {
-            if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
-                drag.pos = p;
-                drag.active = true;
-            }
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        }
-        if item.response.drag_stopped()
-            && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
-        {
-            let new_index = index_at(p, rect, scroll.offset, count);
-            if !crate::backpack::is_drop_area(ui.ctx(), p) && new_index != drag.from {
-                let method = match kind {
-                    AssetKind::Costumes => "reorderCostume",
-                    AssetKind::Sounds => "reorderSound",
-                };
-                rt.send(raw(
-                    method,
-                    format!(
-                        "[{},{},{}]",
-                        widgets::json_string(&target.id),
-                        drag.from,
-                        new_index
-                    ),
+        match display_item {
+            DisplayItem::Folder {
+                name,
+                occurrence,
+                open,
+                members,
+            } => {
+                let item_id = ui.make_persistent_id((
+                    "asset_folder",
+                    kind == AssetKind::Sounds,
+                    name,
+                    occurrence,
                 ));
-            }
-            drag.active = false;
-        }
-        if !delete_this && item.response.clicked() && !item.response.dragged() {
-            clicked_index = Some(index);
-        }
+                let details = folders_ui::folder_details(*open);
+                let (thumbnail, collage) = if *open {
+                    (Some(folders::folder_icon()), None)
+                } else {
+                    let mut slots = [None, None, None, None];
+                    match kind {
+                        AssetKind::Costumes => {
+                            for (slot, &m) in slots.iter_mut().zip(members.iter().take(4)) {
+                                *slot = thumbnails::source(state, &target.id, m);
+                            }
+                        }
+                        AssetKind::Sounds => {
+                            for slot in slots.iter_mut().take(members.len().min(4)) {
+                                *slot = Some(sound_icon.clone());
+                            }
+                        }
+                    }
+                    (None, Some(slots))
+                };
+                let options = ItemOptions {
+                    name,
+                    details: Some(details),
+                    number: None,
+                    selected: false,
+                    show_delete: false,
+                    thumbnail,
+                    placeholder: None,
+                    background_tint: Some(folders::folder_color(name)),
+                    collage,
+                };
+                let item = selector_item::draw(ui, &painter, item_rect, item_id, &options, theme);
 
-        if drag.active {
-            if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
-                && index_at(p, rect, scroll.offset, count) == index
-            {
-                painter.rect_stroke(
-                    item_rect.expand(2.0),
-                    10.0,
-                    Stroke::new(2.0, theme.looks_secondary),
-                    StrokeKind::Outside,
-                );
+                if item.response.secondary_clicked()
+                    && let Some(pos) = ui.ctx().pointer_interact_pos()
+                {
+                    folders_ui::open_folder_context_menu(ui, menu_id, pos, name);
+                }
+                if item.response.drag_started() {
+                    drag = DragState {
+                        from: disp_idx,
+                        active: true,
+                        pos: item_rect.center(),
+                    };
+                }
+                if item.response.dragged() {
+                    if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                        drag.pos = p;
+                        drag.active = true;
+                    }
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+                if item.response.drag_stopped()
+                    && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+                {
+                    let new_disp = index_at(p, rect, scroll.offset, display_count);
+                    if !crate::backpack::is_drop_area(ui.ctx(), p)
+                        && new_disp != drag.from
+                        && let Some(plan) =
+                            folders::plan_reorder(&display_items, count, drag.from, new_disp)
+                    {
+                        folders_ui::send_folder_reorder(
+                            rt,
+                            folder_kind,
+                            Some(&target.id),
+                            &plan,
+                        );
+                    }
+                    drag.active = false;
+                }
+                if item.response.clicked() && !item.response.dragged() {
+                    if !pane.open_folders.remove(name) {
+                        pane.open_folders.insert(name.clone());
+                    }
+                    ui.ctx().request_repaint();
+                }
+                if drag.active {
+                    if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+                        && index_at(p, rect, scroll.offset, display_count) == disp_idx
+                    {
+                        painter.rect_stroke(
+                            item_rect.expand(2.0),
+                            10.0,
+                            Stroke::new(2.0, theme.looks_secondary),
+                            StrokeKind::Outside,
+                        );
+                    }
+                    if drag.from == disp_idx {
+                        painter.rect_filled(
+                            item_rect,
+                            8.0,
+                            Color32::from_rgba_unmultiplied(0, 0, 0, 38),
+                        );
+                    }
+                }
             }
-            if drag.from == index {
-                painter.rect_filled(item_rect, 8.0, Color32::from_rgba_unmultiplied(0, 0, 0, 38));
+            DisplayItem::Item {
+                real_index,
+                label,
+                in_folder,
+            } => {
+                let index = *real_index;
+                let item_id = ui.make_persistent_id(("asset_item", kind == AssetKind::Sounds, index));
+                let (details, thumbnail, placeholder) = match kind {
+                    AssetKind::Costumes => {
+                        let Some(costume) = target.costumes.get(index) else {
+                            continue;
+                        };
+                        (
+                            costume_details(costume),
+                            thumbnails::source(state, &target.id, index),
+                            None,
+                        )
+                    }
+                    AssetKind::Sounds => {
+                        let Some(sound) = target.sounds.get(index) else {
+                            continue;
+                        };
+                        (Some(sound_details(sound)), None, Some(sound_icon.clone()))
+                    }
+                };
+                let show_delete = (match kind {
+                    AssetKind::Costumes => count > 1,
+                    AssetKind::Sounds => true,
+                }) && settings.as_ref().is_none_or(|settings| {
+                    settings.show_asset_delete(match kind {
+                        AssetKind::Costumes => rw_addons::theme::AssetKind::Costume,
+                        AssetKind::Sounds => rw_addons::theme::AssetKind::Sound,
+                    })
+                });
+                let options = ItemOptions {
+                    name: label,
+                    details: details.as_deref(),
+                    number: Some(index + 1),
+                    selected: index == selected,
+                    show_delete,
+                    thumbnail,
+                    placeholder,
+                    background_tint: in_folder.as_deref().map(folders::folder_color),
+                    collage: None,
+                };
+                let item = selector_item::draw(ui, &painter, item_rect, item_id, &options, theme);
+                let delete_this = item.delete_clicked;
+
+                if delete_this {
+                    delete_index = Some(index);
+                }
+                let menu_position = if index == 0
+                    && crate::take_pixel_action(
+                        ui.ctx(),
+                        match kind {
+                            AssetKind::Costumes => "context-costume",
+                            AssetKind::Sounds => "context-sound",
+                        },
+                    ) {
+                    Some(item_rect.center())
+                } else if item.response.secondary_clicked() {
+                    ui.ctx().pointer_interact_pos()
+                } else {
+                    None
+                };
+                if !delete_this
+                    && let Some(pos) = menu_position
+                {
+                    open_item_menu(
+                        ui,
+                        menu_id,
+                        pos,
+                        kind,
+                        index,
+                        disp_idx,
+                        &display_items,
+                        (count, &target.id),
+                        folders_enabled,
+                        in_folder.as_deref(),
+                        &all_folders,
+                    );
+                }
+                if item.response.drag_started() {
+                    let (backpack_kind, asset_id) = match kind {
+                        AssetKind::Costumes => {
+                            (crate::backpack::Kind::Costume, &target.costumes[index].asset_id)
+                        }
+                        AssetKind::Sounds => {
+                            (crate::backpack::Kind::Sound, &target.sounds[index].asset_id)
+                        }
+                    };
+                    crate::backpack::drag_asset(
+                        ui.ctx(),
+                        backpack_kind,
+                        &target.id,
+                        index,
+                        asset_id,
+                    );
+                    drag = DragState {
+                        from: disp_idx,
+                        active: true,
+                        pos: item_rect.center(),
+                    };
+                }
+                if item.response.dragged() {
+                    if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                        drag.pos = p;
+                        drag.active = true;
+                    }
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                }
+                if item.response.drag_stopped()
+                    && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+                {
+                    let new_disp = index_at(p, rect, scroll.offset, display_count);
+                    if !crate::backpack::is_drop_area(ui.ctx(), p) && new_disp != drag.from {
+                        if folders_enabled {
+                            if let Some(plan) = folders::plan_reorder(
+                                &display_items,
+                                count,
+                                drag.from,
+                                new_disp,
+                            ) {
+                                folders_ui::send_folder_reorder(
+                                    rt,
+                                    folder_kind,
+                                    Some(&target.id),
+                                    &plan,
+                                );
+                            }
+                        } else if let (
+                            Some(DisplayItem::Item {
+                                real_index: from_real,
+                                ..
+                            }),
+                            Some(DisplayItem::Item {
+                                real_index: to_real,
+                                ..
+                            }),
+                        ) = (display_items.get(drag.from), display_items.get(new_disp))
+                            && from_real != to_real
+                        {
+                            let method = match kind {
+                                AssetKind::Costumes => "reorderCostume",
+                                AssetKind::Sounds => "reorderSound",
+                            };
+                            rt.send(raw(
+                                method,
+                                format!(
+                                    "[{},{},{}]",
+                                    widgets::json_string(&target.id),
+                                    from_real,
+                                    to_real
+                                ),
+                            ));
+                        }
+                    }
+                    drag.active = false;
+                }
+                if !delete_this && item.response.clicked() && !item.response.dragged() {
+                    clicked_index = Some(index);
+                }
+
+                if drag.active {
+                    if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+                        && index_at(p, rect, scroll.offset, display_count) == disp_idx
+                    {
+                        painter.rect_stroke(
+                            item_rect.expand(2.0),
+                            10.0,
+                            Stroke::new(2.0, theme.looks_secondary),
+                            StrokeKind::Outside,
+                        );
+                    }
+                    if drag.from == disp_idx {
+                        painter.rect_filled(
+                            item_rect,
+                            8.0,
+                            Color32::from_rgba_unmultiplied(0, 0, 0, 38),
+                        );
+                    }
+                }
             }
         }
     }
@@ -380,6 +622,14 @@ pub fn show_kind(
     if drag.active {
         let item_rect = Rect::from_center_size(drag.pos, Vec2::new(item_w, ITEM_HEIGHT));
         painter.rect_filled(item_rect, 8.0, Color32::from_white_alpha(230));
+        if let Some(DisplayItem::Folder { name, .. }) = display_items.get(drag.from) {
+            painter.rect_filled(item_rect, 8.0, folders::folder_color(name));
+            widgets::paint_image_contained(
+                ui,
+                Rect::from_center_size(item_rect.center(), Vec2::splat(32.0)),
+                folders::folder_icon(),
+            );
+        }
         painter.rect_stroke(
             item_rect,
             8.0,
@@ -407,6 +657,7 @@ pub fn show_kind(
     action_menu::show(ui, menu_id.with("add"), main_rect, &spec, state, rt, theme);
 
     // 削除・選択の反映
+    let mut return_selected = Some(selected);
     if let Some(index) = delete_index {
         let method = match kind {
             AssetKind::Costumes => "deleteCostume",
@@ -417,33 +668,65 @@ pub fn show_kind(
                 method,
                 serde_json::json!([index, target.id]).to_string(),
             ));
-            return Some(index.max(selected).saturating_sub(1));
+            return_selected = Some(index.max(selected).saturating_sub(1));
+        } else {
+            rt.send(raw(method, format!("[{index}]")));
         }
-        rt.send(raw(method, format!("[{index}]")));
-    }
-    if let Some(index) = clicked_index {
+    } else if let Some(index) = clicked_index {
         if kind == AssetKind::Sounds {
             ui.data_mut(|data| data.remove::<(usize, usize)>(selection_id));
         }
         if kind == AssetKind::Costumes {
             rt.send(raw("setCostume", format!("[{index}]")));
         }
-        return Some(index);
+        return_selected = Some(index);
     }
 
-    if let Some(rw_core::Command::Raw { method, args_json }) =
-        widgets::show_context_menu(ui, menu_id, theme, rt)
-        && kind == AssetKind::Sounds
-        && let Ok((index, id)) = serde_json::from_str::<(usize, String)>(&args_json)
-        && id == target.id
-    {
-        if method == "duplicateSound" {
-            ui.data_mut(|data| data.insert_temp(selection_id, (count + 1, index + 1)));
-        } else if method == "deleteSound" {
-            return Some(index.max(selected).saturating_sub(1));
+    if let Some(menu_result) = widgets::show_context_menu_ext(ui, menu_id, theme, rt) {
+        match menu_result {
+            MenuResult::Command(rw_core::Command::Raw { method, args_json }) => {
+                if kind == AssetKind::Sounds
+                    && let Ok((index, id)) = serde_json::from_str::<(usize, String)>(&args_json)
+                    && id == target.id
+                {
+                    if method == "duplicateSound" {
+                        ui.data_mut(|data| data.insert_temp(selection_id, (count + 1, index + 1)));
+                    } else if method == "deleteSound" {
+                        return_selected = Some(index.max(selected).saturating_sub(1));
+                    }
+                }
+            }
+            MenuResult::Local(action) => {
+                let selected_key = selected.to_string();
+                folders_ui::handle_folder_menu_action(
+                    &action,
+                    folder_kind,
+                    Some(target.id.clone()),
+                    Some(&selected_key),
+                    |idx_str| {
+                        let idx = idx_str.parse::<usize>().unwrap_or(0);
+                        asset_names
+                            .get(idx)
+                            .map(|n| folders::split_name(n).1.to_owned())
+                            .unwrap_or_default()
+                    },
+                    state,
+                    &mut pane,
+                    rt,
+                );
+            }
+            MenuResult::Command(_) => {}
         }
     }
-    Some(selected)
+
+    folders_ui::sync_current_folder(
+        &mut pane,
+        folder_kind,
+        selected_folder.as_deref(),
+        folders_enabled,
+    );
+    folders_ui::save_pane_state(ui, pane_id, pane);
+    return_selected
 }
 
 fn costume_details(costume: &Costume) -> Option<String> {
@@ -468,13 +751,19 @@ fn sound_details(sound: &Sound) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn open_item_menu(
     ui: &Ui,
     id: egui::Id,
     pos: Pos2,
     kind: AssetKind,
     index: usize,
+    display_index: usize,
+    display_items: &[DisplayItem],
     (count, target): (usize, &str),
+    folders_enabled: bool,
+    current_folder: Option<&str>,
+    all_folders: &[String],
 ) {
     let args = if kind == AssetKind::Sounds {
         serde_json::json!([index, target]).to_string()
@@ -495,27 +784,68 @@ fn open_item_menu(
             dangerous: false,
             bordered: false,
             command: raw(duplicate, args.clone()),
+            local_action: None,
         },
         ContextMenuItem {
             label: rw_i18n::t("gui.spriteSelectorItem.contextMenuExport", "export"),
             dangerous: false,
             bordered: false,
             command: raw(export, args.clone()),
+            local_action: None,
         },
     ];
-    if rw_addons::Addons::settings_for(ui.ctx()).is_some_and(|settings| settings.enabled("move-to-top-bottom")) {
-        let method = match kind {
-            AssetKind::Costumes => "reorderCostume",
-            AssetKind::Sounds => "reorderSound",
-        };
-        for (destination, label) in [(0, "Move to top"), (count - 1, "Move to bottom")] {
-            if index != destination {
-                items.push(ContextMenuItem {
-                    label: label.to_owned(),
-                    dangerous: false,
-                    bordered: false,
-                    command: raw(method, serde_json::json!([target, index, destination]).to_string()),
-                });
+    if rw_addons::Addons::settings_for(ui.ctx())
+        .is_some_and(|settings| settings.enabled("move-to-top-bottom"))
+    {
+        if folders_enabled {
+            let folder_kind = match kind {
+                AssetKind::Costumes => "costume",
+                AssetKind::Sounds => "sound",
+            };
+            let last_disp = display_items.len().saturating_sub(1);
+            for (dest_disp, label) in [(0, "Move to top"), (last_disp, "Move to bottom")] {
+                if display_index != dest_disp
+                    && let Some(plan) =
+                        folders::plan_reorder(display_items, count, display_index, dest_disp)
+                {
+                    items.push(ContextMenuItem {
+                        label: label.to_owned(),
+                        dangerous: false,
+                        bordered: false,
+                        command: raw(
+                            "applyFolderReorder",
+                            serde_json::json!([{
+                                "kind": folder_kind,
+                                "targetId": target,
+                                "movingIndices": plan.moving_indices,
+                                "insertIndex": plan.insert_index,
+                                "newFolder": plan.new_folder,
+                                "updateFolder": plan.update_folder,
+                            }])
+                            .to_string(),
+                        ),
+                        local_action: None,
+                    });
+                }
+            }
+        } else {
+            let method = match kind {
+                AssetKind::Costumes => "reorderCostume",
+                AssetKind::Sounds => "reorderSound",
+            };
+            for (destination, label) in [(0, "Move to top"), (count.saturating_sub(1), "Move to bottom")] {
+                if index != destination {
+                    items.push(ContextMenuItem {
+                        label: label.to_owned(),
+                        dangerous: false,
+                        bordered: false,
+                        command: raw(
+                            method,
+                            serde_json::json!([target, index, destination]).to_string(),
+                        ),
+                        local_action: None,
+                    });
+                }
             }
         }
     }
@@ -525,7 +855,12 @@ fn open_item_menu(
             dangerous: true,
             bordered: true,
             command: raw(delete, args),
+            local_action: None,
         });
+    }
+    if folders_enabled {
+        let idx_key = index.to_string();
+        folders_ui::append_asset_folder_menu_items(&mut items, current_folder, all_folders, &idx_key);
     }
     widgets::open_context_menu(ui, id, pos, items);
 }
