@@ -136,10 +136,15 @@ Capture runs need Playwright from `tools/pixeldiff`, the Reference build, and a 
 
 ### Known mismatches
 
+- **Vector costume antialiasing.** `>16/255` for `vector-layering` is 2.9 % at 480×360 and 3.5 % at
+  960×720, but the `>64/255` share of the same frame is 0.15 % / 0.39 %: the shape bounds agree to
+  the pixel (`x=34,y=54,w=397` for both) and the differences are confined to shape edges. TurboWarp
+  rasterizes SVG costumes with the browser's canvas antialiasing
+  (`scratch-render src/SVGSkin.js:109-152`) and native uses `resvg` + `tiny-skia`, so edge pixels
+  do not have identical coverage. Bitmap fixtures, which skip that rasterization, are 0.02–0.15 %.
 - **Bubble text density.** Native bubble skins are rasterized once at a fixed 2 texels per Scratch
   unit (`DENSITY` in `cb_text_skin`, `crates/rw-native-runtime/src/stage_bindings.rs`), while
-  `TextBubbleSkin.getTexture`
-  re-rasterizes on the drawn scale (`scratch-render src/TextBubbleSkin.js:266-292`, capped at
+  `TextBubbleSkin.getTexture` re-rasterizes on the drawn scale (`scratch-render src/TextBubbleSkin.js:266-292`, capped at
   `MAX_SCALE = 10`). At 480×360 TurboWarp draws the bubble at 1× and the native bubble at 2×, so
   glyph strokes come out slightly heavier and one line of a wrapped bubble can sit a pixel
   higher. Measured `>16/255` for `bubble-say-long` / `bubble-think-long`: 2.53 % at 480×360 and
