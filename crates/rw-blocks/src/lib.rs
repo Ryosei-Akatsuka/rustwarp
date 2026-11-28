@@ -1,6 +1,8 @@
 //! TurboWarp's vertical block editor. See the crate README for runtime and addon integration.
 
 mod addon_hooks;
+#[cfg(any(target_arch = "wasm32", test))]
+mod browser_text;
 mod connect;
 mod definitions;
 mod export;
