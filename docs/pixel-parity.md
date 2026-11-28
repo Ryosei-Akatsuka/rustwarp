@@ -127,6 +127,33 @@ over all 20 matrix cases (5 zooms × light/dark × en/ja) and reports the 11 can
   structural, so `menu_bar` stays counted toward the goal. `--self-test` fails when a quoted line no longer
   matches this file.
 
+### Final 12-region ceilings (all 20 cases ratcheted)
+
+[Verify 46186334921](https://github.com/rbstxt/rustwarp/actions/runs/46186334921) measured the full 20 × 12 matrix,
+and its tree is identical to `integration` `4e014d5` (the `integration` Verify dispatched as `46187139809` runs the
+same content). Every (case, region) row in `tools/verify/zoom_pixeldiff_ceilings.json` now comes from that single
+report with `ceiling = min(previous, ceil(measured + 0.25 pt to 0.01))`: **172 of 240 pairs tightened, 68 were
+already at the measurement floor, 0 raised.** `RATCHET_MAX_WORKSPACE_DIFF_PCT` mirrors the `workspace` column.
+
+| Region | Worst measured (case) | Max ceiling before | Max ceiling after | Pairs tightened | Residual floor / note |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `menu_bar` | 7.19% (`dark_ja_z2.0`) | 9.67% | 7.45% | 20/20 | Intentional RustWarp `GitHub` link vs TurboWarp `Feedback`, plus the `TWSaveStatus` host-state difference and Canvas2D-vs-Skia glyph edges. |
+| `tabs_bar` | 0.07% (`light_ja_zmin`) | 2.27% | 0.32% | 20/20 | Labels now rasterize on their opaque tab fill; the remainder is glyph-edge AA. |
+| `stage_header` | 0.90% (`light_en_zmin`) | 1.24% | 1.15% | 20/20 | `resvg`-vs-Skia SVG anti-aliasing on the green flag / stop / fullscreen icons; no layout shift. |
+| `category_rail` | 0.15% (`light_ja_zmin`) | 1.05% | 0.40% | 20/20 | Icon AA plus `ja` label wrapping at the 60px rail width. |
+| `flyout` | 3.75% (`dark_ja_zmin`) | 4.01% | 4.01% | 5/20 | Structural: dense Bezier block outlines (egui/WGSL vs Skia SVG) under the text rasterization floor. Already at its floor. |
+| `workspace` | 2.86% (`light_ja_zdefault`) | 3.13% | 3.12% | 11/20 | Structural text rasterization floor (Canvas2D grayscale vs Chromium LCD), worst at the default 0.675 zoom. |
+| `backpack_bar` | 0.00% (`light_en_zmin`) | 3.05% | 0.25% | 20/20 | Empty backpack: the bar is now pixel-identical; ceiling is the 0.25 pt headroom. |
+| `stage` | 0.03% (`dark_en_zmin`) | 0.28% | 0.28% | 0/20 | Stage canvas is the shared scratch-render output; already at its floor. |
+| `sprite_info` | 0.64% (`dark_en_zmin`) | 3.76% | 0.90% | 16/20 | Label anti-aliasing plus the show/hide toggle icon edges. |
+| `sprite_list` | 0.49% (`dark_ja_z2.0`) | 2.07% | 0.74% | 20/20 | Tile labels through the LCD rasterizer plus costume-thumbnail AA. |
+| `stage_selector` | 0.73% (`dark_en_z2.0`) | 0.99% | 0.99% | 0/20 | Structural at zoom `>= 2.0`: sprite-thumbnail scaling, ratcheted in #74 and still at its floor. |
+| `full` | 1.91% (`dark_ja_zdefault`) | 2.73% | 2.17% | 20/20 | Sum of the regions above; dominated by `menu_bar` + `workspace` + `flyout`. |
+
+No (case, region) pair exceeds its ceiling. Outside the structural allow-list, the pairs still above the 0.5% goal are
+`menu_bar` (5–7%, intentional branding / save status / glyph edges), `stage_header` (≤0.90%, `resvg`-vs-Skia icon AA),
+`sprite_info` (≤0.64%, dark `en` label AA) and `stage_selector` (≤0.73% at zoom `>= 2.0`, thumbnail scaling).
+
 ---
 
 ## GUI chrome audit after Wave D

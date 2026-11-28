@@ -2,526 +2,526 @@
   "schema": "rustwarp-zoom-pixeldiff-ceilings/v1",
   "policy": "Per-(case, region) ceilings for the 11 canonical regions plus `full`. ceil(measured + 0.25 pt to 0.01), never raised; the `workspace` region also stays at or below RATCHET_MAX_WORKSPACE_DIFF_PCT in tools/verify/verify_zoom_pixeldiff.mjs. Regenerate with --init-ceilings --from-report=<report.json> after a measured CI run.",
   "source": {
-    "generatedAt": "2026-11-28T14:05:49.621Z",
-    "runUrl": "https://github.com/rbstxt/rustwarp/actions/runs/46150645337"
+    "generatedAt": "2026-11-28T20:31:34.754Z",
+    "runUrl": "https://github.com/rbstxt/rustwarp/actions/runs/46186334921"
   },
   "ceilings": {
     "light_en_zmin": {
       "menu_bar": {
-        "measuredPct": 6.951,
-        "ceilingPct": 7.21
+        "measuredPct": 5.031,
+        "ceilingPct": 5.29
       },
       "tabs_bar": {
-        "measuredPct": 1.808,
-        "ceilingPct": 2.06
+        "measuredPct": 0.067,
+        "ceilingPct": 0.32
       },
       "stage_header": {
-        "measuredPct": 0.99,
-        "ceilingPct": 1.24
+        "measuredPct": 0.899,
+        "ceilingPct": 1.15
       },
       "category_rail": {
-        "measuredPct": 0.746,
-        "ceilingPct": 1
+        "measuredPct": 0.09,
+        "ceilingPct": 0.34
       },
       "flyout": {
         "measuredPct": 2.881,
         "ceilingPct": 3.14
       },
       "workspace": {
-        "measuredPct": 1.723,
-        "ceilingPct": 1.98
+        "measuredPct": 1.718,
+        "ceilingPct": 1.97
       },
       "backpack_bar": {
-        "measuredPct": 1.215,
-        "ceilingPct": 1.47
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.017,
         "ceilingPct": 0.27
       },
       "sprite_info": {
-        "measuredPct": 3.073,
-        "ceilingPct": 3.33
+        "measuredPct": 0.577,
+        "ceilingPct": 0.83
       },
       "sprite_list": {
-        "measuredPct": 1.275,
-        "ceilingPct": 1.53
+        "measuredPct": 0.213,
+        "ceilingPct": 0.47
       },
       "stage_selector": {
         "measuredPct": 0.309,
         "ceilingPct": 0.56
       },
       "full": {
-        "measuredPct": 1.894,
-        "ceilingPct": 2.15
+        "measuredPct": 1.405,
+        "ceilingPct": 1.66
       }
     },
     "light_en_zdefault": {
       "menu_bar": {
-        "measuredPct": 6.951,
-        "ceilingPct": 7.21
+        "measuredPct": 5.031,
+        "ceilingPct": 5.29
       },
       "tabs_bar": {
-        "measuredPct": 1.808,
-        "ceilingPct": 2.06
+        "measuredPct": 0.067,
+        "ceilingPct": 0.32
       },
       "stage_header": {
-        "measuredPct": 0.99,
-        "ceilingPct": 1.24
+        "measuredPct": 0.899,
+        "ceilingPct": 1.15
       },
       "category_rail": {
-        "measuredPct": 0.746,
-        "ceilingPct": 1
+        "measuredPct": 0.09,
+        "ceilingPct": 0.34
       },
       "flyout": {
         "measuredPct": 2.88,
         "ceilingPct": 3.13
       },
       "workspace": {
-        "measuredPct": 2.614,
-        "ceilingPct": 2.81
+        "measuredPct": 2.545,
+        "ceilingPct": 2.8
       },
       "backpack_bar": {
-        "measuredPct": 1.219,
-        "ceilingPct": 1.47
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.017,
         "ceilingPct": 0.27
       },
       "sprite_info": {
-        "measuredPct": 3.073,
-        "ceilingPct": 3.33
+        "measuredPct": 0.577,
+        "ceilingPct": 0.83
       },
       "sprite_list": {
-        "measuredPct": 1.275,
-        "ceilingPct": 1.53
+        "measuredPct": 0.213,
+        "ceilingPct": 0.47
       },
       "stage_selector": {
         "measuredPct": 0.309,
         "ceilingPct": 0.56
       },
       "full": {
-        "measuredPct": 2.165,
-        "ceilingPct": 2.42
+        "measuredPct": 1.656,
+        "ceilingPct": 1.91
       }
     },
     "light_en_z1.0": {
       "menu_bar": {
-        "measuredPct": 6.951,
-        "ceilingPct": 7.21
+        "measuredPct": 5.031,
+        "ceilingPct": 5.29
       },
       "tabs_bar": {
-        "measuredPct": 1.808,
-        "ceilingPct": 2.06
+        "measuredPct": 0.067,
+        "ceilingPct": 0.32
       },
       "stage_header": {
-        "measuredPct": 0.99,
-        "ceilingPct": 1.24
+        "measuredPct": 0.899,
+        "ceilingPct": 1.15
       },
       "category_rail": {
-        "measuredPct": 0.746,
-        "ceilingPct": 1
+        "measuredPct": 0.09,
+        "ceilingPct": 0.34
       },
       "flyout": {
         "measuredPct": 2.881,
         "ceilingPct": 3.14
       },
       "workspace": {
-        "measuredPct": 0.813,
+        "measuredPct": 0.696,
         "ceilingPct": 0.95
       },
       "backpack_bar": {
-        "measuredPct": 2.027,
-        "ceilingPct": 2.28
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.017,
         "ceilingPct": 0.27
       },
       "sprite_info": {
-        "measuredPct": 3.073,
-        "ceilingPct": 3.33
+        "measuredPct": 0.577,
+        "ceilingPct": 0.83
       },
       "sprite_list": {
-        "measuredPct": 1.275,
-        "ceilingPct": 1.53
+        "measuredPct": 0.213,
+        "ceilingPct": 0.47
       },
       "stage_selector": {
         "measuredPct": 0.309,
         "ceilingPct": 0.56
       },
       "full": {
-        "measuredPct": 1.641,
-        "ceilingPct": 1.9
+        "measuredPct": 1.094,
+        "ceilingPct": 1.35
       }
     },
     "light_en_z2.0": {
       "menu_bar": {
-        "measuredPct": 6.263,
-        "ceilingPct": 6.52
+        "measuredPct": 5.687,
+        "ceilingPct": 5.94
       },
       "tabs_bar": {
-        "measuredPct": 1.808,
-        "ceilingPct": 2.06
+        "measuredPct": 0.067,
+        "ceilingPct": 0.32
       },
       "stage_header": {
-        "measuredPct": 0.99,
-        "ceilingPct": 1.24
+        "measuredPct": 0.899,
+        "ceilingPct": 1.15
       },
       "category_rail": {
-        "measuredPct": 0.746,
-        "ceilingPct": 1
+        "measuredPct": 0.09,
+        "ceilingPct": 0.34
       },
       "flyout": {
         "measuredPct": 2.881,
         "ceilingPct": 3.14
       },
       "workspace": {
-        "measuredPct": 0.596,
+        "measuredPct": 0.479,
         "ceilingPct": 0.73
       },
       "backpack_bar": {
-        "measuredPct": 2.689,
-        "ceilingPct": 2.94
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.017,
         "ceilingPct": 0.27
       },
       "sprite_info": {
-        "measuredPct": 0.577,
+        "measuredPct": 0.575,
         "ceilingPct": 0.83
       },
       "sprite_list": {
-        "measuredPct": 1.169,
-        "ceilingPct": 1.42
+        "measuredPct": 0.304,
+        "ceilingPct": 0.56
       },
       "stage_selector": {
         "measuredPct": 0.673,
         "ceilingPct": 0.93
       },
       "full": {
-        "measuredPct": 1.39,
-        "ceilingPct": 1.64
+        "measuredPct": 1.082,
+        "ceilingPct": 1.34
       }
     },
     "light_en_zmax": {
       "menu_bar": {
-        "measuredPct": 6.263,
-        "ceilingPct": 6.52
+        "measuredPct": 5.687,
+        "ceilingPct": 5.94
       },
       "tabs_bar": {
-        "measuredPct": 1.808,
-        "ceilingPct": 2.06
+        "measuredPct": 0.067,
+        "ceilingPct": 0.32
       },
       "stage_header": {
-        "measuredPct": 0.99,
-        "ceilingPct": 1.24
+        "measuredPct": 0.899,
+        "ceilingPct": 1.15
       },
       "category_rail": {
-        "measuredPct": 0.746,
-        "ceilingPct": 1
+        "measuredPct": 0.09,
+        "ceilingPct": 0.34
       },
       "flyout": {
         "measuredPct": 2.881,
         "ceilingPct": 3.14
       },
       "workspace": {
-        "measuredPct": 0.729,
+        "measuredPct": 0.554,
         "ceilingPct": 0.81
       },
       "backpack_bar": {
-        "measuredPct": 2.603,
-        "ceilingPct": 2.86
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.017,
         "ceilingPct": 0.27
       },
       "sprite_info": {
-        "measuredPct": 0.577,
+        "measuredPct": 0.575,
         "ceilingPct": 0.83
       },
       "sprite_list": {
-        "measuredPct": 1.169,
-        "ceilingPct": 1.42
+        "measuredPct": 0.304,
+        "ceilingPct": 0.56
       },
       "stage_selector": {
         "measuredPct": 0.673,
         "ceilingPct": 0.93
       },
       "full": {
-        "measuredPct": 1.428,
-        "ceilingPct": 1.68
+        "measuredPct": 1.105,
+        "ceilingPct": 1.36
       }
     },
     "light_ja_zmin": {
       "menu_bar": {
-        "measuredPct": 8.389,
-        "ceilingPct": 8.64
+        "measuredPct": 6.146,
+        "ceilingPct": 6.4
       },
       "tabs_bar": {
-        "measuredPct": 0.773,
-        "ceilingPct": 1.03
+        "measuredPct": 0.07,
+        "ceilingPct": 0.32
       },
       "stage_header": {
-        "measuredPct": 0.99,
-        "ceilingPct": 1.24
+        "measuredPct": 0.899,
+        "ceilingPct": 1.15
       },
       "category_rail": {
-        "measuredPct": 0.8,
-        "ceilingPct": 1.05
+        "measuredPct": 0.146,
+        "ceilingPct": 0.4
       },
       "flyout": {
-        "measuredPct": 3.143,
-        "ceilingPct": 3.4
+        "measuredPct": 3.134,
+        "ceilingPct": 3.39
       },
       "workspace": {
-        "measuredPct": 1.772,
+        "measuredPct": 1.763,
         "ceilingPct": 2.02
       },
       "backpack_bar": {
-        "measuredPct": 1.031,
-        "ceilingPct": 1.29
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.017,
         "ceilingPct": 0.27
       },
       "sprite_info": {
-        "measuredPct": 2.169,
-        "ceilingPct": 2.42
+        "measuredPct": 0.224,
+        "ceilingPct": 0.48
       },
       "sprite_list": {
-        "measuredPct": 1.705,
-        "ceilingPct": 1.96
+        "measuredPct": 0.371,
+        "ceilingPct": 0.63
       },
       "stage_selector": {
         "measuredPct": 0.309,
         "ceilingPct": 0.56
       },
       "full": {
-        "measuredPct": 1.979,
-        "ceilingPct": 2.23
+        "measuredPct": 1.53,
+        "ceilingPct": 1.78
       }
     },
     "light_ja_zdefault": {
       "menu_bar": {
-        "measuredPct": 8.389,
-        "ceilingPct": 8.64
+        "measuredPct": 6.146,
+        "ceilingPct": 6.4
       },
       "tabs_bar": {
-        "measuredPct": 0.773,
-        "ceilingPct": 1.03
+        "measuredPct": 0.07,
+        "ceilingPct": 0.32
       },
       "stage_header": {
-        "measuredPct": 0.99,
-        "ceilingPct": 1.24
+        "measuredPct": 0.899,
+        "ceilingPct": 1.15
       },
       "category_rail": {
-        "measuredPct": 0.8,
-        "ceilingPct": 1.05
+        "measuredPct": 0.146,
+        "ceilingPct": 0.4
       },
       "flyout": {
-        "measuredPct": 3.141,
-        "ceilingPct": 3.4
+        "measuredPct": 3.133,
+        "ceilingPct": 3.39
       },
       "workspace": {
-        "measuredPct": 2.925,
-        "ceilingPct": 3.13
+        "measuredPct": 2.864,
+        "ceilingPct": 3.12
       },
       "backpack_bar": {
-        "measuredPct": 1.031,
-        "ceilingPct": 1.29
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.017,
         "ceilingPct": 0.27
       },
       "sprite_info": {
-        "measuredPct": 2.169,
-        "ceilingPct": 2.42
+        "measuredPct": 0.224,
+        "ceilingPct": 0.48
       },
       "sprite_list": {
-        "measuredPct": 1.705,
-        "ceilingPct": 1.96
+        "measuredPct": 0.371,
+        "ceilingPct": 0.63
       },
       "stage_selector": {
         "measuredPct": 0.309,
         "ceilingPct": 0.56
       },
       "full": {
-        "measuredPct": 2.33,
-        "ceilingPct": 2.58
+        "measuredPct": 1.864,
+        "ceilingPct": 2.12
       }
     },
     "light_ja_z1.0": {
       "menu_bar": {
-        "measuredPct": 8.389,
-        "ceilingPct": 8.64
+        "measuredPct": 6.146,
+        "ceilingPct": 6.4
       },
       "tabs_bar": {
-        "measuredPct": 0.773,
-        "ceilingPct": 1.03
+        "measuredPct": 0.07,
+        "ceilingPct": 0.32
       },
       "stage_header": {
-        "measuredPct": 0.99,
-        "ceilingPct": 1.24
+        "measuredPct": 0.899,
+        "ceilingPct": 1.15
       },
       "category_rail": {
-        "measuredPct": 0.8,
-        "ceilingPct": 1.05
+        "measuredPct": 0.146,
+        "ceilingPct": 0.4
       },
       "flyout": {
-        "measuredPct": 3.143,
-        "ceilingPct": 3.4
+        "measuredPct": 3.134,
+        "ceilingPct": 3.39
       },
       "workspace": {
-        "measuredPct": 0.676,
-        "ceilingPct": 0.81
+        "measuredPct": 0.473,
+        "ceilingPct": 0.73
       },
       "backpack_bar": {
-        "measuredPct": 1.031,
-        "ceilingPct": 1.29
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.017,
         "ceilingPct": 0.27
       },
       "sprite_info": {
-        "measuredPct": 2.169,
-        "ceilingPct": 2.42
+        "measuredPct": 0.224,
+        "ceilingPct": 0.48
       },
       "sprite_list": {
-        "measuredPct": 1.705,
-        "ceilingPct": 1.96
+        "measuredPct": 0.371,
+        "ceilingPct": 0.63
       },
       "stage_selector": {
         "measuredPct": 0.309,
         "ceilingPct": 0.56
       },
       "full": {
-        "measuredPct": 1.646,
-        "ceilingPct": 1.9
+        "measuredPct": 1.137,
+        "ceilingPct": 1.39
       }
     },
     "light_ja_z2.0": {
       "menu_bar": {
-        "measuredPct": 7.663,
-        "ceilingPct": 7.92
+        "measuredPct": 6.842,
+        "ceilingPct": 7.1
       },
       "tabs_bar": {
-        "measuredPct": 0.773,
-        "ceilingPct": 1.03
+        "measuredPct": 0.07,
+        "ceilingPct": 0.32
       },
       "stage_header": {
-        "measuredPct": 0.99,
-        "ceilingPct": 1.24
+        "measuredPct": 0.899,
+        "ceilingPct": 1.15
       },
       "category_rail": {
-        "measuredPct": 0.8,
-        "ceilingPct": 1.05
+        "measuredPct": 0.146,
+        "ceilingPct": 0.4
       },
       "flyout": {
-        "measuredPct": 3.143,
-        "ceilingPct": 3.4
+        "measuredPct": 3.134,
+        "ceilingPct": 3.39
       },
       "workspace": {
-        "measuredPct": 0.585,
-        "ceilingPct": 0.72
+        "measuredPct": 0.327,
+        "ceilingPct": 0.58
       },
       "backpack_bar": {
-        "measuredPct": 1.031,
-        "ceilingPct": 1.29
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.017,
         "ceilingPct": 0.27
       },
       "sprite_info": {
-        "measuredPct": 0.293,
+        "measuredPct": 0.291,
         "ceilingPct": 0.55
       },
       "sprite_list": {
-        "measuredPct": 1.328,
-        "ceilingPct": 1.58
+        "measuredPct": 0.462,
+        "ceilingPct": 0.72
       },
       "stage_selector": {
         "measuredPct": 0.494,
         "ceilingPct": 0.75
       },
       "full": {
-        "measuredPct": 1.431,
-        "ceilingPct": 1.69
+        "measuredPct": 1.149,
+        "ceilingPct": 1.4
       }
     },
     "light_ja_zmax": {
       "menu_bar": {
-        "measuredPct": 7.663,
-        "ceilingPct": 7.92
+        "measuredPct": 6.842,
+        "ceilingPct": 7.1
       },
       "tabs_bar": {
-        "measuredPct": 0.773,
-        "ceilingPct": 1.03
+        "measuredPct": 0.07,
+        "ceilingPct": 0.32
       },
       "stage_header": {
-        "measuredPct": 0.99,
-        "ceilingPct": 1.24
+        "measuredPct": 0.899,
+        "ceilingPct": 1.15
       },
       "category_rail": {
-        "measuredPct": 0.8,
-        "ceilingPct": 1.05
+        "measuredPct": 0.146,
+        "ceilingPct": 0.4
       },
       "flyout": {
-        "measuredPct": 3.143,
-        "ceilingPct": 3.4
+        "measuredPct": 3.134,
+        "ceilingPct": 3.39
       },
       "workspace": {
-        "measuredPct": 0.711,
-        "ceilingPct": 0.78
+        "measuredPct": 0.403,
+        "ceilingPct": 0.66
       },
       "backpack_bar": {
-        "measuredPct": 1.031,
-        "ceilingPct": 1.29
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.017,
         "ceilingPct": 0.27
       },
       "sprite_info": {
-        "measuredPct": 0.293,
+        "measuredPct": 0.291,
         "ceilingPct": 0.55
       },
       "sprite_list": {
-        "measuredPct": 1.328,
-        "ceilingPct": 1.58
+        "measuredPct": 0.462,
+        "ceilingPct": 0.72
       },
       "stage_selector": {
         "measuredPct": 0.494,
         "ceilingPct": 0.75
       },
       "full": {
-        "measuredPct": 1.47,
-        "ceilingPct": 1.72
+        "measuredPct": 1.172,
+        "ceilingPct": 1.43
       }
     },
     "dark_en_zmin": {
       "menu_bar": {
-        "measuredPct": 7.765,
-        "ceilingPct": 8.02
+        "measuredPct": 5.181,
+        "ceilingPct": 5.44
       },
       "tabs_bar": {
-        "measuredPct": 2.02,
-        "ceilingPct": 2.27
+        "measuredPct": 0.029,
+        "ceilingPct": 0.28
       },
       "stage_header": {
-        "measuredPct": 0.981,
-        "ceilingPct": 1.24
+        "measuredPct": 0.881,
+        "ceilingPct": 1.14
       },
       "category_rail": {
-        "measuredPct": 0.525,
-        "ceilingPct": 0.78
+        "measuredPct": 0.011,
+        "ceilingPct": 0.27
       },
       "flyout": {
         "measuredPct": 2.448,
@@ -532,249 +532,249 @@
         "ceilingPct": 1.88
       },
       "backpack_bar": {
-        "measuredPct": 1.444,
-        "ceilingPct": 1.7
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.028,
         "ceilingPct": 0.28
       },
       "sprite_info": {
-        "measuredPct": 3.51,
-        "ceilingPct": 3.76
+        "measuredPct": 0.642,
+        "ceilingPct": 0.9
       },
       "sprite_list": {
-        "measuredPct": 1.35,
-        "ceilingPct": 1.6
+        "measuredPct": 0.232,
+        "ceilingPct": 0.49
       },
       "stage_selector": {
         "measuredPct": 0.342,
         "ceilingPct": 0.6
       },
       "full": {
-        "measuredPct": 1.888,
-        "ceilingPct": 2.14
+        "measuredPct": 1.319,
+        "ceilingPct": 1.57
       }
     },
     "dark_en_zdefault": {
       "menu_bar": {
-        "measuredPct": 7.765,
-        "ceilingPct": 8.02
+        "measuredPct": 5.181,
+        "ceilingPct": 5.44
       },
       "tabs_bar": {
-        "measuredPct": 2.02,
-        "ceilingPct": 2.27
+        "measuredPct": 0.029,
+        "ceilingPct": 0.28
       },
       "stage_header": {
-        "measuredPct": 0.981,
-        "ceilingPct": 1.24
+        "measuredPct": 0.881,
+        "ceilingPct": 1.14
       },
       "category_rail": {
-        "measuredPct": 0.525,
-        "ceilingPct": 0.78
+        "measuredPct": 0.011,
+        "ceilingPct": 0.27
       },
       "flyout": {
         "measuredPct": 2.448,
         "ceilingPct": 2.7
       },
       "workspace": {
-        "measuredPct": 2.645,
-        "ceilingPct": 2.85
+        "measuredPct": 2.581,
+        "ceilingPct": 2.84
       },
       "backpack_bar": {
-        "measuredPct": 1.298,
-        "ceilingPct": 1.55
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.028,
         "ceilingPct": 0.28
       },
       "sprite_info": {
-        "measuredPct": 3.51,
-        "ceilingPct": 3.76
+        "measuredPct": 0.642,
+        "ceilingPct": 0.9
       },
       "sprite_list": {
-        "measuredPct": 1.35,
-        "ceilingPct": 1.6
+        "measuredPct": 0.232,
+        "ceilingPct": 0.49
       },
       "stage_selector": {
         "measuredPct": 0.342,
         "ceilingPct": 0.6
       },
       "full": {
-        "measuredPct": 2.195,
-        "ceilingPct": 2.45
+        "measuredPct": 1.61,
+        "ceilingPct": 1.86
       }
     },
     "dark_en_z1.0": {
       "menu_bar": {
-        "measuredPct": 7.765,
-        "ceilingPct": 8.02
+        "measuredPct": 5.181,
+        "ceilingPct": 5.44
       },
       "tabs_bar": {
-        "measuredPct": 2.02,
-        "ceilingPct": 2.27
+        "measuredPct": 0.029,
+        "ceilingPct": 0.28
       },
       "stage_header": {
-        "measuredPct": 0.981,
-        "ceilingPct": 1.24
+        "measuredPct": 0.881,
+        "ceilingPct": 1.14
       },
       "category_rail": {
-        "measuredPct": 0.525,
-        "ceilingPct": 0.78
+        "measuredPct": 0.011,
+        "ceilingPct": 0.27
       },
       "flyout": {
         "measuredPct": 2.448,
         "ceilingPct": 2.7
       },
       "workspace": {
-        "measuredPct": 1.541,
-        "ceilingPct": 1.69
+        "measuredPct": 1.428,
+        "ceilingPct": 1.68
       },
       "backpack_bar": {
-        "measuredPct": 2.106,
-        "ceilingPct": 2.36
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.028,
         "ceilingPct": 0.28
       },
       "sprite_info": {
-        "measuredPct": 3.51,
-        "ceilingPct": 3.76
+        "measuredPct": 0.642,
+        "ceilingPct": 0.9
       },
       "sprite_list": {
-        "measuredPct": 1.35,
-        "ceilingPct": 1.6
+        "measuredPct": 0.232,
+        "ceilingPct": 0.49
       },
       "stage_selector": {
         "measuredPct": 0.342,
         "ceilingPct": 0.6
       },
       "full": {
-        "measuredPct": 1.882,
-        "ceilingPct": 2.14
+        "measuredPct": 1.259,
+        "ceilingPct": 1.51
       }
     },
     "dark_en_z2.0": {
       "menu_bar": {
-        "measuredPct": 6.898,
-        "ceilingPct": 7.15
+        "measuredPct": 6.027,
+        "ceilingPct": 6.28
       },
       "tabs_bar": {
-        "measuredPct": 2.02,
-        "ceilingPct": 2.27
+        "measuredPct": 0.029,
+        "ceilingPct": 0.28
       },
       "stage_header": {
-        "measuredPct": 0.981,
-        "ceilingPct": 1.24
+        "measuredPct": 0.881,
+        "ceilingPct": 1.14
       },
       "category_rail": {
-        "measuredPct": 0.525,
-        "ceilingPct": 0.78
+        "measuredPct": 0.011,
+        "ceilingPct": 0.27
       },
       "flyout": {
         "measuredPct": 2.448,
         "ceilingPct": 2.7
       },
       "workspace": {
-        "measuredPct": 0.773,
+        "measuredPct": 0.659,
         "ceilingPct": 0.91
       },
       "backpack_bar": {
-        "measuredPct": 2.798,
-        "ceilingPct": 3.05
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.028,
         "ceilingPct": 0.28
       },
       "sprite_info": {
-        "measuredPct": 0.757,
-        "ceilingPct": 1.01
+        "measuredPct": 0.59,
+        "ceilingPct": 0.84
       },
       "sprite_list": {
-        "measuredPct": 1.244,
-        "ceilingPct": 1.5
+        "measuredPct": 0.323,
+        "ceilingPct": 0.58
       },
       "stage_selector": {
         "measuredPct": 0.732,
         "ceilingPct": 0.99
       },
       "full": {
-        "measuredPct": 1.437,
-        "ceilingPct": 1.69
+        "measuredPct": 1.09,
+        "ceilingPct": 1.34
       }
     },
     "dark_en_zmax": {
       "menu_bar": {
-        "measuredPct": 6.898,
-        "ceilingPct": 7.15
+        "measuredPct": 6.027,
+        "ceilingPct": 6.28
       },
       "tabs_bar": {
-        "measuredPct": 2.02,
-        "ceilingPct": 2.27
+        "measuredPct": 0.029,
+        "ceilingPct": 0.28
       },
       "stage_header": {
-        "measuredPct": 0.981,
-        "ceilingPct": 1.24
+        "measuredPct": 0.881,
+        "ceilingPct": 1.14
       },
       "category_rail": {
-        "measuredPct": 0.525,
-        "ceilingPct": 0.78
+        "measuredPct": 0.011,
+        "ceilingPct": 0.27
       },
       "flyout": {
         "measuredPct": 2.448,
         "ceilingPct": 2.7
       },
       "workspace": {
-        "measuredPct": 0.956,
+        "measuredPct": 0.783,
         "ceilingPct": 1.04
       },
       "backpack_bar": {
-        "measuredPct": 2.712,
-        "ceilingPct": 2.97
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.028,
         "ceilingPct": 0.28
       },
       "sprite_info": {
-        "measuredPct": 0.757,
-        "ceilingPct": 1.01
+        "measuredPct": 0.59,
+        "ceilingPct": 0.84
       },
       "sprite_list": {
-        "measuredPct": 1.244,
-        "ceilingPct": 1.5
+        "measuredPct": 0.323,
+        "ceilingPct": 0.58
       },
       "stage_selector": {
         "measuredPct": 0.732,
         "ceilingPct": 0.99
       },
       "full": {
-        "measuredPct": 1.49,
-        "ceilingPct": 1.74
+        "measuredPct": 1.127,
+        "ceilingPct": 1.38
       }
     },
     "dark_ja_zmin": {
       "menu_bar": {
-        "measuredPct": 9.417,
-        "ceilingPct": 9.67
+        "measuredPct": 6.234,
+        "ceilingPct": 6.49
       },
       "tabs_bar": {
-        "measuredPct": 0.927,
-        "ceilingPct": 1.18
+        "measuredPct": 0.029,
+        "ceilingPct": 0.28
       },
       "stage_header": {
-        "measuredPct": 0.981,
-        "ceilingPct": 1.24
+        "measuredPct": 0.881,
+        "ceilingPct": 1.14
       },
       "category_rail": {
-        "measuredPct": 0.595,
-        "ceilingPct": 0.85
+        "measuredPct": 0.079,
+        "ceilingPct": 0.33
       },
       "flyout": {
-        "measuredPct": 3.76,
+        "measuredPct": 3.751,
         "ceilingPct": 4.01
       },
       "workspace": {
@@ -782,234 +782,229 @@
         "ceilingPct": 1.92
       },
       "backpack_bar": {
-        "measuredPct": 1.196,
-        "ceilingPct": 1.45
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.028,
         "ceilingPct": 0.28
       },
       "sprite_info": {
-        "measuredPct": 2.688,
-        "ceilingPct": 2.94
+        "measuredPct": 0.232,
+        "ceilingPct": 0.49
       },
       "sprite_list": {
-        "measuredPct": 1.815,
-        "ceilingPct": 2.07
+        "measuredPct": 0.399,
+        "ceilingPct": 0.65
       },
       "stage_selector": {
         "measuredPct": 0.342,
         "ceilingPct": 0.6
       },
       "full": {
-        "measuredPct": 2.16,
-        "ceilingPct": 2.41
+        "measuredPct": 1.608,
+        "ceilingPct": 1.86
       }
     },
     "dark_ja_zdefault": {
       "menu_bar": {
-        "measuredPct": 9.417,
-        "ceilingPct": 9.67
+        "measuredPct": 6.234,
+        "ceilingPct": 6.49
       },
       "tabs_bar": {
-        "measuredPct": 0.927,
-        "ceilingPct": 1.18
+        "measuredPct": 0.029,
+        "ceilingPct": 0.28
       },
       "stage_header": {
-        "measuredPct": 0.981,
-        "ceilingPct": 1.24
+        "measuredPct": 0.881,
+        "ceilingPct": 1.14
       },
       "category_rail": {
-        "measuredPct": 0.595,
-        "ceilingPct": 0.85
+        "measuredPct": 0.079,
+        "ceilingPct": 0.33
       },
       "flyout": {
-        "measuredPct": 3.76,
+        "measuredPct": 3.751,
         "ceilingPct": 4.01
       },
       "workspace": {
-        "measuredPct": 2.727,
+        "measuredPct": 2.673,
         "ceilingPct": 2.93
       },
       "backpack_bar": {
-        "measuredPct": 1.196,
-        "ceilingPct": 1.45
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.028,
         "ceilingPct": 0.28
       },
       "sprite_info": {
-        "measuredPct": 2.688,
-        "ceilingPct": 2.94
+        "measuredPct": 0.232,
+        "ceilingPct": 0.49
       },
       "sprite_list": {
-        "measuredPct": 1.815,
-        "ceilingPct": 2.07
+        "measuredPct": 0.399,
+        "ceilingPct": 0.65
       },
       "stage_selector": {
         "measuredPct": 0.342,
         "ceilingPct": 0.6
       },
       "full": {
-        "measuredPct": 2.479,
-        "ceilingPct": 2.73
+        "measuredPct": 1.912,
+        "ceilingPct": 2.17
       }
     },
     "dark_ja_z1.0": {
       "menu_bar": {
-        "measuredPct": 9.417,
-        "ceilingPct": 9.67
+        "measuredPct": 6.234,
+        "ceilingPct": 6.49
       },
       "tabs_bar": {
-        "measuredPct": 0.927,
-        "ceilingPct": 1.18
+        "measuredPct": 0.029,
+        "ceilingPct": 0.28
       },
       "stage_header": {
-        "measuredPct": 0.981,
-        "ceilingPct": 1.24
+        "measuredPct": 0.881,
+        "ceilingPct": 1.14
       },
       "category_rail": {
-        "measuredPct": 0.595,
-        "ceilingPct": 0.85
+        "measuredPct": 0.079,
+        "ceilingPct": 0.33
       },
       "flyout": {
-        "measuredPct": 3.76,
+        "measuredPct": 3.751,
         "ceilingPct": 4.01
       },
       "workspace": {
-        "measuredPct": 1.594,
-        "ceilingPct": 1.73
+        "measuredPct": 1.397,
+        "ceilingPct": 1.65
       },
       "backpack_bar": {
-        "measuredPct": 1.196,
-        "ceilingPct": 1.45
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.028,
         "ceilingPct": 0.28
       },
       "sprite_info": {
-        "measuredPct": 2.688,
-        "ceilingPct": 2.94
+        "measuredPct": 0.232,
+        "ceilingPct": 0.49
       },
       "sprite_list": {
-        "measuredPct": 1.813,
-        "ceilingPct": 2.07
+        "measuredPct": 0.398,
+        "ceilingPct": 0.65
       },
       "stage_selector": {
         "measuredPct": 0.342,
         "ceilingPct": 0.6
       },
       "full": {
-        "measuredPct": 2.134,
-        "ceilingPct": 2.39
+        "measuredPct": 1.523,
+        "ceilingPct": 1.78
       }
     },
     "dark_ja_z2.0": {
       "menu_bar": {
-        "measuredPct": 8.444,
-        "ceilingPct": 8.7
+        "measuredPct": 7.192,
+        "ceilingPct": 7.45
       },
       "tabs_bar": {
-        "measuredPct": 0.927,
-        "ceilingPct": 1.18
+        "measuredPct": 0.029,
+        "ceilingPct": 0.28
       },
       "stage_header": {
-        "measuredPct": 0.981,
-        "ceilingPct": 1.24
+        "measuredPct": 0.881,
+        "ceilingPct": 1.14
       },
       "category_rail": {
-        "measuredPct": 0.595,
-        "ceilingPct": 0.85
+        "measuredPct": 0.079,
+        "ceilingPct": 0.33
       },
       "flyout": {
-        "measuredPct": 3.76,
+        "measuredPct": 3.751,
         "ceilingPct": 4.01
       },
       "workspace": {
-        "measuredPct": 0.887,
-        "ceilingPct": 1.02
+        "measuredPct": 0.632,
+        "ceilingPct": 0.89
       },
       "backpack_bar": {
-        "measuredPct": 1.196,
-        "ceilingPct": 1.45
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.028,
         "ceilingPct": 0.28
       },
       "sprite_info": {
-        "measuredPct": 0.479,
-        "ceilingPct": 0.73
+        "measuredPct": 0.312,
+        "ceilingPct": 0.57
       },
       "sprite_list": {
-        "measuredPct": 1.411,
-        "ceilingPct": 1.67
+        "measuredPct": 0.49,
+        "ceilingPct": 0.74
       },
       "stage_selector": {
         "measuredPct": 0.575,
         "ceilingPct": 0.83
       },
       "full": {
-        "measuredPct": 1.695,
-        "ceilingPct": 1.95
+        "measuredPct": 1.365,
+        "ceilingPct": 1.62
       }
     },
     "dark_ja_zmax": {
       "menu_bar": {
-        "measuredPct": 8.444,
-        "ceilingPct": 8.7
+        "measuredPct": 7.192,
+        "ceilingPct": 7.45
       },
       "tabs_bar": {
-        "measuredPct": 0.927,
-        "ceilingPct": 1.18
+        "measuredPct": 0.029,
+        "ceilingPct": 0.28
       },
       "stage_header": {
-        "measuredPct": 0.981,
-        "ceilingPct": 1.24
+        "measuredPct": 0.881,
+        "ceilingPct": 1.14
       },
       "category_rail": {
-        "measuredPct": 0.595,
-        "ceilingPct": 0.85
+        "measuredPct": 0.079,
+        "ceilingPct": 0.33
       },
       "flyout": {
-        "measuredPct": 3.76,
+        "measuredPct": 3.751,
         "ceilingPct": 4.01
       },
       "workspace": {
-        "measuredPct": 0.959,
-        "ceilingPct": 1.03
+        "measuredPct": 0.653,
+        "ceilingPct": 0.91
       },
       "backpack_bar": {
-        "measuredPct": 1.196,
-        "ceilingPct": 1.45
+        "measuredPct": 0,
+        "ceilingPct": 0.25
       },
       "stage": {
         "measuredPct": 0.028,
         "ceilingPct": 0.28
       },
       "sprite_info": {
-        "measuredPct": 0.479,
-        "ceilingPct": 0.73
+        "measuredPct": 0.312,
+        "ceilingPct": 0.57
       },
       "sprite_list": {
-        "measuredPct": 1.411,
-        "ceilingPct": 1.67
+        "measuredPct": 0.49,
+        "ceilingPct": 0.74
       },
       "stage_selector": {
         "measuredPct": 0.575,
         "ceilingPct": 0.83
       },
       "full": {
-        "measuredPct": 1.717,
-        "ceilingPct": 1.97
+        "measuredPct": 1.372,
+        "ceilingPct": 1.63
       }
     }
-  },
-  "stageSelectorSource": {
-    "generatedAt": "2026-11-28T20:18:27.734Z",
-    "runUrl": "https://github.com/rbstxt/rustwarp/actions/runs/46182074675",
-    "note": "Only the stage_selector entries above are from this run; every other region keeps the source below."
   }
 }
