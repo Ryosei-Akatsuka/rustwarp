@@ -921,6 +921,9 @@ export function createHost(editorCanvas) {
             const changedMode = inEditor !== ed;
             inEditor = ed;
             playerOnly = !ed;
+            // Push the URL before touching the runtime: the address bar must never
+            // depend on a VM/editor call succeeding.
+            if (changedMode) syncHistoryUrl();
             vm.setInEditor(ed);
             vm.setCompilerOptions({warpTimer: ed || forcedWarpTimer});
             window.rustwarpHost?.addons?.setEditorMode?.(ed);
@@ -928,12 +931,10 @@ export function createHost(editorCanvas) {
                 editor.markEnteredEditor();
             }
             if (changedMode) {
-                // Push the URL first and publish to Rust second: the address bar must
-                // never depend on event delivery succeeding. Rust owns the mode, and
-                // `routeChanged` keeps its `player_only` / `fullscreen` in step with
-                // what this handler just did (scratch-gui routes the same transitions
-                // through Redux). It is idempotent when Rust initiated the change.
-                syncHistoryUrl();
+                // Rust owns the mode; `routeChanged` keeps its `player_only` /
+                // `fullscreen` in step with the URL pushed above (scratch-gui routes
+                // the same transitions through Redux). It is idempotent when Rust
+                // initiated the change itself.
                 emitRouteChanged();
             }
         },

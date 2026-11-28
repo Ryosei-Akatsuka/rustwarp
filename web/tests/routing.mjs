@@ -313,6 +313,19 @@ async function driveRoute(page, command, accept, timeout = 20_000) {
     const trace = await page.evaluate(async payload => {
         window.__routingErrors = [];
         window.__routingPageErrors = [];
+        window.__routingConsole = [];
+        // `reportError` (web/host.js) logs every swallowed command failure here, and
+        // `enqueue` catches handler exceptions into it, so this is the only place a
+        // failed route command shows up.
+        if (!window.__routingConsoleHooked) {
+            window.__routingConsoleHooked = true;
+            const original = console.error;
+            console.error = (...args) => {
+                window.__routingConsole.push(args.map(arg =>
+                    String(arg?.stack || arg?.message || arg)).join(' '));
+                original.apply(console, args);
+            };
+        }
         for (const type of ['error', 'unhandledrejection']) {
             window.addEventListener(type, event => {
                 window.__routingPageErrors.push(String(event.reason?.stack || event.message || event.reason));
@@ -330,6 +343,7 @@ async function driveRoute(page, command, accept, timeout = 20_000) {
             htmlStyleBg: document.documentElement.style.background,
             errors: [...window.__routingErrors],
             pageErrors: [...window.__routingPageErrors],
+            console: [...window.__routingConsole],
         });
         const before = snap();
         window.rustwarpHost.send(JSON.stringify(payload));
