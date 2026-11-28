@@ -23,13 +23,15 @@ use rw_bridge::Runtime;
 use rw_addons::blocks::Location;
 use rw_core::{AppState, EditorTab, StageSize, StageSizeMode};
 use rw_theme::{
-    TextInput, Theme, metrics,
+    Theme, metrics,
     preferences::Preferences,
-    text::{self, TextStyle, Weight},
+    text::{self, TextStyle},
 };
 
 #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
 mod pixel_test;
+mod project_page;
+mod tabs_bar;
 mod url_params;
 #[cfg(target_arch = "wasm32")]
 mod web_assets;
@@ -65,6 +67,23 @@ use rw_gui::asset_list::{self, AssetKind};
 use rw_gui::backpack::{self, Backpack, Kind as BackpackKind};
 use rw_gui::stage_header::icons::{self, Filter, Icon};
 use rw_gui::stage_header::{HEADER_HEIGHT, StageHeaderLayout};
+
+/// Startup timing only exists in the browser build (`?perf=1`).
+#[cfg(target_arch = "wasm32")]
+fn perf_now() -> f64 {
+    web_assets::perf_now()
+}
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(dead_code)]
+fn perf_now() -> f64 {
+    0.0
+}
+#[cfg(target_arch = "wasm32")]
+fn perf_measure(name: &str, start: f64, end: f64) {
+    web_assets::perf_measure(name, start, end);
+}
+#[cfg(not(target_arch = "wasm32"))]
+fn perf_measure(_name: &str, _start: f64, _end: f64) {}
 
 /// `STAGE_DISPLAY_SCALE_METADATA[constrained].scale`
 const CONSTRAINED_SCALE: f32 = 0.85;
@@ -158,6 +177,13 @@ impl RustWarpApp {
 impl RustWarpApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        // Browser buttons treat any press-release without pointer travel as a click,
+        // regardless of how long the press lasted. egui's default 0.6s window makes a
+        // click on a slow frame (software WebGPU, a thumbnail decode storm, a busy CI
+        // runner) silently turn into "neither click nor drag", so widen it.
+        cc.egui_ctx.options_mut(|options| {
+            options.input_options.max_click_duration = 2.0;
+        });
         #[cfg(target_arch = "wasm32")]
         web_assets::register_repaint_ctx(cc.egui_ctx.clone());
         let locale = rw_i18n::detect_locale();
@@ -202,6 +228,43 @@ impl RustWarpApp {
             has_started: !url_config.player_only && !url_config.embedded,
             ..Default::default()
         };
+
+        // Lay the stage out as soon as the editor starts so the stage renderer can
+        // composite its first frame while the Wasm is still loading. The first UI
+        // pass replaces this provisional rect with the exact one. Dark mode skips
+        // it: a light stage on the dark page would flash before the chrome paints.
+        #[cfg(target_arch = "wasm32")]
+        if theme.mode == rw_theme::Mode::Light
+            && !state.player_only
+            && !state.embedded
+            && !state.fullscreen
+            && let Some(window) = web_sys::window()
+        {
+            let width = window
+                .inner_width()
+                .ok()
+                .and_then(|value| value.as_f64())
+                .unwrap_or(0.0) as f32;
+            let height = window
+                .inner_height()
+                .ok()
+                .and_then(|value| value.as_f64())
+                .unwrap_or(0.0) as f32;
+            if width > 0.0 && height > 0.0 {
+                let provisional = Layout::new_with_compact(
+                    Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height)),
+                    state.custom_stage_size,
+                    state.stage_size,
+                    rw_i18n::is_rtl(),
+                    false,
+                    rw_addons::theme::CompactMetrics::NORMAL,
+                );
+                let rect = provisional.stage_rect;
+                if rect.width() > 0.0 && rect.height() > 0.0 {
+                    rt.set_stage_rect(Some([rect.min.x, rect.min.y, rect.width(), rect.height()]));
+                }
+            }
+        }
 
         #[cfg(target_arch = "wasm32")]
         let (pending_system_prefs, system_pref_listener, last_doc_title_key) = {
@@ -742,6 +805,14 @@ impl eframe::App for RustWarpApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        #[cfg(target_arch = "wasm32")]
+        let perf_start = web_assets::take_startup_first_pass().then(perf_now);
+        #[cfg(not(target_arch = "wasm32"))]
+        let perf_start: Option<f64> = None;
+        #[cfg(target_arch = "wasm32")]
+        if perf_start.is_some() {
+            startup_mark("first-egui-begin");
+        }
         self.pump_events();
         rw_theme::text::set_rtl(rw_i18n::is_rtl());
         let viewport_size = ctx.content_rect().size();
@@ -828,6 +899,11 @@ impl eframe::App for RustWarpApp {
 
         let viewport = ui.max_rect();
         let mut location = None;
+        // プロジェクトページ（プレイヤー画面）の矩形を毎フレーム記録し直す。
+        // メニューバーが同じフレームで先に描いた See inside / See Project Page の
+        // 矩形もここで引き継ぐ（`window.__rustwarpProjectPage()`、CI の
+        // `web/tests/project-page.mjs` が読む）。
+        project_page::probe_begin_frame(&ctx);
 
         if capture.as_deref() == Some("addon-settings") || self.addons.settings_visible(&ctx) {
             self.addons
@@ -891,9 +967,13 @@ impl eframe::App for RustWarpApp {
                 }
 
                 // メニューバー
+                let menu_start = perf_start.map(|_| perf_now());
                 component_ui(ui, layout.menu_bar, |ui| {
                     changed_theme = rw_gui::menu_bar::show(ui, state, rt, &theme);
                 });
+                if let Some(start) = menu_start {
+                    perf_measure("first-pass-menu-bar", start, perf_now());
+                }
 
                 // `.body-wrapper { background-color: $ui-primary }`。
                 // ステージの矩形は透明のまま残し、下の scratch-render canvas を見せる。
@@ -924,11 +1004,15 @@ impl eframe::App for RustWarpApp {
                 let tab_panel = Rect::from_min_max(layout.tab_panel.min, strip.right_top());
                 component_ui(ui, tab_panel, |ui| match state.tab {
                     EditorTab::Code => {
+                        let blocks_start = perf_start.map(|_| perf_now());
                         self.blocks.set_script_drop_zone(self.backpack.script_drop_zone(&ctx));
                         self.blocks.set_executing_blocks(&self.addons.runtime().executing_blocks);
                         self.blocks.show(ui, state, rt, &theme);
                         let (settings, tools) = self.addons.blocks();
                         self.blocks.show_insert(&ctx, settings, tools, rt);
+                        if let Some(start) = blocks_start {
+                            perf_measure("first-pass-blocks", start, perf_now());
+                        }
                         *location = tools.find_history(&ctx, settings);
                         if let Some((target, block)) = self.pending_block.as_ref()
                             && self.blocks.current_target() == Some(target)
@@ -1025,7 +1109,12 @@ impl eframe::App for RustWarpApp {
                 }
 
                 // タブ（パネルの上に 1px 重なる）
-                let tabs_end = show_tabs(ui, state, &theme, layout.tab_list, variable_manager, compact);
+                let tabs_start = perf_start.map(|_| perf_now());
+                let tabs_end =
+                    tabs_bar::show(ui, state, &theme, layout.tab_list, variable_manager, compact);
+                if let Some(start) = tabs_start {
+                    perf_measure("first-pass-tabs", start, perf_now());
+                }
                 let (settings, tools) = self.addons.blocks();
                 if settings.enabled("find-bar")
                     && matches!(
@@ -1055,9 +1144,13 @@ impl eframe::App for RustWarpApp {
                     layout.display.is_small(),
                     layout.show_fixed_large(),
                 );
+                let header_start = perf_start.map(|_| perf_now());
                 component_ui(ui, layout.stage_header, |ui| {
                     rw_gui::stage_header::show_with_addons(ui, state, rt, &theme, header_layout, &mut self.addons);
                 });
+                if let Some(start) = header_start {
+                    perf_measure("first-pass-stage-header", start, perf_now());
+                }
 
                 // ステージ枠（透明な stage_rect の周りだけを塗る）
                 if !stage_hidden {
@@ -1082,7 +1175,11 @@ impl eframe::App for RustWarpApp {
                             .layout(egui::Layout::top_down(Align::Min)),
                     );
                     child.set_clip_rect(target_wrapper.expand2(vec2(4.0, 4.0)).intersect(ui.clip_rect()));
+                    let targets_start = perf_start.map(|_| perf_now());
                     rw_gui::target_pane::show(&mut child, state, rt, &theme, info_size);
+                    if let Some(start) = targets_start {
+                        perf_measure("first-pass-target-pane", start, perf_now());
+                    }
                 } else {
                     state.block_drop_targets.clear();
                 }
@@ -1090,6 +1187,9 @@ impl eframe::App for RustWarpApp {
 
                 state.stage_rect = (!stage_hidden && layout.stage_rect.intersects(viewport))
                     .then(|| rect_to_array(layout.stage_rect));
+                if let Some(start) = perf_start {
+                    perf_measure("first-pass-editor", start, perf_now());
+                }
             };
 
             if needs_scroll {
@@ -1236,6 +1336,9 @@ impl eframe::App for RustWarpApp {
                 preferences.persist();
             }
             self.apply_theme(&ctx, preferences);
+        }
+        if let Some(start) = perf_start {
+            perf_measure("first-pass-total", start, perf_now());
         }
         #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
         pixel_test::finish_frame(self, &ctx);
@@ -1560,7 +1663,7 @@ fn show_embed(
         state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
 
         if state.modals.loader.visible {
-            paint_tw_loading_spinner(ui.painter(), frame.shrink(STAGE_BORDER), theme, stage_radius);
+            project_page::loading_spinner(ui.painter(), frame.shrink(STAGE_BORDER), theme, stage_radius);
         } else {
             draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
         }
@@ -1623,225 +1726,28 @@ fn show_player(
         state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
 
         if state.modals.loader.visible {
-            paint_tw_loading_spinner(ui.painter(), frame.shrink(STAGE_BORDER), theme, stage_radius);
+            project_page::loading_spinner(ui.painter(), frame.shrink(STAGE_BORDER), theme, stage_radius);
         } else {
             draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
         }
     }
 
-    let project_input = Rect::from_min_size(
-        frame.left_bottom() + vec2(0.0, 8.0),
-        vec2(width + 6.0, 34.0),
-    );
-    let input_id = egui::Id::unique("tw_player_project_input");
-    let input_style = TextStyle::gui(23.0).line_height(32.0);
-    let show_tooltip = if pixel_capture {
-        ui.painter().rect_stroke(
-            project_input,
-            4,
-            Stroke::new(1.0, Color32::from_rgb(0, 95, 204)),
-            StrokeKind::Outside,
-        );
-        text::paint_aligned(
-            ui.painter(),
-            pos2(project_input.left() + 2.0, project_input.center().y),
-            egui::Align2::LEFT_CENTER,
-            "https://scratch.mit.edu/projects/",
-            input_style,
-            theme.text_primary,
-        );
-        true
-    } else {
-        let last_id_key = input_id.with("last_project_id");
-        let focus_orig_key = input_id.with("focus_orig");
-        let dirty_key = input_id.with("dirty");
-        let pending_select_key = input_id.with("pending_select_all");
-        let display_for_id = |pid: &Option<String>| {
-            let suffix = pid
-                .as_deref()
-                .filter(|id| !id.is_empty() && *id != "0")
-                .unwrap_or("");
-            format!("https://scratch.mit.edu/projects/{suffix}")
-        };
-        let last_id = ui.ctx().data(|d| d.get_temp::<Option<String>>(last_id_key));
-        let mut text_val = if last_id.as_ref() != Some(&state.project_id) {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(last_id_key, state.project_id.clone()));
-            display_for_id(&state.project_id)
-        } else {
-            ui.ctx()
-                .data(|d| d.get_temp::<String>(input_id))
-                .unwrap_or_else(|| display_for_id(&state.project_id))
-        };
-        let focused_before = ui.memory(|m| m.has_focus(input_id));
-        if focused_before {
-            ui.painter().rect_stroke(
-                project_input,
-                4,
-                Stroke::new(1.0, Color32::from_rgb(0, 95, 204)),
-                StrokeKind::Outside,
-            );
-        } else {
-            let bg_resp = ui
-                .interact(
-                    project_input,
-                    ui.scope_id().with("tw_player_project_input_bg"),
-                    Sense::click(),
-                )
-                .on_hover_cursor(egui::CursorIcon::Text);
-            if bg_resp.clicked() {
-                ui.memory_mut(|m| m.request_focus(input_id));
-                ui.ctx()
-                    .data_mut(|d| d.insert_temp(pending_select_key, true));
-            }
-        }
-        let text_color = if focused_before {
-            theme.text_primary
-        } else {
-            theme.text_primary.gamma_multiply(0.5)
-        };
-        let resp = ui.add(
-            TextInput::unframed(
-                &mut text_val,
-                project_input.shrink2(vec2(2.0, 1.0)),
-                input_style,
-                text_color,
-            )
-            .width(project_input.width() - 4.0)
-            .id(input_id),
-        );
-        if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
-        }
-        // WP-9.2: Select all on focus (scratch-gui components/tw-project-input/project-input.jsx:29-31)
-        // and track `dirty` so blurring unchanged text never reloads a custom project URL.
-        let pending_select = ui
-            .ctx()
-            .data(|d| d.get_temp::<bool>(pending_select_key))
-            .unwrap_or(false);
-        if resp.gained_focus() || (resp.has_focus() && pending_select) {
-            if resp.gained_focus() {
-                ui.ctx().data_mut(|d| {
-                    d.insert_temp(focus_orig_key, text_val.clone());
-                    d.insert_temp(dirty_key, false);
-                });
-            }
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(pending_select_key, false));
-            if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), input_id) {
-                let len = text_val.chars().count();
-                edit_state
-                    .cursor
-                    .set_char_range(Some(egui::text::CCursorRange::two(
-                        egui::text::CCursor::new(0),
-                        egui::text::CCursor::new(len),
-                    )));
-                egui::TextEdit::store_state(ui.ctx(), input_id, edit_state);
-            }
-            ui.ctx().request_repaint();
-        }
-        if resp.changed() {
-            ui.ctx().data_mut(|d| d.insert_temp(dirty_key, true));
-        }
-        let pressed_enter =
-            (resp.has_focus() || resp.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
-        let dirty = ui
-            .ctx()
-            .data(|d| d.get_temp::<bool>(dirty_key))
-            .unwrap_or(false);
-        let focus_orig = ui.ctx().data(|d| d.get_temp::<String>(focus_orig_key));
-        let text_changed = dirty && focus_orig.as_deref() != Some(text_val.as_str());
-        if pressed_enter || (resp.lost_focus() && text_changed) {
-            ui.ctx().data_mut(|d| {
-                d.insert_temp(dirty_key, false);
-                d.insert_temp(focus_orig_key, text_val.clone());
-            });
-            let trimmed = text_val.trim();
-            if let Some(id) = extract_scratch_id(trimmed) {
-                if state.project_id.as_deref() != Some(id.as_str()) {
-                    rt.send(rw_core::Command::LoadProjectId { id });
-                }
-            } else if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
-                && !trimmed.starts_with("https://scratch.mit.edu/projects/")
-            {
-                rt.send(rw_core::Command::LoadProjectUrl {
-                    url: trimmed.to_owned(),
-                });
-            }
-        }
-        if resp.lost_focus() {
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(pending_select_key, false));
-        }
-        let focused = resp.has_focus();
-        ui.ctx().data_mut(|d| d.insert_temp(input_id, text_val));
-        focused
-            || state
-                .project_id
-                .as_deref()
-                .is_none_or(|id| id.is_empty() || id == "0")
-    };
-
-    if show_tooltip {
-        let tooltip = rw_i18n::t(
-            "tw.input.tooltip",
-            "Copy and paste a Scratch project link here!",
-        );
-        let tooltip_style = TextStyle::gui(13.0).bold().line_height(15.0);
-        let tooltip_size = text::measure(ui.ctx(), &tooltip, tooltip_style) + vec2(32.0, 18.0);
-        let tooltip_rect = Rect::from_center_size(
-            pos2(
-                project_input.center().x,
-                project_input.top() - 12.0 - tooltip_size.y / 2.0,
-            ),
-            tooltip_size,
-        );
-        let tooltip_fill = theme.extensions_primary;
-        ui.painter().add(
-            rw_theme::shadows::FEATURED_PROJECT
-                .egui(theme.shadow)
-                .as_shape(tooltip_rect, 3),
-        );
-        ui.painter().rect_filled(tooltip_rect, 3, tooltip_fill);
-        ui.painter().add(egui::Shape::convex_polygon(
-            vec![
-                tooltip_rect.center_bottom() - vec2(6.0, 1.0),
-                tooltip_rect.center_bottom() + vec2(6.0, -1.0),
-                tooltip_rect.center_bottom() + vec2(0.0, 6.0),
-            ],
-            tooltip_fill,
-            Stroke::NONE,
-        ));
-        text::paint_aligned(
-            ui.painter(),
-            tooltip_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            tooltip,
-            tooltip_style,
-            Color32::WHITE,
-        );
-    }
-
-    let description = rw_i18n::t_args(
-        "tw.home.description",
-        "{APP_NAME} is a Scratch mod that compiles projects to JavaScript to make them run really fast. Try it out by inputting a project ID or URL above or choosing a featured project below.",
-        &[("APP_NAME", "RustWarp")],
-    );
-    let description_layout = text::layout(
-        ui.ctx(),
-        &description,
-        TextStyle::gui(16.0).line_height(24.0),
-        text::Overflow::Wrap(width + 2.0),
-    );
+    // ステージ下の `.section` 群（render-interface.jsx:255-300）。
+    // `pixel_capture`（`stage-player` のピクセル比較）ではライブの featured feed を
+    // 出さないので、説明文だけをステージ直下に置く（docs/pixel-parity.md の
+    // 「The player capture omits the live featured-project feed」）。
     if pixel_capture {
-        description_layout.paint(
-            ui.painter(),
-            pos2(frame.left(), project_input.bottom() + 8.0),
-            theme.page_foreground,
+        project_page::pixel_capture_sections(
+            ui,
+            theme,
+            frame.left(),
+            frame.bottom(),
+            width + 2.0,
         );
     } else {
+        project_page::probe_stage_frame(frame);
         let below_rect = Rect::from_min_max(
-            pos2(viewport.left(), project_input.bottom() + 8.0),
+            pos2(viewport.left(), frame.bottom() + 8.0),
             viewport.max,
         );
         if below_rect.is_positive() {
@@ -1850,39 +1756,27 @@ fn show_player(
                     .id_salt("tw_player_below_scroll")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let col_w = width + 2.0;
-                        let col_x = frame.left();
                         let top_y = ui.cursor().top();
-                        let mut y = top_y;
-
-                        // WP-4.5: TWCloudVariableBadge (scratch-gui playground/render-interface.jsx:268-272).
-                        let has_real_project_id = state
-                            .project_id
-                            .as_deref()
-                            .is_some_and(|id| !id.is_empty() && id != "0");
-                        if state.has_cloud_variables && has_real_project_id {
-                            y = paint_cloud_variable_badge(ui, state, col_x, y, col_w, theme);
-                        }
-
-                        // WP-4.5: Description (scratch-gui playground/render-interface.jsx:273-281).
-                        if !state.instructions.is_empty() || !state.credits.is_empty() {
-                            y = paint_player_description(ui, state, col_x, y, col_w, theme);
-                        }
-
-                        description_layout.paint(
-                            ui.painter(),
-                            pos2(col_x, y),
-                            theme.page_foreground,
+                        let sections_end = project_page::sections(
+                            ui,
+                            state,
+                            rt,
+                            theme,
+                            frame.left(),
+                            top_y - 8.0,
+                            width + 2.0,
                         );
-                        y += description_layout.size.y + 8.0;
-
-                        // WP-10: FeaturedProjects (scratch-gui playground/render-interface.jsx:295-297).
-                        y = paint_featured_projects(ui, state, rt, col_x, y, col_w, theme);
-
-                        y += 16.0;
-                        y = paint_player_footer(ui, col_x, y, col_w, theme);
+                        // `{isHomepage && <Footer />}` は `.center` の外側（render-interface.jsx:302）
+                        // なのでページ幅 `viewport.width()` で描く。
+                        let footer_end = project_page::footer_bar(
+                            ui,
+                            theme,
+                            viewport.left(),
+                            viewport.width(),
+                            sections_end,
+                        );
                         ui.allocate_exact_size(
-                            vec2(viewport.width(), (y - top_y + 16.0).max(0.0)),
+                            vec2(viewport.width(), (footer_end - top_y + 16.0).max(0.0)),
                             Sense::hover(),
                         );
                     });
@@ -1890,1043 +1784,6 @@ fn show_player(
         }
     }
     changed_theme
-}
-
-/// WP-9.1: Centered 64×64 dual-arc loading spinner inside Player / Embed stage
-/// (`reference/scratch-gui/src/components/tw-loading-spinner/spinner.css:10-25`).
-fn paint_tw_loading_spinner(painter: &egui::Painter, stage_rect: Rect, theme: &Theme, radius: f32) {
-    painter.rect_filled(
-        stage_rect,
-        CornerRadius::same(radius as u8),
-        theme.page_background,
-    );
-    let center = stage_rect.center();
-    // `width: 64px; height: 64px; border: 6px solid;` -> centerline radius = (64 - 6) / 2 = 29px
-    let r = 29.0_f32;
-    let stroke = Stroke::new(6.0, theme.looks_secondary);
-    let time = painter.ctx().input(|i| i.time);
-    // `animation: spinner 1.2s linear infinite` (`spinner.css:16`)
-    let base_angle = ((time / 1.2) as f32 * std::f32::consts::TAU).rem_euclid(std::f32::consts::TAU);
-    for half in 0..2 {
-        let start = base_angle + half as f32 * std::f32::consts::PI - std::f32::consts::FRAC_PI_4;
-        let pts: Vec<egui::Pos2> = (0..=16)
-            .map(|i| {
-                let a = start + std::f32::consts::FRAC_PI_2 * (i as f32 / 16.0);
-                center + egui::Vec2::angled(a) * r
-            })
-            .collect();
-        painter.add(egui::Shape::line(pts, stroke));
-    }
-    painter.ctx().request_repaint();
-}
-
-/// WP-4.5: `TWCloudVariableBadge` below the stage in Player Mode
-/// (`reference/scratch-gui/src/components/tw-cloud-variable-badge/cloud-variable-badge.{jsx,css}`).
-fn paint_cloud_variable_badge(
-    ui: &mut Ui,
-    state: &mut AppState,
-    col_x: f32,
-    mut y: f32,
-    col_w: f32,
-    theme: &Theme,
-) -> f32 {
-    // `.badge { margin: 5px 0 8px 0; padding: 0.5rem; gap: 0.5rem; border-radius: 0.5rem; }`
-    // (scratch-gui components/tw-cloud-variable-badge/cloud-variable-badge.css:4-13)
-    const PAD: f32 = 8.0;
-    const GAP: f32 = 8.0;
-    const ICON: f32 = 32.0; // cloud-variable-badge.jsx:25-26
-
-    y += 5.0;
-    let inner_w = (col_w - PAD * 2.0).max(40.0);
-    let title_style = TextStyle::gui(14.0).bold().line_height(20.0);
-    let body_style = TextStyle::gui(14.0).line_height(20.0);
-    let link_style = TextStyle::gui(14.0).bold().line_height(20.0);
-
-    let title_text = rw_i18n::t(
-        "tw.usesCloudVariables",
-        "This project uses cloud variables.",
-    );
-    let title_layout = text::layout(
-        ui.ctx(),
-        &title_text,
-        title_style,
-        text::Overflow::Wrap((inner_w - ICON - GAP).max(40.0)),
-    );
-    let row1_h = ICON.max(title_layout.size.y);
-
-    let change_label = rw_i18n::t("tw.usesCloudVariables2.change", "change their username");
-    let sentinel = "\u{E000}";
-    let body_template = rw_i18n::t_args(
-        "tw.usesCloudVariables2",
-        "{APP_NAME}'s cloud variables are not connected to Scratch's. Anyone can {changeTheirUsername} to anything, so beware of impersonation.",
-        &[("APP_NAME", "RustWarp"), ("changeTheirUsername", sentinel)],
-    );
-    let row2_runs: Vec<InlineRun> = if let Some((before, after)) = body_template.split_once(sentinel)
-    {
-        let mut runs = Vec::new();
-        if !before.is_empty() {
-            runs.push(InlineRun::Plain(before.to_owned()));
-        }
-        runs.push(InlineRun::Action {
-            text: change_label,
-            action: InlineAction::OpenUsernameModal,
-        });
-        if !after.is_empty() {
-            runs.push(InlineRun::Plain(after.to_owned()));
-        }
-        runs
-    } else {
-        vec![InlineRun::Plain(body_template)]
-    };
-
-    let custom_host = state
-        .cloud_host
-        .as_deref()
-        .filter(|h| !h.is_empty() && *h != "wss://clouddata.turbowarp.org");
-    let custom_layout = custom_host.map(|host| {
-        let msg = rw_i18n::t_args(
-            "tw.customCloudServer",
-            "Using a custom cloud variable server: {server}",
-            &[("server", host)],
-        );
-        text::layout(ui.ctx(), &msg, body_style, text::Overflow::Wrap(inner_w))
-    });
-
-    let more_label = rw_i18n::t("tw.moreCloud", "Learn more about cloud variables.");
-    let more_size = text::measure(ui.ctx(), &more_label, link_style);
-
-    let row2_h = measure_inline_runs(ui.ctx(), &row2_runs, inner_w, body_style, link_style, 20.0);
-    let mut content_h = row1_h + GAP + row2_h + GAP + more_size.y.max(20.0);
-    if let Some(cl) = &custom_layout {
-        content_h += GAP + cl.size.y;
-    }
-    let box_rect = Rect::from_min_size(pos2(col_x, y), vec2(col_w, content_h + PAD * 2.0));
-    ui.painter()
-        .rect_filled(box_rect, CornerRadius::same(8), theme.badge_background);
-    ui.painter().rect_stroke(
-        box_rect,
-        CornerRadius::same(8),
-        Stroke::new(1.0, theme.badge_border),
-        StrokeKind::Inside,
-    );
-
-    let mut cy = box_rect.top() + PAD;
-    let icon_rect = Rect::from_min_size(
-        pos2(col_x + PAD, cy + (row1_h - ICON) * 0.5),
-        vec2(ICON, ICON),
-    );
-    let icon_tint = if theme.mode == rw_theme::Mode::Dark {
-        Color32::from_rgb(0xCC, 0xCC, 0xCC)
-    } else {
-        theme.text_primary
-    };
-    egui::Image::new(rw_theme::gui_asset!(
-        "components/tw-cloud-variable-badge/clouddata.svg"
-    ))
-    .tint(icon_tint)
-    .paint_at(ui, icon_rect);
-    title_layout.paint(
-        ui.painter(),
-        pos2(
-            col_x + PAD + ICON + GAP,
-            cy + (row1_h - title_layout.size.y) * 0.5,
-        ),
-        theme.page_foreground,
-    );
-    cy += row1_h + GAP;
-
-    let mut open_username = false;
-    cy = paint_inline_runs(
-        ui,
-        "tw_cloud_badge_row2",
-        &row2_runs,
-        col_x + PAD,
-        cy,
-        inner_w,
-        body_style,
-        link_style,
-        20.0,
-        theme.page_foreground,
-        theme.link_color,
-        &mut open_username,
-    );
-    if open_username {
-        let current = state.username.clone();
-        state.modals.show_username(&current, false);
-    }
-    cy += GAP;
-
-    if let Some(cl) = &custom_layout {
-        cl.paint(ui.painter(), pos2(col_x + PAD, cy), theme.page_foreground);
-        cy += cl.size.y + GAP;
-    }
-
-    let more_rect = Rect::from_min_size(
-        pos2(col_x + PAD, cy),
-        vec2(more_size.x.min(inner_w), more_size.y.max(20.0)),
-    );
-    let more_resp = ui
-        .interact(
-            more_rect,
-            ui.scope_id().with("tw_cloud_more_link"),
-            Sense::click(),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    text::paint_aligned(
-        ui.painter(),
-        pos2(more_rect.left(), more_rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        &more_label,
-        link_style,
-        theme.link_color,
-    );
-    ui.painter().line_segment(
-        [
-            pos2(more_rect.left(), more_rect.bottom() - 2.0),
-            pos2(more_rect.right(), more_rect.bottom() - 2.0),
-        ],
-        Stroke::new(1.0, theme.link_color),
-    );
-    if more_resp.clicked() {
-        ui.ctx()
-            .open_url(egui::OpenUrl::new_tab("https://docs.turbowarp.org/cloud-variables"));
-    }
-
-    box_rect.bottom() + 8.0
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum InlineAction {
-    OpenUrl(String),
-    OpenUsernameModal,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-enum InlineRun {
-    Plain(String),
-    Action { text: String, action: InlineAction },
-}
-
-fn is_scratch_ident_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
-}
-
-fn is_url_trailing_char(b: u8) -> bool {
-    b.is_ascii_alphanumeric()
-        || matches!(
-            b,
-            b':' | b'/' | b'#' | b'[' | b']' | b'@' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*'
-                | b'+' | b'=' | b'_'
-        )
-}
-
-/// Port of `decorate` in `reference/scratch-gui/src/components/tw-description/description.jsx:8-39`.
-/// Splits a single line of text into `Plain` and clickable `Link` runs for `@user`, `#tag`, and `https?://` URLs.
-fn tokenize_description_line(line: &str) -> Vec<InlineRun> {
-    let mut runs = Vec::new();
-    let bytes = line.as_bytes();
-    let len = bytes.len();
-    let mut i = 0;
-    let mut plain_start = 0;
-
-    let flush_plain = |runs: &mut Vec<InlineRun>, start: usize, end: usize| {
-        if start < end {
-            runs.push(InlineRun::Plain(line[start..end].to_owned()));
-        }
-    };
-
-    while i < len {
-        // 1. `http://` or `https://` URLs (description.jsx:21)
-        if (line[i..].starts_with("https://") || line[i..].starts_with("http://"))
-            && i + 8 <= len
-        {
-            let scheme_end = if line[i..].starts_with("https://") {
-                i + 8
-            } else {
-                i + 7
-            };
-            let mut end = scheme_end;
-            while end < len && !bytes[end].is_ascii_whitespace() {
-                end += 1;
-            }
-            while end > scheme_end && !is_url_trailing_char(bytes[end - 1]) {
-                end -= 1;
-            }
-            if end > scheme_end {
-                flush_plain(&mut runs, plain_start, i);
-                let url = line[i..end].to_owned();
-                runs.push(InlineRun::Action {
-                    text: url.clone(),
-                    action: InlineAction::OpenUrl(url),
-                });
-                i = end;
-                plain_start = i;
-                continue;
-            }
-        }
-        // 2. `@mentions` (description.jsx:12)
-        if bytes[i] == b'@' && i + 1 < len && is_scratch_ident_char(bytes[i + 1]) {
-            let mut end = i + 1;
-            while end < len && is_scratch_ident_char(bytes[end]) {
-                end += 1;
-            }
-            flush_plain(&mut runs, plain_start, i);
-            let name = &line[i + 1..end];
-            runs.push(InlineRun::Action {
-                text: line[i..end].to_owned(),
-                action: InlineAction::OpenUrl(format!("https://scratch.mit.edu/users/{name}/")),
-            });
-            i = end;
-            plain_start = i;
-            continue;
-        }
-        // 3. `#hashtags` (description.jsx:31)
-        if bytes[i] == b'#' && i + 1 < len && is_scratch_ident_char(bytes[i + 1]) {
-            let mut end = i + 1;
-            while end < len && is_scratch_ident_char(bytes[end]) {
-                end += 1;
-            }
-            flush_plain(&mut runs, plain_start, i);
-            let tag = &line[i + 1..end];
-            runs.push(InlineRun::Action {
-                text: line[i..end].to_owned(),
-                action: InlineAction::OpenUrl(format!(
-                    "https://scratch.mit.edu/search/projects?q={tag}"
-                )),
-            });
-            i = end;
-            plain_start = i;
-            continue;
-        }
-        i += 1;
-    }
-    flush_plain(&mut runs, plain_start, len);
-    runs
-}
-
-/// A laid-out inline token: x, y, width, text, and the action it triggers when clicked.
-type InlineToken = (f32, f32, f32, String, Option<InlineAction>);
-
-/// Split plain text into word-and-whitespace pieces while keeping clickable links intact as single tokens.
-fn layout_inline_tokens(
-    ctx: &egui::Context,
-    runs: &[InlineRun],
-    max_w: f32,
-    plain_style: TextStyle,
-    link_style: TextStyle,
-    line_h: f32,
-) -> (Vec<InlineToken>, f32) {
-    let mut out = Vec::new();
-    let mut x = 0.0_f32;
-    let mut y = 0.0_f32;
-
-    for run in runs {
-        match run {
-            InlineRun::Plain(text_str) => {
-                // Split into segments keeping spaces attached so wrapping matches CSS.
-                let mut seg_start = 0;
-                let mut in_space = false;
-                for (idx, ch) in text_str.char_indices() {
-                    let is_ws = ch.is_whitespace();
-                    if idx > seg_start && is_ws != in_space {
-                        let seg = &text_str[seg_start..idx];
-                        let w = text::measure(ctx, seg, plain_style).x;
-                        if !in_space && x > 0.0 && x + w > max_w {
-                            x = 0.0;
-                            y += line_h;
-                        }
-                        if !(in_space && x == 0.0) {
-                            out.push((x, y, w, seg.to_owned(), None));
-                            x += w;
-                        }
-                        seg_start = idx;
-                    }
-                    in_space = is_ws;
-                }
-                if seg_start < text_str.len() {
-                    let seg = &text_str[seg_start..];
-                    let w = text::measure(ctx, seg, plain_style).x;
-                    if !in_space && x > 0.0 && x + w > max_w {
-                        x = 0.0;
-                        y += line_h;
-                    }
-                    if !(in_space && x == 0.0) {
-                        out.push((x, y, w, seg.to_owned(), None));
-                        x += w;
-                    }
-                }
-            }
-            InlineRun::Action { text: label, action } => {
-                let w = text::measure(ctx, label, link_style).x;
-                if x > 0.0 && x + w > max_w {
-                    x = 0.0;
-                    y += line_h;
-                }
-                out.push((x, y, w, label.clone(), Some(action.clone())));
-                x += w;
-            }
-        }
-    }
-    (out, y + line_h)
-}
-
-fn measure_inline_runs(
-    ctx: &egui::Context,
-    runs: &[InlineRun],
-    max_w: f32,
-    plain_style: TextStyle,
-    link_style: TextStyle,
-    line_h: f32,
-) -> f32 {
-    layout_inline_tokens(ctx, runs, max_w, plain_style, link_style, line_h).1
-}
-
-#[allow(clippy::too_many_arguments)]
-fn paint_inline_runs(
-    ui: &mut Ui,
-    id_salt: &str,
-    runs: &[InlineRun],
-    origin_x: f32,
-    origin_y: f32,
-    max_w: f32,
-    plain_style: TextStyle,
-    link_style: TextStyle,
-    line_h: f32,
-    plain_color: Color32,
-    link_color: Color32,
-    open_username: &mut bool,
-) -> f32 {
-    let (placed, total_h) =
-        layout_inline_tokens(ui.ctx(), runs, max_w, plain_style, link_style, line_h);
-    for (idx, (dx, dy, w, text_str, action)) in placed.into_iter().enumerate() {
-        let pos = pos2(origin_x + dx, origin_y + dy + line_h * 0.5);
-        if let Some(action) = action {
-            let rect = Rect::from_min_size(pos2(origin_x + dx, origin_y + dy), vec2(w, line_h));
-            let resp = ui
-                .interact(
-                    rect,
-                    ui.scope_id().with((id_salt, idx)),
-                    Sense::click(),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            text::paint_aligned(
-                ui.painter(),
-                pos,
-                egui::Align2::LEFT_CENTER,
-                &text_str,
-                link_style,
-                link_color,
-            );
-            if resp.hovered() {
-                ui.painter().line_segment(
-                    [
-                        pos2(rect.left(), rect.bottom() - 2.0),
-                        pos2(rect.right(), rect.bottom() - 2.0),
-                    ],
-                    Stroke::new(1.0, link_color),
-                );
-            }
-            if resp.clicked() {
-                match action {
-                    InlineAction::OpenUrl(url) => {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                    }
-                    InlineAction::OpenUsernameModal => {
-                        *open_username = true;
-                    }
-                }
-            }
-        } else {
-            text::paint_aligned(
-                ui.painter(),
-                pos,
-                egui::Align2::LEFT_CENTER,
-                &text_str,
-                plain_style,
-                plain_color,
-            );
-        }
-    }
-    origin_y + total_h
-}
-
-/// WP-4.5: `Description` (Instructions + Notes & Credits) below the stage in Player Mode
-/// (`reference/scratch-gui/src/components/tw-description/description.{jsx,css}`).
-fn paint_player_description(
-    ui: &mut Ui,
-    state: &AppState,
-    col_x: f32,
-    mut y: f32,
-    col_w: f32,
-    theme: &Theme,
-) -> f32 {
-    // `.description { max-height: 250px; padding: 0.5rem; margin: 5px 0 8px 0; border-radius: 0.5rem; line-height: 1.5em; }`
-    // (scratch-gui components/tw-description/description.css:3-14)
-    const PAD: f32 = 8.0;
-    const MAX_H: f32 = 250.0;
-    const LINE_H: f32 = 21.0; // 1.5em at 14px
-    const DIVIDER_GAP: f32 = 8.0; // description.css:29
-
-    y += 5.0;
-    let inner_w = (col_w - PAD * 2.0).max(40.0);
-    let plain_style = TextStyle::gui(14.0).line_height(LINE_H);
-    let bold_style = TextStyle::gui(14.0).bold().line_height(LINE_H);
-
-    let project_id = state
-        .project_id
-        .as_deref()
-        .filter(|id| !id.is_empty() && *id != "0");
-    let view_on_scratch = rw_i18n::t("tw.viewOnScratch", "View project on Scratch");
-    let instructions_heading = rw_i18n::t("tw.home.instructions", "Instructions");
-    let credits_heading = rw_i18n::t("tw.home.credit", "Notes and Credits");
-
-    let instr_lines: Vec<Vec<InlineRun>> = if state.instructions.is_empty() {
-        Vec::new()
-    } else {
-        state
-            .instructions
-            .lines()
-            .map(tokenize_description_line)
-            .collect()
-    };
-    let credit_lines: Vec<Vec<InlineRun>> = if state.credits.is_empty() {
-        Vec::new()
-    } else {
-        state.credits.lines().map(tokenize_description_line).collect()
-    };
-
-    let mut content_h = 0.0_f32;
-    if project_id.is_some() {
-        content_h += LINE_H + 2.0; // `.project-link { margin-bottom: 2px }` (description.css:33)
-    }
-    if !instr_lines.is_empty() {
-        content_h += LINE_H;
-        for runs in &instr_lines {
-            content_h += measure_inline_runs(ui.ctx(), runs, inner_w, plain_style, bold_style, LINE_H);
-        }
-    }
-    if !instr_lines.is_empty() && !credit_lines.is_empty() {
-        content_h += DIVIDER_GAP;
-    }
-    if !credit_lines.is_empty() {
-        content_h += LINE_H;
-        for runs in &credit_lines {
-            content_h += measure_inline_runs(ui.ctx(), runs, inner_w, plain_style, bold_style, LINE_H);
-        }
-    }
-
-    let box_h = (content_h + PAD * 2.0).min(MAX_H);
-    let box_rect = Rect::from_min_size(pos2(col_x, y), vec2(col_w, box_h));
-    ui.painter()
-        .rect_filled(box_rect, CornerRadius::same(8), theme.badge_background);
-    ui.painter().rect_stroke(
-        box_rect,
-        CornerRadius::same(8),
-        Stroke::new(1.0, theme.badge_border),
-        StrokeKind::Inside,
-    );
-
-    let scroll_rect = box_rect.shrink(PAD);
-    component_ui(ui, scroll_rect, |ui| {
-        egui::ScrollArea::vertical()
-            .id_salt("tw_player_desc_scroll")
-            .max_height((MAX_H - PAD * 2.0).max(20.0))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                let top = ui.cursor().top();
-                let left = ui.cursor().left();
-                let mut cy = top;
-                let mut dummy_user = false;
-
-                if let Some(pid) = project_id {
-                    let link_w = text::measure(ui.ctx(), &view_on_scratch, bold_style).x;
-                    let link_rect =
-                        Rect::from_min_size(pos2(left, cy), vec2(link_w.min(inner_w), LINE_H));
-                    let resp = ui
-                        .interact(
-                            link_rect,
-                            ui.scope_id().with("tw_desc_view_on_scratch"),
-                            Sense::click(),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
-                    text::paint_aligned(
-                        ui.painter(),
-                        pos2(link_rect.left(), link_rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        &view_on_scratch,
-                        bold_style,
-                        theme.link_color,
-                    );
-                    if resp.hovered() {
-                        ui.painter().line_segment(
-                            [
-                                pos2(link_rect.left(), link_rect.bottom() - 2.0),
-                                pos2(link_rect.right(), link_rect.bottom() - 2.0),
-                            ],
-                            Stroke::new(1.0, theme.link_color),
-                        );
-                    }
-                    if resp.clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
-                            "https://scratch.mit.edu/projects/{pid}/"
-                        )));
-                    }
-                    cy += LINE_H + 2.0;
-                }
-
-                if !instr_lines.is_empty() {
-                    text::paint_aligned(
-                        ui.painter(),
-                        pos2(left, cy + LINE_H * 0.5),
-                        egui::Align2::LEFT_CENTER,
-                        &instructions_heading,
-                        bold_style,
-                        theme.page_foreground,
-                    );
-                    cy += LINE_H;
-                    for (li, runs) in instr_lines.iter().enumerate() {
-                        cy = paint_inline_runs(
-                            ui,
-                            &format!("tw_desc_instr_{li}"),
-                            runs,
-                            left,
-                            cy,
-                            inner_w,
-                            plain_style,
-                            bold_style,
-                            LINE_H,
-                            theme.page_foreground,
-                            theme.link_color,
-                            &mut dummy_user,
-                        );
-                    }
-                }
-
-                if !instr_lines.is_empty() && !credit_lines.is_empty() {
-                    cy += DIVIDER_GAP;
-                }
-
-                if !credit_lines.is_empty() {
-                    text::paint_aligned(
-                        ui.painter(),
-                        pos2(left, cy + LINE_H * 0.5),
-                        egui::Align2::LEFT_CENTER,
-                        &credits_heading,
-                        bold_style,
-                        theme.page_foreground,
-                    );
-                    cy += LINE_H;
-                    for (li, runs) in credit_lines.iter().enumerate() {
-                        cy = paint_inline_runs(
-                            ui,
-                            &format!("tw_desc_credit_{li}"),
-                            runs,
-                            left,
-                            cy,
-                            inner_w,
-                            plain_style,
-                            bold_style,
-                            LINE_H,
-                            theme.page_foreground,
-                            theme.link_color,
-                            &mut dummy_user,
-                        );
-                    }
-                }
-
-                ui.allocate_exact_size(vec2(inner_w, (cy - top).max(1.0)), Sense::hover());
-            });
-    });
-
-    box_rect.bottom() + 8.0
-}
-
-/// WP-10: `tw-featured-projects` & `tw-studioview` (Studio `27205657`)
-/// (`reference/scratch-gui/src/components/tw-featured-projects/featured-projects.{jsx,css}`,
-/// `components/tw-studioview/studioview.css`).
-fn paint_featured_projects(
-    ui: &mut Ui,
-    state: &AppState,
-    rt: &mut dyn Runtime,
-    col_x: f32,
-    y: f32,
-    col_w: f32,
-    theme: &Theme,
-) -> f32 {
-    const STUDIO_ID: &str = "27205657";
-    // featured-projects.css:34,40
-    const COLLAPSED_H: f32 = 155.0;
-    const EXPANDED_H: f32 = 310.0;
-    // studioview.css:27-30,73-74,98-104
-    const CARD_W: f32 = 144.0;
-    const THUMB_H: f32 = 108.0;
-    const CARD_PAD: f32 = 3.0;
-    const CARD_OUTER_W: f32 = CARD_W + CARD_PAD * 2.0 + 1.0;
-    const CARD_OUTER_H: f32 = THUMB_H + 2.0 + 20.0 + 18.0 + CARD_PAD * 2.0 + 1.0;
-
-    let open_key = egui::Id::unique("tw_featured_projects_opened");
-    let req_key = egui::Id::unique("tw_featured_projects_requested");
-    let mut opened = ui.ctx().data(|d| d.get_temp::<bool>(open_key)).unwrap_or(false);
-    let mut requested = ui.ctx().data(|d| d.get_temp::<bool>(req_key)).unwrap_or(false);
-
-    if state.project_id.as_deref() == Some("0") && !opened {
-        opened = true;
-    }
-
-    let box_h = if opened { EXPANDED_H } else { COLLAPSED_H };
-    let box_rect = Rect::from_min_size(pos2(col_x, y), vec2(col_w, box_h));
-    let cols = ((col_w / CARD_OUTER_W).floor() as usize).max(1);
-
-    if !opened {
-        let placeholder_fill = theme.page_foreground.gamma_multiply(0.1);
-        for c in 0..cols {
-            let cx = box_rect.left() + c as f32 * CARD_OUTER_W + CARD_PAD;
-            let cy = box_rect.top() + CARD_PAD;
-            ui.painter().rect_filled(
-                Rect::from_min_size(pos2(cx, cy), vec2(CARD_W, THUMB_H)),
-                0.0,
-                placeholder_fill,
-            );
-            ui.painter().rect_filled(
-                Rect::from_min_size(pos2(cx, cy + THUMB_H + 2.0), vec2(CARD_W, 16.0)),
-                2.0,
-                placeholder_fill,
-            );
-            ui.painter().rect_filled(
-                Rect::from_min_size(pos2(cx, cy + THUMB_H + 22.0), vec2(CARD_W * 0.5, 14.0)),
-                2.0,
-                placeholder_fill,
-            );
-        }
-        let opener_resp = ui
-            .interact(
-                box_rect,
-                ui.scope_id().with("tw_featured_projects_opener"),
-                Sense::click(),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let opener_label = rw_i18n::t("tw.viewFeaturedProjects", "Click to view featured projects.");
-        let opener_style = TextStyle::gui(14.0);
-        let opener_size = text::measure(ui.ctx(), &opener_label, opener_style) + vec2(12.0, 10.0);
-        let opener_rect = Rect::from_center_size(box_rect.center(), opener_size);
-        // `.opener-content { background: $ui-modal-background; padding: 4px; border: 1px solid $ui-black-transparent; box-shadow: 0 0 8px 0 $shadow; }`
-        // (featured-projects.css:25-30)
-        ui.painter().add(
-            egui::epaint::Shadow {
-                offset: [0, 0],
-                blur: 8,
-                spread: 0,
-                color: theme.shadow,
-            }
-            .as_shape(opener_rect, 2),
-        );
-        let opacity = if opener_resp.hovered() { 1.0 } else { 0.85 };
-        ui.painter().rect_filled(
-            opener_rect,
-            2.0,
-            theme.ui_modal_background.gamma_multiply(opacity),
-        );
-        ui.painter().rect_stroke(
-            opener_rect,
-            2.0,
-            Stroke::new(1.0, theme.ui_black_transparent),
-            StrokeKind::Inside,
-        );
-        text::paint_aligned(
-            ui.painter(),
-            opener_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            &opener_label,
-            opener_style,
-            theme.text_primary,
-        );
-        if opener_resp.clicked() {
-            opened = true;
-        }
-    } else {
-        if !requested {
-            requested = true;
-            rt.send(rw_core::Command::Raw {
-                method: "tw.fetchFeaturedProjects".into(),
-                args_json: serde_json::json!([STUDIO_ID, 0]).to_string(),
-            });
-        }
-        component_ui(ui, box_rect, |ui| {
-            egui::ScrollArea::vertical()
-                .id_salt("tw_featured_projects_scroll")
-                .max_height(EXPANDED_H)
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    let top = ui.cursor().top();
-                    let left = ui.cursor().left();
-                    let count = state.featured_projects.len();
-                    if count == 0 {
-                        let placeholder_fill = theme.page_foreground.gamma_multiply(0.1);
-                        let rows = 2;
-                        for r in 0..rows {
-                            for c in 0..cols {
-                                let cx = left + c as f32 * CARD_OUTER_W + CARD_PAD;
-                                let cy = top + r as f32 * CARD_OUTER_H + CARD_PAD;
-                                ui.painter().rect_filled(
-                                    Rect::from_min_size(pos2(cx, cy), vec2(CARD_W, THUMB_H)),
-                                    0.0,
-                                    placeholder_fill,
-                                );
-                            }
-                        }
-                        ui.allocate_exact_size(
-                            vec2(col_w, rows as f32 * CARD_OUTER_H),
-                            Sense::hover(),
-                        );
-                    } else {
-                        let title_style = TextStyle::gui(12.8).bold();
-                        let author_style = TextStyle::gui(12.0);
-                        let rows = count.div_ceil(cols);
-                        for (idx, proj) in state.featured_projects.iter().enumerate() {
-                            let r = idx / cols;
-                            let c = idx % cols;
-                            let card_rect = Rect::from_min_size(
-                                pos2(left + c as f32 * CARD_OUTER_W, top + r as f32 * CARD_OUTER_H),
-                                vec2(CARD_W + CARD_PAD * 2.0, CARD_OUTER_H - 1.0),
-                            );
-                            let resp = ui
-                                .interact(
-                                    card_rect,
-                                    ui.scope_id().with(("tw_featured_card", idx)),
-                                    Sense::click(),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand);
-                            if resp.hovered() {
-                                ui.painter().rect_filled(
-                                    card_rect,
-                                    2.0,
-                                    theme.page_foreground.gamma_multiply(0.1),
-                                );
-                            }
-                            let thumb_rect = Rect::from_min_size(
-                                card_rect.min + vec2(CARD_PAD, CARD_PAD),
-                                vec2(CARD_W, THUMB_H),
-                            );
-                            ui.painter().rect_filled(
-                                thumb_rect,
-                                0.0,
-                                theme.page_foreground.gamma_multiply(0.1),
-                            );
-                            if !proj.thumbnail.is_empty() {
-                                egui::Image::new(proj.thumbnail.clone()).paint_at(ui, thumb_rect);
-                            }
-                            let t_layout = text::layout(
-                                ui.ctx(),
-                                &proj.title,
-                                title_style,
-                                text::Overflow::Ellipsis(CARD_W),
-                            );
-                            t_layout.paint(
-                                ui.painter(),
-                                pos2(thumb_rect.left(), thumb_rect.bottom() + 2.0),
-                                theme.page_foreground,
-                            );
-                            let a_layout = text::layout(
-                                ui.ctx(),
-                                &proj.author,
-                                author_style,
-                                text::Overflow::Ellipsis(CARD_W),
-                            );
-                            a_layout.paint(
-                                ui.painter(),
-                                pos2(thumb_rect.left(), thumb_rect.bottom() + 22.0),
-                                theme.page_foreground.gamma_multiply(0.8),
-                            );
-                            if resp.clicked() {
-                                rt.send(rw_core::Command::LoadProjectId {
-                                    id: proj.id.clone(),
-                                });
-                            }
-                        }
-                        ui.allocate_exact_size(
-                            vec2(col_w, rows as f32 * CARD_OUTER_H),
-                            Sense::hover(),
-                        );
-                    }
-                });
-        });
-    }
-
-    ui.ctx().data_mut(|d| {
-        d.insert_temp(open_key, opened);
-        d.insert_temp(req_key, requested);
-    });
-
-    // Studio footer link (`featured-projects.jsx:73-85`)
-    let footer_label = rw_i18n::t("tw.featuredProjectsStudio", "View studio on Scratch.");
-    let footer_style = TextStyle::gui(14.0).line_height(20.0);
-    let footer_w = text::measure(ui.ctx(), &footer_label, footer_style).x;
-    let footer_rect = Rect::from_min_size(
-        pos2(col_x, box_rect.bottom() + 4.0),
-        vec2(footer_w.min(col_w), 20.0),
-    );
-    let footer_resp = ui
-        .interact(
-            footer_rect,
-            ui.scope_id().with("tw_featured_studio_link"),
-            Sense::click(),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    text::paint_aligned(
-        ui.painter(),
-        pos2(footer_rect.left(), footer_rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        &footer_label,
-        footer_style,
-        theme.link_color,
-    );
-    if footer_resp.hovered() {
-        ui.painter().line_segment(
-            [
-                pos2(footer_rect.left(), footer_rect.bottom() - 2.0),
-                pos2(footer_rect.right(), footer_rect.bottom() - 2.0),
-            ],
-            Stroke::new(1.0, theme.link_color),
-        );
-    }
-    if footer_resp.clicked() {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
-            "https://scratch.mit.edu/studios/{STUDIO_ID}/"
-        )));
-    }
-
-    footer_rect.bottom() + 8.0
-}
-
-fn paint_player_footer(ui: &mut Ui, col_x: f32, mut y: f32, col_w: f32, theme: &Theme) -> f32 {
-    let muted = theme.page_foreground.gamma_multiply(0.75);
-    let link_color = theme.link_color;
-    let body_style = TextStyle::gui(13.0).line_height(18.0);
-
-    ui.painter().line_segment(
-        [pos2(col_x, y), pos2(col_x + col_w, y)],
-        Stroke::new(1.0, theme.ui_black_transparent),
-    );
-    y += 14.0;
-
-    let disclaimer = rw_i18n::t_args(
-        "tw.footer.disclaimer",
-        "{APP_NAME} is not affiliated with Scratch, the Scratch Team, or the Scratch Foundation.",
-        &[("APP_NAME", "RustWarp")],
-    );
-    let d1 = text::layout(ui.ctx(), &disclaimer, body_style, text::Overflow::Wrap(col_w));
-    d1.paint(ui.painter(), pos2(col_x, y), muted);
-    y += d1.size.y + 8.0;
-
-    let scratch_disclaimer = rw_i18n::t_args(
-        "tw.footer.scratchDisclaimer",
-        "Scratch is a project of the Scratch Foundation. It is available for free at {scratchDotOrg}.",
-        &[("scratchDotOrg", "https://scratch.org/")],
-    );
-    let d2 = text::layout(
-        ui.ctx(),
-        &scratch_disclaimer,
-        body_style,
-        text::Overflow::Wrap(col_w),
-    );
-    d2.paint(ui.painter(), pos2(col_x, y), muted);
-    y += d2.size.y + 14.0;
-
-    let cols: [Vec<(String, &'static str)>; 3] = [
-        vec![(
-            rw_i18n::t("tw.footer.credits", "Credits"),
-            "https://turbowarp.org/credits.html",
-        )],
-        vec![
-            ("TurboWarp Desktop".into(), "https://desktop.turbowarp.org/"),
-            ("TurboWarp Packager".into(), "https://packager.turbowarp.org/"),
-            (
-                rw_i18n::t("tw.footer.embed", "Embedding"),
-                "https://docs.turbowarp.org/embedding",
-            ),
-            (
-                rw_i18n::t("tw.footer.parameters", "URL Parameters"),
-                "https://docs.turbowarp.org/url-parameters",
-            ),
-            (
-                rw_i18n::t("tw.footer.documentation", "Documentation"),
-                "https://docs.turbowarp.org/",
-            ),
-        ],
-        vec![
-            (
-                rw_i18n::t("tw.feedback", "Feedback & Bugs"),
-                "https://github.com/rbstxt/rustwarp/issues",
-            ),
-            (
-                rw_i18n::t("tw.code", "Source Code"),
-                "https://github.com/rbstxt/rustwarp",
-            ),
-            (
-                rw_i18n::t("tw.privacy", "Privacy Policy"),
-                "https://turbowarp.org/privacy.html",
-            ),
-        ],
-    ];
-
-    let col_step = col_w / 3.0;
-    let mut max_col_y = y;
-    for (ci, items) in cols.iter().enumerate() {
-        let cx = col_x + ci as f32 * col_step;
-        let mut cy = y;
-        for (li, (label, url)) in items.iter().enumerate() {
-            let size = text::measure(ui.ctx(), label, body_style);
-            let rect = Rect::from_min_size(pos2(cx, cy), vec2(size.x.min(col_step - 8.0), 20.0));
-            let resp = ui
-                .interact(rect, ui.scope_id().with(("tw_footer_link", ci, li)), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            text::paint_aligned(
-                ui.painter(),
-                pos2(rect.left(), rect.center().y),
-                egui::Align2::LEFT_CENTER,
-                label,
-                body_style,
-                link_color,
-            );
-            if resp.hovered() {
-                ui.painter().line_segment(
-                    [
-                        pos2(rect.left(), rect.bottom() - 2.0),
-                        pos2(rect.right(), rect.bottom() - 2.0),
-                    ],
-                    Stroke::new(1.0, link_color),
-                );
-            }
-            if resp.clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
-            }
-            cy += 22.0;
-        }
-        max_col_y = max_col_y.max(cy);
-    }
-    max_col_y + 12.0
-}
-
-fn extract_scratch_id(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    // Bare numeric ID or `#123456`
-    let bare = trimmed.strip_prefix('#').unwrap_or(trimmed);
-    if !bare.is_empty() && bare.bytes().all(|b| b.is_ascii_digit()) {
-        return Some(bare.to_owned());
-    }
-    // Known Scratch / TurboWarp / RustWarp project URLs only — never steal digits from arbitrary `.sb3` URLs!
-    let lower = trimmed.to_ascii_lowercase();
-    let after_host = ["scratch.mit.edu/projects/", "turbowarp.org/", "rustwarp.1zworks.com/"]
-        .iter()
-        .find_map(|prefix| lower.find(prefix).map(|idx| &trimmed[idx + prefix.len()..]))?;
-    let digits: String = after_host
-        .split(|c: char| !c.is_ascii_digit())
-        .find(|s| !s.is_empty())?
-        .to_owned();
-    (!digits.is_empty()).then_some(digits)
 }
 
 /// 全画面表示を描き、`state.stage_rect` を全画面のステージに更新する。
@@ -3258,254 +2115,6 @@ fn find_bar_rect(tabs_end: f32, tab_list: Rect, tab_panel: Rect, rtl: bool) -> O
     }
 }
 
-/// Code / Costumes / Sounds (/ Variables) のタブ。react-tabs + gui.css の見た目を再現する。
-fn show_tabs(
-    ui: &mut Ui,
-    state: &mut AppState,
-    theme: &Theme,
-    list: Rect,
-    variable_manager: bool,
-    compact: rw_addons::theme::CompactMetrics,
-) -> f32 {
-    let target_is_stage = state
-        .editing()
-        .map(|target| target.is_stage)
-        .unwrap_or(false);
-    let costumes_label = if target_is_stage {
-        rw_i18n::t("gui.gui.backdropsTab", "Backdrops")
-    } else {
-        rw_i18n::t("gui.gui.costumesTab", "Costumes")
-    };
-    let mut items: Vec<(EditorTab, String, Option<Icon>)> = vec![
-        (
-            EditorTab::Code,
-            rw_i18n::t("gui.gui.codeTab", "Code"),
-            Some(Icon::Code),
-        ),
-        (EditorTab::Costumes, costumes_label, Some(Icon::Costumes)),
-        (
-            EditorTab::Sounds,
-            rw_i18n::t("gui.gui.soundsTab", "Sounds"),
-            Some(Icon::Sounds),
-        ),
-    ];
-    if variable_manager {
-        items.push((
-            EditorTab::Variables,
-            rw_i18n::addon_msg_or("variable-manager/variables", "Variables").to_string(),
-            None,
-        ));
-    }
-
-    // `.tab-list` の幅に対して flex-grow:1 で等分する。ただし nowrap の
-    // 最小幅よりは縮まないので、だいたい内容幅で並ぶ。
-    let font = TextStyle::gui(12.0).weight(Weight::Medium);
-    let icon_span = if compact.hide_tab_icons { 0.0 } else { 22.0 + 2.0 };
-    let base_widths: Vec<f32> = items
-        .iter()
-        .map(|(_, label, _)| {
-            let text_width = text::measure(ui.ctx(), label, font).x;
-            // 左右 padding 20px + 左右 border 1px + アイコン 22px + margin 2px
-            42.0 + icon_span + text_width
-        })
-        .collect();
-    let margins: Vec<f32> = (0..items.len())
-        .map(|i| if i == 0 { 0.0 } else { -metrics::SPACE })
-        .collect();
-    let occupied: f32 = base_widths
-        .iter()
-        .zip(margins.iter())
-        .map(|(width, margin)| width + margin)
-        .sum();
-    let free = list.width() - occupied;
-    let grow = if free > 0.0 {
-        free / items.len() as f32
-    } else {
-        0.0
-    };
-
-    let selected = state.tab;
-    let rtl = rw_i18n::is_rtl();
-    let mut rects = vec![Rect::ZERO; items.len()];
-    let tabs_end = if rtl {
-        let mut x = list.max.x;
-        for (index, width) in base_widths.iter().enumerate() {
-            if index > 0 {
-                x -= margins[index];
-            }
-            let width = width + grow;
-            let height = list.height() * if items[index].0 == selected { 0.9 } else { 0.8 };
-            let bottom = list.max.y + 1.0;
-            rects[index] = Rect::from_min_size(pos2(x - width, bottom - height), vec2(width, height));
-            x -= width;
-        }
-        x
-    } else {
-        let mut x = list.min.x;
-        for (index, width) in base_widths.iter().enumerate() {
-            if index > 0 {
-                x += margins[index];
-            }
-            let width = width + grow;
-            let height = list.height() * if items[index].0 == selected { 0.9 } else { 0.8 };
-            // react-tabs の `.react-tabs__tab { bottom: -1px }`
-            let bottom = list.max.y + 1.0;
-            rects[index] = Rect::from_min_size(pos2(x, bottom - height), vec2(width, height));
-            x += width;
-        }
-        x
-    };
-
-    // z-index: 後ろのタブほど下、選択中は最前面。
-    for index in (0..items.len()).rev() {
-        if items[index].0 != selected {
-            draw_tab(
-                ui,
-                state,
-                &items[index],
-                rects[index],
-                false,
-                theme,
-                font,
-                rtl,
-                compact,
-            );
-        }
-    }
-    if let Some(index) = items.iter().position(|item| item.0 == selected) {
-        draw_tab(
-            ui,
-            state,
-            &items[index],
-            rects[index],
-            true,
-            theme,
-            font,
-            rtl,
-            compact,
-        );
-    }
-    tabs_end
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_tab(
-    ui: &mut Ui,
-    state: &mut AppState,
-    item: &(EditorTab, String, Option<Icon>),
-    rect: Rect,
-    selected: bool,
-    theme: &Theme,
-    font: TextStyle,
-    rtl: bool,
-    compact: rw_addons::theme::CompactMetrics,
-) {
-    let (tab, label, icon) = (&item.0, &item.1, item.2);
-    let response = ui
-        .interact(
-            rect,
-            ui.scope_id().with(("gui_tab", item.0 as u8)),
-            Sense::click(),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hovered = response.hovered();
-
-    let tab_radius = if compact.active {
-        compact.tab_radius as u8
-    } else {
-        TAB_RADIUS
-    };
-    let radius = CornerRadius {
-        nw: tab_radius,
-        ne: tab_radius,
-        sw: 0,
-        se: 0,
-    };
-    let background = if selected {
-        theme.ui_white
-    } else if hovered {
-        // `.tab:hover { background-color: $ui-primary }`
-        theme.ui_primary
-    } else {
-        theme.ui_tertiary
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, radius, background);
-    painter.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0, theme.ui_black_transparent),
-        StrokeKind::Inside,
-    );
-
-    // padding: 0.125rem 1.25rem 0; border 1px
-    let content = Rect::from_min_max(
-        pos2(rect.min.x + 1.0 + 20.0, rect.min.y + 1.0 + 2.0),
-        pos2(rect.max.x - 1.0 - 20.0, rect.max.y - 1.0),
-    );
-    let text_width = text::measure(ui.ctx(), label, font).x;
-    let center_y = content.center().y;
-    let text_pos = if compact.hide_tab_icons {
-        pos2(content.center().x - text_width / 2.0, center_y)
-    } else {
-        let group_width = 22.0 + 2.0 + text_width;
-        let group_left = content.center().x - group_width / 2.0;
-        let (icon_rect, text_pos) = if rtl {
-            let icon_x = group_left + text_width + 2.0;
-            (
-                Rect::from_min_size(pos2(icon_x, center_y - 11.0), vec2(22.0, 22.0)),
-                pos2(group_left, center_y),
-            )
-        } else {
-            (
-                Rect::from_min_size(pos2(group_left, center_y - 11.0), vec2(22.0, 22.0)),
-                pos2(group_left + 24.0, center_y),
-            )
-        };
-        let filter = if selected {
-            Filter::Accent
-        } else {
-            Filter::Gray
-        };
-        if let Some(icon) = icon {
-            // `[dir="rtl"] .tab:nth-of-type(1) img, .tab:nth-of-type(3) img { transform: scaleX(-1) }`
-            if rtl && matches!(tab, EditorTab::Code | EditorTab::Sounds) {
-                icons::paint_flipped(ui, icon, filter, theme.looks_secondary, icon_rect);
-            } else {
-                icons::paint(ui, icon, filter, theme.looks_secondary, icon_rect);
-            }
-        } else {
-            let tint = if selected {
-                theme.looks_secondary
-            } else {
-                theme.text_primary.gamma_multiply(0.6)
-            };
-            rw_addons::variable_manager::tab_icon()
-                .tint(tint)
-                .paint_at(ui, icon_rect.shrink(3.0));
-        }
-        text_pos
-    };
-
-    let text_color = if selected {
-        theme.looks_secondary
-    } else {
-        theme.text_primary
-    };
-    text::paint_aligned(
-        painter,
-        text_pos,
-        egui::Align2::LEFT_CENTER,
-        label,
-        font,
-        text_color,
-    );
-
-    if response.clicked() {
-        state.tab = *tab;
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3654,55 +2263,6 @@ mod tests {
         );
         assert!(clipped.is_none());
     }
-
-    #[test]
-    fn extract_scratch_id_handles_scratch_urls_and_rejects_arbitrary_sb3_urls() {
-        assert_eq!(extract_scratch_id("123456789").as_deref(), Some("123456789"));
-        assert_eq!(extract_scratch_id("#123456789").as_deref(), Some("123456789"));
-        assert_eq!(
-            extract_scratch_id("https://scratch.mit.edu/projects/60917032/").as_deref(),
-            Some("60917032")
-        );
-        assert_eq!(
-            extract_scratch_id("https://turbowarp.org/60917032/editor").as_deref(),
-            Some("60917032")
-        );
-        assert_eq!(
-            extract_scratch_id("https://rustwarp.1zworks.com/#60917032").as_deref(),
-            Some("60917032")
-        );
-        assert_eq!(
-            extract_scratch_id("https://example.com/w4-12345.sb3"),
-            None,
-            "arbitrary custom project_url must NOT be misparsed as a Scratch ID"
-        );
-        assert_eq!(
-            extract_scratch_id("https://scratch.mit.edu/projects/"),
-            None
-        );
-    }
-
-    #[test]
-    fn tokenize_description_line_linkifies_mentions_hashtags_and_urls() {
-        let runs = tokenize_description_line(
-            "Press green flag! Credit @griffpatch see https://turbowarp.org #games",
-        );
-        assert!(runs.iter().any(|r| matches!(
-            r,
-            InlineRun::Action { text, action: InlineAction::OpenUrl(url) }
-                if text == "@griffpatch" && url == "https://scratch.mit.edu/users/griffpatch/"
-        )));
-        assert!(runs.iter().any(|r| matches!(
-            r,
-            InlineRun::Action { text, action: InlineAction::OpenUrl(url) }
-                if text == "https://turbowarp.org" && url == "https://turbowarp.org"
-        )));
-        assert!(runs.iter().any(|r| matches!(
-            r,
-            InlineRun::Action { text, action: InlineAction::OpenUrl(url) }
-                if text == "#games" && url == "https://scratch.mit.edu/search/projects?q=games"
-        )));
-    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -3719,19 +2279,41 @@ fn sync_document_title(state: &AppState) {
     let Some(document) = web_sys::window().and_then(|w| w.document()) else {
         return;
     };
-    let title = if state.is_default_title || state.project_title.trim().is_empty() {
-        let default_desc = rw_i18n::t("tw.guiDefaultTitle", "Run Scratch projects faster");
-        format!("RustWarp - {default_desc}")
-    } else {
-        format!("{} - RustWarp", state.project_title)
+    document.set_title(&project_page::document_title(
+        &state.project_title,
+        state.is_default_title,
+        "RustWarp",
+    ));
+}
+
+/// プロジェクトページのレイアウトを Playwright から読めるようにする。
+///
+/// `web/tests/project-page.mjs` は `window.__rustwarpProjectPage()` で
+/// 「ステージ直下の入力欄・説明文・links・featured カード・フッター」の矩形を受け取り、
+/// ヘッドレスブラウザでは取れない canvas 内のテキスト配置を数値で検証する。
+#[cfg(target_arch = "wasm32")]
+fn install_project_page_probe() {
+    use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
+    let Some(window) = web_sys::window() else {
+        return;
     };
-    document.set_title(&title);
+    let read: Closure<dyn Fn() -> JsValue> =
+        Closure::new(|| JsValue::from_str(&project_page::probe_json()));
+    let _ = js_sys::Reflect::set(
+        window.as_ref(),
+        &JsValue::from_str("__rustwarpProjectPage"),
+        read.as_ref(),
+    );
+    read.forget();
 }
 
 #[cfg(target_arch = "wasm32")]
 fn web_options() -> eframe::WebOptions {
     use eframe::{egui_wgpu, wgpu};
     let mut options = eframe::WebOptions::default();
+    // egui's default queues two frames. One frame of latency keeps the first
+    // paint and the frames after it responsive on software GPU runners.
+    options.wgpu_options.surface = egui_wgpu::SurfaceConfig::LOW_LATENCY;
     if let egui_wgpu::WgpuSetup::CreateNew(ref mut create_new) = options.wgpu_options.wgpu_setup {
         create_new.device_descriptor = std::sync::Arc::new(|adapter| {
             let base_limits = if adapter.get_info().backend == wgpu::Backend::Gl {
@@ -3823,6 +2405,7 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
         }
     });
     register_pagehide_destroy(runner.clone());
+    install_project_page_probe();
     let profile_startup = startup_mark("wgpu-start");
     runner
         .start(
@@ -3844,6 +2427,10 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
                 let context = cc.egui_ctx.clone();
                 rw_bridge::web::wake_on_events(move || context.request_repaint());
                 let mut app = RustWarpApp::new(cc);
+                // The browser schedules the first animation frame from the resize
+                // observer. Without a pending repaint that frame only reschedules
+                // itself, so request the first editor frame up front.
+                cc.egui_ctx.request_repaint();
                 app.canvas = Some(canvas);
                 Ok(Box::new(app))
             }),

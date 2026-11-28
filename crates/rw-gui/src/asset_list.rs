@@ -414,6 +414,7 @@ pub fn show_kind(
                     background_tint: Some(folders::folder_color(name)),
                     collage,
                     hover_fill: None,
+                    pane_background: None,
                 };
                 let item = selector_item::draw(ui, &painter, item_rect, item_id, &options, theme);
 
@@ -527,6 +528,7 @@ pub fn show_kind(
                     background_tint: in_folder.as_deref().map(folders::folder_color),
                     collage: None,
                     hover_fill: None,
+                    pane_background: None,
                 };
                 let item = selector_item::draw(ui, &painter, item_rect, item_id, &options, theme);
                 let delete_this = item.delete_clicked;

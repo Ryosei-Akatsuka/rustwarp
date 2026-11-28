@@ -25,9 +25,9 @@ const BUTTON_SIZE: f32 = 34.0;
 /// `.stage-button { padding: 0.375rem; border: 1px solid ... }` (6px padding + 1px border = 7px).
 // scratch-gui components/stage-header/stage-header.css:66,71
 const STAGE_BUTTON_PADDING: f32 = 7.0;
-/// `.button { padding: 0.25rem; border: 1px solid ... }` (4px padding + 1px border = 5px).
-// scratch-gui components/toggle-buttons/toggle-buttons.css:12-13
-const TOGGLE_PADDING: f32 = 5.0;
+/// `.button { padding: 0.25rem; }` = 4px.
+// scratch-gui components/toggle-buttons/toggle-buttons.css:11
+const TOGGLE_PADDING: f32 = 0.25 * rw_theme::REM;
 /// `.stage-size-toggle-group, .settings-button { margin-right/left: .2rem }` = 3.2px.
 // scratch-gui components/stage-header/stage-header.css:54-62
 const TOGGLE_GAP: f32 = 0.2 * rw_theme::REM;
@@ -569,11 +569,39 @@ fn show_editor_buttons(
             0.0
         };
         let icon_scale = egui::lerp(1.0..=0.92, press_t);
-        let icon_side = (btn_w - TOGGLE_PADDING * 2.0)
-            .min(btn_h - TOGGLE_PADDING * 2.0)
-            .max(12.0)
-            * icon_scale;
-        let icon_rect = Rect::from_center_size(rect.center(), vec2(icon_side, icon_side));
+        // `.button { padding: 0.25rem; border: 1px solid $ui-black-transparent; }` に
+        // `[dir="ltr"] .button:not(:last-child) { border-right: none; }`（RTL では
+        // `[dir="rtl"] .button:not(:last-child) { border-left: none; border-right: 1px solid }`）が
+        // 重なるため、内容ボックスの横幅はボタンごとに非対称になる。2 ボタン構成なら
+        // 左ボタンは `34 - 1(border-left) - 8(padding) = 25px`、右ボタンは
+        // `34 - 2(border) - 8(padding) = 24px`、高さは両方 `34 - 2 - 8 = 24px`。
+        // `.button > img` は `width: 100%; height: 100%`（`styles.stageButtonIcon`）なので
+        // アイコンはこの内容ボックスをそのまま満たす。
+        // scratch-gui components/toggle-buttons/toggle-buttons.css:11-13,27-34
+        // scratch-gui components/stage-header/stage-header.jsx:214-241 (iconClassName)
+        let dom_last = index + 1 == count;
+        let (border_left, border_right) = if rtl {
+            (if dom_last { BORDER_WIDTH } else { 0.0 }, BORDER_WIDTH)
+        } else {
+            (BORDER_WIDTH, if dom_last { BORDER_WIDTH } else { 0.0 })
+        };
+        let content = Rect::from_min_max(
+            pos2(
+                rect.min.x + border_left + TOGGLE_PADDING,
+                rect.min.y + BORDER_WIDTH + TOGGLE_PADDING,
+            ),
+            pos2(
+                rect.max.x - border_right - TOGGLE_PADDING,
+                rect.max.y - BORDER_WIDTH - TOGGLE_PADDING,
+            ),
+        );
+        let icon_rect = Rect::from_center_size(
+            content.center(),
+            vec2(
+                (content.width() * icon_scale).max(12.0),
+                (content.height() * icon_scale).max(12.0),
+            ),
+        );
         if flip_toggle_icons {
             icons::paint_flipped(ui, icon, filter, theme.looks_secondary, icon_rect);
         } else {
