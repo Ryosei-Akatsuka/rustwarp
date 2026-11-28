@@ -93,13 +93,15 @@ const sizeId = ({ width, height }) => `${width}x${height}`;
 /**
  * Capture the stage canvas at each size.
  *
- * Runs entirely inside one page evaluation per fixture: green flag, a fixed number of
- * `runtime._step()` ticks with no animation frames in between, then `resize()` + `draw()` and a
- * synchronous `readPixels`, so the captured frame is exactly the VM state the native runner
- * produces. `readPixels` is bottom-up, so rows are flipped and re-encoded as PNG in the page.
+ * Runs inside one page evaluation per fixture: green flag, a fixed number of `runtime._step()`
+ * ticks with no animation frames in between, then `resize()` + `draw()` and a synchronous
+ * `readPixels`, so the captured frame is exactly the VM state the native runner produces.
+ * `readPixels` is bottom-up, so rows are flipped and re-encoded as PNG inside the page.
+ *
+ * This must stay a real function (Playwright ignores the argument for string page functions)
+ * and must not reference anything from module scope.
  */
-const CAPTURE_SCRIPT = String.raw`
-async ({ bytes, sizes, steps }) => {
+async function captureFixturesInPage({ bytes, sizes, steps }) {
     const findVm = () => {
         if (window.vm && window.vm.runtime) return window.vm;
         const el = document.querySelector('[class*="gui_page-wrapper_"]');
@@ -126,6 +128,7 @@ async ({ bytes, sizes, steps }) => {
     const results = [];
     for (const { width, height } of sizes) {
         renderer.resize(width, height);
+        renderer.dirty = true;
         renderer.draw();
         const gl = renderer.gl;
         const pixels = new Uint8Array(width * height * 4);
@@ -150,7 +153,6 @@ async ({ bytes, sizes, steps }) => {
     }
     return results;
 }
-`;
 
 async function waitForReferenceVm(page, timeout = 45000) {
     const { waitForFrames } = await helpers();
@@ -208,7 +210,7 @@ async function captureReferences({ refBuild, fixtures, fixturePaths, sizes, outD
                 const bytes = Array.from(fixturePaths.get(fixture.id).bytes);
                 let shots;
                 try {
-                    shots = await page.evaluate(CAPTURE_SCRIPT, {
+                    shots = await page.evaluate(captureFixturesInPage, {
                         bytes,
                         sizes,
                         steps: fixture.steps ?? 6,
