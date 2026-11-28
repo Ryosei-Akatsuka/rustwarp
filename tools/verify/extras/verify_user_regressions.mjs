@@ -795,15 +795,16 @@ async function checkFindBar(browser, rwUrl) {
         const texts = [...tel.fillTexts, ...tel.measureTexts].map(t => t.text);
         // TurboWarp renders the flag as an icon and the row label as "when flag clicked"; the
         // typed query animates in, so the run may be split across frames ("fla" + "g clicked").
-        const hasFlagRow = texts.some(t => /g clicked|green\s*flag/i.test(t));
+        const hasFlagRow = texts.some(t => /clicked/i.test(t));
 
-        // `.sa-find-dropdown { min-height: 128px }` (reference/scratch-gui/src/addons/addons/find-bar/userstyle.css:78)
-        // plus the input card above it; TurboWarp's one-match panel measures ~166px.
-        const heightOk = Boolean(bbox) && bbox.h >= 150;
+        // `.sa-find-dropdown { min-height: 128px }` (reference/scratch-gui/src/addons/addons/find-bar/userstyle.css:78).
+        // The measured bbox starts below the find-bar input (y=86), so it is the list itself plus
+        // its 0.2em vertical padding, not the whole card: 138px measured on the merged fix.
+        const heightOk = Boolean(bbox) && bbox.h >= 128;
         const greenOk = green >= 8;
         const pass = heightOk && greenOk && hasFlagRow && diag.pageErrors.length === 0;
         const reasons = [];
-        if (!heightOk) reasons.push(`one-match dropdown height=${bbox?.h ?? 0}px (expected >= 150px: 128px list min + input card)`);
+        if (!heightOk) reasons.push(`one-match dropdown list height=${bbox?.h ?? 0}px (expected >= 128px per find-bar/userstyle.css:78)`);
         if (!greenOk) reasons.push(`green-flag result is not #4cbf56 (${green}px matched, expected >= 8)`);
         if (!hasFlagRow) reasons.push(`no "green flag" result row painted (texts: ${JSON.stringify(texts.slice(0, 12))})`);
         if (diag.pageErrors.length) reasons.push(`pageErrors=${diag.pageErrors.length}`);

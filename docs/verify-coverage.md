@@ -28,8 +28,8 @@ source location written next to the assertion.
 | (d) Custom block definitions — define hat, arguments, make-a-block dialog | `tools/verify/verify_batches.mjs` :: `b2_custom_block_inputs` | Make-a-Block modal creates a `procedures_definition` + prototype with number + boolean inputs, 2 argument ids, 0 TypeErrors | No rendered pixel check of the define hat with all three argument kinds | `vreg_5_define_args_reference` |
 | | `tools/verify/verify_batches.mjs` :: `b6_blocks_i18n_and_define_return` | Inline 1-row define hat (`<=108px`), `return` label localized, no raw opcode | — | — |
 | | `tools/verify/extras/verify_b11_extras.mjs` :: `b11x_block_switching` | Custom argument switches per argument | — | — |
-| (e) Ctrl/Cmd+F find bar | `tools/verify/verify_batches.mjs` :: `b3_find_bar` | Ctrl/Cmd+F from focused workspace, dropdown ≥200px, tab-scoped results, carousel, two-step Escape | No green-flag result colour, no `min-height: 128px` panel check | `vreg_6_find_bar_flag_green_min_height` |
-| | `tools/verify/extras/verify_b11_extras.mjs` :: `b11x_find_bar_scroll_height` | 1st Escape restores full list height; 10 costumes are not clipped | Predates the `min-height: 128px` fix (asserts narrow ≤95px) | superseded by `vreg_6` (b11x kept as-is; it will fail once the min-height fix lands) |
+| (e) Ctrl/Cmd+F find bar | `tools/verify/verify_batches.mjs` :: `b3_find_bar` | Ctrl/Cmd+F from focused workspace, dropdown ≥200px, tab-scoped results, carousel, two-step Escape | No green-flag result colour, no `min-height: 128px` panel check | `vreg_6_find_bar_flag_green_min_height` (green + 128px list) |
+| | `tools/verify/extras/verify_b11_extras.mjs` :: `b11x_find_bar_scroll_height` | 1st Escape restores full list height; 10 costumes are not clipped | Updated with the `min-height: 128px` fix | `vreg_6` covers the value; b11x keeps the scroll-height behavior |
 | | `tools/verify/extras/verify_b4_extras.mjs` :: `b4_extra_3_modal_key_guards` | Find bar cannot be focused / hijack Ctrl+F behind a modal | — | — |
 | (f) Multiple languages — en/ja, layout, translated labels, live switch | `tools/verify/verify_batches.mjs` :: `b6_blocks_i18n_and_define_return` | `ja` block labels (`動かす` present, English absent), inline define hat | Blocks only; no menu/tab/sprite-info labels, no layout-vs-reference, no live switch | `vreg_7_ja_chrome_layout`, `vreg_8_locale_live_switch` |
 | | `tools/verify/extras/verify_b9_extras.mjs` :: `g3_locale_ja_reload_vm_html_no_pollution` | `?locale=ja` / `?locale=ar`, `vm.getLocale()`, `<html lang/dir>`, reload, no `tw:language` pollution | Requires a page load | `vreg_8` covers the in-app switch |
@@ -68,19 +68,67 @@ source location written next to the assertion.
 ## Screenshot timeout (integration `dde28c3`, run 46147554222)
 
 `Verify Extras (b4)` died fatally with `page.screenshot: Timeout 30000ms exceeded` at
-`verify_b4_extras.mjs` check 3a (`c3a_costumes_selected_before_modal`), and
-`b9_settings_modal_dark_and_uploads` failed the same way. The b4 failure is deterministic: runs
-46145461120, 46145697964 and 46146574926 all stopped at the same capture after selecting a shape in
-the costume editor. Because b4's `runPlan` had no per-check `try/catch`, one stalled capture aborted
-checks 3–5 and produced no report. `helpers.mjs` now:
+`verify_b4_extras.mjs` check 3a (`c3a_settings_over_costumes`), and
+`b9_settings_modal_dark_and_uploads` failed the same way ("waiting for fonts to load... fonts
+loaded" then timeout). The b4 failure was deterministic: runs 46145461120, 46145697964 and
+46146574926 all stopped at the same capture.
 
-1. captures with `animations: 'disabled'`, `caret: 'hide'` and a 15s timeout;
-2. retries once through CDP `Page.captureScreenshot` with the same clip;
-3. collects rAF/canvas/frame diagnostics and throws `ScreenshotTimeoutError`.
+Root cause: `openAdvancedSettingsModal()` tried x=335 first. At 1280px the top bar is Settings
+(0–104), File, Edit, Addons (~286–370), Advanced (~378–480), so x=335 clicked **Addons** and opened
+the Addons settings modal, not Advanced Settings. The next capture (that modal over the costume
+editor) never completed under SwiftShader — neither Playwright's 30s attempt nor the clipped 540×540
+retry. The Advanced Settings modal itself is not the problem: `vreg_9` captures it in 49ms, and the
+paint editor keeps running at 60fps with a 17ms maximum rAF gap after selecting a shape. The app
+never-idles hypothesis is therefore not supported; the stall is specific to the Addons settings modal
+surface copy.
 
-`verify_b4_extras.mjs` catches that per check, captures the paint region clipped to 540×540, and
-`vreg_9` records the idle cadence and clipped/full-surface timings so the product-side evidence
-survives in the report artifact.
+The harness change has three parts:
+
+1. `helpers.mjs` captures with `animations: 'disabled'`, `caret: 'hide'` and a 15s timeout, retries
+   once through CDP `Page.captureScreenshot` with the same clip, then collects rAF/canvas/frame
+   diagnostics and throws `ScreenshotTimeoutError`.
+2. `verify_b4_extras.mjs` catches that per check (checks 4 and 5 now run instead of being lost with
+   the file), captures the paint region as a 540×540 clip, and aims at the Advanced button (420px).
+3. `vreg_9_selected_shape_screenshot` records the idle cadence plus clipped/full-surface/Advanced
+   Settings capture timings in the report artifact.
+
+Result: `Verify Extras (b4)` is 5/5 on run 46156256097 (`b4_extra_3_modal_key_guards` 22.6s,
+`settingsOpened: true`, paint pixel delta 0), and `Verify Extras (b9)` is green. The batched
+`b7-b9` suite that previously died on the b9 settings screenshot is green as well.
+
+## Measured results (run 46158726859, merged `origin/integration` f63673d)
+
+`Verify Extras (vreg)`: 7/9 passed (run 46156256097 was also 7/9 before the final cosmetic change).
+
+| Check | Result | Measured |
+| --- | --- | --- |
+| `vreg_1_block_field_commit` | pass | Enter/blur/Tab committed `42`/`7`/`9`; field pixels changed 72px |
+| `vreg_2_ask_prompt_focus_enter` | pass | `#answer` focused, typed `RustWarp`, `ANSWER='RustWarp'`, prompt hidden |
+| `vreg_3_block_dropdown_plain` | pass | popup 180×315 at the pill, second row selected `up arrow` |
+| `vreg_4_cards_reference_colors` | pass | light selected fill 4548 vs ref 4520, accent 3249 vs 3166; dark 6837 vs 6786, accent 3227 vs 3147; costume/sound tiles within reference counts |
+| `vreg_5_define_args_reference` | pass | pink define bbox identical (338,106,311×63) in both; labels `textArg`, `numArg`, `boolArg` |
+| `vreg_6_find_bar_flag_green_min_height` | pass after the merged `9df613d` fix | one-match list 138px (≥128), 160 `#4cbf56` pixels |
+| `vreg_7_ja_chrome_layout` | pass | all ja labels present; tabs diff 1.44%, sprite_info 2.95%, sprite_list 2.53% vs reference |
+| `vreg_8_locale_live_switch` | **fail** | menu/tabs/sprite-info become Japanese and `vm.getLocale()==='ja'`, but the workspace block stays `move 10 steps` (block-region pixel delta 0) and the category rail/flyout stay English |
+| `vreg_9_selected_shape_screenshot` | pass | 60fps, max gap 17ms; clipped 48–59ms, full 74–84ms, Settings modal 49ms |
+
+### Real bug kept as a failing check
+
+**Live locale switch does not relocalize the block workspace** (`vreg_8_locale_live_switch`).
+After Settings → Language → 日本語 the menu bar (`ファイル`, `編集`), tabs (`コード`,
+`コスチューム`, `音`) and sprite info (`大きさ`, `向き`) switch, and `vm.getLocale()` is `ja`, but:
+
+- the injected `move 10 steps` block still reads `move 10 steps` (English) — the block-region
+  screenshot diff before/after is exactly 0 pixels;
+- the category rail (`Motion`, `Looks`, `Sound`, …) and the flyout remain English;
+- no `歩動かす` text is ever rasterized after the switch.
+
+Evidence screenshot: `tools/verify/out/ci-vreg3/user-regressions-shots/vreg8_after_switch.png`
+(local artifact from the run; the CI artifact `verify-extras-vreg` carries the same images).
+
+The find-bar bug (`green flag` colour / 128px minimum) was real on `dde28c3` (39px panel, 0 green
+pixels) and is fixed by the `9df613d` change that landed in integration during this task; the check
+now measures 138px and 160 green pixels and passes.
 
 ## Running
 
@@ -110,6 +158,6 @@ In CI: workflow `Verify`, job `Verify Extras (vreg)` (`.github/workflows/verify.
 | `698151b` / `4d72184` | Find-bar UI and Escape routing | `b3_find_bar` (two-step Escape) |
 | `5a3c833` | Find-bar dynamic sizing / empty collapse | `b11x_find_bar_scroll_height` |
 | `eaaa557` | Find-bar fixtures match indexed items | `b11x_find_bar_scroll_height` |
-| `9df613d` (unmerged on `dde28c3`) | Green-flag find result colour + 128px min height | `vreg_6_find_bar_flag_green_min_height` (fails on `dde28c3`) |
+| `9df613d` (landed during this task) | Green-flag find result colour + 128px min height | `vreg_6_find_bar_flag_green_min_height` (failed on `dde28c3`: 39px/0 green px; now 138px/160 green px) |
 | `35b889b` / `ac1b098` | Zoom-scaled strokes, atlas text, dropdown pill at zoom | `verify_zoom_pixeldiff.mjs` (20-case matrix) |
 | `381d2a5` | Same-frame modifier races, text focus leaks | `b4_extra_4_canvas_mod_shift_f` + `b3_find_bar` |
