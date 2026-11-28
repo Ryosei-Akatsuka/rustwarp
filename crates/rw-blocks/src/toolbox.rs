@@ -17,7 +17,7 @@ use crate::{
 
 pub(crate) const CATEGORY_WIDTH: f32 = 60.0; // scratch-blocks/core/css.js:1300 (.scratchCategoryMenu width)
 pub(crate) const CATEGORY_ITEM_PADDING_Y: f32 = 6.0; // scratch-blocks/core/css.js:1331 (.scratchCategoryMenuItem padding: 0.375rem 0px)
-pub(crate) const CATEGORY_BUBBLE_SIZE: f32 = 20.0; // scratch-blocks/core/css.js:1345-1346 (.scratchCategoryItemBubble 1.25rem, border-box via gui.css:17)
+pub(crate) const CATEGORY_BUBBLE_SIZE: f32 = 20.0; // scratch-blocks/core/css.js:1345-1347, scratch-gui/src/components/gui/gui.css:16-18 (1.25rem border box)
 pub(crate) const CATEGORY_BUBBLE_MARGIN_BOTTOM: f32 = 2.0; // scratch-blocks/core/css.js:1349 (.scratchCategoryItemBubble margin: 0 auto 0.125rem)
 pub(crate) const CATEGORY_LABEL_FONT_SIZE: f32 = 10.4; // scratch-gui/src/components/blocks/blocks.css:93 (.scratchCategoryMenuItemLabel font-size: 0.65rem)
 pub(crate) const CATEGORY_LABEL_TOP_OFFSET: f32 =
@@ -1362,14 +1362,18 @@ pub(crate) fn ensure_category_visible(
 /// Each row sizes independently to its own label height (so a wrapped 2-line label such as
 /// Japanese `ブロック定義` only expands its own row rather than inflating every preceding row).
 pub(crate) fn category_item_height(ctx: &Context, name: &str) -> f32 {
-    let style = rw_theme::text::TextStyle::gui(CATEGORY_LABEL_FONT_SIZE);
     let layout = rw_theme::text::layout(
         ctx,
         name,
-        style,
+        category_label_style(),
         rw_theme::text::Overflow::Wrap(CATEGORY_WIDTH),
     );
     CATEGORY_LABEL_TOP_OFFSET + layout.size.y + CATEGORY_ITEM_PADDING_Y
+}
+
+pub(crate) fn category_label_style() -> rw_theme::text::TextStyle {
+    // .blocklyToolboxDiv supplies the inherited font stack (scratch-blocks/core/css.js:859-868).
+    rw_theme::text::TextStyle::new(rw_theme::text::Font::Blocks, CATEGORY_LABEL_FONT_SIZE)
 }
 
 /// Compute per-row heights for all categories in `.scratchCategoryMenu`.
@@ -1575,6 +1579,15 @@ mod tests {
     }
 
     #[test]
+    fn category_label_follows_the_border_box_and_uses_the_toolbox_font() {
+        // scratch-blocks/core/css.js:862-868,1330-1349 and
+        // scratch-gui/src/components/gui/gui.css:16-18.
+        assert_eq!(CATEGORY_BUBBLE_SIZE, 20.0);
+        assert_eq!(CATEGORY_LABEL_TOP_OFFSET, 28.0);
+        assert_eq!(category_label_style().font, rw_theme::text::Font::Blocks);
+    }
+
+    #[test]
     fn wrapped_category_label_only_expands_its_own_row_without_drifting_preceding_rows() {
         let ctx = Context::default();
         Theme::default().install(&ctx);
@@ -1605,7 +1618,7 @@ mod tests {
             assert_eq!(heights.len(), 9);
             let single_h = heights[0];
             // Single-line CSS box model: 6px top + 20px bubble + 2px margin + line_h + 6px bottom = 34 + line_h
-            let style = rw_theme::text::TextStyle::gui(CATEGORY_LABEL_FONT_SIZE);
+            let style = category_label_style();
             let single_line_h = rw_theme::text::layout(
                 ui.ctx(),
                 "Motion",

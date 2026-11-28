@@ -1275,25 +1275,6 @@ impl Editor {
         state.dragging_block = self.drag.is_some();
         self.rebuild(ui.ctx(), state, theme, palette);
         self.draw(ui, outer, workspace, flyout, categories, state, rt, theme, palette);
-        let border = egui::Stroke::new(1.0, theme.ui_black_transparent);
-        ui.painter().rect_stroke(
-            outer,
-            if rtl {
-                egui::CornerRadius {
-                    nw: 8,
-                    sw: 8,
-                    ..Default::default()
-                }
-            } else {
-                egui::CornerRadius {
-                    ne: 8,
-                    se: 8,
-                    ..Default::default()
-                }
-            },
-            border,
-            egui::StrokeKind::Inside,
-        );
         self.context_menu(ui, &response, workspace, flyout, state, rt, palette);
         self.show_field(ui, workspace, flyout, state, rt, palette);
         self.show_dialog(ui, state, rt, theme);

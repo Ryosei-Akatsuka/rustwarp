@@ -291,6 +291,36 @@ pub(crate) struct GridSpec {
     pub color: Color32,
     pub size: f32,
     pub view: View,
+    pub cover: Option<GridCover>,
+}
+
+/// The flyout path lies over the main workspace's SVG grid and background
+/// (scratch-blocks/core/flyout_base.js:294-298, core/workspace_svg.js:448-454).
+#[derive(Clone, Copy)]
+pub(crate) struct GridCover {
+    pub workspace: Color32,
+    pub flyout: Color32,
+}
+
+impl GridCover {
+    pub const OPACITY: f32 = 0.8; // scratch-blocks/core/css.js:748-751
+
+    fn color_at_coverage(self, grid: Color32, coverage: f32) -> Color32 {
+        let mix = |background: u8, dot: u8, cover: u8| {
+            let background = f32::from(background);
+            let underlay = background + (f32::from(dot) - background) * coverage;
+            (underlay + (f32::from(cover) - underlay) * Self::OPACITY).round() as u8
+        };
+        Color32::from_rgb(
+            mix(self.workspace.r(), grid.r(), self.flyout.r()),
+            mix(self.workspace.g(), grid.g(), self.flyout.g()),
+            mix(self.workspace.b(), grid.b(), self.flyout.b()),
+        )
+    }
+
+    pub(crate) fn background(self) -> Color32 {
+        self.color_at_coverage(self.workspace, 0.0)
+    }
 }
 
 /// Draw the workspace or flyout (optional procedural grid + unified solid block geometry +
@@ -524,9 +554,9 @@ pub(crate) fn draw(
         if img.opacity < 1.0 {
             let mut p = painter.clone();
             p.multiply_opacity(img.opacity);
-            paint_media_flipped(&p, &img.source, view.rect(img.rect), img.flip_x);
+            paint_media_flipped(&p, &img.source, view.rect(img.rect), img.flip_x, true);
         } else {
-            paint_media_flipped(&painter, &img.source, view.rect(img.rect), img.flip_x);
+            paint_media_flipped(&painter, &img.source, view.rect(img.rect), img.flip_x, true);
         }
     }
 }
@@ -539,6 +569,12 @@ pub(crate) fn draw(
 fn middle_baseline_from_sample(sample_ascent: f64) -> Option<f32> {
     (sample_ascent.is_finite() && sample_ascent > 0.0)
         .then_some(sample_ascent as f32 / X_HEIGHT_SAMPLE_SCALE / 2.0)
+}
+
+// Preserve the SVG text-anchor="middle" after shaping at output scale
+// (scratch-blocks/core/field.js:243-254,437-463 and field_label.js:87-93).
+fn centered_text_offset(layout_advance: f32, raster_advance: f32) -> f32 {
+    (layout_advance - raster_advance) * 0.5
 }
 
 #[allow(dead_code)]
@@ -569,7 +605,13 @@ fn draw_text_fallback(
             // Match SVG `dominant-baseline: middle` (`field.js:252`, `field_label.js:92`):
             // alphabetic baseline sits at `y + x_height / 2` (~0.26 * font_size for sans-serif).
             let anchor = view.point(run.world_pos);
-            let baseline_pos = pos2(anchor.x, anchor.y + style.size * 0.26);
+            let baseline_pos = pos2(
+                anchor.x + centered_text_offset(
+                    run.world_advance * view.zoom,
+                    text::measure_width(painter.ctx(), text, style),
+                ),
+                anchor.y + style.size * 0.26,
+            );
             if text_scene.shadow {
                 text::paint_baseline(
                     painter,
@@ -598,6 +640,9 @@ fn draw_grid_fallback(painter: &Painter, rect: Rect, view: View, grid: GridSpec)
     let half_w = 0.5 * view.zoom;
     // scratch-blocks core/grid.js:144: `var half = Math.floor(this.spacing_ / 2) + 0.5;`
     let offset = ((grid.size * 0.5).floor() + 0.5) * view.zoom;
+    let color = grid
+        .cover
+        .map_or(grid.color, |cover| cover.color_at_coverage(grid.color, 1.0));
     let mut x = rect.left() + (view.origin.x - rect.left() + offset).rem_euclid(spacing);
     let start_y = rect.top() + (view.origin.y - rect.top() + offset).rem_euclid(spacing);
     while x < rect.right() {
@@ -606,17 +651,17 @@ fn draw_grid_fallback(painter: &Painter, rect: Rect, view: View, grid: GridSpec)
             painter.rect_filled(
                 Rect::from_min_max(pos2(x - half_len, y - half_w), pos2(x + half_len, y + half_w)),
                 0.0,
-                grid.color,
+                color,
             );
             painter.rect_filled(
                 Rect::from_min_max(pos2(x - half_w, y - half_len), pos2(x + half_w, y - half_w)),
                 0.0,
-                grid.color,
+                color,
             );
             painter.rect_filled(
                 Rect::from_min_max(pos2(x - half_w, y + half_w), pos2(x + half_w, y + half_len)),
                 0.0,
-                grid.color,
+                color,
             );
             y += spacing;
         }
@@ -732,6 +777,8 @@ struct Uniform {
     grid_pan: [f32; 2],
     grid_zoom: f32,
     snap_text: f32,
+    grid_workspace: [f32; 4],
+    grid_flyout: [f32; 4],
 }
 
 #[repr(C)]
@@ -1115,7 +1162,7 @@ impl CallbackTrait for PaintWorkspace {
             }
         }
 
-        // 3. Write the 64-byte View + Grid uniform (the ONLY per-frame upload during pan/zoom!).
+        // 3. Write the view and grid uniform for this pan and zoom.
         let left = (self.rect.min.x * ppp).round().max(0.0);
         let top = (self.rect.min.y * ppp).round().max(0.0);
         let right = (self.rect.max.x * ppp)
@@ -1146,6 +1193,15 @@ impl CallbackTrait for PaintWorkspace {
             None => (0.0, [0.0; 4], [0.0, 0.0], 1.0),
         };
         let flags = u32::from(self.format.is_srgb());
+        let (grid_workspace, grid_flyout) = self.grid.and_then(|grid| grid.cover).map_or(
+            ([0.0; 4], [0.0; 4]),
+            |cover| {
+                let workspace = cover.workspace.to_array().map(|c| f32::from(c) / 255.0);
+                let mut flyout = cover.flyout.to_array().map(|c| f32::from(c) / 255.0);
+                flyout[3] = GridCover::OPACITY;
+                (workspace, flyout)
+            },
+        );
         let uniform = Uniform {
             size: vp_size,
             pan: [pan.x, pan.y],
@@ -1157,6 +1213,8 @@ impl CallbackTrait for PaintWorkspace {
             grid_pan,
             grid_zoom,
             snap_text: if snap_text { 1.0 } else { 0.0 },
+            grid_workspace,
+            grid_flyout,
         };
         let view_bgl = &pipelines.view_bgl;
         let draw = gpu
@@ -1551,7 +1609,7 @@ fn build_text_batch(
         h: u32,
     }
 
-    let mut chunk_map: FxHashMap<(u32, u32), Vec<ChunkInfo>> = FxHashMap::default();
+    let mut chunk_map: FxHashMap<(u32, u32), (f32, Vec<ChunkInfo>)> = FxHashMap::default();
     let mut to_pack: Vec<PackItem> = Vec::new();
     let mut seen_pack: FxHashMap<AtlasKey, ()> = FxHashMap::default();
 
@@ -1660,14 +1718,15 @@ fn build_text_batch(
             return;
         };
         if full_text.is_empty() {
-            chunk_map.insert(pair, Vec::new());
+            chunk_map.insert(pair, (0.0, Vec::new()));
             return;
         }
         let world_size = run.world_size;
         let style = TextStyle::new(Font::Blocks, world_size * build_scale).weight(scene.weight);
         let mut chunks = Vec::new();
         let pad_f = f64::from(CELL_BORDER * 2) + 2.0;
-        let fits_single = text::measure_ink(full_text, style).is_some_and(|ink| {
+        let ink = text::measure_ink(full_text, style);
+        let fits_single = ink.is_some_and(|ink| {
             ink.ink_left.is_finite()
                 && ink.ink_right.is_finite()
                 && (ink.ink_left + ink.ink_right + pad_f) <= max_chunk_w
@@ -1732,7 +1791,12 @@ fn build_text_batch(
                 idx = best;
             }
         }
-        chunk_map.insert(pair, chunks);
+        let correction = ink
+            .filter(|ink| ink.width.is_finite() && ink.width > 0.0)
+            .map_or(0.0, |ink| {
+                centered_text_offset(run.world_advance, ink.width as f32 / build_scale)
+            });
+        chunk_map.insert(pair, (correction, chunks));
     };
 
     if full_scene {
@@ -2108,7 +2172,7 @@ fn build_text_batch(
                 continue;
             }
             let pair = (run.string_id, run.world_size.to_bits());
-            let Some(chunks) = chunk_map.get(&pair) else {
+            let Some((correction, chunks)) = chunk_map.get(&pair) else {
                 continue;
             };
             for chunk in chunks {
@@ -2116,7 +2180,7 @@ fn build_text_batch(
                 let Some(&g) = atlas.entries.get(&chunk.key) else {
                     continue;
                 };
-                let x0 = run.world_pos.x + chunk.x_offset_wu + g.offset_min[0];
+                let x0 = run.world_pos.x + correction + chunk.x_offset_wu + g.offset_min[0];
                 let y0 = run.world_pos.y + g.offset_min[1];
                 let x1 = x0 + g.size[0];
                 let y1 = y0 + g.size[1];
@@ -2428,10 +2492,16 @@ fn create_pipelines(device: &wgpu::Device, format: wgpu::TextureFormat) -> Pipel
 }
 
 pub(crate) fn paint_media(painter: &Painter, source: &str, rect: Rect) {
-    paint_media_flipped(painter, source, rect, false);
+    paint_media_flipped(painter, source, rect, false, false);
 }
 
-pub(crate) fn paint_media_flipped(painter: &Painter, source: &str, rect: Rect, flip_x: bool) {
+fn paint_media_flipped(
+    painter: &Painter,
+    source: &str,
+    rect: Rect,
+    flip_x: bool,
+    field_image: bool,
+) {
     let theme = active_block_theme(painter.ctx());
     let dark_icons = rw_addons::Addons::settings_for(painter.ctx())
         .and_then(|settings| settings.field_colors())
@@ -2441,9 +2511,7 @@ pub(crate) fn paint_media_flipped(painter: &Painter, source: &str, rect: Rect, f
     else {
         return;
     };
-    let phys = (rect.size() * painter.pixels_per_point())
-        .ceil()
-        .max(egui::Vec2::splat(1.0));
+    let phys = media_raster_size(rect, painter.pixels_per_point(), field_image);
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
         egui::Image::new(source).load_for_size(painter.ctx(), phys)
     {
@@ -2454,6 +2522,21 @@ pub(crate) fn paint_media_flipped(painter: &Painter, source: &str, rect: Rect, f
         };
         painter.image(texture.id, rect, uv, Color32::WHITE);
     }
+}
+
+fn media_raster_size(rect: Rect, pixels_per_point: f32, field_image: bool) -> egui::Vec2 {
+    let size = rect.size() * pixels_per_point;
+    let min = rect.min.to_vec2() * pixels_per_point;
+    let max = rect.max.to_vec2() * pixels_per_point;
+    // A FieldImage is translated in SVG without snapping (scratch-blocks/core/
+    // block_render_svg_vertical.js:741-765, field_image.js:97-103). At a fractional
+    // device pixel, use two texture samples per pixel rather than resampling an
+    // already-antialiased 1x edge at the shifted location.
+    let fractional = [min.x, min.y, max.x, max.y]
+        .into_iter()
+        .any(|edge| (edge - edge.round()).abs() > f32::EPSILON);
+    let sampling = if field_image && fractional { 2.0 } else { 1.0 };
+    (size * sampling).ceil().max(egui::Vec2::splat(1.0))
 }
 
 fn extension_image(ctx: &egui::Context, url: &str) -> Option<egui::ImageSource<'static>> {
@@ -2506,6 +2589,49 @@ mod tests {
             assert_eq!(offset.round(), expected);
         }
         assert_eq!(middle_baseline_from_sample(f64::NAN), None);
+    }
+
+    #[test]
+    fn flyout_cover_blends_the_workspace_and_dot_before_rounding() {
+        use super::{Color32, GridCover};
+
+        // scratch-gui/src/lib/themes/gui/dark.js:51,55,72.
+        let cover = GridCover {
+            workspace: Color32::from_gray(30),
+            flyout: Color32::from_gray(17),
+        };
+        let grid = Color32::from_gray(72);
+        // .blocklyFlyoutBackground blends with 80% opacity (scratch-blocks/core/css.js:748-751).
+        assert_eq!(cover.background(), Color32::from_gray(20));
+        assert_eq!(cover.color_at_coverage(grid, 0.5), Color32::from_gray(24));
+        assert_eq!(cover.color_at_coverage(grid, 1.0), Color32::from_gray(28));
+    }
+
+    #[test]
+    fn zoom_shaping_keeps_a_number_field_centered() {
+        use super::centered_text_offset;
+
+        // FIELD_WIDTH (scratch-blocks/core/block_render_svg_vertical.js:336) sets the minimum
+        // center; at render time the center is independent of the shaped advance (field.js:438-463).
+        let left = 8.0;
+        let layout_advance = 24.0;
+        let raster_advance = 25.0;
+        let offset = centered_text_offset(layout_advance, raster_advance);
+        assert_eq!(left + offset + raster_advance / 2.0, left + layout_advance / 2.0);
+    }
+
+    #[test]
+    fn green_flag_texture_preserves_fractional_svg_field_position() {
+        use super::{Rect, media_raster_size, pos2};
+        use egui::vec2;
+
+        // The hat's FieldImage is 24 x 24 (scratch-blocks/blocks_vertical/event.js:81-88).
+        let size = vec2(24.0, 24.0) * 3.0; // scratch-gui/src/containers/blocks.jsx (maxScale)
+        let aligned = Rect::from_min_size(pos2(8.0, 12.0), size);
+        let translated = aligned.translate(vec2(0.5, 0.0));
+        assert_eq!(media_raster_size(aligned, 1.0, true), size);
+        assert_eq!(media_raster_size(translated, 1.0, true), size * 2.0);
+        assert_eq!(media_raster_size(translated, 2.0, true), size * 2.0);
     }
 
     #[test]

@@ -120,6 +120,7 @@ pub(crate) struct TextRun {
     pub string_id: u32,
     pub world_pos: Pos2,
     pub world_size: f32,
+    pub world_advance: f32,
     pub color: Color32,
 }
 
@@ -498,6 +499,12 @@ impl Layout {
                                     string_id,
                                     world_pos: *local_at + at.to_vec2(),
                                     world_size: *size,
+                                    world_advance: cached_width(
+                                        ctx,
+                                        text,
+                                        text_style,
+                                        &mut width_cache,
+                                    ),
                                     color: c,
                                 });
                             }
@@ -1826,6 +1833,31 @@ mod tests {
         })
         .drop_without_applying_deltas();
         out.expect("layout built")
+    }
+
+    #[test]
+    fn c_block_statements_start_on_the_same_rows_as_their_notches() {
+        let layout = build_layout(
+            r#"<xml>
+                <block id="if" type="control_if_else">
+                    <statement name="SUBSTACK"><block id="then" type="motion_movesteps"/></statement>
+                    <statement name="SUBSTACK2"><block id="otherwise" type="motion_movesteps"/></statement>
+                </block>
+            </xml>"#,
+            Mode::Dark,
+            BlockTheme::Dark,
+        );
+        let parent = layout.block("if").unwrap();
+        let mouths = &parent.measure.outline.mouths;
+        // scratch-blocks/core/block_render_svg_vertical.js:75,81,851-857,1338-1359.
+        assert_eq!(mouths[0].top, STACK_HEIGHT);
+        assert_eq!(mouths[0].height, STACK_HEIGHT);
+        assert_eq!(mouths[1].top, STACK_HEIGHT + mouths[0].height + MOUTH_FOOT);
+        for (mouth, id) in mouths.iter().zip(["then", "otherwise"]) {
+            let child = layout.block(id).unwrap();
+            assert_eq!(child.at - parent.at, vec2(MOUTH_EDGE, mouth.top));
+            assert!(mouth.bottom_notch);
+        }
     }
 
     #[test]

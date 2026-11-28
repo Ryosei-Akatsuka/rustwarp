@@ -192,6 +192,7 @@ impl Editor {
                 color: palette.get("gridColor"),
                 size: grid_size,
                 view,
+                cover: None,
             },
         );
         let preview = self.drag.as_ref().and_then(|drag| drag.preview.as_ref());
@@ -431,12 +432,16 @@ impl Editor {
         }
         if self.options.show_flyout && flyout.is_positive() {
             let fp = painter.with_clip_rect(painter.clip_rect().intersect(flyout));
-            let flyout_bg = blend_srgb(palette.get("flyout"), 0.8, palette.get("workspace"));
-            fp.rect_filled(flyout, 0.0, flyout_bg);
-            let flyout_grid = self.options.show_grid.then(|| render::GridSpec {
-                color: blend_srgb(palette.get("flyout"), 0.8, palette.get("gridColor")),
+            let cover = render::GridCover {
+                workspace: palette.get("workspace"),
+                flyout: palette.get("flyout"),
+            };
+            fp.rect_filled(flyout, 0.0, cover.background());
+            let flyout_grid = self.options.show_grid.then_some(render::GridSpec {
+                color: palette.get("gridColor"),
                 size: grid_size,
                 view,
+                cover: Some(cover),
             });
             let fview = self.flyout_view(flyout);
             render::draw(
@@ -535,7 +540,6 @@ impl Editor {
                 }
             }
         }
-        self.draw_categories(ui, category_rect, state, palette, theme);
         if self.options.show_flyout {
             let stroke = Stroke::new(1.0, theme.ui_black_transparent);
             if rtl {
@@ -563,6 +567,28 @@ impl Editor {
             }
             self.draw_flyout_lock(ui, flyout, theme);
         }
+        // The extension button sits above the injection div border and toolbox
+        // divider (scratch-gui/src/components/gui/gui.css:236-247).
+        let border = Stroke::new(1.0, theme.ui_black_transparent);
+        painter.rect_stroke(
+            outer,
+            if rtl {
+                egui::CornerRadius {
+                    nw: 8,
+                    sw: 8,
+                    ..Default::default()
+                }
+            } else {
+                egui::CornerRadius {
+                    ne: 8,
+                    se: 8,
+                    ..Default::default()
+                }
+            },
+            border,
+            StrokeKind::Inside,
+        );
+        self.draw_categories(ui, outer, category_rect, state, palette, theme);
         for bar in self.scrollbars(workspace, flyout) {
             let hover = ui
                 .ctx()
@@ -929,6 +955,7 @@ impl Editor {
     fn draw_categories(
         &mut self,
         ui: &egui::Ui,
+        outer: Rect,
         rect: Rect,
         state: &mut AppState,
         palette: Palette,
@@ -961,8 +988,11 @@ impl Editor {
             .unwrap_or(0);
         let pointer = ui.ctx().pointer_hover_pos();
         let rtl = rw_i18n::is_rtl();
-        // scratch-blocks/core/css.js:1345-1346 (.scratchCategoryItemBubble { width: 1.25rem; height: 1.25rem; } = 20px)
-        let bubble = compact.toolbox_bubble_size;
+        let bubble = if compact.active {
+            compact.toolbox_bubble_size
+        } else {
+            toolbox::CATEGORY_BUBBLE_SIZE
+        };
         for (i, (category, row)) in self
             .flyout
             .categories
@@ -1084,11 +1114,11 @@ impl Editor {
                         );
                     }
                 }
-                let label_style = TextStyle::gui(if compact.active {
-                    9.5
+                let label_style = if compact.active {
+                    TextStyle::gui(9.5)
                 } else {
-                    toolbox::CATEGORY_LABEL_FONT_SIZE
-                });
+                    toolbox::category_label_style()
+                };
                 let label_layout = rw_theme::text::layout(
                     ui.ctx(),
                     &category.name,
@@ -1098,12 +1128,7 @@ impl Editor {
                 let label_y = if compact.active {
                     (row.top() + 26.0 - label_layout.size.y * 0.5).max(row.top() + 20.0)
                 } else {
-                    // scratch-blocks/core/css.js:1331,1345-1349:
-                    // 0.375rem top padding (6px) + 1.25rem bubble (20px) + 0.125rem margin-bottom (2px) = 28px.
-                    row.top()
-                        + toolbox::CATEGORY_ITEM_PADDING_Y
-                        + bubble
-                        + toolbox::CATEGORY_BUBBLE_MARGIN_BOTTOM
+                    row.top() + toolbox::CATEGORY_LABEL_TOP_OFFSET
                 };
                 toolbox::paint_centered_category_label(
                     &inner,
@@ -1115,25 +1140,45 @@ impl Editor {
                 );
             }
         }
-        cp.rect_filled(extension, 0.0, theme.looks_secondary);
-        let fade_height = 15.0;
-        let fade = Rect::from_min_max(
-            extension.left_top() - vec2(0.0, fade_height),
-            extension.right_top(),
-        );
+        let (chrome, button, fade) = if compact.active || columns {
+            let fade = Rect::from_min_max(
+                extension.left_top() - vec2(0.0, EXTENSION_FADE_HEIGHT),
+                extension.right_top(),
+            );
+            (cp, extension, fade)
+        } else {
+            let (button, fade) = extension_button_rects(extension);
+            (ui.painter().with_clip_rect(outer), button, fade)
+        };
+        chrome.rect_filled(button, 0.0, theme.looks_secondary);
         let mut mesh = egui::Mesh::default();
         mesh.colored_vertex(fade.left_top(), Color32::TRANSPARENT);
         mesh.colored_vertex(fade.right_top(), Color32::TRANSPARENT);
+        // scratch-gui/src/components/gui/gui.css:257 (rgba(0, 0, 0, 0.15)).
         mesh.colored_vertex(fade.right_bottom(), Color32::from_black_alpha(38));
         mesh.colored_vertex(fade.left_bottom(), Color32::from_black_alpha(38));
         mesh.add_triangle(0, 1, 2);
         mesh.add_triangle(0, 2, 3);
-        cp.add(egui::Shape::mesh(mesh));
+        chrome.add(egui::Shape::mesh(mesh));
         let ext_icon = if compact.active || columns { 22.0 } else { 28.0 };
+        let mut icon_center = extension.center();
+        if !compact.active && !columns {
+            // Inline image baseline in the button's normal line box
+            // (scratch-gui/src/components/gui/gui.jsx:405-413, gui.css:263-276).
+            let line = rw_theme::text::layout(
+                ui.ctx(),
+                "X",
+                TextStyle::gui(16.0), // scratch-gui/src/css/typography.css:3 (default root font size)
+                rw_theme::text::Overflow::Visible,
+            );
+            if let Some(line) = line.lines.first() {
+                icon_center.y -= (line.height - line.baseline) * 0.5;
+            }
+        }
         image(
-            &cp,
+            &chrome,
             rw_theme::gui_asset!("components/gui/icon--extensions.svg"),
-            Rect::from_center_size(extension.center(), Vec2::splat(ext_icon)),
+            Rect::from_center_size(icon_center, Vec2::splat(ext_icon)),
         );
         if pointer.is_some_and(|p| extension.contains(p)) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -4362,6 +4407,19 @@ impl Editor {
     }
 }
 
+const EXTENSION_FADE_HEIGHT: f32 = 15.0; // scratch-gui/src/components/gui/gui.css:250
+
+fn extension_button_rects(extension: Rect) -> (Rect, Rect) {
+    // The absolute container has a 1px content-box border, and ::before starts
+    // at its outer left/top edges (scratch-gui/src/components/gui/gui.css:236-259).
+    let button = extension.expand2(vec2(1.0, 0.0));
+    let fade = Rect::from_min_size(
+        button.left_top() - vec2(0.0, EXTENSION_FADE_HEIGHT),
+        vec2(extension.width() + 0.5, EXTENSION_FADE_HEIGHT),
+    );
+    (button, fade)
+}
+
 fn color_sliders(ui: &mut egui::Ui, hsv: &mut egui::ecolor::Hsva, palette: Palette) -> bool {
     let original = *hsv;
     let labels = [
@@ -5292,6 +5350,15 @@ mod dropdown_ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extension_chrome_paints_over_the_dividers_with_the_css_fade() {
+        // scratch-gui/src/components/gui/gui.css:236-259.
+        let extension = Rect::from_min_size(pos2(1.0, 15.0), vec2(60.0, 54.0));
+        let (button, fade) = extension_button_rects(extension);
+        assert_eq!(button, Rect::from_min_size(pos2(0.0, 15.0), vec2(62.0, 54.0)));
+        assert_eq!(fade, Rect::from_min_size(Pos2::ZERO, vec2(60.5, 15.0)));
+    }
     use rw_bridge::NullRuntime;
 
     #[test]
