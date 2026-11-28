@@ -53,4 +53,33 @@ gzip -9 -c crates/rw-native-runtime/js/scratch-vm.bundle.js \
 - [x] Save edited bitmap and SVG costumes and edited sound PCM to the project. Preview selected or edited sounds through the native mixer.
 - [ ] Add sound recording, asset imports and library actions, monitor list import and export, and sprite dragging.
 - [ ] Validate the GPU stage and bubble typography against TurboWarp across stage sizes, themes and locales. Bubble fonts depend on the fonts available on the system.
+
+## Stage and bubble parity
+
+`tools/native-parity` renders a fixed set of fixture projects twice: with TurboWarp's own
+`scratch-render` (the Reference TurboWarp build in headless Chromium) and with the native path
+(`GpuStageRenderer` on a wgpu adapter, plus `StageRenderer::render_to_rgba8` as a second
+backend). Both sides capture after the same number of VM ticks, with no animation frames in
+between, at 480×360 and 960×720.
+
+The comparison reuses the `>16/255` metric from `tools/verify/region_diff.mjs` and ratchets a
+per-fixture ceiling from the first measurement (measured + 0.25 percentage points, only ever
+tightening). The job is `.github/workflows/native-stage-parity.yml`; it runs on pushes and pull
+requests that touch `crates/rw-stage-render`, `crates/rw-native-runtime` or `tools/native-parity`.
+The markdown table with `>16/255`, `>64/255`, MAE and RMSE per fixture and size is rendered into
+the run's step summary, and the PNGs (reference, RustWarp, side-by-side, heatmap) are uploaded as
+the `native-stage-parity` artifact.
+
+Fixtures cover bitmap and vector costumes, the three rotation styles, scale, rotation, layering,
+the seven graphic effects, ghost, pen lines/stamps/clear, say and think bubbles (short, wrapping,
+empty and CJK text) and a visible monitor (monitors are not part of the stage canvas).
+
+Locally, only fixture generation is expected to work without the toolchain and `node_modules`:
+
+```sh
+node tools/native-parity/run_parity.mjs --fixtures-only --out=/tmp/native-parity
+```
+
+Capture runs need Playwright from `tools/pixeldiff`, the Reference build, and a built
+`stage_parity` example.
 - [ ] Add persistent and automatic restore points, remote project loading and cloud variables.
