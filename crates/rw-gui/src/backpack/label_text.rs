@@ -83,7 +83,7 @@ pub(super) fn paint_opaque_centered(
     let font = style.canvas_font();
     let rtl = rw_theme::text::is_rtl();
 
-    let mut id = egui::Id::new((&font, rtl, foreground, background, size));
+    let mut id = egui::Id::new((&font, rtl, foreground, background, size, ppp.to_bits()));
     id = id.with((offset.x.to_bits(), offset.y.to_bits()));
     for line in &layout.lines {
         id = id.with((&line.text, line.baseline.to_bits(), line.height.to_bits()));
