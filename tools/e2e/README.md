@@ -22,7 +22,8 @@ Checks:
 4. **Gameplay** — New Game → world options → Done, world generation (25 600-tile `_Level`),
    `d`/`a` (`_sx = ±0.15` and position change), `w`/`Space` jump arc, world click (dig/place),
    hotbar `2` (`_HeldInvID`), inventory `e` (`_Mode = "i"`), pause `p`.
-5. **Health** — VM alive, clones alive, all 90 WAVs decode through `decodeAudioData`, and zero
+5. **Health** — VM alive, clones alive, all 90 WAVs decode through the project audio path
+   (native decoder, then scratch-audio's IMA-ADPCM fallback for the 65 ADPCM sounds), and zero
    pageerror / unhandledrejection / VM runtime error / console.error / crash overlay.
 
 Frames are never judged by eye: statistics are computed in-page from the renderer's own pixels, and

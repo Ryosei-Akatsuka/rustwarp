@@ -630,13 +630,20 @@ function installFrameTools() {
         return out;
     };
     /**
-     * Decodes every sound asset with the browser's own WAV decoder. This is the check that matters:
-     * a fetched-but-undecodable sound (truncated body, wrong container, CORS-tainted bytes) shows up
-     * here even when the network log is clean.
+     * Decodes every sound asset through the *project's own* audio path and reports how each one
+     * resolved. Paper Minecraft stores 65 of its 90 sounds as IMA ADPCM WAVs, which
+     * `AudioContext.decodeAudioData` rejects; scratch-audio then falls back to its JS
+     * `ADPCMSoundDecoder` (reference/scratch-audio/src/AudioEngine.js:173-181). Asserting on
+     * `decodeAudioData` alone would therefore be wrong, and asserting on nothing would miss a
+     * genuinely broken asset.
+     *
+     * `decodeSoundPlayer` never rejects — it resolves to a 1-sample "empty" buffer on failure
+     * (AudioEngine.js:194) — so the check is "did the buffer end up with real samples".
      */
     pm.soundAudit = async () => {
         const runtime = window.vm?.runtime;
         if (!runtime) return null;
+        const engine = runtime.audioEngine ?? null;
         const sounds = [];
         for (const target of runtime.targets) {
             if (target.isOriginal === false) continue;
@@ -644,52 +651,80 @@ function installFrameTools() {
         }
         const AudioCtor = window.OfflineAudioContext ?? window.webkitOfflineAudioContext ?? window.AudioContext;
         const context = new AudioCtor(1, 1, 44100);
-        let decoded = 0;
+        const copyOf = data => {
+            const bytes = new Uint8Array(data.byteLength ?? data.length ?? 0);
+            bytes.set(data);
+            return bytes;
+        };
+        let native = 0;
+        let fallback = 0;
         let empty = 0;
         let withoutAsset = 0;
         const failures = [];
-        const shape = new Set();
+        const shapes = new Set();
         for (const {target, sound} of sounds) {
             const label = `${target.getName()}/${sound.name}`;
-            const data = sound.asset?.data;
-            const bytes = data?.byteLength ?? data?.length ?? 0;
-            if (!sound.asset) {
+            const raw = sound.asset?.data;
+            if (!sound.asset || !raw) {
                 withoutAsset++;
                 if (failures.length < 12) failures.push(`${label}: no asset`);
                 continue;
             }
-            if (!bytes) {
+            if (!(raw.byteLength ?? raw.length)) {
                 empty++;
                 if (failures.length < 12) failures.push(`${label}: empty asset`);
                 continue;
             }
+            // Which decoder can read it?
+            let nativeOk = false;
             try {
-                const copy = new Uint8Array(bytes);
-                copy.set(data);
-                const buffer = await context.decodeAudioData(copy.buffer);
-                const valid = buffer.numberOfChannels > 0 && buffer.length > 0 && buffer.sampleRate > 0;
-                if (!valid) {
-                    if (failures.length < 12) failures.push(`${label}: decoded empty buffer`);
-                    continue;
+                const decoded = await context.decodeAudioData(copyOf(raw).buffer);
+                nativeOk = decoded.length > 1;
+            } catch {
+                nativeOk = false;
+            }
+            // What does the project's own pipeline produce?
+            let samples = 0;
+            let channels = 0;
+            let rate = 0;
+            if (engine && typeof engine.decodeSoundPlayer === 'function') {
+                try {
+                    const player = await engine.decodeSoundPlayer({
+                        data: copyOf(raw),
+                        soundId: sound.soundId,
+                        id: sound.soundId,
+                    });
+                    samples = player?.buffer?.length ?? 0;
+                    channels = player?.buffer?.numberOfChannels ?? 0;
+                    rate = player?.buffer?.sampleRate ?? 0;
+                    player?.dispose?.();
+                } catch (error) {
+                    if (failures.length < 12) failures.push(`${label}: ${error?.message ?? error}`);
                 }
-                decoded++;
-                shape.add(`${buffer.numberOfChannels}ch@${buffer.sampleRate}`);
-            } catch (error) {
-                if (failures.length < 12) failures.push(`${label}: ${error?.message ?? error}`);
+            }
+            if (samples > 1) {
+                if (nativeOk) native++;
+                else fallback++;
+                shapes.add(`${channels}ch@${rate}`);
+            } else {
+                empty++;
+                if (failures.length < 12) failures.push(`${label}: decoded to an empty buffer (native ${nativeOk})`);
             }
         }
         try {
             await context.close?.();
         } catch {
-            // OfflineAudioContext has no close(); ignore.
+            // OfflineAudioContext has no close().
         }
         return {
             total: sounds.length,
-            decoded,
+            decoded: native + fallback,
+            native,
+            adpcmFallback: fallback,
             empty,
             withoutAsset,
-            failed: sounds.length - decoded - empty - withoutAsset,
-            shapes: [...shape].sort(),
+            engines: Boolean(engine?.decodeSoundPlayer),
+            shapes: [...shapes].sort(),
             failures,
         };
     };
@@ -914,6 +949,15 @@ async function runReferenceComparison(browser, referenceUrl, rustwarpSplash) {
                 meanDelta: Number(meanDelta.toFixed(1)),
             }),
         );
+        // Same sound audit in TurboWarp: proves RustWarp's native/ADPCM split matches upstream.
+        try {
+            info.soundAudit = await page.evaluate(() => window.__pm.soundAudit());
+        } catch (error) {
+            info.soundAudit = {error: String(error?.message ?? error)};
+        }
+        recordSoft('reference: TurboWarp decodes the same sound set',
+            Boolean(info.soundAudit) && info.soundAudit.decoded === 90,
+            JSON.stringify(info.soundAudit));
         recordSoft('reference: TurboWarp renders the title screen without errors',
             state.pageErrors.length === 0 && state.consoleErrors.length === 0,
             JSON.stringify({page: state.pageErrors.slice(0, 4), console: state.consoleErrors.slice(0, 4)}));
@@ -1302,9 +1346,11 @@ async function main() {
         record('health: VM still running after gameplay', finalState.threads > 0, JSON.stringify({threads: finalState.threads, clones: finalState.clones, running: finalState.running}));
         record('health: clones created and managed', finalState.clones > 0, `${finalState.clones} clones`);
         const soundAudit = await page.evaluate(() => window.__pm.soundAudit());
-        record('health: all 90 sound assets decode with the browser WAV decoder',
-            Boolean(soundAudit) && soundAudit.total === 90 && soundAudit.decoded === 90 &&
-                soundAudit.failed === 0 && soundAudit.empty === 0 && soundAudit.withoutAsset === 0,
+        // Every one of the project's 90 sounds must produce real samples through the same path the
+        // game plays them with (native decoder first, scratch-audio's ADPCM fallback second).
+        record('health: all 90 sound assets decode through the project audio path',
+            Boolean(soundAudit) && soundAudit.engines && soundAudit.total === 90 &&
+                soundAudit.decoded === 90 && soundAudit.empty === 0 && soundAudit.withoutAsset === 0,
             JSON.stringify(soundAudit));
         const finalFrame = await page.evaluate(() => window.__pm.compare('final'));
         record('health: stage still updates at the end of the run', finalFrame.changedPx > 0, `${finalFrame.changedPx} px changed`);
