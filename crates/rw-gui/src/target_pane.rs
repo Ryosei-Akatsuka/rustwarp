@@ -294,13 +294,18 @@ pub fn show(
     crate::backpack::accept(ui.ctx(), selector_rect, None, &[crate::backpack::Kind::Sprite], None);
 
     // 追加ボタン（LTR: `bottom: .75rem; right: 1rem;`, RTL: `left: 1rem;`）
+    // 絶対配置の包含ブロックは `.sprite-selector` の **padding box**（1px の border の内側）なので、
+    // `right` / `left` は `inner` 基準で置く。`selector_rect` 基準にすると border 1px 分だけ
+    // 右（RTL は左）へずれる。
+    // 参照: scratch-gui components/sprite-selector/sprite-selector.css:75-86 (.add-button / [dir]),
+    //       components/action-menu/action-menu.css:41-47 (.main-button width/height 2.75rem)。
     let main_btn = compact.action_menu_button_size;
     let main_rect = Rect::from_center_size(
         Pos2::new(
             if rtl {
-                selector_rect.left() + 16.0 + main_btn / 2.0
+                inner.left() + 16.0 + main_btn / 2.0
             } else {
-                selector_rect.right() - 16.0 - main_btn / 2.0
+                inner.right() - 16.0 - main_btn / 2.0
             },
             selector_rect.bottom() - 12.0 - main_btn / 2.0,
         ),
