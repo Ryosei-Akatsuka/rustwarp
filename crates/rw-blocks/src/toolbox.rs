@@ -16,6 +16,12 @@ use crate::{
 };
 
 pub(crate) const CATEGORY_WIDTH: f32 = 60.0; // scratch-blocks/core/css.js:1300 (.scratchCategoryMenu width)
+pub(crate) const CATEGORY_ITEM_PADDING_Y: f32 = 6.0; // scratch-blocks/core/css.js:1331 (.scratchCategoryMenuItem padding: 0.375rem 0px)
+pub(crate) const CATEGORY_BUBBLE_SIZE: f32 = 20.0; // scratch-blocks/core/css.js:1345-1346 (.scratchCategoryItemBubble 1.25rem, border-box via gui.css:17)
+pub(crate) const CATEGORY_BUBBLE_MARGIN_BOTTOM: f32 = 2.0; // scratch-blocks/core/css.js:1349 (.scratchCategoryItemBubble margin: 0 auto 0.125rem)
+pub(crate) const CATEGORY_LABEL_FONT_SIZE: f32 = 10.4; // scratch-gui/src/components/blocks/blocks.css:93 (.scratchCategoryMenuItemLabel font-size: 0.65rem)
+pub(crate) const CATEGORY_LABEL_TOP_OFFSET: f32 =
+    CATEGORY_ITEM_PADDING_Y + CATEGORY_BUBBLE_SIZE + CATEGORY_BUBBLE_MARGIN_BOTTOM; // 6 + 20 + 2 = 28px
 pub(crate) const FLYOUT_WIDTH: f32 = 250.0; // scratch-blocks/core/flyout_vertical.js:82 (DEFAULT_WIDTH)
 pub(crate) const START_SCALE: f32 = 0.675; // scratch-gui/src/lib/layout-constants.js:39 (BLOCKS_DEFAULT_SCALE)
 pub(crate) const MARGIN: f32 = 12.0; // scratch-blocks/core/flyout_base.js:183 (MARGIN)
@@ -1055,7 +1061,10 @@ pub(crate) fn menu_options_with_runtime(
                         ("SENSING_OF_SIZE", "size"),
                         ("SENSING_OF_VOLUME", "volume"),
                     ],
-                    state.targets.iter().find(|t| t.name == object),
+                    state
+                        .targets
+                        .iter()
+                        .find(|t| !t.is_stage && t.name == object),
                 )
             };
             choices = props
@@ -1254,7 +1263,8 @@ impl Flyout {
         category_id: &str,
         flyout_height: f32,
         rail_height: f32,
-        row_height: f32,
+        row_heights: &[f32],
+        fallback_row_height: f32,
         current_category_scroll: f32,
     ) -> Option<(f32, f32)> {
         let (idx, cat) = self
@@ -1270,9 +1280,10 @@ impl Flyout {
             .max(last)
             .max(0.0);
         let flyout_scroll = (cat.y * START_SCALE).clamp(0.0, max_flyout);
-        let category_scroll = ensure_category_visible(
+        let category_scroll = ensure_category_visible_heights(
             idx,
-            row_height,
+            row_heights,
+            fallback_row_height,
             rail_height,
             current_category_scroll,
             self.categories.len(),
@@ -1282,20 +1293,35 @@ impl Flyout {
 }
 
 /// Adjust `category_scroll` so `category_index` stays inside the visible rail viewport (`NEW-EXT-6`).
-pub(crate) fn ensure_category_visible(
+pub(crate) fn ensure_category_visible_heights(
     category_index: usize,
-    row_height: f32,
+    row_heights: &[f32],
+    fallback_row_height: f32,
     rail_height: f32,
     current_scroll: f32,
     total_categories: usize,
 ) -> f32 {
-    if total_categories == 0 || rail_height <= 0.0 || row_height <= 0.0 {
+    if total_categories == 0 || rail_height <= 0.0 || fallback_row_height <= 0.0 {
         return 0.0;
     }
+    let height_at = |i: usize| {
+        row_heights
+            .get(i)
+            .copied()
+            .filter(|h| *h > 0.0)
+            .unwrap_or(fallback_row_height)
+    };
     let idx = category_index.min(total_categories - 1);
-    let max_scroll = (total_categories as f32 * row_height - rail_height).max(0.0);
-    let row_top = idx as f32 * row_height;
-    let row_bottom = row_top + row_height;
+    let mut row_top = 0.0_f32;
+    let mut total_h = 0.0_f32;
+    for i in 0..total_categories {
+        if i == idx {
+            row_top = total_h;
+        }
+        total_h += height_at(i);
+    }
+    let row_bottom = row_top + height_at(idx);
+    let max_scroll = (total_h - rail_height).max(0.0);
     let next = if row_top < current_scroll {
         row_top
     } else if row_bottom > current_scroll + rail_height {
@@ -1306,24 +1332,52 @@ pub(crate) fn ensure_category_visible(
     next.clamp(0.0, max_scroll)
 }
 
-/// Compute category rail row height matching Reference TurboWarp (~46px single-line EN,
-/// ~49px when wrapped 2-line Japanese labels like `ブロック定義` appear).
-pub(crate) fn category_row_height(ctx: &Context, categories: &[Category]) -> f32 {
-    let style = rw_theme::text::TextStyle::gui(10.4);
-    let mut max_lines = 1usize;
-    let mut max_text_h = 0.0_f32;
-    for cat in categories {
-        let layout =
-            rw_theme::text::layout(ctx, &cat.name, style, rw_theme::text::Overflow::Wrap(56.0));
-        max_lines = max_lines.max(layout.lines.len());
-        max_text_h = max_text_h.max(layout.size.y);
-    }
-    if max_lines >= 2 {
-        // 26px top (6px pad + 20px icon) + wrapped label height + 3px bottom pad (~49px for `ja`).
-        (26.0 + max_text_h + 3.0).clamp(49.0, 56.0).round()
-    } else {
-        46.0
-    }
+/// Adjust `category_scroll` for uniform-height category rows (`NEW-EXT-6`).
+pub(crate) fn ensure_category_visible(
+    category_index: usize,
+    row_height: f32,
+    rail_height: f32,
+    current_scroll: f32,
+    total_categories: usize,
+) -> f32 {
+    ensure_category_visible_heights(
+        category_index,
+        &[],
+        row_height,
+        rail_height,
+        current_scroll,
+        total_categories,
+    )
+}
+
+/// Exact CSS box-model height of a single `.scratchCategoryMenuItem` row:
+/// - `padding: 0.375rem 0px` -> `6px` top + `6px` bottom (`scratch-blocks/core/css.js:1331`)
+/// - `.scratchCategoryItemBubble`: `height: 1.25rem` (`20px`, `box-sizing: border-box` via
+///   `scratch-gui/src/components/gui/gui.css:16-18`) + `margin-bottom: 0.125rem` (`2px`)
+///   (`scratch-blocks/core/css.js:1345-1349`)
+/// - `.scratchCategoryMenuItemLabel`: `font-size: 0.65rem` (`10.4px`,
+///   `scratch-gui/src/components/blocks/blocks.css:93`) wrapped to `.scratchCategoryMenu`
+///   width `60px` (`scratch-blocks/core/css.js:1300`, 0px horizontal padding).
+///
+/// Each row sizes independently to its own label height (so a wrapped 2-line label such as
+/// Japanese `ブロック定義` only expands its own row rather than inflating every preceding row).
+pub(crate) fn category_item_height(ctx: &Context, name: &str) -> f32 {
+    let style = rw_theme::text::TextStyle::gui(CATEGORY_LABEL_FONT_SIZE);
+    let layout = rw_theme::text::layout(
+        ctx,
+        name,
+        style,
+        rw_theme::text::Overflow::Wrap(CATEGORY_WIDTH),
+    );
+    CATEGORY_LABEL_TOP_OFFSET + layout.size.y + CATEGORY_ITEM_PADDING_Y
+}
+
+/// Compute per-row heights for all categories in `.scratchCategoryMenu`.
+pub(crate) fn category_row_heights(ctx: &Context, categories: &[Category]) -> Vec<f32> {
+    categories
+        .iter()
+        .map(|cat| category_item_height(ctx, &cat.name))
+        .collect()
 }
 
 /// Paint a wrapped category label with each line centered around `center_x`
@@ -1426,12 +1480,14 @@ mod tests {
             r##"<category name="Custom" id="ext" colour="#8B5CF6"><block type="ext_repCounter"></block></category>"##,
         );
 
-        let mut sprite_state = AppState::default();
-        sprite_state.targets = vec![
-            Target { id: "stage-id".into(), is_stage: true, ..Target::default() },
-            Target { id: "sprite1-id".into(), is_stage: false, ..Target::default() },
-        ];
-        sprite_state.editing_target = Some("sprite1-id".into());
+        let sprite_state = AppState {
+            targets: vec![
+                Target { id: "stage-id".into(), is_stage: true, ..Target::default() },
+                Target { id: "sprite1-id".into(), is_stage: false, ..Target::default() },
+            ],
+            editing_target: Some("sprite1-id".into()),
+            ..AppState::default()
+        };
         let stage_state = AppState {
             targets: sprite_state.targets.clone(),
             editing_target: Some("stage-id".into()),
@@ -1519,34 +1575,76 @@ mod tests {
     }
 
     #[test]
-    fn wrapped_category_label_expands_row_height_near_49px() {
+    fn wrapped_category_label_only_expands_its_own_row_without_drifting_preceding_rows() {
         let ctx = Context::default();
         Theme::default().install(&ctx);
-        let single_line = vec![Category {
-            id: "motion".into(),
-            name: "Motion".into(),
+        let mk = |id: &str, name: &str| Category {
+            id: id.into(),
+            name: name.into(),
             color: [Color32::BLUE, Color32::DARK_BLUE],
             icon_uri: None,
             show_status_button: false,
             y: 0.0,
             entries: Vec::new(),
-        }];
-        let two_line = vec![Category {
-            id: "text2speech".into(),
-            name: "Text to Speech".into(),
-            color: [Color32::RED, Color32::DARK_RED],
-            icon_uri: None,
-            show_status_button: false,
-            y: 0.0,
-            entries: Vec::new(),
-        }];
+        };
+        // Mix of single-line labels followed by a wrapped 2-line label (like Japanese `ブロック定義`
+        // or English `"Text to Speech"`).
+        let cats = vec![
+            mk("motion", "Motion"),
+            mk("looks", "Looks"),
+            mk("sound", "Sound"),
+            mk("events", "Events"),
+            mk("control", "Control"),
+            mk("sensing", "Sensing"),
+            mk("operators", "Operators"),
+            mk("variables", "Variables"),
+            mk("text2speech", "Text to Speech"),
+        ];
         ctx.run_ui(Default::default(), |ui| {
-            assert_eq!(category_row_height(ui.ctx(), &single_line), 46.0);
-            let wrapped_h = category_row_height(ui.ctx(), &two_line);
+            let heights = category_row_heights(ui.ctx(), &cats);
+            assert_eq!(heights.len(), 9);
+            let single_h = heights[0];
+            // Single-line CSS box model: 6px top + 20px bubble + 2px margin + line_h + 6px bottom = 34 + line_h
+            let style = rw_theme::text::TextStyle::gui(CATEGORY_LABEL_FONT_SIZE);
+            let single_line_h = rw_theme::text::layout(
+                ui.ctx(),
+                "Motion",
+                style,
+                rw_theme::text::Overflow::Wrap(CATEGORY_WIDTH),
+            )
+            .size
+            .y;
+            assert!((single_h - (34.0 + single_line_h)).abs() < 1e-4);
+            // Rows 0..=7 must all keep the exact single-line height (no +3..+8px/row drift!).
+            for (idx, &h) in heights[..8].iter().enumerate() {
+                assert!(
+                    (h - single_h).abs() < 1e-4,
+                    "row {idx} drifted from single-line height {single_h}: got {h}"
+                );
+            }
+            // Cumulative Y of row 8 equals exact sum of rows 0..8 = 8 * single_h.
+            let row8_y: f32 = heights[..8].iter().sum();
+            assert!((row8_y - 8.0 * single_h).abs() < 1e-4);
+            // Only the wrapped 2-line row expands beyond single-line height.
+            let two_line_h = rw_theme::text::layout(
+                ui.ctx(),
+                "Text to Speech",
+                style,
+                rw_theme::text::Overflow::Wrap(CATEGORY_WIDTH),
+            )
+            .size
+            .y;
+            assert!((heights[8] - (34.0 + two_line_h)).abs() < 1e-4);
             assert!(
-                (49.0..=56.0).contains(&wrapped_h),
-                "expected wrapped category row height ~49px, got {wrapped_h}"
+                heights[8] > single_h + 4.0,
+                "wrapped row 8 ({}) should be taller than single-line rows ({single_h})",
+                heights[8]
             );
+            // Variable-height rail auto-scroll positions row 8 accurately.
+            let total_h: f32 = heights.iter().sum();
+            let rail_h = 300.0;
+            let scrolled = ensure_category_visible_heights(8, &heights, 46.0, rail_h, 0.0, 9);
+            assert!((scrolled - (total_h - rail_h)).abs() < 1e-4);
         })
         .drop_without_applying_deltas();
     }

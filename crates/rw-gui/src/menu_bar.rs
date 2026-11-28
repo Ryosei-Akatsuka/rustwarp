@@ -78,6 +78,7 @@ pub(crate) enum Action {
     ChangeUsername,
     ToggleCloudVariables,
     OpenAdvancedSettings,
+    OpenAbout,
     OpenAddonSettings(&'static str),
     OpenFeedback,
     SetLanguage(&'static str),
@@ -421,9 +422,11 @@ fn show_mode(
 
     // LV-06: Reserve width for trailing items (block-count, inline alert, save-status)
     // so they never collide with the Feedback button in long locales (ru/de/ja) at 1125..1280px.
+    // scratch-gui components/menu-bar/menu-bar.css:10,139-143 & save-status.css:5 (.save-now { padding: 0 0.5rem })
+    // & alerts/inline-message.css:11 (.inline-message { padding: 0 0.5rem })
     let mut trailing_width = 0.0_f32;
     if let Some(count) = Addons::block_count_for(&ctx) {
-        trailing_width += text_width(&ctx, &format!("Blocks: {count}")) + 12.0;
+        trailing_width += text_width(&ctx, &format!("Blocks: {count}")) + 16.0;
     }
     if let Some(inline) = state
         .modals
@@ -434,6 +437,7 @@ fn show_mode(
     {
         let label = crate::modals::localized_alert_message(inline);
         let w = text::measure(&ctx, &label, TextStyle::gui(13.0)).x
+            + 16.0
             + if inline.icon == Some(AlertIcon::Spinner) {
                 28.0
             } else {
@@ -450,7 +454,6 @@ fn show_mode(
     }
 
     let available = bar_rect.width()
-        - 8.0
         - trailing_width
         - (items_span + 1.0 + GAP)
         - (GAP + community_width + if show_feedback { GAP + feedback_width } else { 0.0 });
@@ -666,7 +669,10 @@ fn show_mode(
             theme,
         );
     }
-    let mut right_inset = 8.0_f32;
+    // `.account-info-group` is flush with the trailing edge of `.menu-bar`
+    // (scratch-gui components/menu-bar/menu-bar.css:8,139-143); each child supplies its own
+    // `padding: 0 0.5rem` (8px) (`save-status.css:5`, `alerts/inline-message.css:11`).
+    let mut right_inset = 0.0_f32;
     if let Some(count) = Addons::block_count_for(&ctx) {
         let count_text = format!("Blocks: {count}");
         let (pos, align) = if rtl {
@@ -682,7 +688,7 @@ fn show_mode(
             font,
             fg,
         );
-        right_inset += text_width(&ctx, &count_text) + 12.0;
+        right_inset += text_width(&ctx, &count_text) + 16.0;
     }
 
     // インラインアラート（`components/alerts/inline-message.jsx`）または未保存ステータス（`tw-save-status.jsx`）
@@ -701,8 +707,10 @@ fn show_mode(
             AlertLevel::Warn => theme.error_light,
         };
         let has_spinner = inline.icon == Some(AlertIcon::Spinner);
+        // scratch-gui components/alerts/inline-message.css:11 (padding: 0 0.5rem = 8px)
+        let pad = 8.0;
         if rtl {
-            let text_left = bar_rect.left() + right_inset;
+            let text_left = bar_rect.left() + right_inset + pad;
             text::paint_aligned(
                 ui.painter(),
                 Pos2::new(text_left, bar_rect.center().y),
@@ -722,7 +730,7 @@ fn show_mode(
                 );
             }
         } else {
-            let text_right = bar_rect.right() - right_inset;
+            let text_right = bar_rect.right() - right_inset - pad;
             text::paint_aligned(
                 ui.painter(),
                 Pos2::new(text_right, bar_rect.center().y),
@@ -748,6 +756,7 @@ fn show_mode(
         } else {
             rw_i18n::t("gui.menuBar.downloadToComputer", "Save to your computer")
         };
+        // scratch-gui components/menu-bar/save-status.css:5 (padding: 0 0.5rem = 8px each side)
         let save_w = text_width(&ctx, &save_label) + 16.0;
         let save_rect = if rtl {
             Rect::from_min_size(
@@ -788,7 +797,7 @@ fn show_mode(
     // ---- ドロップダウン ------------------------------------------------------
     if let Some(top) = ms.open {
         let (entries, style, max_height) = match top {
-            TopMenu::Settings => (settings::entries(&ms), MenuStyle::Settings, None),
+            TopMenu::Settings => (settings_entries(&ms), MenuStyle::Settings, None),
             TopMenu::File => (file_entries(state), MenuStyle::Plain, None),
             TopMenu::Edit => (edit_entries(state, &ms, player), MenuStyle::Plain, None),
             TopMenu::Compiler => (compiler_entries(state), MenuStyle::Plain, None),
@@ -934,6 +943,14 @@ fn language_scroll(entries: &[Entry], visible_height: f32) -> f32 {
     let selected_pos = selected as f32 * item_height;
     (selected_pos - (visible_height - item_height) / 2.0)
         .clamp(0.0, (content - visible_height).max(0.0))
+}
+
+fn settings_entries(menu: &MenuBarState) -> Vec<Entry> {
+    let mut entries = settings::entries(menu);
+    entries.push(
+        Entry::action(rw_i18n::t("gui.menuBar.about", "About"), Action::OpenAbout).section(),
+    );
+    entries
 }
 
 fn compiler_entries(state: &AppState) -> Vec<Entry> {
@@ -1165,6 +1182,7 @@ fn run_action(
         }
         Action::ToggleCloudVariables => raw(rt, "tw.toggleCloudVariables", "[]"),
         Action::OpenAdvancedSettings => state.modals.open(ModalKind::Settings),
+        Action::OpenAbout => state.modals.open(ModalKind::About),
         Action::OpenAddonSettings(addon) => {
             state.addon_settings = Some(AddonSettingsRequest::Addon(addon.to_owned()));
         }
@@ -1221,10 +1239,28 @@ fn draw_title(
     theme: &Theme,
     pointer: Option<Pos2>,
 ) {
-    // `.title-field { padding: .5rem; border: 1px dashed; height: 33px }`
+    // scratch-gui components/menu-bar/project-title-input.css:11-27
+    // `.title-field { border: 1px dashed $ui-black-transparent; border-radius: 4px;
+    //   background-color: $project-title-inactive; background-clip: padding-box;
+    //   height: auto; padding: .5rem; font-weight: bold; font-size: .8rem; }`
+    // Full width of `.menu-bar-item.growable` (`192px` at 1280px, `menu-bar.css:78,83`).
+    let probe = if state.project_title.is_empty() {
+        "Mg"
+    } else {
+        state.project_title.as_str()
+    };
+    let text_h = text::measure(ui.ctx(), probe, TextStyle::gui(TITLE_FONT_SIZE).bold())
+        .y
+        .round()
+        .max(14.0);
+    // 1px top/bottom border + 8px top/bottom padding = 18px + line-height (33px for 15px Latin line).
+    let input_h = (text_h + 18.0).clamp(32.0, item_rect.height() - 4.0);
     let input_rect = Rect::from_min_size(
-        Pos2::new(item_rect.left() + 1.0, item_rect.top() + 7.5),
-        Vec2::new((item_rect.width() - 2.0).max(16.0), 33.0),
+        Pos2::new(
+            item_rect.left(),
+            item_rect.top() + (item_rect.height() - input_h) * 0.5,
+        ),
+        Vec2::new(item_rect.width().max(16.0), input_h),
     );
     let id = egui::Id::unique(TITLE_ID);
     let focused = ui.memory(|memory| memory.has_focus(id));
@@ -1246,18 +1282,22 @@ fn draw_title(
     }
 
     let background = if focused {
-        theme.input_background
+        // scratch-gui components/menu-bar/project-title-input.css:47 (`background-color: $ui-white`)
+        theme.ui_white
     } else if hovered {
         theme.project_title_hover
     } else {
         theme.project_title_inactive
     };
     if focused {
-        // box-shadow: 0 0 0 4px $ui-white-transparent-default
+        // scratch-gui components/menu-bar/project-title-input.css:45-46 (`box-shadow: 0 0 0 4px $ui-white-transparent-default`)
         ui.painter()
             .rect_filled(input_rect.expand(4.0), 8.0, WHITE_25);
     }
-    ui.painter().rect_filled(input_rect, 4.0, background);
+    // `background-clip: padding-box` (`project-title-input.css:17`): clip fill inside the 1px border
+    // so the 1px dashed `$ui-black-transparent` border composites over `$menu-bar-background`.
+    let padding_box = input_rect.shrink(1.0);
+    ui.painter().rect_filled(padding_box, 3.0, background);
     if focused {
         ui.painter().rect_stroke(
             input_rect,
@@ -1266,10 +1306,16 @@ fn draw_title(
             StrokeKind::Inside,
         );
     } else {
-        dashed_rounded_rect(ui.painter(), input_rect, 4.0, theme.ui_black_transparent);
+        dashed_rounded_rect(
+            ui.painter(),
+            input_rect.shrink(0.5),
+            3.5,
+            theme.ui_black_transparent,
+        );
     }
 
-    let content = input_rect.shrink2(Vec2::new(8.0, 6.0));
+    // 1px border + 8px (`0.5rem`) horizontal padding (`project-title-input.css:12,20`).
+    let content = input_rect.shrink2(Vec2::new(9.0, 6.0));
     let text_color = if focused {
         theme.text_primary
     } else {
@@ -1695,7 +1741,8 @@ fn dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: 
         };
         points.push(next);
     }
-    for shape in egui::Shape::dashed_line(&points, Stroke::new(1.0, color), 3.0, 2.0) {
+    // Blink BoxBorderPainter uses 3*borderWidth dash & gap (`3px` on / `3px` off for `1px dashed`).
+    for shape in egui::Shape::dashed_line(&points, Stroke::new(1.0, color), 3.0, 3.0) {
         painter.add(shape);
     }
 }
@@ -1800,6 +1847,7 @@ mod tests {
 
     #[test]
     fn save_status_renders_on_1280px_menu_bar_when_dirty_and_triggers_smart_save() {
+        let _locale = crate::target_pane::locale_test_guard();
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -1830,6 +1878,12 @@ mod tests {
             save_rect.left() > 1050.0 && save_rect.right() <= 1280.0,
             "TWSaveStatus should render at the right edge of the 1280px menu bar, got {save_rect:?}"
         );
+        // `save-status.css:5` (`padding: 0 0.5rem`): text right edge sits ~8px from bar_rect.right() (1280px),
+        // not double-inset at 16px (`<= 1264`).
+        assert!(
+            save_rect.right() >= 1268.0 && save_rect.right() <= 1274.0,
+            "TWSaveStatus text right edge should have 8px padding from 1280px right edge, got {save_rect:?}"
+        );
         assert!(
             save_rect.top() >= 0.0 && save_rect.bottom() <= metrics::MENU_BAR_HEIGHT,
             "TWSaveStatus should fit vertically inside the menu bar, got {save_rect:?}"
@@ -1859,6 +1913,7 @@ mod tests {
 
     #[test]
     fn see_project_page_button_rect_and_click_toggle_player_mode() {
+        let _locale = crate::target_pane::locale_test_guard();
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -1924,6 +1979,7 @@ mod tests {
 
     #[test]
     fn player_mode_renders_author_info_and_hides_restore_in_edit_menu() {
+        let _locale = crate::target_pane::locale_test_guard();
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -1979,6 +2035,7 @@ mod tests {
 
     #[test]
     fn editor_project_title_selects_all_on_focus_and_clean_blur_does_not_commit() {
+        let _locale = crate::target_pane::locale_test_guard();
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2018,6 +2075,136 @@ mod tests {
         assert_eq!(
             state.project_title, "Q",
             "Focusing project title must select all so typing 'Q' replaces 'Project'"
+        );
+    }
+
+    #[test]
+    fn title_input_uses_full_192px_width_and_padding_box_clip() {
+        let _locale = crate::target_pane::locale_test_guard();
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState {
+            project_title: "Project".into(),
+            is_default_title: true,
+            ..Default::default()
+        };
+        let mut rt = RecordingRuntime::default();
+
+        let out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let padding_box = out.shapes.iter().find_map(|cs| match &cs.shape {
+            egui::epaint::Shape::Rect(r) if r.fill == theme.project_title_inactive => Some(r.rect),
+            _ => None,
+        });
+        out.drop_without_applying_deltas();
+
+        let pb = padding_box.expect("Expected unfocused project title padding-box fill rect");
+        // Outer `.title-field` is `192px` wide (`menu-bar.css:78,83`), and `background-clip: padding-box`
+        // (`project-title-input.css:17`) clips fill inside the 1px border (`190px` inner width).
+        assert!(
+            (pb.width() - 190.0).abs() < 0.01,
+            "Expected 190px padding-box width inside 192px title field, got {pb:?}"
+        );
+        assert!(
+            pb.height() >= 30.0 && pb.height() <= 34.0,
+            "Expected ~31px padding-box height inside 33px title field, got {pb:?}"
+        );
+    }
+
+    #[test]
+    fn settings_about_entry_opens_about_modal_and_closes_menu() {
+        let _locale = crate::target_pane::locale_test_guard();
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState::default();
+        let mut rt = RecordingRuntime::default();
+
+        // Appending About after a divider preserves existing Settings item indices (0..4).
+        let entries = settings_entries(&MenuBarState::default());
+        assert_eq!(entries.len(), 5);
+        assert_eq!(entries[0].label, "Language");
+        assert_eq!(entries[4].label, "About");
+        assert!(entries[4].section, "About entry should have a top section divider");
+        assert_eq!(entries[4].action, Some(Action::OpenAbout));
+
+        let run_full_screen = |input: egui::RawInput,
+                               state: &mut AppState,
+                               rt: &mut RecordingRuntime|
+         -> egui::FullOutput {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+            let bar_rect =
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, metrics::MENU_BAR_HEIGHT));
+            let mut raw = input;
+            raw.screen_rect = Some(screen);
+            ctx.run_ui(raw, |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
+                    show(ui, state, rt, &theme);
+                });
+            })
+        };
+        let click_at = |pos: Pos2, state: &mut AppState, rt: &mut RecordingRuntime| {
+            let mut down = egui::RawInput::default();
+            down.events.push(egui::Event::PointerMoved(pos));
+            down.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            run_full_screen(down, state, rt).drop_without_applying_deltas();
+
+            let mut up = egui::RawInput::default();
+            up.events.push(egui::Event::PointerMoved(pos));
+            up.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            run_full_screen(up, state, rt).drop_without_applying_deltas();
+        };
+
+        // Render closed bar and find Settings item.
+        let initial_out = run_full_screen(egui::RawInput::default(), &mut state, &mut rt);
+        let initial_texts = painted_texts(&initial_out);
+        initial_out.drop_without_applying_deltas();
+        assert!(
+            !initial_texts.iter().any(|(t, _)| t == "About"),
+            "About entry must not render when Settings dropdown is closed"
+        );
+        let (_, settings_rect) = initial_texts
+            .iter()
+            .find(|(t, _)| t == "Settings")
+            .expect("Settings menu item must render on menu bar");
+
+        // Open Settings dropdown and locate About item.
+        click_at(settings_rect.center(), &mut state, &mut rt);
+        let open_out = run_full_screen(egui::RawInput::default(), &mut state, &mut rt);
+        let open_texts = painted_texts(&open_out);
+        open_out.drop_without_applying_deltas();
+        let (_, about_rect) = open_texts
+            .iter()
+            .find(|(t, _)| t == "About")
+            .expect("About entry must render inside open Settings dropdown");
+        assert!(
+            about_rect.top() > metrics::MENU_BAR_HEIGHT,
+            "About entry should render inside the dropdown below the menu bar, got {about_rect:?}"
+        );
+
+        // Hover then click About -> opens ModalKind::About and closes dropdown.
+        assert!(!state.modals.is_open(ModalKind::About));
+        click_at(about_rect.center(), &mut state, &mut rt);
+        assert!(
+            state.modals.is_open(ModalKind::About),
+            "Clicking Settings -> About must open ModalKind::About"
+        );
+        let menu_state = ctx
+            .data(|d| d.get_temp::<MenuBarState>(state_id()))
+            .expect("MenuBarState should be stored");
+        assert!(
+            menu_state.open.is_none(),
+            "Clicking Settings -> About must close the dropdown menu"
         );
     }
 

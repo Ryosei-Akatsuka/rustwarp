@@ -961,16 +961,13 @@ impl Editor {
             .unwrap_or(0);
         let pointer = ui.ctx().pointer_hover_pos();
         let rtl = rw_i18n::is_rtl();
-        let bubble = if columns {
-            14.0
-        } else {
-            compact.toolbox_bubble_size
-        };
+        // scratch-blocks/core/css.js:1345-1346 (.scratchCategoryItemBubble { width: 1.25rem; height: 1.25rem; } = 20px)
+        let bubble = compact.toolbox_bubble_size;
         for (i, (category, row)) in self
             .flyout
             .categories
             .iter()
-            .zip(cat_rects.into_iter())
+            .zip(cat_rects)
             .enumerate()
         {
             if !row.intersects(inner.clip_rect()) {
@@ -982,7 +979,11 @@ impl Editor {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
             if i == selected {
-                inner.rect_filled(row, if columns { 4.0 } else { 0.0 }, palette.get("toolboxSelected"));
+                inner.rect_filled(
+                    row,
+                    if columns { input::COLUMNS_ITEM_RADIUS } else { 0.0 },
+                    palette.get("toolboxSelected"),
+                );
             }
             let colors = self
                 .addon_settings
@@ -990,10 +991,11 @@ impl Editor {
                 .and_then(|settings| settings.block_colors(&category.id, None));
             let label_color = palette.get(if hover { "toolboxHover" } else { "toolboxText" });
             if columns {
+                let inset = input::COLUMNS_ITEM_PADDING + bubble * 0.5;
                 let center = if rtl {
-                    pos2(row.right() - 12.0, row.center().y)
+                    pos2(row.right() - inset, row.center().y)
                 } else {
-                    pos2(row.left() + 12.0, row.center().y)
+                    pos2(row.left() + inset, row.center().y)
                 };
                 if let Some(icon_uri) = &category.icon_uri {
                     render::paint_media(
@@ -1017,21 +1019,26 @@ impl Editor {
                         .as_deref()
                         .and_then(|settings| settings.palette_icon(&category.id))
                     {
-                        egui::Image::new(icon)
-                            .paint_at(ui, Rect::from_center_size(center, vec2(10.0, 10.0)));
+                        egui::Image::new(icon).paint_at(
+                            ui,
+                            Rect::from_center_size(center, Vec2::splat((bubble * 0.6).max(8.0))),
+                        );
                     }
                 }
-                let max_w = (row.width() - 26.0).max(8.0);
+                let label_offset =
+                    input::COLUMNS_ITEM_PADDING + bubble + input::COLUMNS_BUBBLE_GAP;
+                let max_w = (row.width() - label_offset - input::COLUMNS_ITEM_PADDING).max(8.0);
+                // scratch-blocks/core/css.js:1303 (.scratchCategoryMenu { font-size: 0.7rem } = 11.2px)
                 let label_layout = rw_theme::text::layout(
                     ui.ctx(),
                     &category.name,
-                    TextStyle::gui(11.0),
+                    TextStyle::gui(11.2),
                     rw_theme::text::Overflow::Ellipsis(max_w),
                 );
                 let label_x = if rtl {
-                    row.right() - 23.0 - label_layout.size.x
+                    row.right() - label_offset - label_layout.size.x
                 } else {
-                    row.left() + 23.0
+                    row.left() + label_offset
                 };
                 label_layout.paint(
                     &inner,
@@ -1041,7 +1048,13 @@ impl Editor {
             } else {
                 let center = pos2(
                     row.center().x,
-                    row.top() + if compact.active { 12.0 } else { 16.0 },
+                    row.top()
+                        + if compact.active {
+                            12.0
+                        } else {
+                            // scratch-blocks/core/css.js:1331,1345-1346 (6px top pad + 20px/2 = 16px)
+                            toolbox::CATEGORY_ITEM_PADDING_Y + bubble * 0.5
+                        },
                 );
                 if let Some(icon_uri) = &category.icon_uri {
                     render::paint_media(
@@ -1071,21 +1084,26 @@ impl Editor {
                         );
                     }
                 }
-                let label_style = TextStyle::gui(if compact.active { 9.5 } else { 10.4 });
+                let label_style = TextStyle::gui(if compact.active {
+                    9.5
+                } else {
+                    toolbox::CATEGORY_LABEL_FONT_SIZE
+                });
                 let label_layout = rw_theme::text::layout(
                     ui.ctx(),
                     &category.name,
                     label_style,
-                    rw_theme::text::Overflow::Wrap(56.0),
+                    rw_theme::text::Overflow::Wrap(toolbox::CATEGORY_WIDTH),
                 );
                 let label_y = if compact.active {
                     (row.top() + 26.0 - label_layout.size.y * 0.5).max(row.top() + 20.0)
-                } else if label_layout.lines.len() >= 2 {
-                    let content_top = row.top() + 26.0;
-                    let avail = (row.bottom() - content_top).max(label_layout.size.y);
-                    content_top + (avail - label_layout.size.y) * 0.5
                 } else {
-                    (row.top() + 34.0 - label_layout.size.y * 0.5).max(row.top() + 26.0)
+                    // scratch-blocks/core/css.js:1331,1345-1349:
+                    // 0.375rem top padding (6px) + 1.25rem bubble (20px) + 0.125rem margin-bottom (2px) = 28px.
+                    row.top()
+                        + toolbox::CATEGORY_ITEM_PADDING_Y
+                        + bubble
+                        + toolbox::CATEGORY_BUBBLE_MARGIN_BOTTOM
                 };
                 toolbox::paint_centered_category_label(
                     &inner,

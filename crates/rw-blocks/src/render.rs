@@ -527,6 +527,21 @@ pub(crate) fn draw(
     }
 }
 
+/// Compute the alphabetic baseline offset below `world_pos.y` matching SVG
+/// `dominant-baseline: middle` (`scratch-blocks/core/field.js:252`, `field_label.js:92`):
+/// `baseline = y + x_height / 2`, where `x_height` is the primary block font's `"x"` ascent.
+/// Falls back to line-box centering when `x_height` is unavailable.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn middle_baseline_offset(
+    x_height_px: Option<f32>,
+    line_height_px: f32,
+    baseline_px: f32,
+) -> f32 {
+    x_height_px
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map_or(baseline_px - line_height_px * 0.5, |xh| xh * 0.5)
+}
+
 #[allow(dead_code)]
 fn draw_text_fallback(
     painter: &Painter,
@@ -552,24 +567,20 @@ fn draw_text_fallback(
             let text = &text_scene.unique_strings[run.string_id as usize];
             let style = TextStyle::new(Font::Blocks, run.world_size * view.zoom)
                 .weight(text_scene.weight);
+            // Match SVG `dominant-baseline: middle` (`field.js:252`, `field_label.js:92`):
+            // alphabetic baseline sits at `y + x_height / 2` (~0.26 * font_size for sans-serif).
+            let anchor = view.point(run.world_pos);
+            let baseline_pos = pos2(anchor.x, anchor.y + style.size * 0.26);
             if text_scene.shadow {
-                paint_text(
+                text::paint_baseline(
                     painter,
-                    view.point(run.world_pos) + egui::Vec2::splat(TEXT_SHADOW_OFFSET_WU * view.zoom),
-                    Align2::LEFT_CENTER,
+                    baseline_pos + egui::Vec2::splat(TEXT_SHADOW_OFFSET_WU * view.zoom),
                     text,
                     style,
                     Color32::from_black_alpha(TEXT_SHADOW_ALPHA),
                 );
             }
-            paint_text(
-                painter,
-                view.point(run.world_pos),
-                Align2::LEFT_CENTER,
-                text,
-                style,
-                run.color,
-            );
+            text::paint_baseline(painter, baseline_pos, text, style, run.color);
         }
     }
 }
@@ -639,6 +650,32 @@ macro_rules! media_files {
             _ => None,
         }
     };
+}
+
+pub(crate) fn media_for_theme_and_icons(
+    file: &str,
+    theme: BlockTheme,
+    dark_icons_override: Option<bool>,
+) -> Option<egui::ImageSource<'static>> {
+    let bare = file.strip_prefix("media://").unwrap_or(file);
+    // scratch-gui/src/addons/addons/editor-theme3/theme3.js:150-151,250-262,333-349
+    let is_theme3_icon = matches!(
+        bare,
+        "repeat.svg"
+            | "rotate-left.svg"
+            | "rotate-right.svg"
+            | "extensions/pen-block-icon.svg"
+            | "extensions/music-block-icon.svg"
+            | "extensions/text2speech-block-icon.svg"
+            | "extensions/translate-block-icon.svg"
+            | "extensions/videoSensing-block-icon.svg"
+    );
+    let effective_theme = match (is_theme3_icon, dark_icons_override) {
+        (true, Some(true)) => BlockTheme::HighContrast,
+        (true, Some(false)) => BlockTheme::Three,
+        _ => theme,
+    };
+    media_for_theme(bare, effective_theme)
 }
 
 pub(crate) fn media_for_theme(
@@ -1923,6 +1960,7 @@ fn build_text_batch(
 
     let mut did_reset = false;
     let mut overflowed_after_reset = false;
+    let mut x_height_cache: FxHashMap<u32, Option<f32>> = FxHashMap::default();
     'pack: loop {
         for item in &to_pack {
             if atlas.entries.contains_key(&item.key) {
@@ -1983,7 +2021,18 @@ fn build_text_batch(
                 band_max_y = band_max_y.max(ay + h);
             }
 
-            let baseline_from_center = item.ink.baseline - item.ink.line_height * 0.5;
+            // Match SVG `dominant-baseline: middle` (`scratch-blocks/core/field.js:252`,
+            // `field_label.js:92`): alphabetic baseline sits at `y + x_height / 2` using the
+            // primary block font (`"Helvetica Neue", Helvetica, sans-serif`), even for CJK runs.
+            let x_height = *x_height_cache
+                .entry(item.style.size.to_bits())
+                .or_insert_with(|| {
+                    text::measure_ink("x", item.style)
+                        .map(|m| m.ink_ascent as f32)
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                });
+            let baseline_from_center =
+                middle_baseline_offset(x_height, item.ink.line_height, item.ink.baseline);
             let inv_scale = 1.0 / (build_scale * item.raster_scale).max(0.001);
             let glyph = AtlasGlyph {
                 uv_min: [ax as f32 * inv_w, ay as f32 * inv_h],
@@ -2385,8 +2434,11 @@ pub(crate) fn paint_media(painter: &Painter, source: &str, rect: Rect) {
 
 pub(crate) fn paint_media_flipped(painter: &Painter, source: &str, rect: Rect, flip_x: bool) {
     let theme = active_block_theme(painter.ctx());
-    let Some(source) =
-        media_for_theme(source, theme).or_else(|| extension_image(painter.ctx(), source))
+    let dark_icons = rw_addons::Addons::settings_for(painter.ctx())
+        .and_then(|settings| settings.field_colors())
+        .map(|fc| fc.dark_icons);
+    let Some(source) = media_for_theme_and_icons(source, theme, dark_icons)
+        .or_else(|| extension_image(painter.ctx(), source))
     else {
         return;
     };
@@ -2487,6 +2539,44 @@ mod tests {
     }
 
     #[test]
+    fn editor_theme3_dark_icons_override_switches_turn_repeat_and_extension_icons() {
+        use super::{BlockTheme, media_for_theme_and_icons};
+
+        for icon in ["rotate-right.svg", "rotate-left.svg", "repeat.svg", "media://repeat.svg"] {
+            // editor-theme3 `text: "black"` / `"colorOnWhite"` (`dark_icons = true`) on Three theme
+            // must resolve to the black HighContrast SVG bytes (`#000` fill, distinct URI).
+            let dark = media_for_theme_and_icons(icon, BlockTheme::Three, Some(true))
+                .unwrap_or_else(|| panic!("missing dark icon for {icon}"));
+            let egui::ImageSource::Bytes { uri, bytes } = dark else {
+                panic!("expected bytes source for dark {icon}");
+            };
+            assert!(uri.starts_with("bytes://blockly-hc/"), "expected hc uri for {icon}, got {uri}");
+            let svg = std::str::from_utf8(&bytes).unwrap();
+            assert!(svg.contains("#000"), "expected dark fill in {icon} SVG");
+
+            // editor-theme3 `text: "white"` / `"colorOnBlack"` (`dark_icons = false`) on HighContrast
+            // theme must force white icons (`bytes://blockly/...`).
+            let light = media_for_theme_and_icons(icon, BlockTheme::HighContrast, Some(false))
+                .unwrap_or_else(|| panic!("missing light icon for {icon}"));
+            let egui::ImageSource::Bytes { uri: light_uri, .. } = light else {
+                panic!("expected bytes source for light {icon}");
+            };
+            assert!(
+                light_uri.starts_with("bytes://blockly/"),
+                "expected default white uri for {icon}, got {light_uri}"
+            );
+        }
+
+        // Non-theme3 icons (e.g. zoom-in.svg) must keep the base BlockTheme untouched.
+        let zoom = media_for_theme_and_icons("zoom-in.svg", BlockTheme::Three, Some(true))
+            .expect("zoom-in.svg resolves");
+        let egui::ImageSource::Bytes { uri, .. } = zoom else {
+            panic!("expected bytes source for zoom-in.svg");
+        };
+        assert!(uri.starts_with("bytes://blockly/"), "unexpected override for zoom-in.svg: {uri}");
+    }
+
+    #[test]
     fn uniform_stroke_scaling_matches_svg_across_zoom_levels() {
         use super::stroke_params;
 
@@ -2546,7 +2636,7 @@ mod tests {
 
         assert_eq!(ATLAS_PAD, 1 << (ATLAS_MIPS - 1));
         assert_eq!(ATLAS_PAD, 16);
-        assert!(CELL_BORDER >= 2, "cell border must leave >=1px transparent guard ring inside clip");
+        const { assert!(CELL_BORDER >= 2, "cell border must leave >=1px transparent guard ring inside clip") };
 
         let mut shelf = AtlasShelf::new(256, 256);
         assert_eq!(shelf.generation, 1);
