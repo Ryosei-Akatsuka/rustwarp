@@ -527,6 +527,21 @@ pub(crate) fn draw(
     }
 }
 
+/// Compute the alphabetic baseline offset below `world_pos.y` matching SVG
+/// `dominant-baseline: middle` (`scratch-blocks/core/field.js:252`, `field_label.js:92`):
+/// `baseline = y + x_height / 2`, where `x_height` is the primary block font's `"x"` ascent.
+/// Falls back to line-box centering when `x_height` is unavailable.
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+pub(crate) fn middle_baseline_offset(
+    x_height_px: Option<f32>,
+    line_height_px: f32,
+    baseline_px: f32,
+) -> f32 {
+    x_height_px
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map_or(baseline_px - line_height_px * 0.5, |xh| xh * 0.5)
+}
+
 #[allow(dead_code)]
 fn draw_text_fallback(
     painter: &Painter,
@@ -552,24 +567,20 @@ fn draw_text_fallback(
             let text = &text_scene.unique_strings[run.string_id as usize];
             let style = TextStyle::new(Font::Blocks, run.world_size * view.zoom)
                 .weight(text_scene.weight);
+            // Match SVG `dominant-baseline: middle` (`field.js:252`, `field_label.js:92`):
+            // alphabetic baseline sits at `y + x_height / 2` (~0.26 * font_size for sans-serif).
+            let anchor = view.point(run.world_pos);
+            let baseline_pos = pos2(anchor.x, anchor.y + style.size * 0.26);
             if text_scene.shadow {
-                paint_text(
+                text::paint_baseline(
                     painter,
-                    view.point(run.world_pos) + egui::Vec2::splat(TEXT_SHADOW_OFFSET_WU * view.zoom),
-                    Align2::LEFT_CENTER,
+                    baseline_pos + egui::Vec2::splat(TEXT_SHADOW_OFFSET_WU * view.zoom),
                     text,
                     style,
                     Color32::from_black_alpha(TEXT_SHADOW_ALPHA),
                 );
             }
-            paint_text(
-                painter,
-                view.point(run.world_pos),
-                Align2::LEFT_CENTER,
-                text,
-                style,
-                run.color,
-            );
+            text::paint_baseline(painter, baseline_pos, text, style, run.color);
         }
     }
 }
@@ -1949,6 +1960,7 @@ fn build_text_batch(
 
     let mut did_reset = false;
     let mut overflowed_after_reset = false;
+    let mut x_height_cache: FxHashMap<u32, Option<f32>> = FxHashMap::default();
     'pack: loop {
         for item in &to_pack {
             if atlas.entries.contains_key(&item.key) {
@@ -2009,7 +2021,18 @@ fn build_text_batch(
                 band_max_y = band_max_y.max(ay + h);
             }
 
-            let baseline_from_center = item.ink.baseline - item.ink.line_height * 0.5;
+            // Match SVG `dominant-baseline: middle` (`scratch-blocks/core/field.js:252`,
+            // `field_label.js:92`): alphabetic baseline sits at `y + x_height / 2` using the
+            // primary block font (`"Helvetica Neue", Helvetica, sans-serif`), even for CJK runs.
+            let x_height = *x_height_cache
+                .entry(item.style.size.to_bits())
+                .or_insert_with(|| {
+                    text::measure_ink("x", item.style)
+                        .map(|m| m.ink_ascent as f32)
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                });
+            let baseline_from_center =
+                middle_baseline_offset(x_height, item.ink.line_height, item.ink.baseline);
             let inv_scale = 1.0 / (build_scale * item.raster_scale).max(0.001);
             let glyph = AtlasGlyph {
                 uv_min: [ax as f32 * inv_w, ay as f32 * inv_h],

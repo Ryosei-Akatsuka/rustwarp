@@ -115,12 +115,17 @@ fn overlap1d(d: f32, half_extent: f32, half_px: f32) -> f32 {
     let half_w = 0.5 * view.grid_zoom;
     let half_px = 0.5 / max(view.ppp, 1.0);
 
-    // Exact box-filtered union coverage of horizontal arm + vertical arm (zero center double-blend).
+    // Sequential source-over of two separate SVG `<line>` elements (`line1_` horizontal then
+    // `line2_` vertical, scratch-blocks core/grid.js:152-153,216-221). At zoom >= 1 both arms
+    // have binary 1.0 coverage on the center square so this matches the union identically; at
+    // sub-pixel zoom (< 1, e.g. 0.675 default) it matches Chromium SVG's two-line compositing.
     let hx = overlap1d(d.x, half_len, half_px);
     let hy = overlap1d(d.y, half_w, half_px);
     let vx = overlap1d(d.x, half_w, half_px);
     let vy = overlap1d(d.y, half_len, half_px);
-    let cov = clamp(hx * hy + vx * vy - vx * hy, 0.0, 1.0);
+    let a1 = hx * hy;
+    let a2 = vx * vy;
+    let cov = clamp(a1 + a2 - a1 * a2, 0.0, 1.0);
     if cov <= 0.001 {
         discard;
     }
