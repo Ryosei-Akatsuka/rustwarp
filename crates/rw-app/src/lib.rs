@@ -123,6 +123,13 @@ impl RustWarpApp {
 impl RustWarpApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        // Browser buttons treat any press-release without pointer travel as a click,
+        // regardless of how long the press lasted. egui's default 0.6s window makes a
+        // click on a slow frame (software WebGPU, a thumbnail decode storm, a busy CI
+        // runner) silently turn into "neither click nor drag", so widen it.
+        cc.egui_ctx.options_mut(|options| {
+            options.input_options.max_click_duration = 2.0;
+        });
         #[cfg(target_arch = "wasm32")]
         web_assets::register_repaint_ctx(cc.egui_ctx.clone());
         let locale = rw_i18n::detect_locale();

@@ -359,6 +359,52 @@ try {
         'description.jsx:8-39',
     );
 
+    // Clicking an `@mention` inside Instructions opens the Scratch profile
+    // (description.jsx:11-18 uses a plain `<a href=...>`). Done before the featured
+    // panel is expanded: loading its thumbnails makes single CI frames long enough
+    // that a press/release pair can straddle two of them.
+    const mention = probe.links.find(entry => entry.url.endsWith('/users/griffpatch/'));
+    check('@mention link rect is inside the description box', Boolean(mention), {links: probe.links});
+    if (mention) {
+        const mentionUrl = 'https://scratch.mit.edu/users/griffpatch/';
+        const mentionRect = async () => {
+            const links = (await probeNow()).links;
+            const found = links.find(entry => entry.url.endsWith('/users/griffpatch/'));
+            return found ? found.rect : mention.rect;
+        };
+        // Sweep a few points inside the run: an inline link is only 24px tall.
+        const fractions = [[0.5, 0.5], [0.5, 0.3], [0.5, 0.7], [0.3, 0.5], [0.7, 0.5]];
+        let urls = [];
+        let clicks = [];
+        let hovered = [];
+        let cursor = null;
+        for (const [fx, fy] of fractions) {
+            const rect = await scrollToRect(mentionRect);
+            const px = rect[0] + rect[2] * fx;
+            const py = rect[1] + rect[3] * fy;
+            await page.mouse.move(px, py);
+            await page.waitForTimeout(250);
+            // eframe writes the egui cursor icon onto the canvas element, so this tells
+            // us whether the inline run's hit rect was actually hit.
+            cursor = await page.evaluate(() =>
+                document.querySelector('#rustwarp-canvas')?.style.cursor ?? null);
+            hovered = (await probeNow()).hoveredLinks;
+            // No press hold: both events must be handled in one frame, because egui drops
+            // a press that is released more than `max_click_duration` later.
+            await page.mouse.click(px, py);
+            await page.waitForTimeout(300);
+            urls = await openedUrls();
+            clicks = (await probeNow()).clicks;
+            if (urls.includes(mentionUrl) || clicks.includes(mentionUrl)) break;
+        }
+        check(
+            '@mention opens https://scratch.mit.edu/users/<name>/',
+            urls.includes(mentionUrl) || clicks.includes(mentionUrl),
+            {mention, urls, clicks, hovered, cursor},
+            'description.jsx:11-18',
+        );
+    }
+
     // `FeaturedProjects` starts collapsed behind the "Click to view featured projects."
     // opener (featured-projects.jsx:19-22,52-70); clicking it mounts StudioView, which
     // then loads the first studio page.
@@ -435,86 +481,6 @@ try {
         {painted: paintedOpened.filter(t => /Parity|Featured/.test(t))},
         'studioview.js:167-172 + studioview.jsx:20-25',
     );
-
-    // Clicking an `@mention` inside Instructions opens the Scratch profile
-    // (description.jsx:11-18 uses a plain `<a href=...>`).
-    const mention = probe.links.find(entry => entry.url.endsWith('/users/griffpatch/'));
-    check('@mention link rect is inside the description box', Boolean(mention), {links: probe.links});
-    if (mention) {
-        const mentionUrl = 'https://scratch.mit.edu/users/griffpatch/';
-        const probeMention = async () => {
-            const links = (await probeNow()).links;
-            const found = links.find(entry => entry.url.endsWith('/users/griffpatch/'));
-            return found ? found.rect : mention.rect;
-        };
-        const attempt = async (x, y) => {
-            await page.mouse.move(x, y);
-            await page.waitForTimeout(200);
-            const hovered = (await probeNow()).hoveredLinks;
-            const cursor = await page.evaluate(() =>
-                document.querySelector('#rustwarp-canvas')?.style.cursor ?? null);
-            await page.mouse.down();
-            await page.waitForTimeout(60);
-            await page.mouse.up();
-            await page.waitForTimeout(300);
-            const urls = await openedUrls();
-            const clicks = (await probeNow()).clicks;
-            return {x, y, hovered: hovered.length, cursor, hit: urls.includes(mentionUrl) || clicks.includes(mentionUrl)};
-        };
-
-        // First: does `View project on Scratch`, a bigger link in the same box, work?
-        const viewOnScratch = (await probeNow()).viewOnScratch;
-        let viewResult = null;
-        if (viewOnScratch) {
-            const rect = await scrollToRect(async () => (await probeNow()).viewOnScratch);
-            viewResult = await attempt(rect[0] + rect[2] / 2, rect[1] + rect[3] / 2);
-        }
-
-        // Then sweep around the inline run (a mis-mapped pointer shows up as the link
-        // only becoming hoverable a few px away from its reported rect).
-        const base = await scrollToRect(probeMention);
-        const grid = [];
-        for (const dy of [0, -8, 8, -16, 16]) {
-            for (const fx of [0.25, 0.5, 0.75]) {
-                grid.push([base[0] + base[2] * fx, base[1] + base[3] / 2 + dy]);
-            }
-        }
-        const attempts = [];
-        let success = null;
-        for (const [x, y] of grid) {
-            const result = await attempt(x, y);
-            attempts.push(result);
-            if (result.hit) {
-                success = result;
-                break;
-            }
-        }
-        const element = await page.evaluate(([x, y]) => {
-            const el = document.elementFromPoint(x, y);
-            return el ? `${el.tagName}#${el.id || ''}.${String(el.className || '')}` : null;
-        }, [base[0] + base[2] / 2, base[1] + base[3] / 2]);
-        const probeAfter = await probeNow();
-        const urls = await openedUrls();
-        const clicks = probeAfter.clicks;
-
-        check(
-            '@mention opens https://scratch.mit.edu/users/<name>/',
-            urls.includes(mentionUrl) || clicks.includes(mentionUrl) || Boolean(success),
-            {
-                mention,
-                viewOnScratch,
-                viewResult,
-                success,
-                attempts,
-                element,
-                pointer: probeAfter.pointer,
-                description: probeAfter.description,
-                urls,
-                clicks,
-            },
-            'description.jsx:11-18',
-        );
-    }
 
     // =================================================================================
     // 3. Clicking a card loads that project (featured-projects.jsx:43-45 -> setProjectId)
