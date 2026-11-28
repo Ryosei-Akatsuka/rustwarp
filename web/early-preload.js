@@ -16,23 +16,26 @@ import wasmUrl from './pkg/rw_app_bg.wasm';
     const searchParams = new URLSearchParams(location.search);
     const perf = searchParams.get('perf') === '1';
     const wasmMode = perf ? searchParams.get('wasm') : null;
-    if ((wasmMode === 'raw-early' || wasmMode === 'compile-early') &&
+    if ((wasmMode === null || wasmMode === 'raw-early' || wasmMode === 'compile-early') &&
         typeof WebAssembly !== 'undefined' && typeof WebAssembly.instantiateStreaming === 'function') {
         // Keep the original response so Chromium can associate compiled code with its URL.
-        const response = fetch(wasmUrl);
-        let startupWasm = response;
-        if (wasmMode === 'compile-early' && typeof WebAssembly.compileStreaming === 'function') {
-            const timedResponse = response.then(raw => {
+        const compile = wasmMode === 'compile-early' && typeof WebAssembly.compileStreaming === 'function';
+        let source = fetch(wasmUrl);
+        if (compile && perf) {
+            source = source.then(raw => {
                 performance.mark('rustwarp:wasm-headers');
                 return raw;
             });
-            startupWasm = WebAssembly.compileStreaming(timedResponse).then(module => {
+        }
+        if (compile) source = WebAssembly.compileStreaming(source);
+        if (compile && perf) {
+            source = source.then(module => {
                 performance.mark('rustwarp:wasm-compile-end');
                 return module;
             });
         }
-        startupWasm.catch(() => {}); // main.js handles a failed fetch when it consumes the promise.
-        window.__rustwarpWasmSource = startupWasm;
+        source.catch(() => {}); // main.js handles a failed fetch when it consumes the promise.
+        window.__rustwarpWasmSource = {source, compile};
     }
     if (location.pathname.endsWith('/addons.html')) return;
 

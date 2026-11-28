@@ -104,25 +104,26 @@ async function loadWasmStreaming() {
     }
     // Early preloading is optional. wasm-bindgen can also fall back to arrayBuffer
     // when the browser lacks instantiateStreaming or the host has the wrong MIME type.
-    let source = window.__rustwarpWasmSource;
+    const early = window.__rustwarpWasmSource;
     delete window.__rustwarpWasmSource;
-    if (source && wasmMode === 'compile-early' && typeof WebAssembly.compileStreaming === 'function') {
+    if (early?.compile) {
+        let module;
         try {
-            const compiled = await source;
-            measure('wasm-compile-stream', 'wasm-headers', 'wasm-compile-end');
-            mark('wasm-instantiate-start');
-            await init({module_or_path: compiled});
-            mark('wasm-pipeline-end');
-            measure('wasm-instantiate-and-bindgen', 'wasm-instantiate-start', 'wasm-pipeline-end');
-            measure('wasm-compile-and-instantiate', 'wasm-headers', 'wasm-pipeline-end');
-            measureWasmFetch(wasmUrl);
-            return;
+            module = await early.source;
         } catch (error) {
             console.warn('[RustWarp] Early .wasm compile failed; trying standard initialization', error);
-            source = null;
         }
+        if (!module) return initializeWasm(fetch(wasmUrl), wasmUrl);
+        measure('wasm-compile-stream', 'wasm-headers', 'wasm-compile-end');
+        mark('wasm-instantiate-start');
+        await init({module_or_path: module});
+        mark('wasm-pipeline-end');
+        measure('wasm-instantiate-and-bindgen', 'wasm-instantiate-start', 'wasm-pipeline-end');
+        measure('wasm-compile-and-instantiate', 'wasm-headers', 'wasm-pipeline-end');
+        measureWasmFetch(wasmUrl);
+        return;
     }
-    await initializeWasm(source || fetch(wasmUrl), wasmUrl);
+    await initializeWasm(early?.source || fetch(wasmUrl), wasmUrl);
 }
 
 function canLoadDefaultProjectEarly() {
@@ -853,7 +854,7 @@ async function main() {
         return;
     }
 
-    // Stream-compile the HTTP response while JS initializes the VM/host.
+    // Consume the early Wasm compilation while JavaScript initializes the VM/host.
     const wasmReady = loadWasmStreaming();
     registerServiceWorker();
 

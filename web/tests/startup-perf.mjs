@@ -256,7 +256,7 @@ const browser = persistent ? null : await chromium.launch(launchOptions);
 const activeScenarios = [];
 try {
     const result = {chromium: browser?.version(), persistent, scenarios: {}};
-    for (const name of requested.length ? requested : Object.keys(scenarios)) {
+    for (const name of requested.length ? requested : ['gzip', 'optimized', 'turbo']) {
         const scenario = scenarios[name];
         if (!scenario) throw new Error(`Unknown scenario: ${name}`);
         const server = scenario.reference ? null : await serve(files, scenario);
@@ -264,7 +264,10 @@ try {
         activeScenarios.push({name, server, url, reference: Boolean(scenario.reference), cold: [], warm: []});
     }
     for (let i = 0; i < 5; i++) {
-        for (const {name, url, reference, cold, warm} of activeScenarios) {
+        for (let offset = 0; offset < activeScenarios.length; offset++) {
+            // Rotate the starting scenario so a cold browser process does not always
+            // affect the same mode.
+            const {name, url, reference, cold, warm} = activeScenarios[(i + offset) % activeScenarios.length];
             const directory = persistent && await mkdtemp(join(tmpdir(), 'rustwarp-startup-profile-'));
             let context;
             try {
@@ -272,7 +275,8 @@ try {
                     ? await chromium.launchPersistentContext(directory, {...launchOptions, ...contextOptions})
                     : await browser.newContext(contextOptions);
                 const page = context.pages()[0] || await context.newPage();
-                result.chromium ??= await page.evaluate(() => navigator.userAgent.match(/Chrome\/([\d.]+)/)?.[1]);
+                result.chromium ??= context.browser()?.version() ||
+                    await page.evaluate(() => navigator.userAgent.match(/Chrome\/([\d.]+)/)?.[1]);
                 page.on('pageerror', error => console.error(error));
                 const startDiagnostics = await diagnose(context, page);
                 const coldDiagnostics = await startDiagnostics();
