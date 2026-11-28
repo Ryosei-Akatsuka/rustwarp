@@ -18,6 +18,7 @@ mod file_load;
 mod settings;
 
 use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::emath::GuiRounding;
 use rw_bridge::Runtime;
 use rw_core::{
     AddonSettingsRequest, AlertIcon, AlertLevel, AlertType, AppState, Command, ConfirmRequest,
@@ -1286,12 +1287,10 @@ fn draw_title(
     //   background-color: $project-title-inactive; background-clip: padding-box;
     //   height: auto; padding: .5rem; font-weight: bold; font-size: .8rem; }`
     // Full width of `.menu-bar-item.growable` (`192px` at 1280px, `menu-bar.css:78,83`).
-    let probe = if state.project_title.is_empty() {
-        "Mg"
-    } else {
-        state.project_title.as_str()
-    };
-    let text_h = text::measure(ui.ctx(), probe, TextStyle::gui(TITLE_FONT_SIZE).bold())
+    // A single-line <input> derives its height from the primary font's line box.
+    // Fallback glyphs in its value affect the ink, not the control's height.
+    // scratch-gui components/menu-bar/project-title-input.jsx:28-35, project-title-input.css:19-26.
+    let text_h = text::measure(ui.ctx(), "Mg", TextStyle::gui(TITLE_FONT_SIZE).bold())
         .y
         .round()
         .max(14.0);
@@ -1346,9 +1345,12 @@ fn draw_title(
             StrokeKind::Inside,
         );
     } else {
+        // Snap the box edges before computing the stroke centerline, as Blink does
+        // in BoxBorderPainter::DrawCurvedDashedDottedBoxSide.
+        let border_box = input_rect.round_to_pixels(ui.painter().pixels_per_point());
         dashed_rounded_rect(
             ui.painter(),
-            input_rect.shrink(0.5),
+            border_box.shrink(0.5),
             3.5,
             theme.ui_black_transparent,
         );
@@ -1797,11 +1799,7 @@ fn dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: 
     // scratch-gui components/menu-bar/project-title-input.css:12-13.
     // Blink box_border_painter.cc and styled_stroke_data.cc use a 3px dash and
     // fit the gaps closest to 2px around the closed path for a 1px dashed border.
-    let path_length = points
-        .windows(2)
-        .map(|edge| edge[0].distance(edge[1]))
-        .sum::<f32>()
-        .floor();
+    let path_length = points.windows(2).map(|edge| edge[0].distance(edge[1])).sum::<f32>();
     let dash_length = 3.0;
     let preferred_gap = 2.0;
     let fewer_dashes = (path_length / (dash_length + preferred_gap)).floor();
@@ -1812,12 +1810,14 @@ fn dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: 
     } else {
         narrower_gap
     };
-    painter.extend(egui::Shape::dashed_line(
-        &points,
-        Stroke::new(1.0, color),
-        dash_length,
-        gap,
-    ));
+    let stroke = Stroke::new(1.0, color);
+    let dashes = egui::Shape::dashed_line(&points, stroke, dash_length, gap);
+    // LineSegment snaps both caps to whole pixels. Paths preserve the dash
+    // positions along the border so fractional gaps accumulate correctly.
+    painter.extend(dashes.into_iter().map(|dash| match dash {
+        egui::Shape::LineSegment { points, stroke } => egui::Shape::line(points.to_vec(), stroke),
+        shape => shape,
+    }));
 }
 
 pub(crate) fn test_menu(ctx: &egui::Context, name: &str) {
