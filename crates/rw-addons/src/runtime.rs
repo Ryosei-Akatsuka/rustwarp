@@ -19,6 +19,15 @@ pub struct RuntimeState {
     pub debugger: Vec<DebuggerEntry>,
     pub debugger_state: DebuggerState,
     pub gamepad: GamepadState,
+    pub media_recorder: MediaRecorderState,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MediaRecorderState {
+    pub recording: bool,
+    pub stopping: bool,
+    pub mime_type: String,
 }
 
 #[derive(Deserialize)]

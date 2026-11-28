@@ -32,7 +32,7 @@ macro_rules! icon {
 
 /// Convert a monochrome black SVG into white so `Image::tint(color)` renders accurately in both
 /// light and dark themes (multiplying black pixels by light text color would otherwise stay black).
-fn themed_icon(name: &'static str, raw: &'static [u8], tint: Color32) -> egui::Image<'static> {
+fn themed_svg_bytes(raw: &'static [u8]) -> &'static [u8] {
     let svg = std::str::from_utf8(raw).unwrap_or_default();
     let white = svg
         .replace("fill=\"black\"", "fill=\"#ffffff\"")
@@ -43,21 +43,21 @@ fn themed_icon(name: &'static str, raw: &'static [u8], tint: Color32) -> egui::I
     } else {
         white
     };
-    egui::Image::from_bytes(
-        format!("bytes://addon-settings/{name}-themed.svg"),
-        white.into_bytes(),
-    )
-    .tint(tint)
+    Box::leak(white.into_bytes().into_boxed_slice())
 }
 
 macro_rules! icon_tinted {
-    ($name:literal, $color:expr) => {
-        themed_icon(
-            $name,
-            include_bytes!(concat!("../assets/icons/", $name, ".svg")).as_slice(),
-            $color,
+    ($name:literal, $color:expr) => {{
+        static BYTES: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
+        let bytes = *BYTES.get_or_init(|| {
+            themed_svg_bytes(include_bytes!(concat!("../assets/icons/", $name, ".svg")).as_slice())
+        });
+        egui::Image::from_bytes(
+            concat!("bytes://addon-settings/", $name, "-themed.svg"),
+            bytes,
         )
-    };
+        .tint($color)
+    }};
 }
 
 #[derive(Default)]
@@ -70,6 +70,7 @@ pub struct SettingsPage {
     first_frame: bool,
     escape_consumed: bool,
     drafts: HashMap<Id, String>,
+    open_color_popup: Option<Id>,
     dialog: Option<Dialog>,
     error: Option<String>,
     json: String,
@@ -189,7 +190,7 @@ impl SettingsPage {
             state.platform,
         );
         let reload = if state.reload_required {
-            self.dirty_notice(ui, header, &colors)
+            self.dirty_notice(ui, header, &colors, modal_open_before)
         } else {
             false
         };
@@ -273,28 +274,27 @@ impl SettingsPage {
         if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.escape_consumed = true;
         }
-        if (!self.first_frame && self.search.is_empty())
-            || (!response.has_focus()
-                && ui.input_mut(|input| {
-                    let mut matched = false;
-                    input.events.retain(|event| {
-                        if !matched
-                            && let egui::Event::Key {
-                                key: egui::Key::F,
-                                pressed: true,
-                                modifiers,
-                                ..
-                            } = event
-                            && modifiers.matches_exact(egui::Modifiers::COMMAND)
-                        {
-                            matched = true;
-                            false
-                        } else {
-                            true
-                        }
-                    });
-                    matched
-                }))
+        if !response.has_focus()
+            && ui.input_mut(|input| {
+                let mut matched = false;
+                input.events.retain(|event| {
+                    if !matched
+                        && let egui::Event::Key {
+                            key: egui::Key::F,
+                            pressed: true,
+                            modifiers,
+                            ..
+                        } = event
+                        && modifiers.matches_exact(egui::Modifiers::COMMAND)
+                    {
+                        matched = true;
+                        false
+                    } else {
+                        true
+                    }
+                });
+                matched
+            })
         {
             response.request_focus();
         }
@@ -377,8 +377,8 @@ impl SettingsPage {
             ));
         }
         if closable {
-            let close_label = "Close";
-            let close_w = width_of(ui, close_label, 14.0) + 26.0;
+            let close_label = rw_i18n::t("gui.modal.close", "Close");
+            let close_w = width_of(ui, &close_label, 14.0) + 26.0;
             let close_rect = Rect::from_min_size(
                 pos2(left + width - close_w, rect.min.y + 9.0),
                 vec2(close_w, 36.0),
@@ -387,7 +387,7 @@ impl SettingsPage {
                 return ui
                     .put(
                         close_rect,
-                        button_text(close_label, colors).min_size(close_rect.size()),
+                        button_text(&close_label, colors).min_size(close_rect.size()),
                     )
                     .clicked();
             }
@@ -685,16 +685,17 @@ impl SettingsPage {
                         ui.spacing_mut().item_spacing.x = 5.0;
                         ui.label(colors.text(self.locale.label("credits"), 14.0));
                         for (i, credit) in addon.credits.iter().enumerate() {
-                            let comma = if i + 1 == addon.credits.len() {
-                                ""
-                            } else {
-                                ","
-                            };
-                            let text = colors.text(format!("{}{comma}", credit.name), 14.0);
                             if let Some(link) = &credit.link {
-                                ui.hyperlink_to(text, link);
+                                let label = RichText::new(&credit.name)
+                                    .size(14.0)
+                                    .color(colors.theme.link_color)
+                                    .underline();
+                                ui.hyperlink_to(label, link);
                             } else {
-                                ui.label(text);
+                                ui.label(colors.text(&credit.name, 14.0));
+                            }
+                            if i + 1 < addon.credits.len() {
+                                ui.label(colors.text(",", 14.0));
                             }
                         }
                     });
@@ -891,22 +892,110 @@ impl SettingsPage {
                             }
                         }
                         SettingKind::Color => {
-                            let [r, g, b, _] = color_from_json(&value)
-                                .unwrap_or(Color32::BLACK)
-                                .to_srgba_unmultiplied();
-                            let mut color = [r, g, b];
-                            if ui
-                                .scope(|ui| {
-                                    ui.spacing_mut().interact_size = vec2(100.0, 30.0);
-                                    ui.color_edit_button_srgb(&mut color)
-                                })
-                                .inner
-                                .changed()
-                            {
-                                let [r, g, b] = color;
-                                update = Some(json!(format!("#{r:02x}{g:02x}{b:02x}")));
+                            let popup_id = ui.scope_id().with("color-popup");
+                            let hex_id = ui.scope_id().with("color-hex");
+                            let mut c32 = color_from_json(&value).unwrap_or(Color32::BLACK);
+                            let [r, g, b, _] = c32.to_srgba_unmultiplied();
+                            let swatch_corners = CornerRadius {
+                                nw: 4,
+                                sw: 4,
+                                ne: 0,
+                                se: 0,
+                            };
+                            let (swatch_rect, swatch_resp) =
+                                ui.allocate_exact_size(vec2(100.0, 35.0), Sense::click());
+                            let swatch_resp =
+                                swatch_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                            ui.painter().rect(
+                                swatch_rect,
+                                swatch_corners,
+                                Color32::from_rgb(r, g, b),
+                                colors.border(),
+                                StrokeKind::Inside,
+                            );
+                            let was_open = self.open_color_popup == Some(popup_id);
+                            if swatch_resp.clicked() {
+                                self.open_color_popup = if was_open { None } else { Some(popup_id) };
+                                if !was_open {
+                                    self.drafts.remove(&hex_id);
+                                }
+                            }
+                            if self.open_color_popup == Some(popup_id) {
+                                let area_resp = egui::Area::new(popup_id)
+                                    .order(egui::Order::Foreground)
+                                    .fixed_pos(swatch_rect.left_bottom() + vec2(0.0, 4.0))
+                                    .constrain(true)
+                                    .show(ui.ctx(), |ui| {
+                                        Frame::popup(ui.style())
+                                            .fill(colors.page)
+                                            .stroke(colors.border())
+                                            .corner_radius(6)
+                                            .inner_margin(Margin::same(10))
+                                            .shadow(colors.shadow)
+                                            .show(ui, |ui| {
+                                                if egui::color_picker::color_picker_color32(
+                                                    ui,
+                                                    &mut c32,
+                                                    egui::color_picker::Alpha::Opaque,
+                                                ) {
+                                                    let [nr, ng, nb, _] =
+                                                        c32.to_srgba_unmultiplied();
+                                                    let hex = format!("#{nr:02x}{ng:02x}{nb:02x}");
+                                                    self.drafts.insert(hex_id, hex.clone());
+                                                    update = Some(json!(hex));
+                                                }
+                                                ui.add_space(6.0);
+                                                let draft = self.drafts.entry(hex_id).or_insert_with(
+                                                    || format!("#{r:02x}{g:02x}{b:02x}"),
+                                                );
+                                                ui.horizontal(|ui| {
+                                                    ui.label(colors.text("Hex", 12.0));
+                                                    ui.add_space(6.0);
+                                                    let hex_resp = ui.add_sized(
+                                                        vec2(100.0, 28.0),
+                                                        TextEdit::singleline(draft)
+                                                            .id(hex_id)
+                                                            .font(FontId::monospace(13.0))
+                                                            .text_color(colors.text),
+                                                    );
+                                                    let commit = hex_resp.lost_focus()
+                                                        || ui.input(|i| {
+                                                            i.key_pressed(egui::Key::Enter)
+                                                        });
+                                                    if commit || hex_resp.changed() {
+                                                        let candidate = draft.trim();
+                                                        let normalized = if candidate.starts_with('#')
+                                                        {
+                                                            candidate.to_owned()
+                                                        } else {
+                                                            format!("#{candidate}")
+                                                        };
+                                                        if let Some(parsed) =
+                                                            color_from_json(&json!(normalized))
+                                                        {
+                                                            let [pr, pg, pb, _] =
+                                                                parsed.to_srgba_unmultiplied();
+                                                            update = Some(json!(format!(
+                                                                "#{pr:02x}{pg:02x}{pb:02x}"
+                                                            )));
+                                                        }
+                                                    }
+                                                });
+                                            });
+                                    });
+                                let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                let clicked_elsewhere = !swatch_resp.clicked()
+                                    && ui.input(|i| i.pointer.any_click())
+                                    && area_resp.response.clicked_elsewhere();
+                                if escaped {
+                                    self.escape_consumed = true;
+                                    self.open_color_popup = None;
+                                } else if clicked_elsewhere {
+                                    self.open_color_popup = None;
+                                }
                             }
                             if reset_button(ui, colors, self.locale.label("reset"), false) {
+                                self.drafts.remove(&hex_id);
                                 update = Some(Value::Null);
                             }
                         }
@@ -923,6 +1012,12 @@ impl SettingsPage {
                             let frame = Frame::new()
                                 .fill(colors.input)
                                 .stroke(colors.border())
+                                .inner_margin(Margin {
+                                    left: 12,
+                                    right: 8,
+                                    top: 8,
+                                    bottom: 8,
+                                })
                                 .corner_radius(CornerRadius {
                                     nw: 20,
                                     sw: 20,
@@ -934,7 +1029,6 @@ impl SettingsPage {
                                     .id(id)
                                     .font(FontId::proportional(14.0))
                                     .frame(frame)
-                                    .margin(Margin::symmetric(12, 0))
                                     .align(Align2::LEFT_CENTER),
                             );
                             let escape_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
@@ -1049,7 +1143,13 @@ impl SettingsPage {
         }
     }
 
-    fn dirty_notice(&self, ui: &mut Ui, header: Rect, colors: &Colors<'_>) -> bool {
+    fn dirty_notice(
+        &self,
+        ui: &mut Ui,
+        header: Rect,
+        colors: &Colors<'_>,
+        modal_open: bool,
+    ) -> bool {
         let message = self.locale.label("dirty");
         let button = self.locale.label("dirtyButton");
         let width = (width_of(ui, message, 16.0) + width_of(ui, button, 14.0) + 48.0)
@@ -1061,24 +1161,28 @@ impl SettingsPage {
         );
         ui.scope_builder(
             UiBuilder::new().max_rect(area).layer_id(egui::LayerId::new(
-                egui::Order::Foreground,
+                egui::Order::Middle,
                 ui.scope_id().with("reload"),
             )),
             |ui| {
+                if modal_open {
+                    ui.disable();
+                }
                 Frame::new()
                     .fill(colors.theme.ui_tertiary)
                     .shadow(colors.shadow)
                     .corner_radius(4)
                     .inner_margin(8)
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
+                        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                            ui.set_min_height(32.0);
                             ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
                             ui.add(
                                 text::Label::new(message)
                                     .style(TextStyle::gui(16.0))
                                     .color(colors.text),
                             );
-                            ui.add(button_text(button, colors)).clicked()
+                            ui.add(button_text(button, colors)).clicked() && !modal_open
                         })
                         .inner
                     })
@@ -1101,6 +1205,7 @@ impl SettingsPage {
             .inner_margin(Margin::same(16))
             .shadow(colors.shadow);
         if let Some(error) = &self.error {
+            let ok_label = rw_i18n::t("gui.prompt.ok", "OK");
             let outcome = egui::Modal::new(ui.scope_id().with("addon-settings-error"))
                 .frame(modal_frame)
                 .show(ui.ctx(), |ui| {
@@ -1108,7 +1213,7 @@ impl SettingsPage {
                     ui.label(colors.text(error, 14.0));
                     ui.add_space(12.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add(button_text("OK", colors)).clicked()
+                        ui.add(button_text(&ok_label, colors)).clicked()
                     })
                     .inner
                 });
@@ -1150,11 +1255,12 @@ impl SettingsPage {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
                     let accept_label = match dialog {
-                        Dialog::ResetAll => self.locale.label("resetAll"),
-                        Dialog::Danger(_) => "Enable",
-                        Dialog::Import => self.locale.label("import"),
-                        Dialog::Export => "Copy",
+                        Dialog::ResetAll => self.locale.label("resetAll").to_owned(),
+                        Dialog::Danger(_) => rw_i18n::t("tw.addons.enable", "Enable"),
+                        Dialog::Import => self.locale.label("import").to_owned(),
+                        Dialog::Export => rw_i18n::t("tw.addons.copy", "Copy"),
                     };
+                    let cancel_label = rw_i18n::t("gui.prompt.cancel", "Cancel");
                     let accept = ui
                         .add(
                             Button::new(RichText::new(accept_label).size(14.0).color(Color32::WHITE))
@@ -1166,7 +1272,7 @@ impl SettingsPage {
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked();
                     let cancel = ui
-                        .add(button_text("Cancel", colors))
+                        .add(button_text(&cancel_label, colors))
                         .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked();
                     (cancel, accept)

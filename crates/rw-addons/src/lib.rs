@@ -12,6 +12,7 @@ mod settings_ui;
 pub mod stage;
 pub mod switches;
 pub mod theme;
+pub mod variable_manager;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -40,6 +41,7 @@ pub struct Addons {
     blocks: blocks::BlockAddons,
     paint: paint::PaintAddons,
     stage: stage::StageAddons,
+    variables: variable_manager::VariableManager,
     page: settings_ui::SettingsPage,
 }
 
@@ -58,6 +60,7 @@ impl Default for Addons {
             blocks: blocks::BlockAddons::default(),
             paint: paint::PaintAddons::default(),
             stage: stage::StageAddons::default(),
+            variables: variable_manager::VariableManager::default(),
             runtime: RuntimeState {
                 volume: 1.0,
                 ..RuntimeState::default()
@@ -87,6 +90,23 @@ impl Addons {
     pub fn block_count_for(ctx: &egui::Context) -> Option<u32> {
         ctx.data(|data| data.get_temp(egui::Id::unique("rw-addon-block-count")))
             .flatten()
+    }
+
+    pub fn media_recorder_state_for(ctx: &egui::Context) -> runtime::MediaRecorderState {
+        ctx.data(|data| data.get_temp(egui::Id::unique("rw-addon-media-recorder")))
+            .unwrap_or_default()
+    }
+
+    pub fn open_media_recorder(ctx: &egui::Context) {
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("rw-addon-media-recorder-open"), true);
+        });
+    }
+
+    pub fn stop_media_recorder(ctx: &egui::Context) {
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("rw-addon-media-recorder-stop"), true);
+        });
     }
 
     pub fn runtime(&self) -> &RuntimeState {
@@ -236,6 +256,42 @@ impl Addons {
         if !self.active.enabled("hide-stage") {
             self.stage.hide = false;
         }
+        if !self.active.enabled("debugger") {
+            self.stage.debugger = false;
+        }
+        if !self.active.enabled("gamepad") {
+            self.stage.gamepad = false;
+            self.stage.capturing_gamepad_key = None;
+        }
+        if !self.active.enabled("mediarecorder") {
+            self.stage.media_recorder_modal = None;
+        }
+        if ctx
+            .data_mut(|data| {
+                let open = data
+                    .get_temp::<bool>(egui::Id::unique("rw-addon-media-recorder-open"))
+                    .unwrap_or(false);
+                if open {
+                    data.remove::<bool>(egui::Id::unique("rw-addon-media-recorder-open"));
+                }
+                open
+            })
+        {
+            self.open_media_recorder_modal();
+        }
+        if ctx
+            .data_mut(|data| {
+                let stop = data
+                    .get_temp::<bool>(egui::Id::unique("rw-addon-media-recorder-stop"))
+                    .unwrap_or(false);
+                if stop {
+                    data.remove::<bool>(egui::Id::unique("rw-addon-media-recorder-stop"));
+                }
+                stop
+            })
+        {
+            self.invoke("stopMediaRecorder", &serde_json::json!({}));
+        }
         ctx.data_mut(|data| {
             data.insert_temp(
                 egui::Id::unique("rw-active-addons"),
@@ -249,6 +305,12 @@ impl Addons {
             self.blocks.reset_for_project(runtime.generation);
             self.runtime = runtime;
         }
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("rw-addon-media-recorder"),
+                self.runtime.media_recorder.clone(),
+            )
+        });
         // Only schedule periodic polling when live runtime metrics actually change:
         // running VM (clones/debugger/stepping/mouse-pos), connected gamepad, or active stage mouse movement.
         // Event-driven controls (`pause`, `mute-project`, `vol-slider`, `fullscreen`) wake via host.notify().
