@@ -31,7 +31,8 @@ pub fn show(
     }
 
     let dragging_asset = DragAndDrop::payload::<crate::backpack::AssetSource>(ui.ctx());
-    let asset_drop_hover = dragging_asset.is_some()
+    let dragging_backpack = widgets::is_dragging_backpack_item(ui.ctx());
+    let asset_drop_hover = (dragging_asset.is_some() || dragging_backpack)
         && ui
             .ctx()
             .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))

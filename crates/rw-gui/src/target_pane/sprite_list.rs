@@ -234,6 +234,7 @@ pub fn show(
     }
 
     let dragging_asset = DragAndDrop::payload::<crate::backpack::AssetSource>(ui.ctx());
+    let dragging_backpack = widgets::is_dragging_backpack_item(ui.ctx());
     let drag_pointer = ui
         .ctx()
         .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()));
@@ -242,6 +243,11 @@ pub fn show(
         .input(|i| i.pointer.button_released(PointerButton::Primary));
 
     let painter = ui.painter().with_clip_rect(list_rect);
+    if (dragging_asset.is_some() || dragging_backpack)
+        && drag_pointer.is_some_and(|p| list_rect.contains(p))
+    {
+        painter.rect_filled(list_rect, 0.0, theme.drop_highlight.gamma_multiply(0.18));
+    }
     let mut drag = ui
         .data(|d| d.get_temp::<DragState>(drag_id))
         .unwrap_or_default();
@@ -523,6 +529,7 @@ pub fn show(
                     rt.send(Command::SetEditingTarget {
                         id: sprite.id.clone(),
                     });
+                    rt.send(raw("highlightTarget", format!("[{}]", json_string(&sprite.id))));
                 }
                 let visible_rect = rect.intersect(list_rect);
                 if visible_rect.is_positive() {
@@ -563,9 +570,8 @@ pub fn show(
                 );
 
                 let visible_tile = rect.intersect(list_rect);
-                if let Some(asset) = &dragging_asset
-                    && drag_pointer.is_some_and(|p| visible_tile.contains(p))
-                {
+                let pointer_over_tile = drag_pointer.is_some_and(|p| visible_tile.contains(p));
+                if (dragging_asset.is_some() || dragging_backpack) && pointer_over_tile {
                     painter.rect_filled(
                         rect,
                         8.0,
@@ -577,21 +583,24 @@ pub fn show(
                         Stroke::new(2.0, theme.looks_secondary),
                         StrokeKind::Outside,
                     );
-                    if primary_released {
-                        let method = match asset.kind {
-                            crate::backpack::Kind::Costume => Some("shareCostumeToTarget"),
-                            crate::backpack::Kind::Sound => Some("shareSoundToTarget"),
-                            _ => None,
-                        };
-                        if let Some(method) = method {
-                            rt.send(raw(
-                                method,
-                                serde_json::json!([asset.index, sprite.id]).to_string(),
-                            ));
-                            DragAndDrop::clear_payload(ui.ctx());
-                            widgets::clear_drag_preview(ui.ctx());
-                            ui.ctx().request_repaint();
-                        }
+                }
+                if let Some(asset) = &dragging_asset
+                    && pointer_over_tile
+                    && primary_released
+                {
+                    let method = match asset.kind {
+                        crate::backpack::Kind::Costume => Some("shareCostumeToTarget"),
+                        crate::backpack::Kind::Sound => Some("shareSoundToTarget"),
+                        _ => None,
+                    };
+                    if let Some(method) = method {
+                        rt.send(raw(
+                            method,
+                            serde_json::json!([asset.index, sprite.id]).to_string(),
+                        ));
+                        DragAndDrop::clear_payload(ui.ctx());
+                        widgets::clear_drag_preview(ui.ctx());
+                        ui.ctx().request_repaint();
                     }
                 }
 
