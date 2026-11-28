@@ -337,9 +337,13 @@ async function check1_LightBlueAndThemeTokens(baseUrl, browser) {
             // Active Code tab label accent color (x=45..95, y=62..86)
             const tabExact = scanRegion(png, { x: 10, y: 58, w: 95, h: 30 }, (r, g, b) => r === 76 && g === 151 && b === 255);
 
-            // Backpack top border row (y=694, x=120..520): should composite over #ffffff -> #d9d9d9 (217,217,217),
-            // NOT over #e5f0ff -> #c3ccd9 (195,204,217)
-            const bpBorderPx = getPixel(png, 200, 694);
+            // scratch-gui components/backpack/backpack.css:9-16 sizes the header around
+            // the font's normal line box, which varies with the browser's installed fonts.
+            // At x=200, scan from the 8px margin into the header to find its first painted row.
+            const whiteHeaderRow = Array.from({ length: 40 }, (_, i) => png.height - 1 - i)
+                .findLast(y => getPixel(png, 200, y).slice(0, 3).every(channel => channel >= 250));
+            const bpBorderY = (whiteHeaderRow ?? png.height) - 1;
+            const bpBorderPx = getPixel(png, 200, bpBorderY);
             const bpBorderOverWhite = Math.abs(bpBorderPx[0] - 217) <= 5 && Math.abs(bpBorderPx[1] - 217) <= 5 && Math.abs(bpBorderPx[2] - 217) <= 5;
 
             const cssVars = await readRootCssVars(page);
@@ -358,6 +362,7 @@ async function check1_LightBlueAndThemeTokens(baseUrl, browser) {
                 controlsExactBlue: extExact.matches >= 400 && spriteExact.matches >= 400,
                 backpackTopBorderRgb: bpBorderPx.slice(0, 3),
                 backpackTopBorderHex: toHex(...bpBorderPx),
+                backpackTopBorderY: bpBorderY,
                 bpBorderOverWhite,
                 cssLooksSecondary: cssVars['--looks-secondary'],
                 cssUiPrimary: cssVars['--ui-primary'],
@@ -369,7 +374,7 @@ async function check1_LightBlueAndThemeTokens(baseUrl, browser) {
                 failures.push(`light-blue controls not exact #4c97ff (extBtn=${extExact.matches} exact vs ${extOffByOne.matches} #4d97ff; spriteFooter=${spriteExact.matches} exact vs ${spriteOffByOne.matches} #4d97ff)`);
             }
             if (!cssLooksExactBlue) failures.push(`light-blue --looks-secondary CSS var missing/wrong (${JSON.stringify(cssVars['--looks-secondary'])})`);
-            if (!bpBorderOverWhite) failures.push(`light backpack top border y=694 is ${toHex(...bpBorderPx)} (over #e5f0ff), expected #d9d9d9 (border-box over #ffffff)`);
+            if (!bpBorderOverWhite) failures.push(`light backpack top border y=${bpBorderY} is ${toHex(...bpBorderPx)}, expected #d9d9d9 (border-box over #ffffff)`);
         } finally {
             await context.close();
         }

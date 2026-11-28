@@ -22,6 +22,7 @@ import {
     luminance,
     measureActiveFps,
     scanRegion,
+    scanSmallSpriteInfoRow,
     waitForAddonsCanvasReady,
     waitForEditorReady,
     waitForFrames,
@@ -4517,11 +4518,12 @@ async function runBatch10(baseUrl, browser) {
 
             const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
 
-            // In normal stage (stage left x=791), Sprite Info pills are at:
-            //   x input: center (1043, 516)
-            //   y input: center (1145, 516)
+            // scratch-gui components/sprite-info/sprite-info.css:6,20-22,42-48.
+            // Position fields are on the first row, after the stage border and 8px target-pane gap.
+            const fullStage = await page.locator('#stage').boundingBox();
+            const positionRowY = Math.round(fullStage.y + fullStage.height + 1 + 8 + 1 + 12 + 17);
             // (A1) Edit x -> "42" and click outside (450, 300) WITHOUT pressing Enter!
-            await page.mouse.click(1043, 516);
+            await page.mouse.click(1043, positionRowY);
             await waitForFrames(page, 4);
             await page.keyboard.press(`${mod}+a`);
             await page.keyboard.type('42');
@@ -4536,7 +4538,7 @@ async function runBatch10(baseUrl, browser) {
             const commitsOnOutsideClick = xAfterBlur !== null && Math.round(xAfterBlur) === 42;
 
             // (A2) Edit y -> "-33" and press Shift+Tab WITHOUT pressing Enter!
-            await page.mouse.click(1145, 516);
+            await page.mouse.click(1145, positionRowY);
             await waitForFrames(page, 4);
             await page.keyboard.press(`${mod}+a`);
             await page.keyboard.type('-33');
@@ -4579,15 +4581,10 @@ async function runBatch10(baseUrl, browser) {
             // Expected ~97px (90..99px); baseline is 101px with overlapping "ShowDirection" text!
             const heightNear97 = smallStageInfoHeight >= 90 && smallStageInfoHeight <= 99;
 
-            // Detect mashed "ShowDirection" text painted right over the pink Show toggle button in Small Stage!
-            // In b10_small_stage_info.png, the pink Show button is at x=1075..1110, y=337..369 and dark gray
-            // #575e75 text ("Direction") bleeds directly across the pink Show toggle left half at x=1072..1096, y=346..360!
-            const row2OverlapPx = scanRegion(
-                smallStagePng,
-                { x: infoScanLeft + 36, y: (whiteCardTop ?? 282) + 60, w: 30, h: 18 },
-                (r, g, b) => r < 165 && g < 155 && b < 165 && Math.abs(r - b) < 40
-            ).matches;
-            const noShowDirectionOverlap = row2OverlapPx < 8;
+            const { row2OverlapPx, row2AccentPx } = await scanSmallSpriteInfoRow(
+                page, smallStagePng, stageBoxSmall, whiteCardTop,
+            );
+            const noShowDirectionOverlap = row2OverlapPx < 8 && row2AccentPx === 0;
 
             const pass =
                 commitsOnOutsideClick &&
@@ -4600,7 +4597,7 @@ async function runBatch10(baseUrl, browser) {
             if (!commitsOnOutsideClick) reasons.push(`buffered_input did not commit x=42 on click-outside blur (got x=${xAfterBlur})`);
             if (!commitsOnShiftTab) reasons.push(`buffered_input did not commit y=-33 on Shift+Tab (got y=${yAfterShiftTab})`);
             if (!heightNear97) reasons.push(`Small Stage Sprite Info height=${smallStageInfoHeight}px (expected 90..99px, ~97px)`);
-            if (!noShowDirectionOverlap) reasons.push(`Small Stage Sprite Info has overlapping ShowDirection text over Show toggle (overlapDarkPx=${row2OverlapPx})`);
+            if (!noShowDirectionOverlap) reasons.push(`Small Stage Sprite Info has unexpected ink between X and Y (overlapDarkPx=${row2OverlapPx}, accentPx=${row2AccentPx})`);
 
             checks.push(
                 checkResult(
@@ -4616,6 +4613,7 @@ async function runBatch10(baseUrl, browser) {
                         smallStageInfoHeight,
                         heightNear97,
                         row2OverlapPx,
+                        row2AccentPx,
                         noShowDirectionOverlap,
                     },
                     reasons.join('; ') || null
@@ -4676,18 +4674,23 @@ async function runBatch10(baseUrl, browser) {
             await waitForEditorReady(page);
 
             // (B) Open Extension Library (bottom-left red Add Extension button at x=30, y=665, above Backpack!) to observe loading spinner!
+            // scratch-gui containers/extension-library.jsx:101-105 replaces the spinner at 750ms.
+            // Step browser time so a slow screenshot cannot run past the loading window.
+            const clockStart = new Date();
+            await page.clock.install({ time: clockStart });
+            await page.clock.pauseAt(new Date(clockStart.getTime() + 1000));
             await page.mouse.click(30, 665);
-            await waitForFrames(page, 6);
-            await page.waitForTimeout(150);
+            await page.clock.runFor(150);
             const spinPng0 = await capturePng(page, shot('b10_spinner_t0'));
-            await page.waitForTimeout(250);
-            await waitForFrames(page, 4);
+            await page.clock.runFor(250);
             const spinPng1 = await capturePng(page, shot('b10_spinner_t1'));
+            await page.clock.resume();
             // Spinner sits at center of modal body grid (~x=640, y=420, diameter 40px -> scan 580..700, 340..500)
             const spinnerDiff = diffRegion(spinPng0, spinPng1, { x: 580, y: 340, w: 120, h: 160 });
-            const spinnerVisible =
-                scanRegion(spinPng0, { x: 600, y: 360, w: 80, h: 120 }, (r, g, b) => r > 180 && g < 120 && b < 120).matches >= 15 ||
-                scanRegion(spinPng0, { x: 600, y: 360, w: 80, h: 120 }, (r, g, b) => luminance(r, g, b) < 220).matches >= 15;
+            const spinnerVisible = scanRegion(
+                spinPng0, { x: 600, y: 360, w: 80, h: 120 },
+                (r, g, b) => r > 180 && g < 120 && b < 120,
+            ).matches >= 15;
             spinnerResult = {
                 spinnerVisible,
                 spinnerChangedPx: spinnerDiff.changed,

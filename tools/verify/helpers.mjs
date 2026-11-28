@@ -252,6 +252,31 @@ export function getPixel(png, x, y) {
     return [png.data[idx], png.data[idx + 1], png.data[idx + 2], png.data[idx + 3]];
 }
 
+export async function scanSmallSpriteInfoRow(page, png, stage, cardTop) {
+    // scratch-gui components/sprite-info/sprite-info.jsx:161-173 renders only X and Y on row 2.
+    // sprite-info.css:6,15-21, forms/label.css:20-37 and forms/input.css:5,44-49.
+    const labelWidths = await page.evaluate(() => {
+        const context = document.createElement('canvas').getContext('2d');
+        context.font = 'bold 10px "Helvetica Neue", Helvetica, Arial, sans-serif';
+        return ['x', 'y'].map(label => Math.ceil(context.measureText(label).width));
+    });
+    // scratch-gui components/sprite-selector/sprite-selector.css and stage-selector/stage-selector.css.
+    const cardWidth = stage.width - 72 - 8;
+    const groupWidths = labelWidths.map(width => width + 8 + 48);
+    const xEnd = Math.ceil(stage.x + 12 + groupWidths[0]);
+    const yStart = Math.floor(stage.x + cardWidth - 12 - groupWidths[1]);
+    const rowTop = cardTop + 12 + 32 + 8;
+    const gap = { x: xEnd + 1, y: rowTop, w: Math.max(1, yStart - xEnd - 2), h: 32 };
+    const dark = (r, g, b) => r < 165 && g < 155 && b < 165 && Math.abs(r - b) < 40;
+    const row2OverlapPx = scanRegion(png, gap, dark).matches;
+    const row2AccentPx = scanRegion(
+        png,
+        { x: stage.x + 4, y: rowTop, w: cardWidth - 8, h: 32 },
+        (r, g, b) => r > 180 && g < 110 && b < 110,
+    ).matches;
+    return { row2OverlapPx, row2AccentPx };
+}
+
 export function luminance(r, g, b) {
     return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
