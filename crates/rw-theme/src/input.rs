@@ -14,11 +14,13 @@ use crate::{
     text::{self, Overflow, TextStyle},
 };
 
-const INPUT_HEIGHT: f32 = 2.0 * REM;
-const INPUT_SIZE: f32 = 0.625 * REM;
-const INPUT_PADDING: i8 = (0.75 * REM) as i8;
-const SMALL_WIDTH: f32 = 3.0 * REM;
-const SMALL_PADDING: i8 = (0.5 * REM) as i8;
+const INPUT_HEIGHT: f32 = 2.0 * REM; // scratch-gui components/forms/input.css:5 (height: 2rem = 32px)
+const INPUT_SIZE: f32 = 0.625 * REM; // scratch-gui components/forms/input.css:9 (font-size: 0.625rem = 10px)
+const INPUT_PADDING: i8 = (0.75 * REM) as i8; // scratch-gui components/forms/input.css:6 (padding: 0 0.75rem = 12px)
+const SMALL_WIDTH: f32 = 3.0 * REM; // scratch-gui components/forms/input.css:45 (width: 3rem = 48px)
+const SMALL_PADDING: i8 = (0.5 * REM) as i8; // scratch-gui components/forms/input.css:46 (padding: 0 0.5rem = 8px)
+const INPUT_BORDER_WIDTH: f32 = 1.0; // scratch-gui components/forms/input.css:14 (border-width: 1px)
+const INPUT_RADIUS: u8 = (2.0 * REM) as u8; // scratch-gui components/forms/input.css:17 (border-radius: 2rem = 32px)
 
 #[derive(Clone, Debug, Default)]
 struct ImeCompositionState {
@@ -292,9 +294,9 @@ impl Widget for TextInput<'_> {
             0
         };
         let corner = CornerRadius::same(if self.multiline {
-            metrics::FORM_RADIUS as u8
+            metrics::FORM_RADIUS as u8 // scratch-gui css/units.css:19 ($form-radius: 4px)
         } else {
-            INPUT_HEIGHT as u8
+            INPUT_RADIUS // scratch-gui components/forms/input.css:17 (border-radius: 2rem = 32px)
         });
 
         let id = self.id.unwrap_or_else(|| {
@@ -792,8 +794,8 @@ impl Widget for TextInput<'_> {
             let fill = Shape::Rect(RectShape::new(
                 response.rect,
                 corner,
-                theme.input_background,
-                Stroke::new(1.0, border),
+                theme.input_background, // scratch-gui components/forms/input.css:12
+                Stroke::new(INPUT_BORDER_WIDTH, border), // scratch-gui components/forms/input.css:14,16,36,40
                 StrokeKind::Inside,
             ));
             let frame = if focused {

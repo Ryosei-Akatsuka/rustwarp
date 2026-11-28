@@ -12,24 +12,48 @@ use rw_theme::{
     text::{self, TextStyle},
 };
 
-/// `.menu { min-width: 186px }`。
+/// `.menu { min-width: 186px }`.
+// scratch-gui components/menu/menu.css:10,52
 const MIN_WIDTH: f32 = 186.0;
-/// `.menu-item { line-height: 34px }`。
+/// `.menu-item { line-height: 34px }`.
+// scratch-gui components/menu/menu.css:25
 const ITEM_HEIGHT: f32 = 34.0;
-/// `.menu { border: 1px solid }`。
+/// `.menu-item { padding: 0 10px }`.
+// scratch-gui components/menu/menu.css:27
+const ITEM_PAD_X: f32 = 10.0;
+/// `.menu { border: 1px solid $ui-black-transparent }`.
+// scratch-gui components/menu/menu.css:5,45
 const BORDER: f32 = 1.0;
-/// `.menu { border-radius: 0 0 8px 8px }`。
+/// `.menu { border-radius: 0 0 8px 8px }`, `.submenu > .menu { border-radius: 8px }`.
+// scratch-gui components/menu/menu.css:6,55,71
 const RADIUS: u8 = 8;
-/// `.menu { box-shadow: 0 8px 8px 0 $shadow }`。
-const SHADOW: egui::epaint::Shadow = egui::epaint::Shadow {
-    offset: [0, 8],
-    blur: 8,
-    spread: 0,
-    color: Color32::from_rgba_premultiplied(0, 0, 0, 38),
-};
-/// メニュー項目のフォントサイズ `.75rem`。
+/// `.menu-item { font-size: .75rem; font-weight: bold }`.
+// scratch-gui components/menu/menu.css:28,30
+const MENU_FONT_SIZE: f32 = 0.75 * rw_theme::REM;
+/// `.icon { width: 1.5rem }` = 24px.
+// scratch-gui components/menu-bar/settings-menu.css:4
+const SETTINGS_ICON_SIZE: f32 = 1.5 * rw_theme::REM;
+/// `.option { gap: .5rem }` = 8px.
+// scratch-gui components/menu-bar/settings-menu.css:14
+const OPTION_GAP: f32 = 0.5 * rw_theme::REM;
+/// `.check { margin: 0 .25rem 0 0 }` = 4px.
+// scratch-gui components/menu-bar/settings-menu.css:18,23
+const CHECK_MARGIN: f32 = 0.25 * rw_theme::REM;
+/// `.language-menu-item { padding-right/left: 1rem }` = 16px.
+// scratch-gui components/menu-bar/settings-menu.css:53,57
+const LANGUAGE_EXTRA_PAD: f32 = rw_theme::REM;
+/// `.disabled { opacity: 0.5 }` -> round(0.5 * 255) = 128.
+// scratch-gui components/menu-bar/settings-menu.css:82, components/menu-bar/menu-bar.css:190
+const DISABLED_ALPHA: u8 = 128;
+/// `.submenu > .menu::-webkit-scrollbar { width: 12px }` and thumb `border: 3px`.
+// scratch-gui components/menu/menu.css:85,95
+const SCROLLBAR_WIDTH: f32 = 12.0;
+const SCROLLBAR_THUMB_INSET: f32 = 3.0;
+
+/// メニュー項目のフォントサイズ `.75rem` = 12px, bold.
+// scratch-gui components/menu/menu.css:28,30
 pub(crate) fn menu_font() -> TextStyle {
-    TextStyle::gui(12.0).bold()
+    TextStyle::gui(MENU_FONT_SIZE).bold()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -124,27 +148,29 @@ fn text_width(ctx: &egui::Context, text: &str) -> f32 {
 fn content_width(ctx: &egui::Context, entry: &Entry, style: MenuStyle) -> f32 {
     let text = text_width(ctx, &entry.label);
     match style {
-        MenuStyle::Plain => 20.0 + text,
+        MenuStyle::Plain => ITEM_PAD_X * 2.0 + text,
         MenuStyle::Settings => {
-            20.0 + 24.0
-                + 8.0
+            ITEM_PAD_X * 2.0
+                + SETTINGS_ICON_SIZE
+                + OPTION_GAP
                 + text
                 + if entry.submenu.is_some() {
-                    8.0 + 8.0
+                    OPTION_GAP + 8.0
                 } else {
                     0.0
                 }
         }
-        MenuStyle::Language => 10.0 + 15.0 + 4.0 + text + 16.0,
+        MenuStyle::Language => ITEM_PAD_X + 15.0 + CHECK_MARGIN + text + LANGUAGE_EXTRA_PAD,
         MenuStyle::Themed => {
-            20.0 + 15.0
-                + 4.0
-                + 8.0
-                + 24.0
-                + 8.0
+            ITEM_PAD_X * 2.0
+                + 15.0
+                + CHECK_MARGIN
+                + OPTION_GAP
+                + SETTINGS_ICON_SIZE
+                + OPTION_GAP
                 + text
                 + if entry.open_link {
-                    8.0 + 8.0 + 20.0
+                    OPTION_GAP + OPTION_GAP + 20.0
                 } else {
                     0.0
                 }
@@ -243,7 +269,8 @@ pub(crate) fn show(
                 }
             };
 
-            painter.add(SHADOW.as_shape(rect, corner));
+            // scratch-gui components/menu/menu.css:12 (box-shadow: 0 8px 8px 0 $shadow)
+            painter.add(rw_theme::shadows::DROPDOWN.egui(theme.shadow).as_shape(rect, corner));
             painter.rect_filled(rect, corner, bg);
             painter.rect_stroke(
                 rect,
@@ -254,11 +281,18 @@ pub(crate) fn show(
 
             let inner = layout.inner;
             let rtl = rw_i18n::is_rtl();
+            // scratch-gui components/menu/menu.css:84-96 (::-webkit-scrollbar { width: 12px })
             let scrollbar_track = if layout.scrollable {
                 let track = if rtl {
-                    Rect::from_min_max(inner.min, Pos2::new(inner.left() + 10.0, inner.bottom()))
+                    Rect::from_min_max(
+                        inner.min,
+                        Pos2::new(inner.left() + SCROLLBAR_WIDTH, inner.bottom()),
+                    )
                 } else {
-                    Rect::from_min_max(Pos2::new(inner.right() - 10.0, inner.top()), inner.max)
+                    Rect::from_min_max(
+                        Pos2::new(inner.right() - SCROLLBAR_WIDTH, inner.top()),
+                        inner.max,
+                    )
                 };
                 Some(track)
             } else {
@@ -313,11 +347,13 @@ pub(crate) fn show(
                 }
 
                 let color = if entry.disabled {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 128)
+                    Color32::from_rgba_unmultiplied(fg.r(), fg.g(), fg.b(), DISABLED_ALPHA)
                 } else {
                     fg
                 };
-                let tint = entry.disabled.then(|| Color32::from_white_alpha(128));
+                let tint = entry
+                    .disabled
+                    .then(|| Color32::from_white_alpha(DISABLED_ALPHA));
                 let center_y = item.center().y;
                 paint_entry(ui, &painter, item, entry, style, color, tint, center_y);
             }
@@ -342,9 +378,11 @@ pub(crate) fn show(
                 }
                 let ratio = (*scroll / layout.max_scroll.max(1.0)).clamp(0.0, 1.0);
                 let thumb_y = inner.top() + ratio * travel;
+                // scratch-gui components/menu/menu.css:92-96 (border-radius: 12px; border: 3px solid $menu-bar-background)
+                let thumb_w = SCROLLBAR_WIDTH - SCROLLBAR_THUMB_INSET * 2.0;
                 let thumb = Rect::from_min_size(
-                    Pos2::new(track.left() + 2.0, thumb_y),
-                    Vec2::new(6.0, thumb_h),
+                    Pos2::new(track.left() + SCROLLBAR_THUMB_INSET, thumb_y),
+                    Vec2::new(thumb_w, thumb_h),
                 );
                 let thumb_alpha = if sb_resp.dragged() || sb_resp.hovered() {
                     180
@@ -353,7 +391,7 @@ pub(crate) fn show(
                 };
                 painter.rect_filled(
                     thumb,
-                    CornerRadius::same(3),
+                    CornerRadius::same((thumb_w * 0.5) as u8),
                     Color32::from_white_alpha(thumb_alpha),
                 );
             }

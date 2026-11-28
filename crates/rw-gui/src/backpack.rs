@@ -21,18 +21,25 @@ use crate::target_pane::ContextMenuItem;
 use crate::target_pane::selector_item::{self, ItemOptions};
 use crate::target_pane::widgets;
 
-const HEADER_MARGIN: f32 = 8.0;
-const ROW_HEIGHT: f32 = 88.0;
-const PAGE_SIZE: usize = 20;
-const TILE: Vec2 = vec2(64.0, 72.0);
-const MARGIN: f32 = 4.0;
-const FONT_SIZE: f32 = 13.6;
+const HEADER_MARGIN: f32 = 8.0; // scratch-gui components/backpack/backpack.css:10 (margin-top: 0.5rem = 8px)
+const HEADER_PADDING: f32 = 4.0; // scratch-gui components/backpack/backpack.css:13 (padding: 0.25rem = 4px)
+const HEADER_BORDER: f32 = 1.0; // scratch-gui components/backpack/backpack.css:11 (border: 1px solid)
+const HEADER_RADIUS: u8 = 8; // scratch-gui components/backpack/backpack.css:23,27 ($space = 0.5rem = 8px)
+const ROW_HEIGHT: f32 = 88.0; // scratch-gui components/backpack/backpack.css:36 (min-height: 5.5rem = 88px)
+const PAGE_SIZE: usize = 20; // scratch-gui containers/backpack.jsx (itemsPerPage = 20)
+const TILE: Vec2 = vec2(64.0, 72.0); // scratch-gui components/backpack/backpack.css:76-77 (width: 4rem; height: 4.5rem)
+const MARGIN: f32 = 4.0; // scratch-gui components/backpack/backpack.css:78 (margin: 0 0.25rem = 4px)
+const FONT_SIZE: f32 = 13.6; // scratch-gui components/backpack/backpack.css:15,67,97 (font-size: 0.85rem = 13.6px)
+const DROP_OVERLAY_OPACITY: f32 = 0.75; // scratch-gui components/backpack/backpack.css:59 (opacity: 0.75)
+const MORE_RADIUS: u8 = 8; // scratch-gui components/backpack/backpack.css:96 (border-radius: 0.5rem = 8px)
+const MORE_PAD: f32 = 8.0; // scratch-gui components/backpack/backpack.css:98 (padding: 0.5rem = 8px)
+const MORE_MARGIN: f32 = 8.0; // scratch-gui components/backpack/backpack.css:99 (margin: 0.5rem = 8px)
 
 fn header_height(ctx: &Context) -> f32 {
     let label = t("gui.backpack.header", "Backpack");
     let text_h = text::measure(ctx, &label, TextStyle::gui(FONT_SIZE)).y.ceil();
-    // 4px top + 4px bottom padding + 2px top/bottom border = 10px
-    (text_h + 10.0).max(26.0)
+    // scratch-gui components/backpack/backpack.css:11,13 (4px top + 4px bottom padding + 1px*2 border = 10px)
+    (text_h + (HEADER_PADDING + HEADER_BORDER) * 2.0).max(26.0)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -324,9 +331,10 @@ impl Backpack {
             let response = ui
                 .interact(header, Id::unique("rw-backpack-header"), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            // scratch-gui components/backpack/backpack.css:22-28 (border-top-right/left-radius: $space)
             let corners = CornerRadius {
-                nw: if rtl { 8 } else { 0 },
-                ne: if rtl { 0 } else { 8 },
+                nw: if rtl { HEADER_RADIUS } else { 0 },
+                ne: if rtl { 0 } else { HEADER_RADIUS },
                 sw: 0,
                 se: 0,
             };
@@ -336,7 +344,7 @@ impl Backpack {
             ui.painter().rect_stroke(
                 header,
                 corners,
-                Stroke::new(1.0, theme.ui_black_transparent),
+                Stroke::new(HEADER_BORDER, theme.ui_black_transparent),
                 StrokeKind::Inside,
             );
             draw_status(
@@ -459,8 +467,12 @@ impl Backpack {
             self.tiles(ui, rect, theme, settings);
         }
         if over && (asset.is_some() || sprite.is_some() || folder.is_some() || dragging_script) {
-            ui.painter()
-                .rect_filled(rect, 0, theme.drop_highlight.gamma_multiply(0.75));
+            // scratch-gui components/backpack/backpack.css:59-60 (opacity: 0.75; background-color: $drop-highlight)
+            ui.painter().rect_filled(
+                rect,
+                0,
+                theme.drop_highlight.gamma_multiply(DROP_OVERLAY_OPACITY),
+            );
         }
     }
 
@@ -616,12 +628,14 @@ impl Backpack {
         let item_id = *id;
 
         let screen = ctx.content_rect();
+        // scratch-gui components/prompt/prompt.css:5 (width: 360px border-box -> 352px inner inside 4px*2 border)
         let modal_w = 352.0_f32.min((screen.width() - 32.0).max(260.0));
-        let header_h = 50.0;
-        let padding_x = 36.0;
-        let padding_y = 24.0;
+        let header_h = 50.0; // scratch-gui css/units.css:12, components/modal/modal.css:66 ($library-header-height: 3.125rem = 50px)
+        let padding_x = 36.0; // scratch-gui components/prompt/prompt.css:10 (padding: 1.5rem 2.25rem)
+        let padding_y = 24.0; // scratch-gui components/prompt/prompt.css:10 (padding: 1.5rem 2.25rem)
         let body_h = padding_y + 19.0 + 12.0 + 48.0 + 24.0 + 42.0 + padding_y;
         let modal_h = header_h + body_h;
+        // scratch-gui components/modal/modal.css:21 (margin: 100px auto)
         let top = (screen.top() + 100.0).min((screen.bottom() - modal_h - 16.0).max(16.0));
         let modal_rect = Rect::from_min_size(
             pos2((screen.center().x - modal_w * 0.5).round(), top.round()),
@@ -645,11 +659,11 @@ impl Backpack {
             .order(egui::Order::Foreground)
             .fixed_pos(modal_rect.min)
             .show(ctx, |ui| {
-                // Outer 4px translucent white border matching `modal.css`.
+                // scratch-gui components/modal/modal.css:23,25 (border: 4px solid $ui-white-transparent; border-radius: $space = 8px)
                 let outer = modal_rect.expand(4.0);
                 ui.painter().rect_filled(
                     outer,
-                    CornerRadius::same(12),
+                    CornerRadius::same(8),
                     theme.ui_white_transparent,
                 );
                 let header_rect =
@@ -658,11 +672,12 @@ impl Backpack {
                     pos2(modal_rect.left(), header_rect.bottom()),
                     modal_rect.max,
                 );
+                // Inner radius = outer radius 8px - border 4px = 4px (modal.css:23,25)
                 ui.painter().rect_filled(
                     header_rect,
                     CornerRadius {
-                        nw: 8,
-                        ne: 8,
+                        nw: 4,
+                        ne: 4,
                         sw: 0,
                         se: 0,
                     },
@@ -673,27 +688,29 @@ impl Backpack {
                     CornerRadius {
                         nw: 0,
                         ne: 0,
-                        sw: 8,
-                        se: 8,
+                        sw: 4,
+                        se: 4,
                     },
                     theme.ui_modal_background,
                 );
+                // scratch-gui components/modal/modal.css:74-75 (font-size: 1rem; font-weight: normal)
                 text::paint_aligned(
                     ui.painter(),
                     header_rect.center(),
                     Align2::CENTER_CENTER,
                     &title,
-                    TextStyle::gui(16.0).bold(),
+                    TextStyle::gui(16.0),
                     theme.ui_modal_header_foreground,
                 );
-                // Close button (×) on trailing header edge.
+                // scratch-gui components/modal/modal.css:81 (padding: 1rem = 16px)
+                // + components/close-button/close-button.css:10,18-21,35-39,63-66
                 let rtl = rw_i18n::is_rtl();
                 let close_center = if rtl {
-                    pos2(header_rect.left() + 24.0, header_rect.center().y)
+                    pos2(header_rect.left() + 16.0 + 14.0, header_rect.center().y)
                 } else {
-                    pos2(header_rect.right() - 24.0, header_rect.center().y)
+                    pos2(header_rect.right() - 16.0 - 14.0, header_rect.center().y)
                 };
-                let close_rect = Rect::from_center_size(close_center, vec2(28.0, 28.0));
+                let close_rect = Rect::from_center_size(close_center, vec2(36.0, 36.0));
                 let close_resp = ui
                     .interact(
                         close_rect,
@@ -701,18 +718,25 @@ impl Backpack {
                         Sense::click(),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
-                ui.painter().circle_filled(
+                let close_hovered = close_resp.hovered();
+                let close_r = if close_hovered { 14.0 * 1.1 } else { 14.0 };
+                let ring_w = if close_hovered { 4.0 } else { 2.0 };
+                ui.painter()
+                    .circle_filled(close_center, close_r, theme.ui_black_transparent);
+                ui.painter().circle_stroke(
                     close_center,
-                    14.0,
-                    Color32::from_black_alpha(if close_resp.hovered() { 50 } else { 26 }),
+                    close_r + ring_w * 0.5,
+                    Stroke::new(ring_w, theme.ui_black_transparent),
                 );
-                text::paint_aligned(
-                    ui.painter(),
-                    close_center,
-                    Align2::CENTER_CENTER,
-                    "×",
-                    TextStyle::gui(18.0).bold(),
-                    theme.ui_modal_header_foreground,
+                let x_r = 6.0; // close-button.css:64-65 (0.75rem = 12px -> half = 6px)
+                let x_stroke = Stroke::new(2.0, theme.ui_modal_header_foreground);
+                ui.painter().line_segment(
+                    [close_center + vec2(-x_r, -x_r), close_center + vec2(x_r, x_r)],
+                    x_stroke,
+                );
+                ui.painter().line_segment(
+                    [close_center + vec2(x_r, -x_r), close_center + vec2(-x_r, x_r)],
+                    x_stroke,
                 );
                 if close_resp.clicked() {
                     cancel = true;
@@ -725,6 +749,7 @@ impl Backpack {
                 ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
                     ui.set_width(content.width());
                     let label_h = 19.0;
+                    // scratch-gui components/prompt/prompt.css:19-20 (font-weight: 500; margin: 0 0 0.75rem)
                     text::paint_aligned(
                         ui.painter(),
                         content.min,
@@ -735,6 +760,7 @@ impl Backpack {
                     );
                     let mut y = content.top() + label_h + 12.0;
 
+                    // scratch-gui components/prompt/prompt.css:27-37 (height: 3rem = 48px, padding: 0 1rem = 16px, border-radius: 5px, font-size: .875rem = 14px)
                     let input_rect =
                         Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), 48.0));
                     let input_id = ui.scope_id().with(("backpack-rename-input", item_id));
@@ -747,7 +773,7 @@ impl Backpack {
                         CornerRadius::same(5),
                         theme.input_background,
                         if focused {
-                            Stroke::new(2.0, Color32::from_rgb(0, 95, 204))
+                            Stroke::new(2.0, theme.looks_secondary)
                         } else {
                             Stroke::new(1.0, theme.ui_black_transparent)
                         },
@@ -776,8 +802,9 @@ impl Backpack {
                     if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         commit = true;
                     }
-                    y += 48.0 + 24.0;
+                    y += 48.0 + 24.0; // prompt.css:28,33 (height: 3rem; margin-bottom: 1.5rem)
 
+                    // scratch-gui components/prompt/prompt.css:58-80 (padding: 0.75rem 1rem, border-radius: 0.25rem, font-weight: 600, font-size: 0.85rem, gap: 0.5rem)
                     let ok_label = t("gui.prompt.ok", "OK");
                     let cancel_label = t("gui.prompt.cancel", "Cancel");
                     let button_style = TextStyle::gui(13.6).weight(text::Weight::SemiBold);
@@ -815,7 +842,7 @@ impl Backpack {
                     ui.painter().rect(
                         cancel_rect,
                         CornerRadius::same(4),
-                        Color32::WHITE,
+                        theme.input_background,
                         Stroke::new(1.0, theme.ui_black_transparent),
                         StrokeKind::Inside,
                     );
@@ -825,7 +852,7 @@ impl Backpack {
                         Align2::CENTER_CENTER,
                         &cancel_label,
                         button_style,
-                        Color32::BLACK,
+                        theme.text_primary,
                     );
                     if ok_resp.clicked() {
                         commit = true;
@@ -894,25 +921,29 @@ impl Backpack {
     }
 }
 
+// scratch-gui components/backpack/backpack.css:90-101 (.more)
 fn styled_more_button(ui: &mut Ui, theme: &Theme) -> bool {
     let label = t("gui.backpack.more", "More");
-    let style = TextStyle::gui(FONT_SIZE).bold();
+    let style = TextStyle::gui(FONT_SIZE).bold(); // backpack.css:95,97 (font-weight: bold; font-size: 0.85rem)
     let text_size = text::measure(ui.ctx(), &label, style);
-    let btn_size = text_size + vec2(16.0, 16.0);
-    let (outer, _) = ui.allocate_exact_size(btn_size + vec2(16.0, 16.0), Sense::hover());
+    let btn_size = text_size + vec2(MORE_PAD * 2.0, MORE_PAD * 2.0); // backpack.css:98 (padding: 0.5rem)
+    let (outer, _) = ui.allocate_exact_size(
+        btn_size + vec2(MORE_MARGIN * 2.0, MORE_MARGIN * 2.0), // backpack.css:99 (margin: 0.5rem)
+        Sense::hover(),
+    );
     let btn_rect = Rect::from_center_size(outer.center(), btn_size);
     let response = ui
         .interact(btn_rect, Id::unique("rw-backpack-more"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.painter()
-        .rect_filled(btn_rect, CornerRadius::same(8), theme.looks_secondary);
+        .rect_filled(btn_rect, CornerRadius::same(MORE_RADIUS), theme.looks_secondary); // backpack.css:91,96
     text::paint_aligned(
         ui.painter(),
         btn_rect.center(),
         Align2::CENTER_CENTER,
         &label,
         style,
-        Color32::WHITE,
+        theme.ui_white, // scratch-gui components/backpack/backpack.css:92 (color: $ui-white)
     );
     response.clicked()
 }

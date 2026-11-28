@@ -14,17 +14,49 @@ use super::frame::{self, ModalSpec};
 
 const FALLBACKS: [&str; 5] = ["sans-serif", "serif", "monospace", "cursive", "fantasy"];
 
+// scratch-gui components/tw-fonts-modal/fonts-modal.css:6-7 (.modal-content)
+const MODAL_WIDTH: f32 = 550.0;
+const MODAL_TOP: f32 = 50.0;
+// scratch-gui components/tw-fonts-modal/fonts-modal.css:12,17 (.body: padding: 1.5rem 2.25rem; gap: 1rem;)
+const BODY_PAD_X: f32 = 36.0;
+const BODY_PAD_Y: f32 = 24.0;
+const BODY_GAP: f32 = 16.0;
+// scratch-gui components/tw-fonts-modal/fonts-modal.css:33-34 (.open-button: border: 2px; border-radius: 0.5rem)
+const OPEN_BTN_BORDER: f32 = 2.0;
+const OPEN_BTN_RADIUS: f32 = 8.0;
+// scratch-gui components/tw-fonts-modal/fonts-modal.css:73-75 (.font-input: border-radius: 0.25rem; padding: 0 1rem; height: 3rem)
+const FONT_INPUT_HEIGHT: f32 = 48.0;
+const FONT_INPUT_PAD_X: f32 = 16.0;
+const FONT_INPUT_RADIUS: f32 = 4.0;
+// scratch-gui components/tw-fonts-modal/fonts-modal.css:109,113-116 (.font-playground: padding: 0.5rem; height: 100px; font-size: 1.5rem; border-radius: 0.25rem)
+const PLAYGROUND_HEIGHT: f32 = 100.0;
+const PLAYGROUND_FONT_SIZE: f32 = 24.0;
+const PLAYGROUND_PAD: f32 = 8.0;
+const PLAYGROUND_RADIUS: f32 = 4.0;
+// scratch-gui components/tw-fonts-modal/fonts-modal.css:123,129 (.button: border-radius: 0.25rem; :disabled opacity: 0.8)
+const BTN_RADIUS: f32 = 4.0;
+const BTN_DISABLED_OPACITY: f32 = 0.8;
+// scratch-gui components/tw-fonts-modal/fonts-modal.css:142,148-149 (.fallback-list gap: 0.25rem; .fallback-button border-radius: 0.25rem; height: 30px)
+const FALLBACK_HEIGHT: f32 = 30.0;
+const FALLBACK_GAP: f32 = 4.0;
+const FALLBACK_RADIUS: f32 = 4.0;
+// scratch-gui components/tw-fonts-modal/fonts-modal.css:173,180-181 (.fonts gap: 0.5rem; .manage-font border: 2px; border-radius: 0.5rem)
+const MANAGE_FONT_GAP: f32 = 8.0;
+const MANAGE_FONT_BORDER: f32 = 2.0;
+const MANAGE_FONT_RADIUS: f32 = 8.0;
+
 pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
-    let spec = ModalSpec::new(t("tw.fonts.title", "Fonts")).width(480.0);
+    let spec = ModalSpec::new(t("tw.fonts.title", "Fonts"))
+        .width(MODAL_WIDTH)
+        .top(MODAL_TOP);
     let pal = frame::palette(theme);
     let mut should_close = false;
 
     let result = frame::modal(ctx, theme, "tw-fonts-modal", &spec, |ui, _| {
-        ui.spacing_mut().item_spacing = vec2(0.0, 12.0);
-        let pad = 20.0;
-        let inner_w = (ui.available_width() - pad * 2.0).max(200.0);
+        ui.spacing_mut().item_spacing = vec2(0.0, BODY_GAP);
+        let inner_w = (ui.available_width() - BODY_PAD_X * 2.0).max(200.0);
         egui::Frame::NONE
-            .inner_margin(egui::Margin::same(pad as i8))
+            .inner_margin(egui::Margin::symmetric(BODY_PAD_X as i8, BODY_PAD_Y as i8))
             .show(ui, |ui| {
                 ui.set_width(inner_w);
                 match state.modals.fonts.screen {
@@ -99,14 +131,14 @@ fn show_main(
     egui::ScrollArea::vertical()
         .max_height(220.0)
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(0.0, 8.0);
+            ui.spacing_mut().item_spacing = vec2(0.0, MANAGE_FONT_GAP);
             for (index, font) in state.costume_fonts.iter().enumerate() {
                 let (row, _) = ui.allocate_exact_size(vec2(width, 52.0), Sense::hover());
                 ui.painter().rect(
                     row,
-                    6.0,
+                    MANAGE_FONT_RADIUS,
                     pal.ui_white,
-                    Stroke::new(1.0, pal.ui_black_transparent),
+                    Stroke::new(MANAGE_FONT_BORDER, pal.ui_black_transparent),
                     StrokeKind::Inside,
                 );
                 let name_style = TextStyle::custom_family(&font.family, 15.0);
@@ -186,10 +218,10 @@ fn show_system(
     let (info_rect, _) = ui.allocate_exact_size(vec2(width, info_layout.size.y), Sense::hover());
     info_layout.paint(ui.painter(), info_rect.min, theme.text_primary);
 
-    let (input_rect, _) = ui.allocate_exact_size(vec2(width, 36.0), Sense::hover());
+    let (input_rect, _) = ui.allocate_exact_size(vec2(width, FONT_INPUT_HEIGHT), Sense::hover());
     ui.painter().rect(
         input_rect,
-        6.0,
+        FONT_INPUT_RADIUS,
         theme.input_background,
         Stroke::new(1.0, pal.ui_black_transparent),
         StrokeKind::Inside,
@@ -198,7 +230,7 @@ fn show_system(
     input_ui.add(
         TextInput::unframed(
             &mut state.modals.fonts.name,
-            input_rect.shrink2(vec2(10.0, 0.0)),
+            input_rect.shrink2(vec2(FONT_INPUT_PAD_X, 0.0)),
             TextStyle::gui(13.0),
             theme.text_primary,
         )
@@ -211,10 +243,10 @@ fn show_system(
             state.modals.fonts.name.trim(),
             state.modals.fonts.fallback
         );
-        let (prev_rect, _) = ui.allocate_exact_size(vec2(width, 48.0), Sense::hover());
+        let (prev_rect, _) = ui.allocate_exact_size(vec2(width, PLAYGROUND_HEIGHT), Sense::hover());
         ui.painter().rect(
             prev_rect,
-            6.0,
+            PLAYGROUND_RADIUS,
             pal.ui_secondary,
             Stroke::new(1.0, pal.ui_black_transparent),
             StrokeKind::Inside,
@@ -222,30 +254,33 @@ fn show_system(
         let prev_layout = text::layout(
             ui.ctx(),
             "The quick brown fox jumps over the lazy dog",
-            TextStyle::custom_family(&preview_family, 16.0),
-            Overflow::Ellipsis(width - 20.0),
+            TextStyle::custom_family(&preview_family, PLAYGROUND_FONT_SIZE),
+            Overflow::Ellipsis(width - PLAYGROUND_PAD * 2.0),
         );
         prev_layout.paint(
             ui.painter(),
-            pos2(prev_rect.left() + 10.0, prev_rect.center().y - prev_layout.size.y / 2.0),
+            pos2(
+                prev_rect.left() + PLAYGROUND_PAD,
+                prev_rect.center().y - prev_layout.size.y / 2.0,
+            ),
             theme.text_primary,
         );
     }
 
     // Fallback family selector
-    let (fb_row, _) = ui.allocate_exact_size(vec2(width, 28.0), Sense::hover());
+    let (fb_row, _) = ui.allocate_exact_size(vec2(width, FALLBACK_HEIGHT), Sense::hover());
     let mut x = fb_row.left();
     for fallback in FALLBACKS {
         let style = TextStyle::gui(11.0).bold();
         let w = text::measure(ui.ctx(), fallback, style).x + 16.0;
-        let rect = Rect::from_min_size(pos2(x, fb_row.top()), vec2(w, 26.0));
+        let rect = Rect::from_min_size(pos2(x, fb_row.top()), vec2(w, FALLBACK_HEIGHT));
         let selected = state.modals.fonts.fallback == fallback;
         let resp = ui
             .interact(rect, ui.scope_id().with(("fb", fallback)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         ui.painter().rect(
             rect,
-            4.0,
+            FALLBACK_RADIUS,
             if selected {
                 pal.looks_secondary
             } else {
@@ -269,7 +304,7 @@ fn show_system(
         if resp.clicked() {
             state.modals.fonts.fallback = fallback.into();
         }
-        x += w + 6.0;
+        x += w + FALLBACK_GAP;
     }
 
     // Action buttons (Back / Add)
@@ -283,7 +318,7 @@ fn show_system(
         .on_hover_cursor(CursorIcon::PointingHand);
     ui.painter().rect(
         back_rect,
-        4.0,
+        BTN_RADIUS,
         pal.ui_secondary,
         Stroke::new(1.0, pal.ui_black_transparent),
         StrokeKind::Inside,
@@ -310,11 +345,14 @@ fn show_system(
     } else {
         add_resp
     };
-    ui.painter().rect_filled(
+    // scratch-gui components/tw-fonts-modal/fonts-modal.css:123-129 (.button border: 1px solid $ui-black-transparent; :disabled opacity: 0.8)
+    ui.painter().rect(
         add_rect,
-        4.0,
+        BTN_RADIUS,
         pal.looks_secondary
-            .gamma_multiply(if can_add { 1.0 } else { 0.45 }),
+            .gamma_multiply(if can_add { 1.0 } else { BTN_DISABLED_OPACITY }),
+        Stroke::new(1.0, pal.ui_black_transparent),
+        StrokeKind::Inside,
     );
     text::paint_aligned(
         ui.painter(),
@@ -343,17 +381,20 @@ fn action_card(
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let hovered = response.hovered();
+    // scratch-gui components/tw-fonts-modal/fonts-modal.css:30-39 (.open-button background: none; border: 2px solid; :hover color/border-color: $looks-secondary)
+    let text_color = if hovered {
+        pal.looks_secondary
+    } else {
+        pal.text_primary
+    };
     ui.painter().rect(
         rect,
-        8.0,
-        if response.hovered() {
-            pal.looks_transparent
-        } else {
-            pal.ui_secondary
-        },
+        OPEN_BTN_RADIUS,
+        Color32::TRANSPARENT,
         Stroke::new(
-            1.0,
-            if response.hovered() {
+            OPEN_BTN_BORDER,
+            if hovered {
                 pal.looks_secondary
             } else {
                 pal.ui_black_transparent
@@ -367,7 +408,7 @@ fn action_card(
         Align2::LEFT_CENTER,
         title,
         TextStyle::gui(14.0).bold(),
-        pal.text_primary,
+        text_color,
     );
     let sub_layout = text::layout(
         ui.ctx(),
@@ -378,7 +419,7 @@ fn action_card(
     sub_layout.paint(
         ui.painter(),
         pos2(rect.left() + 14.0, rect.top() + 36.0),
-        pal.text_primary.gamma_multiply(0.75),
+        text_color.gamma_multiply(0.75),
     );
     response.clicked()
 }

@@ -15,9 +15,32 @@ use rw_theme::{
 
 use super::frame::{self, Palette};
 
+// scratch-gui components/tw-custom-extension-modal/custom-extension-modal.css:4 (.modal-content max-width: 550px)
 pub const WIDTH: f32 = 550.0;
+// scratch-gui components/tw-custom-extension-modal/custom-extension-modal.css:5 (.modal-content margin-top: 50px)
+const TOP_MARGIN: f32 = 50.0;
+// scratch-gui components/tw-custom-extension-modal/custom-extension-modal.css:10 (.body padding: 1.5rem 2.25rem)
 const PADDING_X: f32 = 36.0;
 const PADDING_Y: f32 = 24.0;
+// scratch-gui components/tw-custom-extension-modal/custom-extension-modal.css:17 (margin: 1rem 0)
+const SECTION_GAP: f32 = 16.0;
+// scratch-gui components/tw-custom-extension-modal/custom-extension-modal.css:28-29 (.type-selector-button border-bottom: 0.25rem; margin: 0 1rem)
+const TAB_BORDER_BOTTOM: f32 = 4.0;
+const TAB_MARGIN_X: f32 = 16.0;
+// scratch-gui components/tw-custom-extension-modal/custom-extension-modal.css:46-48,52,56
+const INPUT_RADIUS: u8 = 4; // 0.25rem
+const INPUT_PAD: f32 = 8.0; // 0.5rem
+const URL_INPUT_HEIGHT: f32 = 48.0; // 3rem
+const TEXT_CODE_HEIGHT: f32 = 128.0; // 8rem
+// scratch-gui components/tw-custom-extension-modal/file-input.css:6,9-10 (padding: 1rem; border: 4px dashed; border-radius: 5px)
+const FILE_DROP_PAD: f32 = 16.0;
+const FILE_DROP_BORDER: f32 = 4.0;
+const FILE_DROP_RADIUS: u8 = 5;
+// scratch-gui components/tw-custom-extension-modal/custom-extension-modal.css:94-103 (.load-button)
+const LOAD_BTN_PAD_X: f32 = 16.0; // 1rem
+const LOAD_BTN_RADIUS: u8 = 4; // 0.25rem
+const LOAD_BTN_FONT_SIZE: f32 = 13.6; // 0.85rem
+const LOAD_BTN_DISABLED_ALPHA: u8 = 204; // opacity: 0.8 (255 * 0.8)
 
 thread_local! {
     static PENDING_FILES: RefCell<Option<Vec<(String, String)>>> = const { RefCell::new(None) };
@@ -31,7 +54,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
         "Load Custom Extension",
     ))
     .width(WIDTH)
-    .top(50.0);
+    .top(TOP_MARGIN);
 
     // 非同期で読み込み終えたファイル（WASM のドロップ / ファイルピッカー）を反映する。
     if let Some(files) = PENDING_FILES.with(|slot| slot.borrow_mut().take()) {
@@ -114,7 +137,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let mut y = content.top();
 
                 // タイプセレクタ
-                let margin = 16.0;
+                let margin = TAB_MARGIN_X;
                 let tab_width = (content.width() - margin * 6.0) / 3.0;
                 let tabs = [
                     (CustomExtensionTab::Url, rw_i18n::t("tw.customExtensionModal.url", "URL")),
@@ -139,8 +162,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     let border = if active { pal.looks_secondary } else { pal.ui_tertiary };
                     ui.painter().rect_filled(rect, 0, pal.ui_white);
                     ui.painter().line_segment(
-                        [pos2(rect.left(), rect.bottom() - 2.0), pos2(rect.right(), rect.bottom() - 2.0)],
-                        Stroke::new(4.0, border),
+                        [
+                            pos2(rect.left(), rect.bottom() - TAB_BORDER_BOTTOM * 0.5),
+                            pos2(rect.right(), rect.bottom() - TAB_BORDER_BOTTOM * 0.5),
+                        ],
+                        Stroke::new(TAB_BORDER_BOTTOM, border),
                     );
                     frame::text_center(ui, rect, &label, 16.0, pal.text_primary);
                     if resp.clicked() {
@@ -166,10 +192,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             ),
                             &pal,
                         );
-                        let input = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), 48.0));
+                        let input = Rect::from_min_size(
+                            pos2(content.left(), y),
+                            vec2(content.width(), URL_INPUT_HEIGHT),
+                        );
                         ui.painter().rect(
                             input,
-                            CornerRadius::same(4),
+                            CornerRadius::same(INPUT_RADIUS),
                             theme.input_background,
                             Stroke::new(1.0, pal.ui_black_transparent),
                             StrokeKind::Inside,
@@ -177,7 +206,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                         let url_resp = ui.add(
                             TextInput::unframed(
                                 &mut ext.url,
-                                input.shrink2(vec2(8.0, 0.0)),
+                                input.shrink2(vec2(INPUT_PAD, 0.0)),
                                 TextStyle::gui(16.0),
                                 pal.text_primary,
                             )
@@ -190,8 +219,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                         {
                             load = true;
                         }
-                        y += 48.0;
-                        y += 16.0;
+                        y += URL_INPUT_HEIGHT + SECTION_GAP;
                         let is_trusted_url = ext.url.starts_with("https://extensions.turbowarp.org/")
                             || ext.url.starts_with("http://localhost:8000/");
                         if is_trusted_url {
@@ -228,11 +256,12 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                         } else {
                             pal.ui_tertiary
                         };
+                        // scratch-gui components/tw-custom-extension-modal/file-input.css:9-10 (border: 4px dashed $ui-tertiary; border-radius: 5px)
                         ui.painter().rect(
                             drop,
-                            CornerRadius::same(4),
+                            CornerRadius::same(FILE_DROP_RADIUS),
                             theme.input_background,
-                            Stroke::new(2.0, drop_border),
+                            Stroke::new(FILE_DROP_BORDER, drop_border),
                             StrokeKind::Inside,
                         );
                         let label = if ext.file_names.is_empty() {
@@ -245,11 +274,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 &[("file", &joined)],
                             )
                         };
-                        frame::text_center(ui, drop.shrink(16.0), &label, 16.0, pal.text_primary);
+                        frame::text_center(ui, drop.shrink(FILE_DROP_PAD), &label, 16.0, pal.text_primary);
                         if drop_resp.clicked() {
                             pick_extension_files(ui.ctx());
                         }
-                        y += 90.0 + 16.0;
+                        y += 90.0 + SECTION_GAP;
                         y += unsandboxed(ui, content, y, ext, &pal, rtl);
                         if ext.unsandboxed {
                             let text = format!(
@@ -277,17 +306,20 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             ),
                             &pal,
                         );
-                        let area = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), 128.0));
+                        let area = Rect::from_min_size(
+                            pos2(content.left(), y),
+                            vec2(content.width(), TEXT_CODE_HEIGHT),
+                        );
                         ui.painter().rect(
                             area,
-                            CornerRadius::same(4),
+                            CornerRadius::same(INPUT_RADIUS),
                             theme.input_background,
                             Stroke::new(1.0, pal.ui_black_transparent),
                             StrokeKind::Inside,
                         );
-                        ui.add(TextInput::unframed(&mut ext.text, area.shrink(8.0), TextStyle::new(text::Font::Monospace, 16.0), pal.text_primary)
+                        ui.add(TextInput::unframed(&mut ext.text, area.shrink(INPUT_PAD), TextStyle::new(text::Font::Monospace, 16.0), pal.text_primary)
             .id(egui::Id::unique("custom-extension-text")).multiline_rows(5).hint_text("class Extension {\n  // ...\n}\nScratch.extensions.register(new Extension());"));
-                        y += 128.0 + 16.0;
+                        y += TEXT_CODE_HEIGHT + SECTION_GAP;
                         y += unsandboxed(ui, content, y, ext, &pal, rtl);
                         if ext.unsandboxed {
                             let text = format!(
@@ -306,9 +338,12 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     }
                 }
 
-                // Load ボタン
+                // Load ボタン (scratch-gui components/tw-custom-extension-modal/custom-extension-modal.css:91-104)
                 let load_label = rw_i18n::t("tw.customExtensionModal.load", "Load");
-                let load_w = (text::measure(ui.ctx(), &load_label, TextStyle::gui(14.0).bold()).x + 32.0)
+                let load_style =
+                    TextStyle::gui(LOAD_BTN_FONT_SIZE).weight(text::Weight::SemiBold);
+                let load_w = (text::measure(ui.ctx(), &load_label, load_style).x
+                    + LOAD_BTN_PAD_X * 2.0)
                     .max(60.0)
                     .min(content.width());
                 let load_x = if rtl {
@@ -326,25 +361,28 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 if valid {
                     resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 }
-                if valid {
-                    ui.painter().rect_filled(button, CornerRadius::same(4), pal.looks_secondary);
+                let fill = if valid {
+                    pal.looks_secondary
                 } else {
-                    ui.painter().rect_filled(
-                        button,
-                        CornerRadius::same(4),
-                        Color32::from_rgba_unmultiplied(
-                            pal.looks_secondary.r(),
-                            pal.looks_secondary.g(),
-                            pal.looks_secondary.b(),
-                            204,
-                        ),
-                    );
-                }
+                    Color32::from_rgba_unmultiplied(
+                        pal.looks_secondary.r(),
+                        pal.looks_secondary.g(),
+                        pal.looks_secondary.b(),
+                        LOAD_BTN_DISABLED_ALPHA,
+                    )
+                };
+                ui.painter().rect(
+                    button,
+                    CornerRadius::same(LOAD_BTN_RADIUS),
+                    fill,
+                    Stroke::new(1.0, pal.ui_black_transparent),
+                    StrokeKind::Inside,
+                );
                 text::paint_aligned(ui.painter(),
                     button.center(),
                     Align2::CENTER_CENTER,
                     &load_label,
-                    TextStyle::gui(13.6),
+                    load_style,
                     Color32::WHITE,
                 );
                 if resp.clicked() && valid {
@@ -465,6 +503,8 @@ fn unsandboxed(
 }
 
 fn warning_box(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette, danger: bool) -> f32 {
+    // scratch-gui components/tw-custom-extension-modal/custom-extension-modal.css:69-81
+    // padding: 0.5rem (8px); border-radius: 0.25rem (4px); trusted rgba(94,255,94,0.25) / green; warning rgba(255,81,81,0.25) / red
     let rtl = rw_i18n::is_rtl();
     let galley = text::layout(
         ui.ctx(),
@@ -498,7 +538,7 @@ fn warning_box(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette, danger
         rect.left() + 8.0
     };
     galley.paint(ui.painter(), pos2(gx, rect.top() + 8.0), pal.text_primary);
-    height + 16.0
+    height + SECTION_GAP
 }
 
 /// `encodeURIComponent` 相当（`data:` URL 用）。

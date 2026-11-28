@@ -13,12 +13,30 @@ use rw_theme::{
 
 use super::icons::{self, Filter, Icon};
 
-/// `.green-flag` / `.stop-all` の 2rem。
-pub const BUTTON_SIZE: f32 = 32.0;
-/// アイコンの余白 `.green-flag { padding: 0.375rem }`。
-const ICON_PADDING: f32 = 6.0;
+/// `.green-flag` / `.stop-all`: `width: 2rem; height: 2rem;` = 32px.
+// scratch-gui components/green-flag/green-flag.css:4-5, components/stop-all/stop-all.css:4-5
+pub const BUTTON_SIZE: f32 = 2.0 * rw_theme::REM;
+/// `.green-flag` / `.stop-all`: `padding: 0.375rem;` = 6px.
+// scratch-gui components/green-flag/green-flag.css:6, components/stop-all/stop-all.css:6
+const ICON_PADDING: f32 = 0.375 * rw_theme::REM;
+/// `.green-flag` / `.stop-all`: `border-radius: 0.25rem;` = 4px.
+// scratch-gui components/green-flag/green-flag.css:7, components/stop-all/stop-all.css:7
+const BUTTON_RADIUS: u8 = (0.25 * rw_theme::REM) as u8;
+/// `.stop-all { opacity: 0.5; }` (round(0.5 * 255) = 128).
+// scratch-gui components/stop-all/stop-all.css:17
+const STOP_INACTIVE_ALPHA: u8 = 128;
+/// `.turbo-label` / `.framerate-label`: `font-size: 0.625rem;` = 10px, bold.
+// scratch-gui components/turbo-mode/turbo-mode.css:15-16, components/tw-framerate-indicator/framerate-indicator.css:11-12
+const INDICATOR_FONT_SIZE: f32 = 0.625 * rw_theme::REM;
+/// `.turbo-container` / `.framerate-container`: `padding: 0.25rem;` = 4px.
+// scratch-gui components/turbo-mode/turbo-mode.css:6, components/tw-framerate-indicator/framerate-indicator.css:6
+const INDICATOR_PADDING: f32 = 0.25 * rw_theme::REM;
+/// `.turbo-icon { margin: 0.25rem; }` = 4px; `icon--turbo.svg` intrinsic size 16×16px.
+// scratch-gui components/turbo-mode/turbo-mode.css:11, components/turbo-mode/icon--turbo.svg
+const TURBO_ICON_MARGIN: f32 = 0.25 * rw_theme::REM;
+const TURBO_ICON_SIZE: f32 = 16.0;
 
-/// コントロール列の高さ（ボタンと同じ 2rem）。
+/// コントロール列の高さ（ボタンと同じ 2rem = 32px）。
 pub const HEIGHT: f32 = BUTTON_SIZE;
 
 #[derive(Clone, Copy)]
@@ -111,12 +129,17 @@ pub(super) fn show_with_addons(
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(rw_i18n::t("gui.controls.go", "Go"));
                 if state.running {
-                    ui.painter()
-                        .rect_filled(rect, CornerRadius::same(4), theme.looks_transparent);
-                } else if response.hovered() {
+                    // scratch-gui components/green-flag/green-flag.css:17-19 (.is-active)
                     ui.painter().rect_filled(
                         rect,
-                        CornerRadius::same(4),
+                        CornerRadius::same(BUTTON_RADIUS),
+                        theme.looks_transparent,
+                    );
+                } else if response.hovered() {
+                    // scratch-gui components/green-flag/green-flag.css:13-15 (:hover)
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::same(BUTTON_RADIUS),
                         theme.looks_light_transparent,
                     );
                 }
@@ -165,15 +188,17 @@ pub(super) fn show_with_addons(
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(rw_i18n::t("gui.controls.stop", "Stop"));
                 if response.hovered() {
+                    // scratch-gui components/stop-all/stop-all.css:12-18 (:hover + opacity: 0.5 when inactive)
                     let hover_bg = if state.running {
                         theme.looks_light_transparent
                     } else {
                         theme.looks_light_transparent.gamma_multiply(0.5)
                     };
                     ui.painter()
-                        .rect_filled(rect, CornerRadius::same(4), hover_bg);
+                        .rect_filled(rect, CornerRadius::same(BUTTON_RADIUS), hover_bg);
                 }
-                let opacity = if state.running { 255 } else { 128 };
+                // scratch-gui components/stop-all/stop-all.css:16-22 (opacity: 0.5 inactive, 1 active)
+                let opacity = if state.running { 255 } else { STOP_INACTIVE_ALPHA };
                 icons::paint_tinted(
                     ui,
                     Icon::StopAll,
@@ -234,9 +259,9 @@ pub(super) fn show_with_addons(
 
     let hide_siblings = addons.is_some_and(|addons| addons.vol_slider_hover_expanded(ui.ctx()));
 
-    let indicator_style = TextStyle::gui(10.0).bold();
+    let indicator_style = TextStyle::gui(INDICATOR_FONT_SIZE).bold();
 
-    // Turbo Mode（`.turbo-container { padding: 0.25rem }` + `.turbo-icon { margin: 0.25rem }`）
+    // scratch-gui components/turbo-mode/turbo-mode.css:3-20
     if state.turbo {
         let label = if small {
             None
@@ -247,25 +272,29 @@ pub(super) fn show_with_addons(
             .as_deref()
             .map(|s| text::measure(ui.ctx(), s, indicator_style).x)
             .unwrap_or(0.0);
-        // container padding 4+4 + icon 16 + icon margin 4+4 + label_w
-        let total_w = 32.0 + label_w;
+        // container padding 4+4 + icon 16 + icon margin 4+4 + label_w = 32 + label_w
+        let icon_inset = INDICATOR_PADDING + TURBO_ICON_MARGIN;
+        let total_w = INDICATOR_PADDING * 2.0 + TURBO_ICON_SIZE + TURBO_ICON_MARGIN * 2.0 + label_w;
         if remaining_w(cursor) >= total_w {
             let container = next_rect(&mut cursor, total_w, HEIGHT, 0.0);
             if !hide_siblings {
                 let icon = if flow_rtl {
                     Rect::from_min_size(
-                        pos2(container.right() - 8.0 - 16.0, y + 8.0),
-                        vec2(16.0, 16.0),
+                        pos2(container.right() - icon_inset - TURBO_ICON_SIZE, y + icon_inset),
+                        vec2(TURBO_ICON_SIZE, TURBO_ICON_SIZE),
                     )
                 } else {
-                    Rect::from_min_size(pos2(container.left() + 8.0, y + 8.0), vec2(16.0, 16.0))
+                    Rect::from_min_size(
+                        pos2(container.left() + icon_inset, y + icon_inset),
+                        vec2(TURBO_ICON_SIZE, TURBO_ICON_SIZE),
+                    )
                 };
                 icons::paint(&ind_ui, Icon::Turbo, Filter::None, theme.looks_secondary, icon);
                 if let Some(label) = label {
                     let (pos, align) = if flow_rtl {
-                        (pos2(icon.left() - 4.0, y + HEIGHT / 2.0), Align2::RIGHT_CENTER)
+                        (pos2(icon.left() - TURBO_ICON_MARGIN, y + HEIGHT / 2.0), Align2::RIGHT_CENTER)
                     } else {
-                        (pos2(icon.right() + 4.0, y + HEIGHT / 2.0), Align2::LEFT_CENTER)
+                        (pos2(icon.right() + TURBO_ICON_MARGIN, y + HEIGHT / 2.0), Align2::LEFT_CENTER)
                     };
                     text::paint_aligned(
                         ind_ui.painter(),
@@ -280,7 +309,7 @@ pub(super) fn show_with_addons(
         }
     }
 
-    // Framerate / Interpolation indicator (`components/tw-framerate-indicator/`):
+    // scratch-gui components/tw-framerate-indicator/framerate-indicator.css:3-16
     // hidden when `!isSmall` is false (small stage mode).
     if !small && !hide_siblings {
         let fps = state.modals.settings.framerate;
@@ -296,7 +325,7 @@ pub(super) fn show_with_addons(
             } else {
                 raw_label
             };
-            let needed_w = text::measure(ui.ctx(), &label, indicator_style).x + 8.0;
+            let needed_w = text::measure(ui.ctx(), &label, indicator_style).x + INDICATOR_PADDING * 2.0;
             if remaining_w(cursor) >= needed_w {
                 let container = next_rect(&mut cursor, needed_w, HEIGHT, 0.0);
                 text::paint_aligned(
@@ -311,7 +340,7 @@ pub(super) fn show_with_addons(
         }
         if state.modals.settings.interpolation {
             let label = rw_i18n::t("tw.interpolationEnabled", "Interpolation");
-            let needed_w = text::measure(ui.ctx(), &label, indicator_style).x + 8.0;
+            let needed_w = text::measure(ui.ctx(), &label, indicator_style).x + INDICATOR_PADDING * 2.0;
             if remaining_w(cursor) >= needed_w {
                 let container = next_rect(&mut cursor, needed_w, HEIGHT, 0.0);
                 text::paint_aligned(

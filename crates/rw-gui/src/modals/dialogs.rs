@@ -163,12 +163,14 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
     let pal = frame::palette(theme);
     let message = state.modals.invalid_project.clone().unwrap_or_default();
     let spec = frame::ModalSpec::new(rw_i18n::t("tw.invalidProject.title", "Error"))
+        // scratch-gui components/tw-invalid-project-modal/invalid-project-modal.css:5-6 (max-width: 480px; margin-top: 50px)
         .width(480.0)
         .top(50.0);
     let mut close = false;
     let mut restore = false;
     {
         let frame = frame::modal(ctx, theme, "invalid-project-modal", &spec, |ui, body| {
+            // scratch-gui components/tw-invalid-project-modal/invalid-project-modal.css:11 (padding: 1.5rem 2.25rem)
             let content = Rect::from_min_size(
                 pos2(body.left() + 36.0, body.top() + 24.0),
                 vec2(body.width() - 72.0, body.height() - 48.0),
@@ -186,6 +188,7 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
                     rtl,
                 );
 
+                // scratch-gui components/tw-invalid-project-modal/invalid-project-modal.css:21,25-27 (height: 125px; padding/radius: $space = 8px; border: 1px)
                 let error_rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), 125.0));
                 ui.painter().rect(
                     error_rect,
@@ -200,6 +203,7 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
                 }
                 ui.add(TextInput::unframed(&mut error_text.as_str(), error_rect.shrink(8.0), TextStyle::new(text::Font::Monospace, 14.0), pal.text_primary)
             .id(egui::Id::unique("invalid-project-error")).multiline_rows(5).interactive(false));
+                // scratch-gui components/tw-invalid-project-modal/invalid-project-modal.css:16 (gap: 1rem = 16px)
                 y += 125.0 + 16.0;
 
                 if message.contains("Corrupted zip") || message.contains("uncompressed data size mismatch") {
@@ -244,8 +248,11 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
                     rtl,
                 );
 
+                // scratch-gui components/tw-invalid-project-modal/invalid-project-modal.css:32-40
+                // .button { font: inherit; font-weight: bold; padding: 0.75rem 1rem; border-radius: 0.25rem; border: 1px solid $ui-black-transparent; }
                 let btn_label = rw_i18n::t("tw.invalidProject.restorePoints", "View Restore Points");
-                let btn_w = (text::measure(ui.ctx(), &btn_label, TextStyle::gui(13.6)).x + 32.0)
+                let btn_style = TextStyle::gui(16.0).bold();
+                let btn_w = (text::measure(ui.ctx(), &btn_label, btn_style).x + 32.0)
                     .max(140.0)
                     .min(content.width());
                 let btn_x = if rtl {
@@ -257,12 +264,18 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
                 let resp = ui
                     .interact(button, ui.scope_id().with("view-restore-points"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
-                ui.painter().rect_filled(button, CornerRadius::same(4), pal.looks_secondary);
+                ui.painter().rect(
+                    button,
+                    CornerRadius::same(4),
+                    pal.looks_secondary,
+                    Stroke::new(1.0, pal.ui_black_transparent),
+                    StrokeKind::Inside,
+                );
                 text::paint_aligned(ui.painter(),
                     button.center(),
                     Align2::CENTER_CENTER,
                     &btn_label,
-                    TextStyle::gui(13.6),
+                    btn_style,
                     Color32::WHITE,
                 );
                 if resp.clicked() {
@@ -636,10 +649,15 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                 rtl,
                             );
                         } else {
+                            // scratch-gui components/tw-restore-point-modal/restore-point-modal.css:58,66-69,81-82
+                            // border: 2px; padding: 0.5rem (8px); thumb height: 75px -> 75 + 16 + 4 = 95px (border-box).
+                            const ROW_HEIGHT: f32 = 95.0;
+                            const ROW_INSET: f32 = 10.0; // 2px border + 8px padding
+                            const ROW_GAP: f32 = 8.0; // 0.5rem
                             for (index, point) in rp.points.iter().enumerate() {
                                 let row = Rect::from_min_size(
                                     pos2(area.left(), y),
-                                    vec2(area.width(), 91.0),
+                                    vec2(area.width(), ROW_HEIGHT),
                                 );
                                 let is_exporting = rp.exporting.contains(&point.id);
                                 let hovered = ui.rect_contains_pointer(row);
@@ -658,13 +676,13 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                     StrokeKind::Inside,
                                 );
 
-                                // Action icon buttons (Export + Delete), 32x32 circles.
+                                // Action icon buttons (Export + Delete), 32x32 circles (`restore-point-modal.css:103,111-112`).
                                 let btn_size = 32.0;
                                 let btn_gap = 8.0;
                                 let btn_y = row.center().y - btn_size / 2.0;
                                 let (export_rect, delete_rect) = if rtl {
                                     let del = Rect::from_min_size(
-                                        pos2(row.left() + 8.0, btn_y),
+                                        pos2(row.left() + ROW_INSET, btn_y),
                                         vec2(btn_size, btn_size),
                                     );
                                     let exp = Rect::from_min_size(
@@ -674,7 +692,7 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                     (exp, del)
                                 } else {
                                     let del = Rect::from_min_size(
-                                        pos2(row.right() - 8.0 - btn_size, btn_y),
+                                        pos2(row.right() - ROW_INSET - btn_size, btn_y),
                                         vec2(btn_size, btn_size),
                                     );
                                     let exp = Rect::from_min_size(
@@ -739,15 +757,15 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                     load_id = Some(point.id);
                                 }
 
-                                // 4:3 Thumbnail (100 x 75)
+                                // 4:3 Thumbnail (100 x 75, `restore-point-modal.css:81-82,86`)
                                 let thumb = if rtl {
                                     Rect::from_min_size(
-                                        pos2(row.right() - 8.0 - 100.0, row.top() + 8.0),
+                                        pos2(row.right() - ROW_INSET - 100.0, row.top() + ROW_INSET),
                                         vec2(100.0, 75.0),
                                     )
                                 } else {
                                     Rect::from_min_size(
-                                        pos2(row.left() + 8.0, row.top() + 8.0),
+                                        pos2(row.left() + ROW_INSET, row.top() + ROW_INSET),
                                         vec2(100.0, 75.0),
                                     )
                                 };
@@ -797,7 +815,7 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                 };
                                 let text_w = (text_right - text_left).max(40.0);
                                 let line1 = Rect::from_min_size(
-                                    pos2(text_left, row.top() + 12.0),
+                                    pos2(text_left, row.top() + 14.0),
                                     vec2(text_w, 22.0),
                                 );
                                 let line2 = Rect::from_min_size(
@@ -842,15 +860,16 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                     rtl,
                                 );
 
-                                y += 91.0 + 8.0;
+                                y += ROW_HEIGHT + ROW_GAP;
                             }
 
                             y += 8.0;
 
-                            // `.extra-container`: total size info + Delete All button
+                            // `.extra-container`: total size info + Delete All button (`restore-point-modal.css:30-48`)
                             let delete_all_label =
                                 rw_i18n::t("tw.restorePoints.deleteAll", "Delete All");
-                            let del_btn_style = TextStyle::gui(13.6).bold();
+                            let del_btn_style =
+                                TextStyle::gui(13.6).weight(text::Weight::SemiBold);
                             let del_btn_w =
                                 (text::measure(ui.ctx(), &delete_all_label, del_btn_style).x
                                     + 32.0)
@@ -1509,8 +1528,9 @@ fn is_valid_username(value: &str) -> bool {
 fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
     let pal = frame::palette(theme);
     let rtl = rw_i18n::is_rtl();
+    // scratch-gui components/tw-username-modal/username-modal.css:4 (.modal-content width: 400px)
     let spec = frame::ModalSpec::new(rw_i18n::t("tw.usernameModal.title", "Change Username"))
-        .width(450.0);
+        .width(400.0);
 
     let mut submit = false;
     let mut reset = false;
@@ -1518,6 +1538,7 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
     {
         let um = &mut state.modals.username_modal;
         let frame_res = frame::modal(ctx, theme, "username-modal", &spec, |ui, body| {
+            // scratch-gui components/tw-username-modal/username-modal.css:9 (.body padding: 1.5rem 2.25rem)
             let content = Rect::from_min_size(
                 pos2(body.left() + 36.0, body.top() + 24.0),
                 vec2((body.width() - 72.0).max(120.0), body.height() - 24.0),
@@ -1539,14 +1560,15 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                     y += paragraph_aligned(ui, content, y, &msg, &pal, rtl);
                 }
 
+                // scratch-gui components/tw-username-modal/username-modal.css:18-26 (.text-input: margin-bottom: 1rem; border-radius: 5px; padding: 0 1rem; height: 3rem; font-size: .875rem)
                 let valid = is_valid_username(&um.value);
-                let input_rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), 44.0));
+                let input_rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), 48.0));
                 let input_id = ui.scope_id().with("tw-username-input");
                 let focused = !um.initialized || ui.memory(|m| m.has_focus(input_id));
                 let border_color = if !valid {
                     pal.error_primary
                 } else if focused {
-                    Color32::from_rgb(0, 95, 204)
+                    pal.looks_secondary
                 } else {
                     pal.ui_black_transparent
                 };
@@ -1560,7 +1582,7 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                 let resp = ui.add(
                     TextInput::unframed(
                         &mut um.value,
-                        input_rect.shrink2(vec2(12.0, 0.0)),
+                        input_rect.shrink2(vec2(16.0, 0.0)),
                         TextStyle::gui(14.0),
                         pal.text_primary,
                     )
@@ -1577,8 +1599,9 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                 {
                     submit = true;
                 }
-                y += 44.0 + 16.0;
+                y += 48.0 + 16.0;
 
+                // scratch-gui css/typography.css:11 (body 16px) + username-modal.css:63 (.help-text margin-bottom: 1rem = 16px)
                 let help1 = rw_i18n::t(
                     "tw.usernameModal.help",
                     "This value will be stored in your browser's storage. It may be logged when you interact with projects that contain cloud variables.",
@@ -1588,17 +1611,18 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                     "Values that do not correspond to a valid Scratch account will typically be rejected by the cloud variable server. We recommend leaving it as-is or changing it to your Scratch username.",
                 );
                 for text_str in [&help1, &help2] {
-                    let g = text::layout(ui.ctx(), text_str, TextStyle::gui(13.0), Overflow::Wrap(content.width()));
+                    let g = text::layout(ui.ctx(), text_str, TextStyle::gui(16.0), Overflow::Wrap(content.width()));
                     let tx = if rtl { content.right() - g.size.x } else { content.left() };
                     g.paint(ui.painter(), pos2(tx, y), pal.text_primary);
-                    y += g.size.y + 12.0;
+                    y += g.size.y + 16.0;
                 }
 
+                // scratch-gui components/tw-username-modal/username-modal.css:34-46 (.button-row button: padding: 0.75rem 1rem; border-radius: 0.25rem; font-weight: 600; font-size: 0.85rem; :disabled opacity: 0.5)
                 let valid = is_valid_username(&um.value);
                 let reset_label = rw_i18n::t("tw.usernameModal.reset", "Reset");
                 let cancel_label = rw_i18n::t("gui.prompt.cancel", "Cancel");
                 let ok_label = rw_i18n::t("gui.prompt.ok", "OK");
-                let btn_style = TextStyle::gui(13.6).bold();
+                let btn_style = TextStyle::gui(13.6).weight(text::Weight::SemiBold);
                 let reset_w = (text::measure(ui.ctx(), &reset_label, btn_style).x + 32.0).max(76.0);
                 let cancel_w = (text::measure(ui.ctx(), &cancel_label, btn_style).x + 32.0).max(76.0);
                 let ok_w = (text::measure(ui.ctx(), &ok_label, btn_style).x + 32.0).max(76.0);

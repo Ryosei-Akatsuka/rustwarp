@@ -12,9 +12,20 @@ use rw_theme::{
 
 use super::frame::{self, Palette};
 
-pub const WIDTH: f32 = 360.0;
-const PADDING_X: f32 = 36.0;
-const PADDING_Y: f32 = 24.0;
+pub const WIDTH: f32 = 360.0; // scratch-gui components/prompt/prompt.css:5 (width: 360px)
+const PADDING_X: f32 = 36.0; // scratch-gui components/prompt/prompt.css:10 (padding: 1.5rem 2.25rem -> 2.25rem = 36px)
+const PADDING_Y: f32 = 24.0; // scratch-gui components/prompt/prompt.css:10 (1.5rem = 24px)
+const LABEL_MARGIN_BOTTOM: f32 = 12.0; // scratch-gui components/prompt/prompt.css:20 (margin: 0 0 0.75rem = 12px)
+const INPUT_HEIGHT: f32 = 48.0; // scratch-gui components/prompt/prompt.css:33 (height: 3rem = 48px)
+const INPUT_MARGIN_BOTTOM: f32 = 24.0; // scratch-gui components/prompt/prompt.css:28 (margin-bottom: 1.5rem = 24px)
+const INPUT_PAD_X: f32 = 16.0; // scratch-gui components/prompt/prompt.css:32 (padding: 0 1rem = 16px)
+const INPUT_RADIUS: u8 = 5; // scratch-gui components/prompt/prompt.css:31 (border-radius: 5px)
+const INPUT_FONT_SIZE: f32 = 14.0; // scratch-gui components/prompt/prompt.css:36 (font-size: .875rem = 14px)
+const INFO_FONT_SIZE: f32 = 14.0; // scratch-gui components/prompt/prompt.css:41 (font-size: .875rem = 14px)
+const SECTION_MARGIN_BOTTOM: f32 = 24.0; // scratch-gui components/prompt/prompt.css:42,50 (margin-bottom: 1.5rem = 24px)
+const BUTTON_FONT_SIZE: f32 = 13.6; // scratch-gui components/prompt/prompt.css:65 (font-size: 0.85rem = 13.6px)
+const BUTTON_RADIUS: u8 = 4; // scratch-gui components/prompt/prompt.css:60 (border-radius: 0.25rem = 4px)
+const BUTTON_GAP: f32 = 8.0; // scratch-gui components/prompt/prompt.css:75,79 (margin-left/right: 0.5rem = 8px)
 
 /// プロンプトを 1 フレーム描く。
 pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
@@ -38,7 +49,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
                 ui.set_width(content.width());
 
-                // ラベル
+                // scratch-gui components/prompt/prompt.css:18-21 (.label)
                 let label_height = 19.0;
                 text::paint_aligned(ui.painter(),
                     content.min,
@@ -47,10 +58,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     TextStyle::gui(16.0).weight(text::Weight::Medium),
                     pal.text_primary,
                 );
-                let mut y = content.top() + label_height + 12.0;
+                let mut y = content.top() + label_height + LABEL_MARGIN_BOTTOM;
 
-                // 入力欄
-                let input_rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), 48.0));
+                // scratch-gui components/prompt/prompt.css:27-37 (.variable-name-text-input)
+                let input_rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), INPUT_HEIGHT));
                 let input_id = ui.scope_id().with(("prompt-input", request.id));
                 let first_frame = !ui.ctx().data_mut(|data| {
                     data.get_temp::<bool>(input_id).unwrap_or(false)
@@ -58,7 +69,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let focused = first_frame || ui.memory(|memory| memory.has_focus(input_id));
                 ui.painter().rect(
                     input_rect,
-                    CornerRadius::same(5),
+                    CornerRadius::same(INPUT_RADIUS),
                     theme.input_background,
                     if focused {
                         Stroke::new(2.0, pal.looks_secondary)
@@ -69,8 +80,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 );
                 let response = ui.add(TextInput::unframed(
                     &mut request.value,
-                    input_rect.shrink2(vec2(16.0, 0.0)),
-                    TextStyle::gui(14.0),
+                    input_rect.shrink2(vec2(INPUT_PAD_X, 0.0)),
+                    TextStyle::gui(INPUT_FONT_SIZE),
                     pal.text_primary,
                 ).id(input_id));
                 if first_frame {
@@ -87,7 +98,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     ok = true;
                 }
-                y += 48.0 + 24.0;
+                y += INPUT_HEIGHT + INPUT_MARGIN_BOTTOM;
 
                 let rtl = rw_i18n::is_rtl();
                 let focus_ring = Stroke::new(2.0, pal.looks_secondary);
@@ -310,19 +321,20 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 }
 
                 // ボタン（Tab順: Cancel -> OK）
+                // scratch-gui components/prompt/prompt.css:58-80 (padding: 0.75rem 1rem, border-radius: 0.25rem, font-weight: 600, font-size: 0.85rem, gap: 0.5rem)
                 let ok_label = rw_i18n::t("gui.prompt.ok", "OK");
                 let cancel_label = rw_i18n::t("gui.prompt.cancel", "Cancel");
-                let button_style = TextStyle::gui(13.6).weight(text::Weight::SemiBold);
+                let button_style = TextStyle::gui(BUTTON_FONT_SIZE).weight(text::Weight::SemiBold);
                 let ok_width = text::measure(ui.ctx(), &ok_label, button_style).x + 32.0;
                 let cancel_width = text::measure(ui.ctx(), &cancel_label, button_style).x + 34.0;
                 let button_y = content.top().max(y) + 1.0;
                 let (cancel_rect, ok_rect) = if rtl {
                     let ok_r = Rect::from_min_size(pos2(content.left(), button_y), vec2(ok_width, 40.0));
-                    let cancel_r = Rect::from_min_size(pos2(ok_r.right() + 8.0, button_y - 1.0), vec2(cancel_width, 42.0));
+                    let cancel_r = Rect::from_min_size(pos2(ok_r.right() + BUTTON_GAP, button_y - 1.0), vec2(cancel_width, 42.0));
                     (cancel_r, ok_r)
                 } else {
                     let ok_r = Rect::from_min_size(pos2(content.right() - ok_width, button_y), vec2(ok_width, 40.0));
-                    let cancel_r = Rect::from_min_size(pos2(ok_r.left() - 8.0 - cancel_width, button_y - 1.0), vec2(cancel_width, 42.0));
+                    let cancel_r = Rect::from_min_size(pos2(ok_r.left() - BUTTON_GAP - cancel_width, button_y - 1.0), vec2(cancel_width, 42.0));
                     (cancel_r, ok_r)
                 };
 
@@ -331,13 +343,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 ui.painter().rect(
                     cancel_rect,
-                    CornerRadius::same(4),
+                    CornerRadius::same(BUTTON_RADIUS),
                     pal.input_background,
                     Stroke::new(1.0, pal.ui_black_transparent),
                     StrokeKind::Inside,
                 );
                 if cancel_resp.has_focus() {
-                    ui.painter().rect_stroke(cancel_rect, CornerRadius::same(4), focus_ring, StrokeKind::Outside);
+                    ui.painter().rect_stroke(cancel_rect, CornerRadius::same(BUTTON_RADIUS), focus_ring, StrokeKind::Outside);
                 }
                 text::paint_aligned(ui.painter(),
                     cancel_rect.center(),
@@ -350,9 +362,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let ok_resp = ui
                     .interact(ok_rect, ui.scope_id().with("prompt-ok"), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
-                ui.painter().rect_filled(ok_rect, CornerRadius::same(4), pal.looks_secondary);
+                ui.painter().rect_filled(ok_rect, CornerRadius::same(BUTTON_RADIUS), pal.looks_secondary);
                 if ok_resp.has_focus() {
-                    ui.painter().rect_stroke(ok_rect, CornerRadius::same(4), focus_ring, StrokeKind::Outside);
+                    ui.painter().rect_stroke(ok_rect, CornerRadius::same(BUTTON_RADIUS), focus_ring, StrokeKind::Outside);
                 }
                 text::paint_aligned(ui.painter(),
                     ok_rect.center(),
@@ -414,11 +426,12 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     let _ = rt;
 }
 
+// scratch-gui components/prompt/prompt.css:39-44 (.info-message: font-size: .875rem; margin-bottom: 1.5rem)
 fn info_message(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f32 {
     let galley = text::layout(
         ui.ctx(),
         &text,
-        TextStyle::gui(14.0),
+        TextStyle::gui(INFO_FONT_SIZE),
         Overflow::Wrap(content.width()),
     );
     let height = galley.size.y;
@@ -427,7 +440,7 @@ fn info_message(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f3
         pos2(content.center().x - galley.size.x / 2.0, y),
         pal.text_primary,
     );
-    height + 24.0
+    height + SECTION_MARGIN_BOTTOM
 }
 
 /// CSS のラジオボタン風。選択状態なら中心に点を描く。

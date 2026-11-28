@@ -14,9 +14,20 @@ use rw_theme::{
 
 use super::frame::{self, Palette};
 
-pub const WIDTH: f32 = 750.0;
-const SIDE_PADDING: f32 = 36.0;
-const TOP_PADDING: f32 = 24.0;
+pub const WIDTH: f32 = 750.0; // scratch-gui components/tw-settings-modal/settings-modal.css:6 (max-width: 750px)
+const SIDE_PADDING: f32 = 36.0; // scratch-gui components/tw-settings-modal/settings-modal.css:11 (padding: 1.5rem 2.25rem)
+const TOP_PADDING: f32 = 24.0; // scratch-gui components/tw-settings-modal/settings-modal.css:11 (1.5rem = 24px)
+const SETTING_PAD_X: f32 = 16.0; // scratch-gui components/tw-settings-modal/settings-modal.css:30 (padding: 0.5rem 1rem)
+const SETTING_PAD_Y: f32 = 8.0; // scratch-gui components/tw-settings-modal/settings-modal.css:30 (0.5rem = 8px)
+const SETTING_MARGIN_Y: f32 = 4.0; // scratch-gui components/tw-settings-modal/settings-modal.css:31 (margin: 0.25rem 0)
+const SETTING_RADIUS: u8 = 4; // scratch-gui components/tw-settings-modal/settings-modal.css:32,116,128 (border-radius: 4px)
+const LABEL_HEIGHT: f32 = 32.0; // scratch-gui components/tw-settings-modal/settings-modal.css:43 (height: 32px)
+const CHECKBOX_SIZE: f32 = 18.0; // scratch-gui components/tw-fancy-checkbox/checkbox.css:5-6 (18px x 18px)
+const HELP_ICON_SIZE: f32 = 20.0; // scratch-gui components/tw-settings-modal/settings-modal.css:68-69 (20px x 20px)
+const ITEM_GAP: f32 = 8.0; // scratch-gui components/tw-settings-modal/settings-modal.css:61,71,85 (0.5rem = 8px)
+const STAGE_INPUT_WIDTH: f32 = 80.0; // scratch-gui components/tw-settings-modal/settings-modal.css:88 (width: 80px)
+const WARNING_BG: Color32 = Color32::from_rgb(233, 233, 53); // scratch-gui components/tw-settings-modal/settings-modal.css:129 (rgb(233, 233, 53))
+const WARNING_TEXT: Color32 = Color32::from_rgb(87, 94, 117); // scratch-gui components/tw-settings-modal/settings-modal.css:130 ($text-primary-default = #575E75)
 
 struct SettingText {
     label: String,
@@ -457,15 +468,16 @@ fn boolean_setting(
     let mut wants_framerate_prompt = false;
     let on = value(settings, kind);
     let help_open = settings.help_open[index];
-    let inner_w = (width - 32.0).max(80.0);
-    let max_label_w = (inner_w - 18.0 - 8.0 - 8.0 - 20.0).max(60.0);
+    let inner_w = (width - SETTING_PAD_X * 2.0).max(80.0);
+    let max_label_w = (inner_w - CHECKBOX_SIZE - ITEM_GAP - ITEM_GAP - HELP_ICON_SIZE).max(60.0);
+    // scratch-gui components/tw-settings-modal/settings-modal.css:42-47 (.label inherits normal weight, 1rem = 16px)
     let label_galley = text::layout(
         ui.ctx(),
         &text.label,
-        TextStyle::gui(16.0).bold(),
+        TextStyle::gui(16.0),
         Overflow::Wrap(max_label_w),
     );
-    let header_h = label_galley.size.y.max(32.0);
+    let header_h = label_galley.size.y.max(LABEL_HEIGHT);
     let fps_link_label = if index == 0 {
         Some(rw_i18n::t(
             "tw.settingsModal.fpsHelp.customFramerate",
@@ -685,14 +697,16 @@ fn custom_stage_size(
     let rtl = rw_i18n::is_rtl();
     let on = settings.custom_stage_size_enabled();
     let help_open = settings.help_open[7];
-    let inner_w = (width - 32.0).max(80.0);
+    let inner_w = (width - SETTING_PAD_X * 2.0).max(80.0);
+    // scratch-gui components/tw-settings-modal/settings-modal.css:42-47 (.label inherits normal weight, 1rem = 16px)
     let label_galley = text::layout(
         ui.ctx(),
         &text.label,
-        TextStyle::gui(16.0).bold(),
+        TextStyle::gui(16.0),
         Overflow::Wrap(inner_w),
     );
-    const CONTROLS_W: f32 = 80.0 + 8.0 + 16.0 + 80.0 + 8.0 + 20.0;
+    const CONTROLS_W: f32 =
+        STAGE_INPUT_WIDTH + ITEM_GAP + 16.0 + STAGE_INPUT_WIDTH + ITEM_GAP + HELP_ICON_SIZE;
     let wrap_controls = label_galley.size.x + 8.0 + CONTROLS_W > inner_w;
     let header_h = if wrap_controls {
         label_galley.size.y.max(24.0) + 8.0 + 32.0
@@ -893,20 +907,20 @@ fn custom_stage_size(
 
     if warning {
         let warning_rect = Rect::from_min_size(
-            pos2(row.left() + 16.0, bottom + 4.0),
-            vec2(row.width() - 32.0, warning_height),
+            pos2(row.left() + SETTING_PAD_X, bottom + SETTING_MARGIN_Y),
+            vec2(row.width() - SETTING_PAD_X * 2.0, warning_height),
         );
         ui.painter().rect_filled(
             warning_rect,
-            CornerRadius::same(4),
-            Color32::from_rgb(233, 233, 53),
+            CornerRadius::same(SETTING_RADIUS),
+            WARNING_BG,
         );
         frame::text_wrapped(
             ui,
-            warning_rect.shrink2(vec2(16.0, 8.0)),
+            warning_rect.shrink2(vec2(SETTING_PAD_X, SETTING_PAD_Y)),
             &warning_msg,
             16.0,
-            Color32::from_rgb(87, 94, 117),
+            WARNING_TEXT,
         );
     }
 }
@@ -962,15 +976,17 @@ fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Ru
     let (row, _) = ui.allocate_exact_size(vec2(width, row_h), Sense::hover());
     ui.painter()
         .rect_filled(row, CornerRadius::same(4), Color32::TRANSPARENT);
-    let btn_w = (text::measure(ui.ctx(), &label, TextStyle::gui(14.0)).x + 32.0)
+    // scratch-gui components/tw-settings-modal/settings-modal.css:108-120 (.button: font-size: 14px; padding: 0.5rem 1rem; border-radius: 4px; font-weight: bold)
+    let btn_style = TextStyle::gui(14.0).bold();
+    let btn_w = (text::measure(ui.ctx(), &label, btn_style).x + SETTING_PAD_X * 2.0)
         .max(120.0)
         .min(inner_w);
     let btn_x = if rtl {
-        row.right() - 16.0 - btn_w
+        row.right() - SETTING_PAD_X - btn_w
     } else {
-        row.left() + 16.0
+        row.left() + SETTING_PAD_X
     };
-    let button = Rect::from_min_size(pos2(btn_x, row.top() + 8.0), vec2(btn_w, 34.0));
+    let button = Rect::from_min_size(pos2(btn_x, row.top() + SETTING_PAD_Y), vec2(btn_w, 34.0));
     let resp = ui
         .interact(
             button,
@@ -979,13 +995,13 @@ fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Ru
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.painter()
-        .rect_filled(button, CornerRadius::same(4), pal.looks_secondary);
+        .rect_filled(button, CornerRadius::same(SETTING_RADIUS), pal.looks_secondary);
     text::paint_aligned(
         ui.painter(),
         button.center(),
         Align2::CENTER_CENTER,
         &label,
-        TextStyle::gui(14.0),
+        btn_style,
         Color32::WHITE,
     );
     if resp.clicked() {

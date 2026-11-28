@@ -12,8 +12,36 @@ use rw_theme::{
 
 use super::frame::{self, Palette};
 
-const WIDTH: f32 = 500.0;
+// scratch-gui components/tw-security-manager-modal/security-manager-modal.css:4 (.modal-content width: 440px)
+const WIDTH: f32 = 440.0;
+// scratch-gui components/tw-security-manager-modal/security-manager-modal.css:5 (.modal-content margin-top: 25px)
+const TOP_MARGIN: f32 = 25.0;
+// scratch-gui components/tw-security-manager-modal/security-manager-modal.css:10 (.body padding: 1rem 1.5rem)
+const PADDING_X: f32 = 24.0;
+const PADDING_Y: f32 = 16.0;
+// scratch-gui components/tw-security-manager-modal/security-manager-modal.css:14 (.body p margin: 8px 0)
+// scratch-gui components/tw-security-manager-modal/load-extension.css:7 (margin: 8px 0)
+const SECTION_GAP: f32 = 8.0;
+// scratch-gui css/typography.css:11 (body base font-size: 16px)
+const BODY_FONT_SIZE: f32 = 16.0;
+// scratch-gui components/tw-security-manager-modal/security-manager-modal.jsx:104 (BUTTON_DELAY = 750)
 const BUTTON_DELAY_SECS: f64 = 0.75;
+// scratch-gui components/tw-security-manager-modal/security-manager-modal.css:21,28-31,34-40
+const BTN_DISABLED_OPACITY: f32 = 0.8;
+const BTN_RADIUS: u8 = 4; // 0.25rem
+const BTN_FONT_SIZE: f32 = 13.6; // 0.85rem
+const BTN_GAP: f32 = 8.0; // margin-right: 8px
+const BTN_HEIGHT: f32 = 42.0; // padding: 0.75rem (12px * 2) + 0.85rem line + 2px border
+const DENY_BG: Color32 = Color32::from_rgb(255, 92, 92); // rgb(255, 92, 92)
+const ALLOW_BG: Color32 = Color32::from_rgb(0x24, 0xCD, 0x11); // #24cd11
+// scratch-gui components/tw-security-manager-modal/load-extension.css:18-21 (.unsandboxed-warning)
+const DANGER_PAD: f32 = 8.0; // 0.5rem
+const DANGER_RADIUS: u8 = 4; // 0.25rem
+const DANGER_BORDER: Color32 = Color32::from_rgb(255, 0, 0); // red
+
+fn danger_bg() -> Color32 {
+    Color32::from_rgba_unmultiplied(255, 81, 81, 64) // rgba(255, 81, 81, 0.25)
+}
 
 const DEFINITELY_EXECUTABLE: &[&str] = &[
     "exe", "msi", "msix", "msixbundle", "com", "scf", "scr", "sct", "dll", "appx", "appxbundle",
@@ -54,7 +82,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     let pal = frame::palette(theme);
     let spec = frame::ModalSpec::new(rw_i18n::t("tw.securityManager.title", "Extension Security"))
         .width(WIDTH)
-        .top(100.0)
+        .top(TOP_MARGIN)
         .close_on_escape(enabled);
 
     let mut decision: Option<(bool, bool)> = None;
@@ -62,8 +90,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
         let sm = state.modals.security_manager.as_mut().expect("security_manager");
         let frame_res = frame::modal(ctx, theme, "security-manager-modal", &spec, |ui, body| {
             let content = Rect::from_min_size(
-                pos2(body.left() + 36.0, body.top() + 24.0),
-                vec2((body.width() - 72.0).max(120.0), body.height() - 24.0),
+                pos2(body.left() + PADDING_X, body.top() + PADDING_Y),
+                vec2(
+                    (body.width() - PADDING_X * 2.0).max(120.0),
+                    body.height() - PADDING_Y,
+                ),
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
                 ui.set_width(content.width());
@@ -89,7 +120,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                         if sm.can_change_unsandboxed {
                             let check = Rect::from_min_size(pos2(content.left(), y + 2.0), vec2(18.0, 18.0));
                             let label = rw_i18n::t("tw.loadExtension.unsandboxed", "Run without sandbox");
-                            let label_w = text::measure(ui.ctx(), &label, TextStyle::gui(15.0)).x;
+                            let label_w =
+                                text::measure(ui.ctx(), &label, TextStyle::gui(BODY_FONT_SIZE)).x;
+                            // scratch-gui components/tw-security-manager-modal/load-extension.css:15 (.unsandboxed-checkbox margin-right: 8px)
                             let hit = Rect::from_min_size(
                                 pos2(check.left(), y),
                                 vec2((18.0 + 8.0 + label_w).min(content.width()), 24.0),
@@ -106,10 +139,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 pos2(check.right() + 8.0, check.center().y),
                                 Align2::LEFT_CENTER,
                                 &label,
-                                TextStyle::gui(15.0),
+                                TextStyle::gui(BODY_FONT_SIZE),
                                 pal.text_primary,
                             );
-                            y += 32.0;
+                            y += 24.0 + SECTION_GAP;
                             if sm.unsandboxed {
                                 let warn = rw_i18n::t_args(
                                     "tw.loadExtension.unsandboxedWarning",
@@ -297,34 +330,33 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     }
                 }
 
-                // Deny & Allow buttons
+                // Deny & Allow buttons (scratch-gui components/tw-security-manager-modal/security-manager-modal.css:17-41)
                 let deny_label = rw_i18n::t("tw.securityManager.deny", "Deny");
                 let allow_label = rw_i18n::t("tw.securityManager.allow", "Allow");
-                let btn_style = TextStyle::gui(14.0).bold();
-                let deny_w = (text::measure(ui.ctx(), &deny_label, btn_style).x + 36.0).max(88.0);
-                let allow_w = (text::measure(ui.ctx(), &allow_label, btn_style).x + 36.0).max(88.0);
-                let btn_h = 40.0;
+                let btn_style = TextStyle::gui(BTN_FONT_SIZE).weight(text::Weight::SemiBold);
+                // flex-grow: 1 with margin-right: 8px on .deny-button
+                let btn_w = ((content.width() - BTN_GAP) * 0.5).max(88.0);
                 let btn_y = y + 4.0;
                 let rtl = rw_i18n::is_rtl();
                 let (deny_rect, allow_rect) = if rtl {
-                    let allow = Rect::from_min_size(pos2(content.left(), btn_y), vec2(allow_w, btn_h));
-                    let deny = Rect::from_min_size(pos2(allow.right() + 8.0, btn_y), vec2(deny_w, btn_h));
+                    let allow = Rect::from_min_size(pos2(content.left(), btn_y), vec2(btn_w, BTN_HEIGHT));
+                    let deny = Rect::from_min_size(pos2(allow.right() + BTN_GAP, btn_y), vec2(btn_w, BTN_HEIGHT));
                     (deny, allow)
                 } else {
-                    let allow = Rect::from_min_size(pos2(content.right() - allow_w, btn_y), vec2(allow_w, btn_h));
-                    let deny = Rect::from_min_size(pos2(allow.left() - 8.0 - deny_w, btn_y), vec2(deny_w, btn_h));
+                    let deny = Rect::from_min_size(pos2(content.left(), btn_y), vec2(btn_w, BTN_HEIGHT));
+                    let allow = Rect::from_min_size(pos2(deny.right() + BTN_GAP, btn_y), vec2(btn_w, BTN_HEIGHT));
                     (deny, allow)
                 };
 
-                let alpha = if enabled { 1.0 } else { 0.5 };
+                let alpha = if enabled { 1.0 } else { BTN_DISABLED_OPACITY };
                 let sense = if enabled { Sense::click() } else { Sense::hover() };
                 let deny_resp = ui
                     .interact(deny_rect, ui.scope_id().with("sm-deny"), sense)
                     .on_hover_cursor(if enabled { CursorIcon::PointingHand } else { CursorIcon::Default });
                 ui.painter().rect(
                     deny_rect,
-                    CornerRadius::same(4),
-                    pal.input_background.gamma_multiply(alpha),
+                    CornerRadius::same(BTN_RADIUS),
+                    DENY_BG.gamma_multiply(alpha),
                     Stroke::new(1.0, pal.ui_black_transparent),
                     StrokeKind::Inside,
                 );
@@ -334,16 +366,18 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     Align2::CENTER_CENTER,
                     &deny_label,
                     btn_style,
-                    pal.text_primary.gamma_multiply(alpha),
+                    Color32::WHITE.gamma_multiply(alpha),
                 );
 
                 let allow_resp = ui
                     .interact(allow_rect, ui.scope_id().with("sm-allow"), sense)
                     .on_hover_cursor(if enabled { CursorIcon::PointingHand } else { CursorIcon::Default });
-                ui.painter().rect_filled(
+                ui.painter().rect(
                     allow_rect,
-                    CornerRadius::same(4),
-                    pal.looks_secondary.gamma_multiply(alpha),
+                    CornerRadius::same(BTN_RADIUS),
+                    ALLOW_BG.gamma_multiply(alpha),
+                    Stroke::new(1.0, pal.ui_black_transparent),
+                    StrokeKind::Inside,
                 );
                 text::paint_aligned(
                     ui.painter(),
@@ -351,7 +385,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     Align2::CENTER_CENTER,
                     &allow_label,
                     btn_style,
-                    Color32::WHITE.gamma_multiply(alpha),
+                    Color32::BLACK.gamma_multiply(alpha),
                 );
 
                 if enabled {
@@ -363,7 +397,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 }
 
                 ui.allocate_rect(
-                    Rect::from_min_size(content.min, vec2(content.width(), btn_y + btn_h + 24.0 - content.top())),
+                    Rect::from_min_size(
+                        content.min,
+                        vec2(content.width(), btn_y + BTN_HEIGHT + PADDING_Y - content.top()),
+                    ),
                     Sense::hover(),
                 );
             });
@@ -387,12 +424,12 @@ fn paragraph(ui: &Ui, content: Rect, y: f32, value: &str, pal: &Palette) -> f32 
     let galley = text::layout(
         ui.ctx(),
         value,
-        TextStyle::gui(15.0),
+        TextStyle::gui(BODY_FONT_SIZE),
         Overflow::Wrap(content.width()),
     );
     let h = galley.size.y;
     galley.paint(ui.painter(), pos2(content.left(), y), pal.text_primary);
-    h + 12.0
+    h + SECTION_GAP
 }
 
 fn url_box(ui: &Ui, content: Rect, y: f32, url: &str, pal: &Palette) -> f32 {
@@ -412,31 +449,35 @@ fn url_box(ui: &Ui, content: Rect, y: f32, url: &str, pal: &Palette) -> f32 {
     let rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), h));
     ui.painter().rect(
         rect,
-        CornerRadius::same(4),
+        CornerRadius::same(BTN_RADIUS),
         pal.ui_secondary,
         Stroke::new(1.0, pal.ui_black_transparent),
         StrokeKind::Inside,
     );
     galley.paint(ui.painter(), pos2(rect.left() + 8.0, rect.top() + 8.0), pal.text_primary);
-    h + 12.0
+    h + SECTION_GAP
 }
 
 fn danger_box(ui: &Ui, content: Rect, y: f32, value: &str, pal: &Palette) -> f32 {
     let galley = text::layout(
         ui.ctx(),
         value,
-        TextStyle::gui(14.0),
-        Overflow::Wrap((content.width() - 16.0).max(60.0)),
+        TextStyle::gui(BODY_FONT_SIZE),
+        Overflow::Wrap((content.width() - DANGER_PAD * 2.0).max(60.0)),
     );
-    let h = galley.size.y + 16.0;
+    let h = galley.size.y + DANGER_PAD * 2.0;
     let rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), h));
     ui.painter().rect(
         rect,
-        CornerRadius::same(4),
-        Color32::from_rgba_unmultiplied(255, 81, 81, 64),
-        Stroke::new(1.0, Color32::from_rgb(255, 0, 0)),
+        CornerRadius::same(DANGER_RADIUS),
+        danger_bg(),
+        Stroke::new(1.0, DANGER_BORDER),
         StrokeKind::Inside,
     );
-    galley.paint(ui.painter(), pos2(rect.left() + 8.0, rect.top() + 8.0), pal.text_primary);
-    h + 12.0
+    galley.paint(
+        ui.painter(),
+        pos2(rect.left() + DANGER_PAD, rect.top() + DANGER_PAD),
+        pal.text_primary,
+    );
+    h + SECTION_GAP
 }

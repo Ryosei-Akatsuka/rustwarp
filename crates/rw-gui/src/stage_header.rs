@@ -16,18 +16,30 @@ pub mod icons;
 
 use icons::{Filter, Icon};
 
-/// `$stage-menu-height` = 2.75rem。
+/// `$stage-menu-height` = 2.75rem = 44px.
+// scratch-gui css/units.css:10, components/stage-header/stage-header.css:35
 pub const HEADER_HEIGHT: f32 = metrics::STAGE_MENU_HEIGHT;
-/// `.stage-button { width: calc(2rem + 2px) }`。
+/// `.stage-button { width: calc(2rem + 2px); height: calc(2rem + 2px); }` and `.button { width: 34px; height: 34px; }`.
+// scratch-gui components/stage-header/stage-header.css:68-69, components/toggle-buttons/toggle-buttons.css:19-20
 const BUTTON_SIZE: f32 = 34.0;
-/// `.stage-button { padding: 0.375rem }` + border 1px。
+/// `.stage-button { padding: 0.375rem; border: 1px solid ... }` (6px padding + 1px border = 7px).
+// scratch-gui components/stage-header/stage-header.css:66,71
 const STAGE_BUTTON_PADDING: f32 = 7.0;
-/// `.button { padding: 0.25rem }` + border 1px。
+/// `.button { padding: 0.25rem; border: 1px solid ... }` (4px padding + 1px border = 5px).
+// scratch-gui components/toggle-buttons/toggle-buttons.css:12-13
 const TOGGLE_PADDING: f32 = 5.0;
-/// `.stage-size-toggle-group { margin-right: .2rem }`。
+/// `.stage-size-toggle-group, .settings-button { margin-right/left: .2rem }` = 3.2px.
+// scratch-gui components/stage-header/stage-header.css:54-62
 const TOGGLE_GAP: f32 = 0.2 * rw_theme::REM;
-/// `$form-radius` = `calc($space / 2)` = 4px。
-const RADIUS: u8 = 4;
+/// `$form-radius` = `calc($space / 2)` = 4px.
+// scratch-gui css/units.css:19, components/stage-header/stage-header.css:51,67, components/toggle-buttons/toggle-buttons.css:57,64
+const RADIUS: u8 = metrics::FORM_RADIUS as u8;
+/// `border: 1px solid $ui-black-transparent`.
+// scratch-gui components/stage-header/stage-header.css:66, components/toggle-buttons/toggle-buttons.css:13
+const BORDER_WIDTH: f32 = 1.0;
+/// `.button > img { transition: transform 0.1s; }`
+// scratch-gui components/toggle-buttons/toggle-buttons.css:28
+const TOGGLE_PRESS_ANIM_SECS: f32 = 0.1;
 
 /// ステージヘッダーを描くための矩形と状態。
 #[derive(Clone, Copy, Debug)]
@@ -472,10 +484,10 @@ fn show_editor_buttons(
     } else {
         fullscreen_rect.min.x - TOGGLE_GAP - group_width
     };
-    // `.stage-size-row > * { background-color: $ui-white; border-radius: $form-radius }`
+    // scratch-gui components/stage-header/stage-header.css:48-52 (.stage-size-row > *)
     let group_rect = Rect::from_min_size(pos2(group_left, y), vec2(group_width, btn_h));
     ui.painter()
-        .rect_filled(group_rect, CornerRadius::same(4), theme.ui_white);
+        .rect_filled(group_rect, CornerRadius::same(RADIUS), theme.ui_white);
 
     let count = buttons.len();
     let dark = theme.mode == rw_theme::Mode::Dark;
@@ -542,8 +554,11 @@ fn show_editor_buttons(
             Filter::IconGray { dark }
         };
         let press_t = if anim_time > 0.0 {
-            ui.ctx()
-                .animate_bool_with_time(id.with("press"), response.is_pointer_button_down_on(), 0.1)
+            ui.ctx().animate_bool_with_time(
+                id.with("press"),
+                response.is_pointer_button_down_on(),
+                TOGGLE_PRESS_ANIM_SECS,
+            )
         } else {
             0.0
         };
@@ -574,26 +589,26 @@ fn show_editor_buttons(
             }
         }
     }
-    // Single 1px outer border and single 1px shared internal dividers (`.button:not(:last-child) { border-right: none }`).
+    // scratch-gui components/toggle-buttons/toggle-buttons.css:13,32-39
     ui.painter().rect_stroke(
         group_rect,
         CornerRadius::same(RADIUS),
-        Stroke::new(1.0, theme.ui_black_transparent),
+        Stroke::new(BORDER_WIDTH, theme.ui_black_transparent),
         StrokeKind::Inside,
     );
     for i in 1..count {
         let div_x = group_left + btn_w * i as f32 + 0.5;
         ui.painter().line_segment(
-            [pos2(div_x, y + 1.0), pos2(div_x, y + btn_h - 1.0)],
-            Stroke::new(1.0, theme.ui_black_transparent),
+            [pos2(div_x, y + BORDER_WIDTH), pos2(div_x, y + btn_h - BORDER_WIDTH)],
+            Stroke::new(BORDER_WIDTH, theme.ui_black_transparent),
         );
     }
     if let Some((focus_rect, focus_corners)) = focused_button {
-        // `.button:focus::before { inset: -1px; border: 1px solid $looks-secondary; }`
+        // scratch-gui components/toggle-buttons/toggle-buttons.css:41-49 (.button:focus::before)
         ui.painter().rect_stroke(
             focus_rect,
             focus_corners,
-            Stroke::new(1.0, theme.looks_secondary),
+            Stroke::new(BORDER_WIDTH, theme.looks_secondary),
             StrokeKind::Inside,
         );
     }
@@ -649,15 +664,15 @@ fn stage_button(ui: &mut Ui, rect: Rect, icon: Icon, theme: &Theme, rtl: bool) -
         response = response.on_hover_text(tooltip);
     }
     let painter = ui.painter();
-    painter.rect_filled(rect, CornerRadius::same(4), theme.ui_white);
+    // scratch-gui components/stage-header/stage-header.css:66-70,76-78
+    painter.rect_filled(rect, CornerRadius::same(RADIUS), theme.ui_white);
     if response.is_pointer_button_down_on() {
-        // `.stage-button:active { background-color: $looks-transparent }`
-        painter.rect_filled(rect, CornerRadius::same(4), theme.looks_transparent);
+        painter.rect_filled(rect, CornerRadius::same(RADIUS), theme.looks_transparent);
     }
     painter.rect_stroke(
         rect,
-        CornerRadius::same(4),
-        Stroke::new(1.0, theme.ui_black_transparent),
+        CornerRadius::same(RADIUS),
+        Stroke::new(BORDER_WIDTH, theme.ui_black_transparent),
         StrokeKind::Inside,
     );
     // `.stage-button-icon { filter: $filter-icon-gray }`
