@@ -21,13 +21,21 @@ use super::data::{self, Credit, Item};
 use super::extension_gallery::{self, GalleryStatus};
 use super::frame::{self, Palette, SPACE};
 
+// scratch-gui components/library-item/library-item.css:9,11-12 (.library-item 160px x 160px)
 const ITEM_SIZE: f32 = 160.0;
+// scratch-gui components/library-item/library-item.css:107-108 (.featured-item flex-basis/max-width: 300px)
 const FEATURED_WIDTH: f32 = 300.0;
+// scratch-gui components/library/library.css:27 (.filter-bar height: calc($library-filter-bar-height + 2rem) = 40 + 32 = 72px)
 const FILTER_BAR_HEIGHT: f32 = 72.0;
+// scratch-gui css/units.css:14 ($library-filter-bar-height: 2.5rem = 40px)
 const FILTER_HEIGHT: f32 = 40.0;
+// scratch-gui components/tag-button/tag-button.css:9 (height: $library-filter-bar-height = 40px)
 const TAG_HEIGHT: f32 = 40.0;
+// scratch-gui components/library/library.css:34 (.filter-bar-item margin-right: .75rem = 12px)
 const TAG_GAP_X: f32 = 12.0;
+// scratch-gui css/units.css:4 ($space: 0.5rem = 8px, multi-row wrap vertical gap)
 const TAG_GAP_Y: f32 = 8.0;
+// scratch-gui css/colors.css:42 ($sound-primary: hsla(300, 53%, 60%, 1) = #CF63CF)
 const SOUND_PRIMARY: Color32 = Color32::from_rgb(0xCF, 0x63, 0xCF);
 
 thread_local! {
@@ -457,7 +465,7 @@ fn filter_bar(
     let mut filter_changed = false;
     let rtl = rw_i18n::is_rtl();
 
-    // 検索フィールド。フォーカス中か入力があると 11.5rem → 18.75rem に伸びる。
+    // 検索フィールド (`library.css:42-43,48`: width 11.5rem = 184px -> 18.75rem = 300px, transition: .2s)
     let focused = ui.memory(|m| m.has_focus(egui::Id::unique("library-search")));
     let target_width = if focused || !lib.filter_query.is_empty() {
         300.0
@@ -1043,7 +1051,7 @@ fn ordinary_item(
     );
     frame::text_center(ui, name_rect, &item.name, 16.0, pal.text_primary);
 
-    // サウンドの再生ボタン & 画像ホバーでのエッジトリガー再生
+    // サウンドの再生ボタン (`play-button.css:11-13,24,33,37`: 2.5rem = 40px circle, top/right .5rem = 8px, icon 50% = 20px)
     if kind == LibraryKind::Sound {
         let image_resp = ui
             .interact(
@@ -1206,10 +1214,15 @@ fn paint_library_thumbnail(
     }
 }
 
+// scratch-gui components/library-item/library-item.css:126,133 (.featured-text padding: 10px; padding-left: 1.25rem = 20px)
 const FEATURED_TEXT_WIDTH: f32 = FEATURED_WIDTH - 30.0;
+// scratch-gui components/library-item/library-item.css:194 (.extension-links padding: 0 1.25rem 1rem 1.25rem = 20px each side)
 const FEATURED_LINKS_WIDTH: f32 = FEATURED_WIDTH - 40.0;
+// scratch-gui components/library-item/library-item.css:144 (.featured-description line-height: 1.375rem = 22px)
 const FEATURED_DESCRIPTION_STYLE: TextStyle = TextStyle::gui(16.0).line_height(22.0);
+// scratch-gui components/library-item/library-item.css:151,155,182,189 (12px label + 0.4rem = 6.4px pad + 20px icon + 1rem = 16px bottom pad)
 const FEATURED_METADATA_HEIGHT: f32 = 14.0 + 6.4 + 23.0 + 16.0;
+// scratch-gui components/library-item/library-item.css:192-200 (.extension-links 16px line)
 const CREDIT_LINE_HEIGHT: f32 = 20.0;
 
 struct PlacedCreditToken {
@@ -1702,7 +1715,7 @@ fn underline(ui: &Ui, rect: Rect, color: Color32) {
     );
 }
 
-/// Circular `ProgressRing` (`components/progress-ring/progress-ring.jsx`) sweeping clockwise
+/// Circular `ProgressRing` (`components/progress-ring/progress-ring.jsx:27-39`) sweeping clockwise
 /// from 12 o'clock over `progress` in `0.0..=1.0`.
 fn paint_progress_ring(
     painter: &egui::Painter,

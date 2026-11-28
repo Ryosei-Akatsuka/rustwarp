@@ -10,13 +10,30 @@ use rw_theme::{
     text::{self, TextStyle},
 };
 
+const ANIMATION_WIDTH: f32 = 125.0; // scratch-gui components/loader/loader.css:29 (width: 125px)
+const ANIMATION_HEIGHT: f32 = 150.0; // scratch-gui components/loader/loader.css:30 (height: 150px)
+const BLOCK_HEIGHT: f32 = 45.0; // scratch-gui components/loader/loader.css:37 (height: 30% of 150px = 45px)
+const BLOCK_STEP_Y: f32 = 41.0; // scratch-gui components/loader/loader.css:37-38 (45px + margin-top: -4px = 41px)
+const SLIDE_DISTANCE_Y: f64 = 50.0; // scratch-gui components/loader/loader.css:67 (translateY(50px))
+const ANIMATION_PERIOD_SECS: f64 = 1.5; // scratch-gui components/loader/loader.css:42 (1.5s ease infinite)
+const TITLE_FONT_SIZE: f32 = 32.0; // scratch-gui components/loader/loader.css:166 (font-size: 2rem = 32px)
+const TITLE_MARGIN_Y: f32 = 12.0; // scratch-gui components/loader/loader.css:168 (margin: 0.75rem 0 = 12px)
+const MESSAGE_FONT_SIZE: f32 = 16.0; // scratch-gui css/typography.css:11 (1rem = 16px)
+const BAR_WIDTH: f32 = 250.0; // scratch-gui components/loader/loader.css:177 (width: 250px)
+const BAR_HEIGHT: f32 = 8.0; // scratch-gui components/loader/loader.css:178 (height: 8px)
+const BAR_RADIUS: u8 = 8; // scratch-gui components/loader/loader.css:179 (border-radius: 8px)
+// scratch-gui components/loader/loader.css:180 ($ui-white-transparent-default = hsla(0,100%,100%,0.25))
+fn bar_track_color() -> Color32 {
+    Color32::from_rgba_unmultiplied(255, 255, 255, 64)
+}
+
 pub fn show(ctx: &egui::Context, state: &AppState, theme: &Theme) {
     let loader = &state.modals.loader;
     if !loader.visible {
         return;
     }
     let screen = ctx.content_rect();
-    let background = theme.menu_bar_background;
+    let background = theme.menu_bar_background; // scratch-gui components/loader/loader.css:15 ($menu-bar-background)
     let capture = crate::is_pixel_state(ctx, "loading-project");
     let time = ctx.input(|i| i.time);
 
@@ -28,19 +45,20 @@ pub fn show(ctx: &egui::Context, state: &AppState, theme: &Theme) {
             ui.set_width(screen.width());
             ui.set_height(screen.height());
             ui.painter().rect_filled(screen, 0, background);
-            let container = Rect::from_center_size(screen.center(), vec2(250.0, 246.0))
+            let container = Rect::from_center_size(screen.center(), vec2(BAR_WIDTH, 246.0))
                 .translate(vec2(0.0, 23.0));
 
             // ブロックアニメーション（1.5s ease のループ）
             let animation = Rect::from_min_size(
-                pos2(container.center().x - 62.5, container.top()),
-                vec2(125.0, 150.0),
+                pos2(container.center().x - ANIMATION_WIDTH * 0.5, container.top()),
+                vec2(ANIMATION_WIDTH, ANIMATION_HEIGHT),
             );
             let phase = if capture {
                 1499.0 / 1500.0
             } else {
-                (time / 1.5) % 1.0
+                (time / ANIMATION_PERIOD_SECS) % 1.0
             };
+            // Intrinsic aspect-scaled widths at height 45px from components/loader/*-block.svg
             let blocks = [
                 (
                     rw_theme::gui_asset!("components/loader/top-block.svg"),
@@ -64,7 +82,7 @@ pub fn show(ctx: &egui::Context, state: &AppState, theme: &Theme) {
             let rtl = rw_i18n::is_rtl();
             for (index, (source, width, start, end)) in blocks.into_iter().enumerate() {
                 let t = ((phase - start) / (end - start)).clamp(0.0, 1.0);
-                let dy = 50.0 * (1.0 - t);
+                let dy = SLIDE_DISTANCE_Y * (1.0 - t);
                 let alpha = (t * 255.0) as u8;
                 let x = if rtl {
                     animation.right() - width
@@ -72,8 +90,8 @@ pub fn show(ctx: &egui::Context, state: &AppState, theme: &Theme) {
                     animation.left()
                 };
                 let block = Rect::from_min_size(
-                    pos2(x, animation.top() + index as f32 * 41.0 + dy as f32),
-                    vec2(width, 45.0),
+                    pos2(x, animation.top() + index as f32 * BLOCK_STEP_Y + dy as f32),
+                    vec2(width, BLOCK_HEIGHT),
                 );
                 let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
                 if rtl {
@@ -97,13 +115,13 @@ pub fn show(ctx: &egui::Context, state: &AppState, theme: &Theme) {
                     rw_i18n::t("gui.loader.creating", "Creating Project")
                 }
             };
-            let title_y = animation.bottom() + 12.0;
+            let title_y = animation.bottom() + TITLE_MARGIN_Y;
             text::paint_aligned(
                 ui.painter(),
                 pos2(container.center().x, title_y),
                 Align2::CENTER_TOP,
                 &title,
-                TextStyle::gui(32.0).bold(),
+                TextStyle::gui(TITLE_FONT_SIZE).bold(),
                 Color32::WHITE,
             );
             text::paint_aligned(
@@ -111,23 +129,21 @@ pub fn show(ctx: &egui::Context, state: &AppState, theme: &Theme) {
                 pos2(container.center().x, title_y + 51.0),
                 Align2::CENTER_TOP,
                 &loader.message,
-                TextStyle::gui(16.0),
+                TextStyle::gui(MESSAGE_FONT_SIZE),
                 Color32::WHITE,
             );
 
+            // scratch-gui components/loader/loader.css:176-192 (.bar-outer, .bar-inner)
             let bar = Rect::from_min_size(
-                pos2(container.center().x - 125.0, title_y + 51.0 + 25.0),
-                vec2(250.0, 8.0),
+                pos2(container.center().x - BAR_WIDTH * 0.5, title_y + 51.0 + 25.0),
+                vec2(BAR_WIDTH, BAR_HEIGHT),
             );
-            ui.painter().rect_filled(
-                bar,
-                egui::CornerRadius::same(8),
-                Color32::from_rgba_unmultiplied(255, 255, 255, 64),
-            );
+            ui.painter()
+                .rect_filled(bar, egui::CornerRadius::same(BAR_RADIUS), bar_track_color());
             let filled =
                 Rect::from_min_size(bar.min, vec2(bar.width() * loader.progress, bar.height()));
             ui.painter()
-                .rect_filled(filled, egui::CornerRadius::same(8), Color32::WHITE);
+                .rect_filled(filled, egui::CornerRadius::same(BAR_RADIUS), Color32::WHITE);
         });
     if !capture {
         ctx.request_repaint();

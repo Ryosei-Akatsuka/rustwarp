@@ -23,27 +23,45 @@ use serde_json::{Value, json};
 
 use super::frame;
 
+// scratch-gui components/record-modal/record-modal.css:5 (.modal-content width: 600px)
 const MODAL_WIDTH: f32 = 600.0;
-const PAD_X: f32 = 36.0; // 2.25rem
-const PAD_Y: f32 = 24.0; // 1.5rem
+// scratch-gui components/record-modal/record-modal.css:10 (.body padding: 1.5rem 2.25rem)
+const PAD_X: f32 = 36.0;
+const PAD_Y: f32 = 24.0;
+// scratch-gui components/record-modal/record-modal.css:29,37 (.meter-container/.waveform-container height: 180px)
 const VIS_HEIGHT: f32 = 180.0;
-const METER_OUTER_W: f32 = 28.0; // 20px meter + 2*(3px pad + 1px border)
+// scratch-gui components/record-modal/recording-step.jsx:41 (width={20}) + record-modal.css:20,22 (2*(3px pad + 1px border))
+const METER_OUTER_W: f32 = 28.0;
+// scratch-gui components/record-modal/record-modal.css:28 (.meter-container margin-right: 5px)
 const METER_GAP: f32 = 5.0;
+// scratch-gui components/record-modal/record-modal.css:60 (.main-button-row margin-top: 15px)
 const MAIN_ROW_TOP_MARGIN: f32 = 15.0;
+// scratch-gui components/record-modal/recording-step.jsx:77-78 (svg.record-button width/height="52")
 const MAIN_BTN_SIZE: f32 = 52.0;
+// scratch-gui components/record-modal/record-modal.css:42 (.help-text margin: 10px auto 0)
 const MAIN_LABEL_GAP: f32 = 10.0;
+// scratch-gui components/record-modal/record-modal.css:42,45,64 (8px pad * 2 + 52px icon + 10px gap + ~18px text)
 const MAIN_ROW_HEIGHT: f32 = 96.0;
+// scratch-gui components/record-modal/record-modal.css:78-83 (.button-row spacing below main-button-row)
 const FOOTER_TOP_MARGIN: f32 = 16.0;
+// scratch-gui components/record-modal/record-modal.css:86,91 (padding: 0.75rem 1rem; font-size: 0.85rem; 1px border)
 const FOOTER_BTN_HEIGHT: f32 = 42.0;
+// scratch-gui containers/record-modal.jsx (minimum non-zero trim selection length)
 const MIN_TRIM_LENGTH: f64 = 0.01;
 
+// scratch-gui components/audio-trimmer/audio-trimmer.css:4-6,104-110,128,138-144
+// $trim-handle-width: 30px; $trim-handle-height: 30px; $trim-handle-border: 3px;
+// img left: calc(3px * 1.5) = 4.5px; top-trim-handle top: calc(-30px + 3px) = -27px;
+// bottom-trim-handle bottom: calc(-30px + 3px) = -27px -> top at height - 3px.
 const HANDLE_SIZE: f32 = 30.0;
 const LEFT_HANDLE_OFFSET_X: f32 = -25.5;
 const RIGHT_HANDLE_OFFSET_X: f32 = -4.5;
-const TOP_HANDLE_OFFSET_Y: f32 = -26.0;
-const BOTTOM_HANDLE_OFFSET_Y: f32 = -4.0;
+const TOP_HANDLE_OFFSET_Y: f32 = -27.0;
+const BOTTOM_HANDLE_OFFSET_Y: f32 = -3.0;
 
+// scratch-gui components/record-modal/record-modal.css:44 (.help-text color: rgb(167, 170, 181))
 const HELP_TEXT_COLOR: Color32 = Color32::from_rgb(167, 170, 181);
+// scratch-gui components/meter/meter.css:4,9,14 (.green/.yellow/.red fill)
 const METER_GREEN: Color32 = Color32::from_rgb(0xAB, 0xDC, 0xAA);
 const METER_YELLOW: Color32 = Color32::from_rgb(0xFB, 0xDB, 0x82);
 const METER_RED: Color32 = Color32::from_rgb(0xFB, 0xC2, 0x8E);
@@ -206,6 +224,9 @@ fn update_playhead(ctx: &egui::Context, state: &mut SoundRecorderState, now: f64
 }
 
 fn paint_meter_box(ui: &Ui, outer: Rect, level: f32, theme: &Theme) {
+    // scratch-gui components/record-modal/record-modal.css:18-22 (border: 1px; border-radius: 5px; padding: 3px)
+    // scratch-gui components/meter/meter.jsx:12-23 (11 green, 5 yellow, 3 red; barSpacing: 2.5; barRounding: 3)
+    // scratch-gui components/meter/meter.css:30-31 (.mask background: $ui-primary; opacity: 0.75)
     let painter = ui.painter();
     painter.rect(
         outer,
@@ -279,8 +300,9 @@ fn paint_waveform_box(
         let style = TextStyle::gui(14.0);
         let msg_layout = text::layout(ui.ctx(), &error, style, Overflow::Wrap(padded.width() - 24.0));
         let btn_label = rw_i18n::t("gui.recordingStep.retry", "Try again");
-        let btn_w = (text::measure_width(ui.ctx(), &btn_label, TextStyle::gui(13.6).bold()) + 32.0)
-            .max(100.0);
+        // scratch-gui components/record-modal/record-modal.css:90-91 (font-weight: 600; font-size: 0.85rem)
+        let btn_style = TextStyle::gui(13.6).weight(Weight::SemiBold);
+        let btn_w = (text::measure_width(ui.ctx(), &btn_label, btn_style) + 32.0).max(100.0);
         let btn_h = 36.0;
         let total_h = msg_layout.size.y + 16.0 + btn_h;
         let top = padded.center().y - total_h / 2.0;
@@ -309,7 +331,7 @@ fn paint_waveform_box(
             btn_rect.center(),
             Align2::CENTER_CENTER,
             &btn_label,
-            TextStyle::gui(13.6).bold(),
+            btn_style,
             Color32::WHITE,
         );
         if resp.clicked() {
@@ -770,7 +792,8 @@ fn paint_playback_footer(
     rtl: bool,
     commands: &mut Vec<(&'static str, Value)>,
 ) {
-    let style = TextStyle::gui(13.6).bold();
+    // scratch-gui components/record-modal/record-modal.css:90-91 (font-weight: 600; font-size: 0.85rem)
+    let style = TextStyle::gui(13.6).weight(Weight::SemiBold);
     let rerecord_label = rw_i18n::t("gui.playbackStep.reRecordMsg", "Re-record");
     let save_label = if state.encoding {
         rw_i18n::t("gui.playbackStep.loadingMsg", "Loading...")

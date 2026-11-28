@@ -128,12 +128,36 @@ fn buttons_for(alert: &Alert) -> Vec<ButtonSpec> {
     buttons
 }
 
-const ACTION_BUTTON_MIN_WIDTH: f32 = 104.0;
-const ACTION_BUTTON_MIN_HEIGHT: f32 = 32.0;
-const ACTION_BUTTON_PAD_X: f32 = 14.4;
-const ACTION_BUTTON_PAD_Y: f32 = 8.8;
-const ACTION_BUTTON_GAP: f32 = 13.0;
-const ACTION_BUTTON_STYLE: TextStyle = TextStyle::gui(12.32).bold();
+// scratch-gui components/alerts/alert.css:74-98 (.alert-connection-button)
+const ACTION_BUTTON_MIN_WIDTH: f32 = 104.0; // alert.css:76 (width: 6.5rem = 104px)
+const ACTION_BUTTON_MIN_HEIGHT: f32 = 32.0; // alert.css:75 (min-height: 2rem = 32px)
+const ACTION_BUTTON_PAD_X: f32 = 14.4; // alert.css:77 (padding: 0.55rem 0.9rem -> 0.9rem = 14.4px)
+const ACTION_BUTTON_PAD_Y: f32 = 8.8; // alert.css:77 (0.55rem = 8.8px)
+const ACTION_BUTTON_GAP: f32 = 13.0; // alert.css:93,97 (margin-right/left: 13px)
+const ACTION_BUTTON_RADIUS: u8 = 6; // alert.css:78 (border-radius: 0.35rem = 5.6px ≈ 6px)
+const ACTION_BUTTON_STYLE: TextStyle = TextStyle::gui(12.32).bold(); // alert.css:81-82 (font-weight: 700; font-size: 0.77rem = 12.32px)
+const ALERT_TOP_OFFSET: f32 = 53.0; // scratch-gui components/gui/gui.css:315 (margin-top: 53px)
+const ALERT_MAX_WIDTH: f32 = 548.0; // scratch-gui components/alerts/alerts.css:3 (max-width: 548px)
+const ALERT_MARGIN_BOTTOM: f32 = 7.0; // scratch-gui components/alerts/alert.css:16 (margin-bottom: 7px)
+const ALERT_RADIUS: u8 = 8; // scratch-gui components/alerts/alert.css:11 (border-radius: $space = 8px)
+const ALERT_MSG_FONT_SIZE: f32 = 13.0; // scratch-gui components/alerts/alert.css:51 (font-size: .8125rem = 13px)
+const ALERT_MSG_LINE_HEIGHT: f32 = 14.0; // scratch-gui components/alerts/alert.css:52 (line-height: .875rem = 14px)
+const ALERT_MSG_COLOR: Color32 = Color32::from_rgb(0x55, 0x55, 0x55); // scratch-gui components/alerts/alert.css:49 (color: #555)
+const ALERT_WARN_BG: Color32 = Color32::from_rgb(0xFF, 0xF0, 0xDF); // scratch-gui components/alerts/alert.css:22 (#FFF0DF)
+const ALERT_WARN_BORDER: Color32 = Color32::from_rgb(0xFF, 0x8C, 0x1A); // scratch-gui components/alerts/alert.css:23,79 (#FF8C1A)
+const CLOSE_CONTAINER_SIZE: f32 = 30.0; // scratch-gui components/alerts/alert.css:69-70 (30px x 30px)
+const CLOSE_CIRCLE_RADIUS: f32 = 14.0; // scratch-gui components/close-button/close-button.css:36-37 (1.75rem = 28px -> r = 14px)
+const CLOSE_RING_WIDTH: f32 = 2.0; // scratch-gui components/close-button/close-button.css:38,43 (box-shadow: 0 0 0 2px)
+
+// scratch-gui components/alerts/alert.css:24 (rgba(255, 140, 26, 0.25))
+fn alert_warn_shadow() -> Color32 {
+    Color32::from_rgba_unmultiplied(255, 140, 26, 64)
+}
+
+// scratch-gui components/close-button/close-button.css:42-43 (hsla(29, 100%, 54%, 0.2) = rgba(255, 134, 20, 0.2))
+fn close_orange_bg() -> Color32 {
+    Color32::from_rgba_unmultiplied(255, 134, 20, 51)
+}
 
 struct LaidOutButton {
     width: f32,
@@ -270,7 +294,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 Some(l) => format!("{msg} {l}"),
                 None => msg,
             };
-            let msg_w = text::measure(ctx, &full_msg, TextStyle::gui(13.0).bold()).x;
+            let msg_w = text::measure(ctx, &full_msg, TextStyle::gui(ALERT_MSG_FONT_SIZE).bold()).x;
             let icon_w = icon_slot_width(alert);
             let btns = buttons_for(alert);
             let btn_widths: Vec<f32> = btns
@@ -278,11 +302,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 .map(|b| measure_button_width(ctx, &b.label))
                 .collect();
             let trailing_w = buttons_total_width(&btn_widths, alert.close_button);
-            (msg_w + icon_w + trailing_w + 76.0).clamp(234.0, 548.0)
+            (msg_w + icon_w + trailing_w + 76.0).clamp(234.0, ALERT_MAX_WIDTH)
         })
         .fold(234.0, f32::max)
         .min(screen.width());
-    let pos = pos2(clamped_alerts_x(screen, width, rtl), 53.0);
+    let pos = pos2(clamped_alerts_x(screen, width, rtl), ALERT_TOP_OFFSET);
 
     let mut close_index: Option<usize> = None;
     let mut triggered_button: Option<(usize, AlertButtonKind)> = None;
@@ -311,7 +335,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     link_label.as_deref(),
                     &laid_out_buttons,
                 );
-                let (rect, _) = ui.allocate_exact_size(vec2(width, height + 7.0), Sense::hover());
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(width, height + ALERT_MARGIN_BOTTOM), Sense::hover());
                 let card = Rect::from_min_size(rect.min, vec2(width, height));
                 alert_card(
                     ui,
@@ -385,7 +410,9 @@ fn alert_height(
     let galley = text::layout(
         ui.ctx(),
         &full,
-        TextStyle::gui(13.0).bold().line_height(14.0),
+        TextStyle::gui(ALERT_MSG_FONT_SIZE)
+            .bold()
+            .line_height(ALERT_MSG_LINE_HEIGHT),
         Overflow::Wrap(text_width),
     );
     let max_btn_h = buttons.iter().map(|b| b.height).fold(0.0f32, f32::max);
@@ -414,29 +441,26 @@ fn alert_card(
     open_url: &mut Option<String>,
 ) {
     let (bg, border, shadow) = match alert.level {
-        AlertLevel::Warn => (
-            Color32::from_rgb(0xFF, 0xF0, 0xDF),
-            Color32::from_rgb(0xFF, 0x8C, 0x1A),
-            Color32::from_rgba_unmultiplied(255, 140, 26, 64),
-        ),
+        AlertLevel::Warn => (ALERT_WARN_BG, ALERT_WARN_BORDER, alert_warn_shadow()),
         AlertLevel::Success => (
-            pal.extensions_light,
-            pal.extensions_tertiary,
-            pal.extensions_light,
+            pal.extensions_light,    // scratch-gui components/alerts/alert.css:28
+            pal.extensions_tertiary, // scratch-gui components/alerts/alert.css:29
+            pal.extensions_light,    // scratch-gui components/alerts/alert.css:30
         ),
         AlertLevel::Info => (pal.ui_white, pal.ui_tertiary, pal.ui_tertiary),
     };
     ui.painter().rect_stroke(
         rect,
-        CornerRadius::same(8),
-        Stroke::new(2.0, shadow),
+        CornerRadius::same(ALERT_RADIUS),
+        Stroke::new(2.0, shadow), // scratch-gui components/alerts/alert.css:24,30 (box-shadow: 0 0 0 2px)
         StrokeKind::Outside,
     );
-    ui.painter().rect_filled(rect, CornerRadius::same(8), bg);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(ALERT_RADIUS), bg);
     ui.painter().rect_stroke(
         rect,
-        CornerRadius::same(8),
-        Stroke::new(1.0, border),
+        CornerRadius::same(ALERT_RADIUS),
+        Stroke::new(1.0, border), // scratch-gui components/alerts/alert.css:23,29 (border: 1px solid)
         StrokeKind::Inside,
     );
 
@@ -492,11 +516,13 @@ fn alert_card(
         )
     };
     let msg_w = (msg_right - msg_left).max(40.0);
-    let msg_style = TextStyle::gui(13.0).bold().line_height(14.0);
+    let msg_style = TextStyle::gui(ALERT_MSG_FONT_SIZE)
+        .bold()
+        .line_height(ALERT_MSG_LINE_HEIGHT);
     let msg_color = if alert.level == AlertLevel::Info {
         pal.text_primary
     } else {
-        Color32::from_rgb(0x55, 0x55, 0x55)
+        ALERT_MSG_COLOR
     };
 
     let actual_msg_w = if let (Some(label), Some(url)) = (link_label, alert.link_url.as_deref()) {
@@ -581,8 +607,8 @@ fn alert_card(
             .on_hover_cursor(CursorIcon::PointingHand);
         ui.painter().rect_filled(
             btn_rect,
-            CornerRadius::same(6),
-            Color32::from_rgb(0xFF, 0x8C, 0x1A),
+            CornerRadius::same(ACTION_BUTTON_RADIUS),
+            ALERT_WARN_BORDER,
         );
         let mut line_y = btn_rect.center().y - laid_out.layout.size.y / 2.0;
         for line in &laid_out.layout.lines {
@@ -602,8 +628,16 @@ fn alert_card(
     }
 
     if alert.close_button {
-        let btn_center_x = if rtl { cursor - 15.0 } else { cursor + 15.0 };
-        let button = Rect::from_center_size(pos2(btn_center_x, rect.center().y), vec2(30.0, 30.0));
+        let half_container = CLOSE_CONTAINER_SIZE * 0.5;
+        let btn_center_x = if rtl {
+            cursor - half_container
+        } else {
+            cursor + half_container
+        };
+        let button = Rect::from_center_size(
+            pos2(btn_center_x, rect.center().y),
+            vec2(CLOSE_CONTAINER_SIZE, CLOSE_CONTAINER_SIZE),
+        );
         let resp = ui
             .interact(
                 button,
@@ -612,11 +646,20 @@ fn alert_card(
             )
             .on_hover_cursor(CursorIcon::PointingHand);
         let color = match alert.level {
-            AlertLevel::Warn => Color32::from_rgba_unmultiplied(255, 140, 26, 51),
+            AlertLevel::Warn => close_orange_bg(),
             AlertLevel::Success => pal.extensions_transparent,
             AlertLevel::Info => pal.ui_black_transparent,
         };
-        ui.painter().circle_filled(button.center(), 15.0, color);
+        // scratch-gui components/close-button/close-button.css:35-44 (1.75rem = 28px circle + 2px box-shadow)
+        let ring = if resp.hovered() { 4.0 } else { CLOSE_RING_WIDTH };
+        ui.painter()
+            .circle_filled(button.center(), CLOSE_CIRCLE_RADIUS, color);
+        ui.painter().circle_stroke(
+            button.center(),
+            CLOSE_CIRCLE_RADIUS + ring * 0.5,
+            Stroke::new(ring, color),
+        );
+        // scratch-gui components/close-button/close-button.css:64-65 (0.75rem = 12px)
         let icon_rect = Rect::from_center_size(button.center(), vec2(12.0, 12.0));
         let close_icon = match alert.level {
             AlertLevel::Warn => {

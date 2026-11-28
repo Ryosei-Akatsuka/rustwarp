@@ -187,9 +187,9 @@ fn encode_uri_component(input: &str) -> String {
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub enum GalleryStatus {
-    /// Still within the 750ms grace window; library shows a loading spinner.
+    /// Still within the 750ms grace window (`containers/extension-library.jsx:105`); library shows a loading spinner.
     Waiting,
-    /// Still loading past 750ms; show built-in extensions + "Loading extension gallery..." card.
+    /// Still loading past 750ms (`containers/extension-library.jsx:105`); show built-in extensions + "Loading extension gallery..." card.
     TimedOutLoading,
     /// Loaded and cached; show built-in extensions + galleryMore + gallery items.
     Loaded(Vec<GalleryExtension>),

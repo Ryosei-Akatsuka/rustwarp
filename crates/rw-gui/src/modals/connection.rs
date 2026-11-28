@@ -18,8 +18,25 @@ use rw_theme::{
 
 use super::frame::{self, BORDER, HEADER_HEIGHT, Palette, SPACE};
 
+// scratch-gui components/connection-modal/connection-modal.css:5 (.modal-content width: 480px)
 const MODAL_WIDTH: f32 = 480.0;
+// scratch-gui components/connection-modal/connection-modal.css:223 (.activityArea height: 165px)
 const ACTIVITY_HEIGHT: f32 = 165.0;
+// scratch-gui components/modal/modal.css:33 (margin: 100px auto)
+const TOP_MARGIN_DEFAULT: f32 = 100.0;
+// scratch-gui components/tw-settings-modal/settings-modal.css:18-21 (compact-screen margin-top: 50px)
+const TOP_MARGIN_COMPACT: f32 = 50.0;
+// scratch-gui components/connection-modal/connection-modal.css:45 (.peripheral-tile height: 55px)
+const PERIPHERAL_TILE_HEIGHT: f32 = 55.0;
+// scratch-gui components/connection-modal/connection-modal.css:81 (.peripheral-tile button border-radius: 0.25rem)
+const PERIPHERAL_BTN_RADIUS: u8 = 4;
+// scratch-gui components/connection-modal/connection-modal.css:304 (.connection-button border-radius: 0.5rem)
+const CONNECTION_BTN_RADIUS: u8 = 8;
+// scratch-gui components/connection-modal/connection-modal.css:82-83,307-308 (font-weight: 600; font-size: 0.85rem)
+const BTN_FONT_SIZE: f32 = 13.6;
+// scratch-gui components/connection-modal/connection-modal.css:107-109 (.signal-bar width: 4px; border-radius: 4px; background: #DBDBDB)
+const SIGNAL_BAR_RADIUS: u8 = 4;
+const SIGNAL_BAR_INACTIVE: Color32 = Color32::from_rgb(0xDB, 0xDB, 0xDB);
 
 #[derive(Clone)]
 pub struct HardwareExtensionInfo {
@@ -194,7 +211,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     let rtl = rw_i18n::is_rtl();
     let screen = ctx.content_rect();
     let width = (MODAL_WIDTH + BORDER * 2.0).min((screen.width() - BORDER * 2.0).max(260.0));
-    let top = if screen.height() <= 600.0 { 40.0 } else { 100.0 };
+    let top = if screen.height() <= 600.0 {
+        TOP_MARGIN_COMPACT
+    } else {
+        TOP_MARGIN_DEFAULT
+    };
 
     let phase = state.modals.connection.phase;
     let scanning = state.modals.connection.scanning;
@@ -662,12 +683,13 @@ fn paint_peripheral_tile(
     rtl: bool,
     action: &mut Option<ModalAction>,
 ) {
-    let (tile, _) = ui.allocate_exact_size(vec2(width, 55.0), Sense::hover());
+    let (tile, _) = ui.allocate_exact_size(vec2(width, PERIPHERAL_TILE_HEIGHT), Sense::hover());
     ui.painter()
-        .rect_filled(tile, CornerRadius::same(4), pal.ui_white);
+        .rect_filled(tile, CornerRadius::same(PERIPHERAL_BTN_RADIUS), pal.ui_white);
 
     let connect_label = rw_i18n::t("gui.connection.connect", "Connect");
-    let btn_style = TextStyle::gui(13.6).bold();
+    // scratch-gui components/connection-modal/connection-modal.css:82-83 (font-weight: 600; font-size: 0.85rem)
+    let btn_style = TextStyle::gui(BTN_FONT_SIZE).weight(text::Weight::SemiBold);
     let btn_w = (text::measure(ui.ctx(), &connect_label, btn_style).x + 24.0).max(72.0);
     let btn_h = 34.0;
 
@@ -685,6 +707,7 @@ fn paint_peripheral_tile(
             ("conn-connect", idx),
             &connect_label,
             pal.looks_secondary,
+            PERIPHERAL_BTN_RADIUS,
             true,
             || {
                 *action = Some(ModalAction::Connect(peripheral.peripheral_id.clone()));
@@ -742,6 +765,7 @@ fn paint_peripheral_tile(
             ("conn-connect", idx),
             &connect_label,
             pal.looks_secondary,
+            PERIPHERAL_BTN_RADIUS,
             true,
             || {
                 *action = Some(ModalAction::Connect(peripheral.peripheral_id.clone()));
@@ -778,14 +802,19 @@ fn paint_peripheral_tile(
 }
 
 fn paint_rssi_meter(ui: &Ui, rect: Rect, lit_bars: usize, active_color: Color32) {
-    let inactive = Color32::from_rgb(0xDB, 0xDB, 0xDB);
+    // scratch-gui components/connection-modal/connection-modal.css:106-119 (.signal-bar)
     let heights = [0.25_f32, 0.50, 0.75, 1.0];
     for (i, frac) in heights.into_iter().enumerate() {
         let bar_h = rect.height() * frac;
         let x = rect.left() + i as f32 * 6.0;
         let bar = Rect::from_min_size(pos2(x, rect.bottom() - bar_h), vec2(4.0, bar_h));
-        let color = if i < lit_bars { active_color } else { inactive };
-        ui.painter().rect_filled(bar, CornerRadius::same(2), color);
+        let color = if i < lit_bars {
+            active_color
+        } else {
+            SIGNAL_BAR_INACTIVE
+        };
+        ui.painter()
+            .rect_filled(bar, CornerRadius::same(SIGNAL_BAR_RADIUS), color);
     }
 }
 
@@ -1008,6 +1037,7 @@ fn paint_bottom_area(
                 "conn-start-search",
                 &label,
                 pal.looks_secondary,
+                CONNECTION_BTN_RADIUS,
                 true,
                 || *action = Some(ModalAction::StartAutoScan),
             );
@@ -1067,6 +1097,7 @@ fn paint_bottom_area(
                 "conn-disconnect",
                 &disc_label,
                 theme.red_primary,
+                CONNECTION_BTN_RADIUS,
                 true,
                 || *action = Some(ModalAction::Disconnect),
             );
@@ -1076,6 +1107,7 @@ fn paint_bottom_area(
                 "conn-go-editor",
                 &editor_label,
                 pal.looks_secondary,
+                CONNECTION_BTN_RADIUS,
                 true,
                 || *action = Some(ModalAction::Cancel),
             );
@@ -1145,6 +1177,8 @@ fn paint_bottom_area(
 }
 
 fn paint_dots(ui: &Ui, center: egui::Pos2, phase: ConnectionPhase, theme: &Theme) {
+    // scratch-gui components/connection-modal/connection-modal.css:394-430
+    // .dots-holder padding: 0.25rem 0.1rem; border-radius: 1rem (pill 56x16, r=8); .dot 0.5rem (8px, r=4) margin: 0 0.3rem (pitch 17.6px)
     let (pill_bg, active_idx, success, error) = match phase {
         ConnectionPhase::Scanning
         | ConnectionPhase::AutoPreScan
@@ -1175,17 +1209,25 @@ fn paint_dots(ui: &Ui, center: egui::Pos2, phase: ConnectionPhase, theme: &Theme
 }
 
 fn measure_icon_button(ctx: &egui::Context, label: &str, has_icon: bool) -> f32 {
-    let text_w = text::measure(ctx, label, TextStyle::gui(13.6).bold()).x;
+    // scratch-gui components/connection-modal/connection-modal.css:303,307-308 (padding: 0.6rem 0.75rem; font-weight: 600; font-size: 0.85rem)
+    let text_w = text::measure(
+        ctx,
+        label,
+        TextStyle::gui(BTN_FONT_SIZE).weight(text::Weight::SemiBold),
+    )
+    .x;
     let icon_w = if has_icon { 22.0 } else { 0.0 };
     (text_w + icon_w + 24.0).max(80.0)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn paint_action_button(
     ui: &mut Ui,
     rect: Rect,
     id_salt: impl std::hash::Hash + std::fmt::Debug,
     label: &str,
     fill: Color32,
+    radius: u8,
     enabled: bool,
     on_click: impl FnOnce(),
 ) {
@@ -1194,13 +1236,14 @@ fn paint_action_button(
     if enabled {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     }
-    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(radius), fill);
     text::paint_aligned(
         ui.painter(),
         rect.center(),
         Align2::CENTER_CENTER,
         label,
-        TextStyle::gui(13.6).bold(),
+        TextStyle::gui(BTN_FONT_SIZE).weight(text::Weight::SemiBold),
         Color32::WHITE,
     );
     if enabled && resp.clicked() {
@@ -1222,11 +1265,14 @@ fn paint_icon_button(
     let resp = ui
         .interact(rect, ui.scope_id().with(id_salt), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
-    ui.painter().rect_filled(rect, CornerRadius::same(8), fill);
-    let style = TextStyle::gui(13.6).bold();
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(CONNECTION_BTN_RADIUS), fill);
+    // scratch-gui components/connection-modal/connection-modal.css:307-308 (font-weight: 600; font-size: 0.85rem)
+    let style = TextStyle::gui(BTN_FONT_SIZE).weight(text::Weight::SemiBold);
     if let Some((source, leading, flip_rtl)) = icon {
         let text_w = text::measure(ui.ctx(), label, style).x;
         let icon_s = 14.0;
+        // scratch-gui components/connection-modal/connection-modal.css:337,344 (margin: 0.5rem = 8px)
         let gap = 8.0;
         let total = icon_s + gap + text_w;
         let start_x = rect.center().x - total * 0.5;
@@ -1289,7 +1335,8 @@ fn paint_segmented_abort_button(
     pal: &Palette,
     rtl: bool,
 ) -> bool {
-    let style = TextStyle::gui(13.6).bold();
+    // scratch-gui components/connection-modal/connection-modal.css:304,307-308,324-334
+    let style = TextStyle::gui(BTN_FONT_SIZE).weight(text::Weight::SemiBold);
     let label_w = (text::measure(ui.ctx(), label, style).x + 24.0).max(110.0);
     let abort_w = 34.0;
     let total_w = label_w + 1.0 + abort_w;

@@ -52,11 +52,17 @@ pub fn show(
         Sense::click(),
     );
 
+    // scratch-gui components/tw-project-load-error/project-load-error.css:24-25 (max-width: 36rem = 576px; padding: 1rem = 16px)
     let max_col_w = (rect.width() - 32.0).clamp(160.0, 576.0);
-    let header_style = TextStyle::gui(24.0).bold().line_height(32.0);
-    let body_style = TextStyle::gui(14.0).line_height(21.0);
-    let link_style = TextStyle::gui(14.0).bold().line_height(21.0);
-    let btn_style = TextStyle::gui(14.0).bold().line_height(18.0);
+    // scratch-gui components/tw-project-load-error/project-load-error.css:29,37-40 (font-size: 1.5em = 24px; line-height: 1.5 -> 36px)
+    let header_style = TextStyle::gui(24.0).bold().line_height(36.0);
+    // scratch-gui css/typography.css:11 (p: 1rem = 16px) + project-load-error.css:29 (line-height: 1.5 -> 24px)
+    let body_style = TextStyle::gui(16.0).line_height(24.0);
+    // scratch-gui components/tw-project-load-error/project-load-error.css:42-47 (.link: font-weight: bold)
+    let link_style = TextStyle::gui(16.0).bold().line_height(24.0);
+    // scratch-gui components/tw-project-load-error/project-load-error.css:49-59 (.button: font-size: 0.875rem = 14px; font-weight: bold)
+    let btn_style = TextStyle::gui(14.0).bold().line_height(21.0);
+    // scratch-gui components/tw-project-load-error/project-load-error.css:34 (.body p { margin: 0.75rem 0; } = 12px)
     let gap = 12.0;
 
     enum Block {

@@ -13,14 +13,41 @@ use rw_theme::{
     text::{self, Overflow, TextStyle},
 };
 
-/// `$library-header-height` (3.125rem)
+/// `$library-header-height` = 3.125rem = 50px.
+// scratch-gui css/units.css:12, components/modal/modal.css:66
 pub const HEADER_HEIGHT: f32 = 50.0;
-/// `$space` (0.5rem)
+/// `$space` = 0.5rem = 8px.
+// scratch-gui css/units.css:4, components/modal/modal.css:25
 pub const SPACE: f32 = 8.0;
-/// `.modal-content` の border 幅
+/// `.modal-content { border: 4px solid $ui-white-transparent }`.
+// scratch-gui components/modal/modal.css:23
 pub const BORDER: f32 = 4.0;
-/// `.modal-content` の `margin-top`
+/// `.modal-content { margin: 100px auto }`.
+// scratch-gui components/modal/modal.css:21
 pub const TOP_MARGIN: f32 = 100.0;
+/// `@media (max-height: 600px) { .modal-content { margin: 50px auto } }`.
+// scratch-gui components/tw-settings-modal/settings-modal.css:18-21
+const COMPACT_TOP_MARGIN: f32 = 50.0;
+/// `.header-item { padding: 1rem }` = 16px.
+// scratch-gui components/modal/modal.css:81
+const HEADER_ITEM_PAD: f32 = 16.0;
+/// `.close-button.large { width: 1.75rem; height: 1.75rem; }` = 28px.
+// scratch-gui components/close-button/close-button.css:36-37
+const CLOSE_LARGE_SIZE: f32 = 28.0;
+/// `.close-button.large:hover { transform: scale(1.1, 1.1); }`.
+// scratch-gui components/close-button/close-button.css:19
+const CLOSE_HOVER_SCALE: f32 = 1.1;
+/// `.close-button.large { box-shadow: 0 0 0 2px }` / `:hover { box-shadow: 0 0 0 4px }`.
+// scratch-gui components/close-button/close-button.css:20,38
+const CLOSE_RING_DEFAULT: f32 = 2.0;
+const CLOSE_RING_HOVER: f32 = 4.0;
+/// `.large .close-icon { width: 0.75rem; height: 0.75rem; }` = 12px.
+// scratch-gui components/close-button/close-button.css:64-65
+const CLOSE_ICON_HALF: f32 = 6.0;
+/// `.checkbox:focus, .checkbox:active { box-shadow: 0 0 0 3px $looks-transparent }`.
+// scratch-gui components/tw-fancy-checkbox/checkbox.css:7,12,19
+const CHECKBOX_RADIUS: u8 = 4;
+const CHECKBOX_FOCUS_SPREAD: f32 = 3.0;
 
 /// scratch-gui の CSS 変数のうち `rw_theme::Theme` にまだ無いもの。
 #[derive(Clone, Copy, Debug)]
@@ -160,7 +187,7 @@ pub fn modal<R>(
     let top = if fullscreen {
         0.0
     } else if screen.height() <= 600.0 {
-        spec.top.min(40.0)
+        spec.top.min(COMPACT_TOP_MARGIN) // scratch-gui components/tw-settings-modal/settings-modal.css:18-21
     } else {
         spec.top
     };
@@ -363,30 +390,41 @@ pub fn modal<R>(
 
 /// 右上（RTL では左上）の × ボタン。`components/close-button/close-button.css` の `large`。
 pub fn close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str) -> bool {
+    // scratch-gui components/modal/modal.css:81 (padding: 1rem = 16px)
+    // + components/close-button/close-button.css:36 (width: 1.75rem = 28px -> radius 14px)
     let cx = if rw_i18n::is_rtl() {
-        header.left() + 16.0 + 14.0
+        header.left() + HEADER_ITEM_PAD + CLOSE_LARGE_SIZE * 0.5
     } else {
-        header.right() - 16.0 - 14.0
+        header.right() - HEADER_ITEM_PAD - CLOSE_LARGE_SIZE * 0.5
     };
     let button = Rect::from_center_size(pos2(cx, header.center().y), vec2(36.0, 36.0));
     let resp = ui
         .interact(button, ui.scope_id().with(id), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = resp.hovered();
-    let size = if hovered { 30.0 } else { 28.0 };
+    // scratch-gui components/close-button/close-button.css:19-20,36-38
+    let size = if hovered {
+        CLOSE_LARGE_SIZE * CLOSE_HOVER_SCALE
+    } else {
+        CLOSE_LARGE_SIZE
+    };
+    let ring_width = if hovered {
+        CLOSE_RING_HOVER
+    } else {
+        CLOSE_RING_DEFAULT
+    };
     let center = button.center();
     ui.painter()
-        .circle_filled(center, size / 2.0, pal.ui_black_transparent);
-    if hovered {
-        ui.painter().circle_stroke(
-            center,
-            size / 2.0 + 2.0,
-            Stroke::new(2.0, pal.ui_black_transparent),
-        );
-    }
+        .circle_filled(center, size * 0.5, pal.ui_black_transparent);
+    ui.painter().circle_stroke(
+        center,
+        size * 0.5 + ring_width * 0.5,
+        Stroke::new(ring_width, pal.ui_black_transparent),
+    );
 
     // icon--close.svg は「＋」で、CSS で 45° 回転される。12x12 の × を直接描く。
-    let r = 6.0;
+    // scratch-gui components/close-button/close-button.css:51,64-65
+    let r = CLOSE_ICON_HALF;
     let stroke = Stroke::new(2.0, pal.header_foreground);
     ui.painter()
         .line_segment([center + vec2(-r, -r), center + vec2(r, r)], stroke);
@@ -400,36 +438,33 @@ pub fn image_fit(ui: &Ui, rect: Rect, source: egui::ImageSource<'static>) {
     egui::Image::new(source).paint_at(ui, rect);
 }
 
-/// TurboWarp の丸いチェックボックス（`tw-fancy-checkbox/checkbox.css`）。
+/// TurboWarp の丸いチェックボックス（`tw-fancy-checkbox/checkbox.css:3-24`）。
 pub fn checkbox(ui: &mut Ui, rect: Rect, checked: bool, pal: &Palette, id: &str) -> bool {
     let resp = ui
         .interact(rect, ui.scope_id().with(id), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let stroke_color = if checked {
+    // scratch-gui components/tw-fancy-checkbox/checkbox.css:12,15-17
+    let stroke_color = if checked || resp.hovered() || resp.has_focus() || resp.is_pointer_button_down_on() {
         pal.looks_secondary
     } else {
         pal.ui_black_transparent
     };
     let fill = if checked {
-        pal.looks_secondary
+        pal.looks_secondary // scratch-gui components/tw-fancy-checkbox/checkbox.css:22
     } else {
         pal.input_background
     };
-    if resp.hovered() || resp.has_focus() {
+    // scratch-gui components/tw-fancy-checkbox/checkbox.css:18-20 (box-shadow: 0 0 0 3px $looks-transparent)
+    if resp.has_focus() || resp.is_pointer_button_down_on() {
         ui.painter().rect_filled(
-            rect.expand(2.0),
-            CornerRadius::same(5),
-            Color32::from_rgba_unmultiplied(
-                pal.looks_transparent.r(),
-                pal.looks_transparent.g(),
-                pal.looks_transparent.b(),
-                60,
-            ),
+            rect.expand(CHECKBOX_FOCUS_SPREAD),
+            CornerRadius::same(CHECKBOX_RADIUS + CHECKBOX_FOCUS_SPREAD as u8),
+            pal.looks_transparent,
         );
     }
     ui.painter().rect(
         rect,
-        CornerRadius::same(4),
+        CornerRadius::same(CHECKBOX_RADIUS),
         fill,
         Stroke::new(1.0, stroke_color),
         StrokeKind::Inside,
