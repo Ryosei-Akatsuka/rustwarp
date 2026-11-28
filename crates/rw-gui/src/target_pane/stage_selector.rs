@@ -156,6 +156,17 @@ pub fn show(
         Rect::from_min_size(Pos2::new(rect.center().x - 32.0, y), Vec2::new(64.0, 48.0));
     let thumb_inner = thumb_box.shrink(1.0);
     let count = stage.map(|s| s.costumes.len()).unwrap_or(0);
+    // `.costume-canvas` is an `<img>` with `width: 100%; max-width: 64px; max-height: 48px` and
+    // `box-sizing: border-box` (`stage-selector.css:85-95`), so the 64x48 box keeps a 1px border and
+    // the browser fits the costume into the 62x46 content box *preserving its aspect ratio*. A 4:3
+    // stage backdrop therefore paints 61.33x46 with a 0.33px margin on each side, not a stretched
+    // 62x46. The thumbnail texture is rasterized at the content-box size, so the aspect ratio has to
+    // come from the costume itself (scratch-vm `costume.size`, in pixels).
+    let aspect = stage
+        .and_then(|s| s.costumes.get(s.current_costume))
+        .and_then(|c| c.size)
+        .filter(|[w, h]| *w > 0.0 && *h > 0.0)
+        .map(|[w, h]| w / h);
     let source = stage.and_then(|s| thumbnails::source(state, &s.id, s.current_costume));
     if source.is_none() {
         painter.rect_filled(thumb_inner, CornerRadius::same(3), theme.ui_tertiary);
@@ -172,15 +183,11 @@ pub fn show(
         );
     }
     if let Some(source) = source {
-        // The reference is an `<img>` with `max-width: 64px; max-height: 48px` and `width: 100%`
-        // (`stage-selector.css:85-95`), so Chromium *preserves the costume aspect ratio* inside the
-        // 62x46 content box and leaves sub-pixel margins. Stretching the bitmap across the whole box
-        // paints 1-2 extra white columns, which is the entire dark-mode residual (the white backdrop
-        // is invisible against the light theme's white card).
+        // Fit the costume inside the 62x46 content box, as Chromium does for the `<img>`.
         let image = egui::Image::new(source).corner_radius(CornerRadius::same(3));
         match image.load_for_size(ui.ctx(), thumb_inner.size()) {
             Ok(egui::load::TexturePoll::Ready { texture }) => {
-                let fitted = fitted_thumbnail_rect(thumb_inner, texture.size);
+                let fitted = fitted_thumbnail_rect(thumb_inner, texture.size, aspect);
                 painter.image(
                     texture.id,
                     fitted,
@@ -365,12 +372,25 @@ pub fn show(
 /// `width: 100%; max-width: 64px; max-height: 48px` (`stage-selector.css:85-95`), so the browser
 /// scales the costume to fit the 62x46 content box and keeps the leftover margin. A 4:3 stage
 /// backdrop therefore lands at 61.33x46 instead of being stretched to 62x46.
-fn fitted_thumbnail_rect(box_rect: Rect, natural: Vec2) -> Rect {
-    if natural.x <= 0.0 || natural.y <= 0.0 {
+///
+/// The thumbnail texture itself is rasterized at the content-box size (`Image::load_for_size`), so
+/// `natural` cannot describe the costume ratio; `aspect` (from scratch-vm's `costume.size`) does.
+/// When no costume ratio is known the texture ratio is used, falling back to the full content box.
+fn fitted_thumbnail_rect(box_rect: Rect, natural: Vec2, aspect: Option<f32>) -> Rect {
+    let ratio = aspect
+        .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
+        .or_else(|| (natural.x > 0.0 && natural.y > 0.0).then(|| natural.x / natural.y));
+    let Some(ratio) = ratio else {
         return box_rect;
-    }
-    let scale = (box_rect.width() / natural.x).min(box_rect.height() / natural.y);
-    Rect::from_center_size(box_rect.center(), natural * scale)
+    };
+    let size = if box_rect.width() / ratio <= box_rect.height() {
+        // Width-limited: the costume is wide relative to the box.
+        Vec2::new(box_rect.width(), box_rect.width() / ratio)
+    } else {
+        // Height-limited: the costume is tall relative to the box.
+        Vec2::new(box_rect.height() * ratio, box_rect.height())
+    };
+    Rect::from_center_size(box_rect.center(), size)
 }
 
 #[cfg(test)]
@@ -446,9 +466,11 @@ mod tests {
         // 62x46 content box = the 64x48 `.costume-canvas` box minus its 1px border
         // (scratch-gui components/stage-selector/stage-selector.css:85-95).
         let content = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(62.0, 46.0));
+        // The thumbnail texture is rasterized at the content-box size, so its own ratio is useless.
+        let stretched = Vec2::new(62.0, 46.0);
 
         // A 4:3 stage backdrop must keep its ratio and centre inside the box, like the `<img>`.
-        let fitted = fitted_thumbnail_rect(content, Vec2::new(480.0, 360.0));
+        let fitted = fitted_thumbnail_rect(content, stretched, Some(480.0 / 360.0));
         assert!(
             (fitted.height() - 46.0).abs() < 1e-3,
             "4:3 backdrop should be height-limited, got {fitted:?}"
@@ -462,8 +484,8 @@ mod tests {
             "backdrop should be centred in the content box, got {fitted:?}"
         );
 
-        // A wide portrait (100x400) is still height-limited: 46/400 < 62/100.
-        let tall = fitted_thumbnail_rect(content, Vec2::new(100.0, 400.0));
+        // A tall costume is height-limited too: 46/400 < 62/100.
+        let tall = fitted_thumbnail_rect(content, stretched, Some(100.0 / 400.0));
         assert!(
             (tall.height() - 46.0).abs() < 1e-3,
             "tall costume should be height-limited, got {tall:?}"
@@ -474,7 +496,7 @@ mod tests {
         );
 
         // A very wide costume is width-limited instead (62/800 < 46/100).
-        let wide = fitted_thumbnail_rect(content, Vec2::new(800.0, 100.0));
+        let wide = fitted_thumbnail_rect(content, stretched, Some(800.0 / 100.0));
         assert!(
             (wide.width() - 62.0).abs() < 1e-3,
             "wide costume should be width-limited, got {wide:?}"
@@ -485,7 +507,7 @@ mod tests {
         );
 
         // Square backdrops are height-limited (46 < 62).
-        let square = fitted_thumbnail_rect(content, Vec2::new(64.0, 64.0));
+        let square = fitted_thumbnail_rect(content, stretched, Some(1.0));
         assert!(
             (square.height() - 46.0).abs() < 1e-3,
             "square should be height-limited, got {square:?}"
@@ -495,8 +517,19 @@ mod tests {
             "square should stay square, got {square:?}"
         );
 
-        // A degenerate texture size falls back to the full content box instead of panicking.
-        let fallback = fitted_thumbnail_rect(content, Vec2::ZERO);
+        // Without a costume ratio the texture ratio is used; a degenerate one keeps the full box.
+        let from_texture = fitted_thumbnail_rect(content, Vec2::new(31.0, 46.0), None);
+        assert!(
+            (from_texture.width() - 62.0).abs() < 1e-3 && (from_texture.height() - 46.0).abs() < 1e-3,
+            "texture ratio fallback should fill the 62x46 box, got {from_texture:?}"
+        );
+        let fallback = fitted_thumbnail_rect(content, Vec2::ZERO, None);
         assert_eq!(fallback, content, "degenerate size should return the content box");
+        // Signed, zero and negative ratios must also fall back instead of panicking.
+        assert_eq!(
+            fitted_thumbnail_rect(content, Vec2::ZERO, Some(0.0)),
+            content,
+            "zero ratio should return the content box"
+        );
     }
 }
