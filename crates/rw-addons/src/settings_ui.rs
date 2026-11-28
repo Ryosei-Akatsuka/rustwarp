@@ -140,7 +140,7 @@ impl SettingsPage {
         self.locale.set(locale);
         self.escape_consumed = false;
         let modal_open_before = self.dialog.is_some() || self.error.is_some();
-        let had_focus_before = ui.ctx().egui_wants_keyboard_input();
+        let had_focus_before = ui.ctx().text_edit_focused();
         if let Some(result) = state.platform.receive_import() {
             match result.and_then(|text| self.import(state.store, &text)) {
                 Ok(()) => {
@@ -160,16 +160,23 @@ impl SettingsPage {
         let header = Rect::from_min_size(area.min, vec2(area.width(), 54.0));
         ui.painter().add(colors.shadow.as_shape(header, 0));
         ui.painter().rect_filled(header, 0, theme.ui_secondary);
+        let resolve_hash = |query: String, locale: &Locale| {
+            manifest(&query).map_or(query.clone(), |addon| {
+                locale.addon(&addon.id, "name", &addon.name).to_owned()
+            })
+        };
         if !self.first_frame {
             self.search = state
                 .platform
                 .settings_search()
-                .map(|query| {
-                    manifest(&query).map_or(query.clone(), |addon| {
-                        self.locale.addon(&addon.id, "name", &addon.name).to_owned()
-                    })
-                })
+                .map(|query| resolve_hash(query, &self.locale))
                 .unwrap_or_default();
+        } else if let Some(query) = state.platform.take_hash_search() {
+            self.search = if query.is_empty() {
+                String::new()
+            } else {
+                resolve_hash(query, &self.locale)
+            };
         }
 
         let close_clicked = self.header(
@@ -277,7 +284,7 @@ impl SettingsPage {
         if !response.has_focus()
             && self.dialog.is_none()
             && self.error.is_none()
-            && !ui.ctx().egui_wants_keyboard_input()
+            && !ui.ctx().text_edit_focused()
         {
             let typed: String = ui.input(|input| {
                 if input.modifiers.ctrl || input.modifiers.command || input.modifiers.alt {
@@ -298,6 +305,14 @@ impl SettingsPage {
                 self.search.push_str(&typed);
                 platform.clear_search();
                 response.request_focus();
+                let mut state = TextEdit::load_state(ui.ctx(), search_id).unwrap_or_default();
+                let end = self.search.chars().count();
+                state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::one(
+                        egui::text::CCursor::new(end),
+                    )));
+                TextEdit::store_state(ui.ctx(), search_id, state);
             }
         }
         let button = Rect::from_min_size(search.right_top() - vec2(37.0, -1.0), vec2(36.0, 36.0));
@@ -323,17 +338,19 @@ impl SettingsPage {
         let text_width = text::measure_width(ui.ctx(), title, feedback_style);
         let feedback = Rect::from_min_size(
             search.right_top() + vec2(10.0, 1.0),
-            vec2(text_width + 32.0, 36.0),
+            vec2(text_width + 38.0, 36.0),
         );
         if ui
             .put(
                 feedback,
                 Button::new(RichText::new(title).size(12.0).strong().color(colors.text))
+                    .wrap_mode(egui::TextWrapMode::Extend)
                     .fill(colors.theme.ui_secondary)
                     .stroke(colors.border())
                     .corner_radius(4)
                     .min_size(feedback.size()),
             )
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
             ui.ctx().open_url(egui::OpenUrl::new_tab(
@@ -697,7 +714,7 @@ impl SettingsPage {
                         }
                     }
                     for row in rows {
-                        ui.horizontal(|ui| {
+                        ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
                             ui.spacing_mut().item_spacing = vec2(gap, 0.0);
                             for setting in row {
                                 ui.push_id(&setting.id, |ui| {
@@ -814,23 +831,42 @@ impl SettingsPage {
                             }
                         }
                         SettingKind::Select => {
-                            for choice in &setting.potential_values {
+                            let count = setting.potential_values.len();
+                            for (idx, choice) in setting.potential_values.iter().enumerate() {
                                 let key = format!(
                                     "settings-select-{}-{}",
                                     setting.id,
                                     display_value(&choice.id)
                                 );
                                 let label = self.locale.addon(&addon.id, &key, &choice.name);
-                                let mut button =
-                                    button_text(label, colors).min_size(vec2(0.0, 35.0));
-                                if choice.id == value {
-                                    button = Button::new(
+                                let radius = CornerRadius {
+                                    nw: if idx == 0 { 4 } else { 0 },
+                                    sw: if idx == 0 { 4 } else { 0 },
+                                    ne: if idx + 1 == count { 4 } else { 0 },
+                                    se: if idx + 1 == count { 4 } else { 0 },
+                                };
+                                let button = if choice.id == value {
+                                    Button::new(
                                         RichText::new(label).size(13.33).color(Color32::WHITE),
                                     )
+                                    .wrap_mode(egui::TextWrapMode::Extend)
                                     .fill(colors.theme.looks_secondary)
-                                    .min_size(vec2(0.0, 35.0));
-                                }
-                                if ui.add(button).clicked() {
+                                    .stroke(Stroke::new(1.0, colors.theme.looks_secondary))
+                                    .corner_radius(radius)
+                                    .min_size(vec2(0.0, 35.0))
+                                } else {
+                                    Button::new(colors.text(label, 13.33))
+                                        .wrap_mode(egui::TextWrapMode::Extend)
+                                        .fill(colors.theme.ui_secondary)
+                                        .stroke(colors.border())
+                                        .corner_radius(radius)
+                                        .min_size(vec2(0.0, 35.0))
+                                };
+                                if ui
+                                    .add(button)
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
                                     update = Some(choice.id.clone());
                                 }
                             }
@@ -1039,11 +1075,23 @@ impl SettingsPage {
     }
 
     fn dialogs(&mut self, ui: &Ui, store: &mut SettingsStore, colors: &Colors<'_>) {
+        let modal_frame = Frame::popup(ui.style())
+            .fill(colors.page)
+            .stroke(colors.border())
+            .corner_radius(8)
+            .inner_margin(Margin::same(16))
+            .shadow(colors.shadow);
         if let Some(error) = &self.error {
-            let outcome =
-                egui::Modal::new(ui.scope_id().with("addon-settings-error")).show(ui.ctx(), |ui| {
+            let outcome = egui::Modal::new(ui.scope_id().with("addon-settings-error"))
+                .frame(modal_frame)
+                .show(ui.ctx(), |ui| {
+                    ui.set_min_width(300.0);
                     ui.label(colors.text(error, 14.0));
-                    ui.button("OK").clicked()
+                    ui.add_space(12.0);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.add(button_text("OK", colors)).clicked()
+                    })
+                    .inner
                 });
             if outcome.inner || outcome.should_close() {
                 self.error = None;
@@ -1051,34 +1099,56 @@ impl SettingsPage {
             return;
         }
         let Some(dialog) = &self.dialog else { return };
-        let outcome =
-            egui::Modal::new(ui.scope_id().with("addon-settings-confirm")).show(ui.ctx(), |ui| {
+        let outcome = egui::Modal::new(ui.scope_id().with("addon-settings-confirm"))
+            .frame(modal_frame)
+            .show(ui.ctx(), |ui| {
+                ui.set_min_width(340.0);
+                ui.set_max_width(460.0);
                 match dialog {
                     Dialog::ResetAll => {
-                        ui.label(self.locale.label("confirmResetAll"));
+                        ui.label(colors.text(self.locale.label("confirmResetAll"), 14.0));
                     }
                     Dialog::Danger(_) => {
-                        ui.label(self.locale.label("enableDangerous"));
+                        ui.label(colors.text(self.locale.label("enableDangerous"), 14.0));
                     }
                     Dialog::Import | Dialog::Export => {
                         let export = matches!(dialog, Dialog::Export);
-                        ui.heading(self.locale.label(if export { "export" } else { "import" }));
+                        ui.label(
+                            colors
+                                .text(self.locale.label(if export { "export" } else { "import" }), 16.0)
+                                .strong(),
+                        );
+                        ui.add_space(8.0);
                         ui.add(
                             TextEdit::multiline(&mut self.json)
                                 .desired_rows(10)
-                                .desired_width(420.0),
+                                .desired_width(420.0)
+                                .text_color(colors.text),
                         );
                     }
                 }
-                ui.horizontal(|ui| {
-                    let cancel = ui.button("Cancel").clicked();
+                ui.add_space(12.0);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
+                    let accept_label = match dialog {
+                        Dialog::ResetAll => self.locale.label("resetAll"),
+                        Dialog::Danger(_) => "Enable",
+                        Dialog::Import => self.locale.label("import"),
+                        Dialog::Export => "Copy",
+                    };
                     let accept = ui
-                        .button(match dialog {
-                            Dialog::ResetAll => self.locale.label("resetAll"),
-                            Dialog::Danger(_) => "Enable",
-                            Dialog::Import => self.locale.label("import"),
-                            Dialog::Export => "Copy",
-                        })
+                        .add(
+                            Button::new(RichText::new(accept_label).size(14.0).color(Color32::WHITE))
+                                .fill(colors.theme.looks_secondary)
+                                .stroke(Stroke::NONE)
+                                .corner_radius(4)
+                                .min_size(vec2(0.0, 32.0)),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked();
+                    let cancel = ui
+                        .add(button_text("Cancel", colors))
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
                         .clicked();
                     (cancel, accept)
                 })

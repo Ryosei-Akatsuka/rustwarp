@@ -35,6 +35,10 @@ impl Platform {
         Some(self.search.clone()).filter(|search| !search.is_empty())
     }
 
+    pub fn take_hash_search(&self) -> Option<String> {
+        None
+    }
+
     pub fn clear_search(&self) {}
     pub fn bind_context(&self, _: &egui::Context) {}
 
@@ -94,8 +98,10 @@ mod web {
         capabilities: Capabilities,
         context: Rc<RefCell<Option<egui::Context>>>,
         imported: Rc<RefCell<Option<Result<String, String>>>>,
+        pending_hash: Rc<RefCell<Option<String>>>,
         on_change: Option<Closure<dyn FnMut(MessageEvent)>>,
         on_pagehide: Option<Closure<dyn FnMut(web_sys::Event)>>,
+        on_hashchange: Option<Closure<dyn FnMut(web_sys::Event)>>,
         cached_poll: RefCell<Option<(JsValue, Function)>>,
     }
 
@@ -183,6 +189,29 @@ mod web {
                 );
                 self.on_pagehide = Some(pagehide);
             }
+            {
+                let pending_hash = self.pending_hash.clone();
+                let context = self.context.clone();
+                let hashchange: Closure<dyn FnMut(web_sys::Event)> =
+                    Closure::new(move |_event: web_sys::Event| {
+                        let query = web_sys::window()
+                            .and_then(|w| w.location().hash().ok())
+                            .and_then(|hash| {
+                                let raw = hash.strip_prefix('#').unwrap_or("");
+                                js_sys::decode_uri_component(raw).ok()?.as_string()
+                            })
+                            .unwrap_or_default();
+                        *pending_hash.borrow_mut() = Some(query);
+                        if let Some(ctx) = context.borrow().as_ref() {
+                            ctx.request_repaint();
+                        }
+                    });
+                let _ = window.add_event_listener_with_callback(
+                    "hashchange",
+                    hashchange.as_ref().unchecked_ref(),
+                );
+                self.on_hashchange = Some(hashchange);
+            }
             self.stored()
                 .unwrap_or_else(|| SettingsStore::new(capabilities))
         }
@@ -213,6 +242,10 @@ mod web {
             let hash = web_sys::window()?.location().hash().ok()?;
             let raw = hash.strip_prefix('#')?;
             js_sys::decode_uri_component(raw).ok()?.as_string()
+        }
+
+        pub fn take_hash_search(&self) -> Option<String> {
+            self.pending_hash.borrow_mut().take()
         }
 
         pub fn clear_search(&self) {
