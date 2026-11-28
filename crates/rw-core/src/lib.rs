@@ -365,6 +365,7 @@ impl Default for AppState {
             thumbnail_project_gen: 0,
             next_thumbnail_gen: 0,
             modals: Modals::default(),
+            project_load_error: None,
         }
     }
 }

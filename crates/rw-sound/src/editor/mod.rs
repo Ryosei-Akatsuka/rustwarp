@@ -1537,7 +1537,12 @@ impl Editor {
             && ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
         if escaped {
             if let Some(loaded) = &self.loaded {
-                self.name_buffer.clone_from(&loaded.name);
+                let display = if self.folders_enabled {
+                    split_folder_name(&loaded.name).1
+                } else {
+                    loaded.name.as_str()
+                };
+                self.name_buffer = display.to_owned();
             }
             self.name_input_active = false;
             return None;
