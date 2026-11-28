@@ -379,7 +379,15 @@ try {
     await page.mouse.down();
     await page.mouse.move(bounds.x + 52, bounds.y + 38, {steps: 4});
     await page.mouse.up();
-    assert.ok((await monitor.boundingBox()).x >= bounds.x + 39);
+    // The monitor position is applied on a later frame after mouseup; poll instead of
+    // reading it once (this single read flaked on CI).
+    let movedX = null;
+    for (let i = 0; i < 40; i++) {
+        movedX = (await monitor.boundingBox()).x;
+        if (movedX >= bounds.x + 39) break;
+        await page.waitForTimeout(50);
+    }
+    assert.ok(movedX >= bounds.x + 39, `monitor drag: x ${movedX} < ${bounds.x + 39}`);
     const item = label => page.getByRole('menuitem', {name: label, exact: true});
     await monitor.click({button: 'right'});
     await item('large readout').click();
