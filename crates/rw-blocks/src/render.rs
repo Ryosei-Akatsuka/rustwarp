@@ -636,15 +636,15 @@ fn svg_baseline_offset(style: TextStyle, scale: f32, baseline: &str) -> Option<f
         Some(label)
     };
     let alphabetic = make_label("alphabetic")?;
-    let middle = make_label("middle")?;
+    let aligned = make_label(baseline)?;
     call(&body, "appendChild", [svg.clone()])?;
     let top = |label: &JsValue| {
         let extent = call(label, "getExtentOfChar", [0.into()])?;
         property(&extent, "y")?.as_f64()
     };
     let baseline = top(&alphabetic)
-        .zip(top(&middle))
-        .and_then(|(alphabetic, middle)| svg_baseline_delta(alphabetic, middle));
+        .zip(top(&aligned))
+        .and_then(|(alphabetic, aligned)| svg_baseline_delta(alphabetic, aligned));
     let _ = call(&svg, "remove", []);
     baseline
 }
@@ -754,6 +754,58 @@ pub(crate) fn paint_text(
     }
     let layout = text::layout(painter.ctx(), value, style, Overflow::Visible);
     layout.paint(painter, align.anchor_size(at, layout.size).min, color);
+}
+
+/// The flyout anchors text at its authored box midpoint with the SVG central
+/// baseline (scratch-blocks/core/flyout_button.js:206-222).
+pub(crate) fn paint_flyout_text(
+    painter: &Painter,
+    at: Pos2,
+    value: &str,
+    world_style: TextStyle,
+    zoom: f32,
+    color: Color32,
+) {
+    if value.is_empty() {
+        return;
+    }
+    let style = TextStyle {
+        size: world_style.size * zoom,
+        ..world_style
+    };
+    let ctx = painter.ctx();
+    let layout = text::layout(ctx, value, style, Overflow::Visible);
+    let Some(line) = layout.lines.first() else {
+        return;
+    };
+    if layout.lines.len() != 1 {
+        layout.paint(
+            painter,
+            Align2::CENTER_CENTER.anchor_size(at, layout.size).min,
+            color,
+        );
+        return;
+    }
+    let centered = line.baseline - line.height * 0.5;
+    #[cfg(target_arch = "wasm32")]
+    let centered = {
+        let id = egui::Id::new((
+            "flyout central baseline",
+            world_style.font,
+            world_style.weight,
+            world_style.size.to_bits(),
+            zoom.to_bits(),
+        ));
+        let cached = ctx.data(|d| d.get_temp::<Option<f32>>(id));
+        let offset = cached.unwrap_or_else(|| {
+            let offset = svg_baseline_offset(world_style, zoom, "central");
+            ctx.data_mut(|d| d.insert_temp(id, offset));
+            offset
+        });
+        offset.map_or(centered, |offset| offset * zoom)
+    };
+    let baseline = pos2(at.x - line.width * 0.5, at.y + centered);
+    text::paint_baseline(painter, baseline, value, style, color);
 }
 
 macro_rules! media_files {
@@ -2170,7 +2222,8 @@ fn build_text_batch(
                         size: f32::from_bits(item.key.font_size_bits),
                         ..item.style
                     };
-                    svg_middle_baseline(world_style, raster_scale).map(|offset| offset * raster_scale)
+                    svg_baseline_offset(world_style, raster_scale, "middle")
+                        .map(|offset| offset * raster_scale)
                 });
             let baseline_from_center = svg_baseline.unwrap_or_else(|| {
                 let sample_style = TextStyle {
