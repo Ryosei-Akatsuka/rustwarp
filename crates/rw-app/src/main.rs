@@ -6,31 +6,14 @@
 //! WebView, Electron, or CEF dependency.
 
 #[cfg(not(target_arch = "wasm32"))]
-mod native_cloud;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_host;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_media;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_monitors;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_projects;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_restore;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_settings;
-#[cfg(not(target_arch = "wasm32"))]
-mod native_smoke_fixture;
-
-#[cfg(not(target_arch = "wasm32"))]
 mod desktop {
     use std::path::PathBuf;
     use std::time::Instant;
 
-    use crate::native_host::{
+    use rw_app::native_host::{
         DesktopNativeRuntime, DesktopRuntimeHandle, DesktopStagePresenter, run_smoke_sb3,
     };
-    use crate::native_projects;
+    use rw_app::native_projects;
 
     #[derive(Clone, Debug, Default)]
     struct CliArgs {

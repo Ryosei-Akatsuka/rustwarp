@@ -523,6 +523,58 @@ impl DesktopRuntimeState {
         interval
     }
 
+    /// Immutable access to the embedded V8 `scratch-vm` for harness diagnostics.
+    pub fn vm(&self) -> &NativeRuntime {
+        &self.vm
+    }
+
+    /// Mutable access to the embedded V8 `scratch-vm` (used by the verification harness to
+    /// inspect variables and thread counts).
+    pub fn vm_mut(&mut self) -> &mut NativeRuntime {
+        &mut self.vm
+    }
+
+    /// Advance `frames` VM ticks without the wall-clock frame limiter, polling events after each
+    /// one so queued `Event`s (and monitor/target updates) are drained the way `tick_frame` does.
+    /// Returns every event produced, in order.
+    pub fn step_frames(&mut self, frames: u32) -> Result<Vec<Event>, String> {
+        let mut events = Vec::new();
+        for _ in 0..frames {
+            self.step_frame().map_err(|err| err.to_string())?;
+            events.extend(self.poll_events());
+        }
+        Ok(events)
+    }
+
+    /// Block until an in-flight remote project download has been applied (or failed), stepping the
+    /// VM so `poll_remote_load` runs. Returns the events observed while waiting.
+    ///
+    /// Mirrors the editor's frame loop: the desktop shell polls the loader thread once per frame.
+    pub fn wait_for_remote_load(&mut self, timeout: Duration) -> Result<Vec<Event>, String> {
+        let deadline = Instant::now() + timeout;
+        let mut events = Vec::new();
+        while self.remote_load.is_some() {
+            self.poll_remote_load();
+            events.append(&mut self.pending_events);
+            if self.remote_load.is_none() {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err("Timed out waiting for the remote project download".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // Surface the load result: `poll_remote_load` pushes ProjectLoadEnd / ProjectLoadError.
+        if let Some(Event::ProjectLoadError { message, .. }) = events
+            .iter()
+            .rev()
+            .find(|event| matches!(event, Event::ProjectLoadError { .. }))
+        {
+            return Err(message.clone());
+        }
+        Ok(events)
+    }
+
     /// Render the current stage frame to an RGBA8 pixel buffer `(width, height, pixels)`.
     pub fn render_stage_rgba(&mut self) -> (u32, u32, Vec<u8>) {
         let [w, h] = self.vm.stage_renderer().native_size();
@@ -1324,6 +1376,63 @@ impl DesktopNativeRuntime {
     #[allow(dead_code)]
     pub fn step_frame(&mut self) -> Result<usize, NativeError> {
         self.inner.borrow_mut().step_frame()
+    }
+
+    /// Advance `frames` ticks and return every event observed (polled after each tick).
+    #[allow(dead_code)]
+    pub fn step_frames(&mut self, frames: u32) -> Result<Vec<rw_core::Event>, String> {
+        self.inner.borrow_mut().step_frames(frames)
+    }
+
+    /// Poll the background remote-project loader until it settles.
+    #[allow(dead_code)]
+    pub fn wait_for_remote_load(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> Result<Vec<rw_core::Event>, String> {
+        self.inner.borrow_mut().wait_for_remote_load(timeout)
+    }
+
+    /// Access the embedded runtime for harness inspection (variables, thread counts, eval).
+    #[allow(dead_code)]
+    pub fn vm_mut<R>(&mut self, f: impl FnOnce(&mut NativeRuntime) -> R) -> R {
+        let mut state = self.inner.borrow_mut();
+        f(&mut state.vm)
+    }
+
+    /// Evaluate a JS expression with `(vm, runtime)` in scope and return its JSON value.
+    #[allow(dead_code)]
+    pub fn eval_json(&mut self, expr: &str) -> Result<serde_json::Value, NativeError> {
+        self.with_state_mut(|state| state.vm.eval_json(expr))
+    }
+
+    /// Read a Stage variable (or list) by name.
+    #[allow(dead_code)]
+    pub fn stage_variable(&mut self, name: &str) -> Result<serde_json::Value, NativeError> {
+        self.with_state_mut(|state| state.vm.get_variable(None, name))
+    }
+
+    /// Number of live `scratch-vm` threads.
+    #[allow(dead_code)]
+    pub fn active_threads(&mut self) -> Result<usize, NativeError> {
+        self.with_state_mut(|state| state.vm.active_thread_count())
+    }
+
+    /// Whether TurboWarp's JS compiler is active.
+    #[allow(dead_code)]
+    pub fn compiler_enabled(&mut self) -> Result<bool, NativeError> {
+        self.with_state_mut(|state| state.vm.compiler_enabled())
+    }
+
+    /// `(drawable count, skin count)` in the Rust stage renderer.
+    #[allow(dead_code)]
+    pub fn renderer_counts(&mut self) -> (usize, usize) {
+        self.with_state_mut(|state| {
+            (
+                state.vm.stage_renderer().drawable_count(),
+                state.vm.stage_renderer().skin_count(),
+            )
+        })
     }
 
     #[allow(dead_code)]

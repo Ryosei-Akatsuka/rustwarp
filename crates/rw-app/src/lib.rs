@@ -34,6 +34,27 @@ mod url_params;
 #[cfg(target_arch = "wasm32")]
 mod web_assets;
 
+// Pure-native desktop host (embedded V8 + TurboWarp `scratch-vm`, `rw-stage-render`, remote
+// project loading, cloud variables, restore points). Exposed from the library so the CLI binary
+// (`src/main.rs`), the `paper_minecraft` example harness, and integration tests all drive exactly
+// the same code path the desktop editor uses.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_cloud;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_host;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_media;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_monitors;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_projects;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_restore;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_settings;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_smoke_fixture;
+
 use rw_gui::asset_list::{self, AssetKind};
 use rw_gui::backpack::{self, Backpack, Kind as BackpackKind};
 use rw_gui::stage_header::icons::{self, Filter, Icon};
