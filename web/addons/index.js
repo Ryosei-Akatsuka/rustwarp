@@ -254,8 +254,8 @@ export function installAddons(vm, host) {
                 return;
             }
             let delta = 0;
-            if (event.key === "ArrowLeft" || event.key === "ArrowUp") delta = -1;
-            else if (event.key === "ArrowRight" || event.key === "ArrowDown") delta = 1;
+            if (event.key === "ArrowLeft") delta = -1;
+            else if (event.key === "ArrowRight") delta = 1;
             if (delta !== 0) {
                 event.preventDefault();
                 event.stopImmediatePropagation();
