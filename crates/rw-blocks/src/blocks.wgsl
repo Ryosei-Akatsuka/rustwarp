@@ -9,6 +9,8 @@ struct View {
     grid_pan: vec2<f32>,
     grid_zoom: f32,
     snap_text: f32,
+    grid_workspace: vec4<f32>,
+    grid_flyout: vec4<f32>,
 }
 
 @group(0) @binding(0) var<uniform> view: View;
@@ -130,7 +132,15 @@ fn overlap1d(d: f32, half_extent: f32, half_px: f32) -> f32 {
         discard;
     }
     let fade = clamp((spacing - 2.0) / 4.0, 0.0, 1.0);
-    let c = view.grid_color * (cov * fade);
+    let coverage = cov * fade;
+    if view.grid_flyout.a > 0.0 {
+        // Compose the dot onto the workspace before the .8-opacity SVG
+        // flyout path (scratch-blocks/core/css.js:748-751).
+        let workspace = mix(view.grid_workspace.rgb, view.grid_color.rgb, coverage);
+        let flyout = mix(workspace, view.grid_flyout.rgb, view.grid_flyout.a);
+        return to_target_color(vec4<f32>(flyout, 1.0));
+    }
+    let c = view.grid_color * coverage;
     return to_target_color(c);
 }
 

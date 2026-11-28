@@ -36,12 +36,51 @@ use dropdown::{Entry, MenuStyle};
 
 const STATE_ID: &str = "rw_menu_bar_state";
 const TITLE_ID: &str = "rw_menu_bar_title";
-const GAP: f32 = metrics::SPACE; // 0.5rem
-const TITLE_FONT_SIZE: f32 = 12.8; // .8rem
-const TITLE_MAX_WIDTH: f32 = 12.0 * REM; // $menu-bar-item-max-width
-/// `$project-title-inactive` = rgba(255,255,255,.25)
+/// `$space` = 0.5rem = 8px (scratch-gui css/units.css:4, components/menu-bar/menu-bar.css:10,43,91).
+const GAP: f32 = metrics::SPACE;
+/// `.file-group .menu-bar-item { padding: 0 0.5rem }` (scratch-gui components/menu-bar/menu-bar.css:94-96).
+const BAR_ITEM_PAD_X: f32 = 0.5 * REM;
+/// Menu bar icon `<img width={20} height={20}>` (scratch-gui components/menu-bar/menu-bar.jsx:504-505,573-574,728-729,896-897,916-917, settings-menu.jsx:38-39).
+const BAR_ICON_SIZE: f32 = 20.0;
+/// `.collapsible-label { margin: 0 .25rem }` & `.dropdown-label` start margin (scratch-gui components/menu-bar/menu-bar.css:218-220, settings-menu.css:35,39).
+const BAR_LABEL_MARGIN_X: f32 = 0.25 * REM;
+/// `.dropdown-label { margin: 0 0.5rem 0 0.25rem }` end margin (scratch-gui components/menu-bar/settings-menu.css:35,39).
+const SETTINGS_LABEL_MARGIN_END: f32 = 0.5 * REM;
+/// Dropdown caret `<img width={8} height={5}>` (scratch-gui components/menu-bar/menu-bar.jsx:510-511,586-587,741-742, settings-menu.jsx:51-52).
+const CARET_WIDTH: f32 = 8.0;
+const CARET_HEIGHT: f32 = 5.0;
+/// `@media only screen and (max-width: 1124px)` hides `.collapsible-label` & `.dropdown-label`
+/// (scratch-gui components/menu-bar/menu-bar.css:222-225, settings-menu.css:65-69).
+const COLLAPSE_LABELS_MAX_WIDTH: f32 = 1124.0;
+/// `.divider { height: 34px }` (scratch-gui components/menu-bar/menu-bar.css:114-116).
+const DIVIDER_HEIGHT: f32 = 34.0;
+const DIVIDER_WIDTH: f32 = 1.0; // scratch-gui components/divider/divider.css:4
+/// Blink's styled_stroke_data.cc:40-74 fits seven 3px dashes on a 34px edge.
+/// Six adjusted gaps are closer to the preferred 2px gap than seven would be.
+const DIVIDER_DASH_LEN: f32 = 3.0 * DIVIDER_WIDTH;
+const DIVIDER_DASH_GAP: f32 = (DIVIDER_HEIGHT - 7.0 * DIVIDER_DASH_LEN) / 6.0;
+/// `.outlined-button { padding-left: .75rem; padding-right: .75rem }` (scratch-gui components/button/button.css:10-11).
+const BUTTON_PAD_X: f32 = 0.75 * REM;
+/// `[dir="ltr"] .icon { margin-right: .5rem }` (scratch-gui components/button/button.css:19-25).
+const BUTTON_ICON_GAP: f32 = 0.5 * REM;
+/// `.community-button-icon { height: 1.25rem }` + `iconWidth={20} iconHeight={20}`
+/// (scratch-gui components/menu-bar/community-button.css:8, community-button.jsx:21-22, tw-see-inside.css:10, tw-see-inside.jsx:21-22).
+const COMMUNITY_ICON_SIZE: f32 = 1.25 * REM;
+/// `.feedback-button { height: 34px }` (scratch-gui components/menu-bar/menu-bar.css:108-112).
+const FEEDBACK_BUTTON_HEIGHT: f32 = 34.0;
+/// `.title-field { font-size: .8rem }` (scratch-gui components/menu-bar/project-title-input.css:26).
+const TITLE_FONT_SIZE: f32 = 0.8 * REM;
+/// `$menu-bar-item-max-width` = 12rem (scratch-gui css/units.css:29, components/menu-bar/menu-bar.css:78).
+const TITLE_MAX_WIDTH: f32 = 12.0 * REM;
+const TITLE_MIN_WIDTH: f32 = 2.0 * REM; // scratch-gui components/menu-bar/menu-bar.css:82-85
+const INLINE_MESSAGE_PAD_X: f32 = 0.5 * REM; // scratch-gui components/alerts/inline-message.css:11
+const SAVE_STATUS_PAD_X: f32 = 0.5 * REM; // scratch-gui components/menu-bar/save-status.css:5
+/// `$project-title-inactive` = rgba(255,255,255,.25) (scratch-gui css/colors.css).
 const WHITE_25: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 64);
 const FEEDBACK_URL: &str = "https://github.com/rbstxt/rustwarp";
+/// `.author-info { margin-left: .25rem; margin-right: .6875rem }` (scratch-gui components/menu-bar/menu-bar.css:118-121).
+const AUTHOR_MARGIN_LEFT: f32 = 0.25 * REM;
+const AUTHOR_MARGIN_RIGHT: f32 = 0.6875 * REM;
 /// `$menu-bar-button-size` = 2rem (scratch-gui css/units.css:14, components/menu-bar/user-avatar.css:5-6).
 const AUTHOR_AVATAR_SIZE: f32 = 2.0 * REM;
 /// `.avatar { margin-right: .5625rem }` (scratch-gui components/menu-bar/author-info.css:13).
@@ -289,106 +328,103 @@ fn show_mode(
     let fg = theme.menu_bar_foreground;
     use rw_addons::{Addons, theme::MenuLabels};
     let settings = Addons::settings_for(&ctx);
-    let custom_menu_bar = settings.as_ref().is_some_and(|s| s.enabled("custom-menu-bar"));
-    let labels_mode = settings.as_ref().map_or(MenuLabels::Both, |settings| settings.menu_labels(bar_rect.width()));
-    let show_icons = labels_mode != MenuLabels::Labels;
-    // Contradiction #2: upstream menu-bar.css:222 collapses labels to icons-only at <= 1124px.
-    let show_labels = if custom_menu_bar {
-        labels_mode != MenuLabels::Icons
-    } else {
-        labels_mode != MenuLabels::Icons && bar_rect.width() > 1124.0
-    };
-    let show_feedback = settings.as_ref().is_none_or(|settings| !settings.enabled("tw-remove-feedback"));
+    let labels_mode = settings.as_ref().map_or(MenuLabels::Both, |settings| {
+        settings.menu_labels(bar_rect.width())
+    });
+    // At the menu bar breakpoint, both the default UI and the addon collapse to icons.
+    // scratch-gui components/menu-bar/menu-bar.css:222-225, settings-menu.css:65-69.
+    let show_labels =
+        labels_mode != MenuLabels::Icons && bar_rect.width() > COLLAPSE_LABELS_MAX_WIDTH;
+    let labels_only = labels_mode == MenuLabels::Labels;
+    let show_feedback = settings
+        .as_ref()
+        .is_none_or(|settings| !settings.enabled("tw-remove-feedback"));
 
     // ---- メニュー項目 -------------------------------------------------------
-    let mut labels = vec![
-        (
-            BarKind::Settings,
-            rw_i18n::t("gui.menuBar.settings", "Settings"),
-        ),
-        (BarKind::File, rw_i18n::t("gui.menuBar.file", "File")),
-        (BarKind::Edit, rw_i18n::t("gui.menuBar.edit", "Edit")),
-        (BarKind::Addons, rw_i18n::t("tw.menuBar.addons", "Addons")),
-        (
-            BarKind::Advanced,
-            rw_i18n::t("tw.menuBar.advanced", "Advanced"),
-        ),
-    ];
-    let mut icons = vec![
-        Icon::Settings,
-        Icon::File,
-        Icon::Edit,
-        Icon::Addons,
-        Icon::Advanced,
-    ];
-    let mut has_caret = vec![true, true, true, false, false];
-    // `.file-group .menu-bar-item { padding: 0 0.5rem }` とラベルの左右マージン。
-    let mut label_margin_right = vec![8.0, 4.0, 4.0, 4.0, 4.0];
     let show_compiler_errors =
         !state.compile_errors.is_empty() || crate::is_pixel_state(&ctx, "menu-compiler-errors");
-    if show_compiler_errors {
-        labels.insert(0, (BarKind::Compiler, String::new()));
-        icons.insert(0, Icon::Compiler);
-        has_caret.insert(0, !state.compile_errors.is_empty());
-        label_margin_right.insert(0, 0.0);
-    }
-
-    let mut bar_items: Vec<(BarKind, Rect)> = Vec::with_capacity(6);
-    let mut labels_and_widths: Vec<(BarKind, &String, f32)> = Vec::with_capacity(6);
-    let mut items_span = 0.0;
-    for (index, (kind, label)) in labels.iter().enumerate() {
-        let has_label = show_labels && *kind != BarKind::Compiler;
-        let width = 8.0
-            + if show_icons { 20.0 } else { 0.0 }
-            + if show_icons && has_label { 4.0 } else { 0.0 }
-            + if has_label {
-                text_width(&ctx, label) + label_margin_right[index]
-            } else {
-                0.0
-            }
-            + if has_caret[index] { 8.0 } else { 0.0 }
-            + 8.0;
-        labels_and_widths.push((*kind, label, width));
-        items_span += width + GAP;
-    }
-    if rtl {
-        let mut cursor = bar_rect.right();
-        for (kind, _label, width) in &labels_and_widths {
-            let rect = Rect::from_min_size(
-                Pos2::new(cursor - *width, bar_rect.top()),
-                Vec2::new(*width, bar_rect.height()),
-            );
-            bar_items.push((*kind, rect));
-            cursor -= *width + GAP;
-        }
+    let (start, direction, text_align) = if rtl {
+        (bar_rect.right(), -1.0, Align2::RIGHT_CENTER)
     } else {
-        let mut cursor = bar_rect.left();
-        for (kind, _label, width) in &labels_and_widths {
-            let rect = Rect::from_min_size(
-                Pos2::new(cursor, bar_rect.top()),
-                Vec2::new(*width, bar_rect.height()),
-            );
-            bar_items.push((*kind, rect));
-            cursor += *width + GAP;
-        }
-    }
+        (bar_rect.left(), 1.0, Align2::LEFT_CENTER)
+    };
+    let mut cursor = start;
+    let bar_items: Vec<_> = [
+        (BarKind::Compiler, Icon::Compiler, "", ""),
+        (
+            BarKind::Settings,
+            Icon::Settings,
+            "gui.menuBar.settings",
+            "Settings",
+        ),
+        (BarKind::File, Icon::File, "gui.menuBar.file", "File"),
+        (BarKind::Edit, Icon::Edit, "gui.menuBar.edit", "Edit"),
+        (BarKind::Addons, Icon::Addons, "tw.menuBar.addons", "Addons"),
+        (
+            BarKind::Advanced,
+            Icon::Advanced,
+            "tw.menuBar.advanced",
+            "Advanced",
+        ),
+    ]
+    .into_iter()
+    .filter(|(kind, _, _, _)| *kind != BarKind::Compiler || show_compiler_errors)
+    .map(|(kind, icon, message, fallback)| {
+        let label =
+            (show_labels && kind != BarKind::Compiler).then(|| rw_i18n::t(message, fallback));
+        // custom-menu-bar/menu-labels.css:1-12 hides both images and clears span margins.
+        // Compiler is wrapped in a div (menu-bar.jsx:495-500), outside the child selector.
+        let show_icon = !labels_only || kind == BarKind::Compiler;
+        let show_caret = show_icon && kind.menu().is_some();
+        let icon_width = if show_icon { BAR_ICON_SIZE } else { 0.0 };
+        let (margin_start, margin_end) = if label.is_some() && !labels_only {
+            let end = if kind == BarKind::Settings {
+                SETTINGS_LABEL_MARGIN_END
+            } else {
+                BAR_LABEL_MARGIN_X
+            };
+            (BAR_LABEL_MARGIN_X, end)
+        } else {
+            (0.0, 0.0)
+        };
+        let label_offset = BAR_ITEM_PAD_X + icon_width + margin_start;
+        let caret_offset =
+            label_offset + label.as_ref().map_or(0.0, |label| text_width(&ctx, label)) + margin_end;
+        let width = caret_offset + if show_caret { CARET_WIDTH } else { 0.0 } + BAR_ITEM_PAD_X;
+        let end = cursor + direction * width;
+        let rect = Rect::from_min_max(
+            Pos2::new(cursor.min(end), bar_rect.top()),
+            Pos2::new(cursor.max(end), bar_rect.bottom()),
+        );
+        cursor = end + direction * GAP;
+        (
+            kind,
+            rect,
+            label,
+            label_offset,
+            show_icon.then_some(icon),
+            show_caret,
+        )
+    })
+    .collect();
+    let items_span = (cursor - start).abs();
 
     // ---- 区切り線 -----------------------------------------------------------
-    // `.divider { border-right: 1px dashed $ui-black-transparent }` 高さ 34px。
-    let divider_x = if rtl {
-        bar_rect.right() - items_span - 1.0
-    } else {
-        bar_rect.left() + items_span
-    };
+    // `.divider { border-right: 1px dashed $ui-black-transparent; height: 34px }`
+    // (scratch-gui components/divider/divider.css:4, components/menu-bar/menu-bar.css:114-116).
+    let divider_x = if rtl { cursor - DIVIDER_WIDTH } else { cursor };
     let divider_rect = Rect::from_min_size(
-        Pos2::new(divider_x, (bar_rect.height() - 34.0) / 2.0),
-        Vec2::new(1.0, 34.0),
+        Pos2::new(
+            divider_x,
+            bar_rect.top() + (bar_rect.height() - DIVIDER_HEIGHT) * 0.5,
+        ),
+        Vec2::new(DIVIDER_WIDTH, DIVIDER_HEIGHT),
     );
     for shape in egui::Shape::dashed_line(
         &[divider_rect.center_top(), divider_rect.center_bottom()],
-        Stroke::new(1.0, theme.ui_black_transparent),
-        3.0,
-        2.0,
+        Stroke::new(DIVIDER_WIDTH, theme.ui_black_transparent),
+        DIVIDER_DASH_LEN,
+        DIVIDER_DASH_GAP,
     ) {
         ui.painter().add(shape);
     }
@@ -400,8 +436,12 @@ fn show_mode(
         rw_i18n::t("gui.menuBar.seeProjectPage", "See Project Page")
     };
     let feedback_label = "RustWarp GitHub".to_owned();
-    let community_width = 12.0 + 20.0 + 8.0 + text_width(&ctx, &community_label) + 12.0;
-    let feedback_width = 12.0 + text_width(&ctx, &feedback_label) + 12.0;
+    let community_width = BUTTON_PAD_X
+        + COMMUNITY_ICON_SIZE
+        + BUTTON_ICON_GAP
+        + text_width(&ctx, &community_label)
+        + BUTTON_PAD_X;
+    let feedback_width = BUTTON_PAD_X + text_width(&ctx, &feedback_label) + BUTTON_PAD_X;
 
     // WP-4.4: `AuthorInfo` in Player Mode (scratch-gui components/menu-bar/menu-bar.jsx:943-952).
     let author_name = player
@@ -437,7 +477,7 @@ fn show_mode(
     {
         let label = crate::modals::localized_alert_message(inline);
         let w = text::measure(&ctx, &label, TextStyle::gui(13.0)).x
-            + 16.0
+            + 2.0 * INLINE_MESSAGE_PAD_X
             + if inline.icon == Some(AlertIcon::Spinner) {
                 28.0
             } else {
@@ -450,13 +490,19 @@ fn show_mode(
         } else {
             rw_i18n::t("gui.menuBar.downloadToComputer", "Save to your computer")
         };
-        trailing_width += text_width(&ctx, &save_label) + 16.0 + GAP;
+        trailing_width += text_width(&ctx, &save_label) + 2.0 * SAVE_STATUS_PAD_X + GAP;
     }
 
     let available = bar_rect.width()
         - trailing_width
-        - (items_span + 1.0 + GAP)
-        - (GAP + community_width + if show_feedback { GAP + feedback_width } else { 0.0 });
+        - (items_span + DIVIDER_WIDTH + GAP)
+        - (GAP
+            + community_width
+            + if show_feedback {
+                GAP + feedback_width
+            } else {
+                0.0
+            });
     let author_info_width = if let Some(by_line) = author_by_text.as_deref() {
         let title_w = text::measure(
             &ctx,
@@ -478,7 +524,7 @@ fn show_mode(
     } else {
         0.0
     };
-    let title_width = TITLE_MAX_WIDTH.min(available.max(32.0));
+    let title_width = TITLE_MAX_WIDTH.min(available.max(TITLE_MIN_WIDTH));
     let (title_rect, author_rect, community_x, feedback_x) = if rtl {
         let title_right = divider_rect.left() - GAP;
         let title_rect = Rect::from_min_size(
@@ -487,12 +533,15 @@ fn show_mode(
         );
         let author_rect = (author_info_width > 0.0).then(|| {
             Rect::from_min_size(
-                Pos2::new(title_right - author_info_width, bar_rect.top()),
+                Pos2::new(
+                    title_right - AUTHOR_MARGIN_RIGHT - author_info_width,
+                    bar_rect.top(),
+                ),
                 Vec2::new(author_info_width, bar_rect.height()),
             )
         });
         let community_right = if let Some(ar) = author_rect {
-            ar.left() - GAP
+            ar.left() - AUTHOR_MARGIN_LEFT - GAP
         } else if player {
             title_right
         } else {
@@ -509,12 +558,12 @@ fn show_mode(
         );
         let author_rect = (author_info_width > 0.0).then(|| {
             Rect::from_min_size(
-                Pos2::new(title_x, bar_rect.top()),
+                Pos2::new(title_x + AUTHOR_MARGIN_LEFT, bar_rect.top()),
                 Vec2::new(author_info_width, bar_rect.height()),
             )
         });
         let community_x = if let Some(ar) = author_rect {
-            ar.right() + GAP
+            ar.right() + AUTHOR_MARGIN_RIGHT + GAP
         } else if player {
             title_rect.left()
         } else {
@@ -528,7 +577,7 @@ fn show_mode(
     let pointer = ctx.input(|input| input.pointer.hover_pos());
     let mut just_opened = false;
 
-    for (index, (kind, rect)) in bar_items.iter().enumerate() {
+    for (kind, rect, label, label_offset, icon, show_caret) in &bar_items {
         let response = ui.interact(
             *rect,
             ui.scope_id().with(("rw_menu_bar_item", *kind as u8)),
@@ -543,75 +592,44 @@ fn show_mode(
                 .rect_filled(*rect, 0.0, theme.ui_black_transparent);
         }
 
-        let label = labels[index].1.as_str();
-        if rtl {
-            if show_icons {
-                icons[index].paint(
-                    ui,
-                    Rect::from_min_size(
-                        Pos2::new(rect.right() - 8.0 - 20.0, rect.center().y - 10.0),
-                        Vec2::splat(20.0),
-                    ),
-                    None,
-                );
-            }
-            if show_labels && !label.is_empty() {
-                let label_right = rect.right() - 8.0 - if show_icons { 20.0 + 4.0 } else { 0.0 };
-                text::paint_aligned(
-                    ui.painter(),
-                    Pos2::new(label_right, rect.center().y),
-                    Align2::RIGHT_CENTER,
-                    label,
-                    font,
-                    fg,
-                );
-            }
-            if has_caret[index] {
-                let caret_x = rect.left() + 8.0;
-                Icon::DropdownCaret.paint(
-                    ui,
-                    Rect::from_min_size(
-                        Pos2::new(caret_x, rect.center().y - 2.5),
-                        Vec2::new(8.0, 5.0),
-                    ),
-                    None,
-                );
-            }
-        } else {
-            if show_labels && !label.is_empty() {
-                text::paint_aligned(
-                    ui.painter(),
+        let item_start = if rtl { rect.right() } else { rect.left() };
+        let item_end = if rtl { rect.left() } else { rect.right() };
+        let y = rect.center().y;
+        if let Some(icon) = icon {
+            icon.paint(
+                ui,
+                Rect::from_center_size(
                     Pos2::new(
-                        rect.left() + 8.0 + if show_icons { 20.0 + 4.0 } else { 0.0 },
-                        rect.center().y,
+                        item_start + direction * (BAR_ITEM_PAD_X + BAR_ICON_SIZE * 0.5),
+                        y,
                     ),
-                    Align2::LEFT_CENTER,
-                    label,
-                    font,
-                    fg,
-                );
-            }
-            if show_icons {
-                icons[index].paint(
-                    ui,
-                    Rect::from_min_size(
-                        Pos2::new(rect.left() + 8.0, rect.center().y - 10.0),
-                        Vec2::splat(20.0),
+                    Vec2::splat(BAR_ICON_SIZE),
+                ),
+                None,
+            );
+        }
+        if let Some(label) = label {
+            text::paint_aligned(
+                ui.painter(),
+                Pos2::new(item_start + direction * label_offset, y),
+                text_align,
+                label,
+                font,
+                fg,
+            );
+        }
+        if *show_caret {
+            Icon::DropdownCaret.paint(
+                ui,
+                Rect::from_center_size(
+                    Pos2::new(
+                        item_end - direction * (BAR_ITEM_PAD_X + CARET_WIDTH * 0.5),
+                        y,
                     ),
-                    None,
-                );
-            }
-            if has_caret[index] {
-                let caret_x = rect.right() - 16.0;
-                Icon::DropdownCaret.paint(
-                    ui,
-                    Rect::from_min_size(
-                        Pos2::new(caret_x, rect.center().y - 2.5),
-                        Vec2::new(8.0, 5.0),
-                    ),
-                    None,
-                );
-            }
+                    Vec2::new(CARET_WIDTH, CARET_HEIGHT),
+                ),
+                None,
+            );
         }
 
         if response.clicked() {
@@ -647,11 +665,12 @@ fn show_mode(
     {
         draw_author_info(ui, ar, state, author, by_line, rtl, theme);
     }
+    let community_y = bar_rect.top() + (bar_rect.height() - metrics::MENU_BAR_BUTTON_SIZE) * 0.5;
     draw_community(
         ui,
         Rect::from_min_size(
-            Pos2::new(community_x, 8.0),
-            Vec2::new(community_width, 32.0),
+            Pos2::new(community_x, community_y),
+            Vec2::new(community_width, metrics::MENU_BAR_BUTTON_SIZE),
         ),
         &community_label,
         player,
@@ -662,9 +681,13 @@ fn show_mode(
         &mut ms,
     );
     if show_feedback {
+        let feedback_y = bar_rect.top() + (bar_rect.height() - FEEDBACK_BUTTON_HEIGHT) * 0.5;
         draw_feedback(
             ui,
-            Rect::from_min_size(Pos2::new(feedback_x, 7.0), Vec2::new(feedback_width, 34.0)),
+            Rect::from_min_size(
+                Pos2::new(feedback_x, feedback_y),
+                Vec2::new(feedback_width, FEEDBACK_BUTTON_HEIGHT),
+            ),
             &feedback_label,
             theme,
         );
@@ -708,7 +731,7 @@ fn show_mode(
         };
         let has_spinner = inline.icon == Some(AlertIcon::Spinner);
         // scratch-gui components/alerts/inline-message.css:11 (padding: 0 0.5rem = 8px)
-        let pad = 8.0;
+        let pad = INLINE_MESSAGE_PAD_X;
         if rtl {
             let text_left = bar_rect.left() + right_inset + pad;
             text::paint_aligned(
@@ -757,7 +780,7 @@ fn show_mode(
             rw_i18n::t("gui.menuBar.downloadToComputer", "Save to your computer")
         };
         // scratch-gui components/menu-bar/save-status.css:5 (padding: 0 0.5rem = 8px each side)
-        let save_w = text_width(&ctx, &save_label) + 16.0;
+        let save_w = text_width(&ctx, &save_label) + 2.0 * SAVE_STATUS_PAD_X;
         let save_rect = if rtl {
             Rect::from_min_size(
                 Pos2::new(bar_rect.left() + right_inset, bar_rect.top()),
@@ -804,8 +827,8 @@ fn show_mode(
         };
         let anchor = bar_items
             .iter()
-            .find(|(kind, _)| kind.menu() == Some(top))
-            .map(|(_, rect)| *rect)
+            .find(|(kind, ..)| kind.menu() == Some(top))
+            .map(|(_, rect, ..)| *rect)
             .unwrap_or(bar_rect);
         let pos = Pos2::new(if rtl { anchor.right() } else { anchor.left() }, bar_rect.bottom());
         let layout = dropdown::layout_aligned(&ctx, pos, &entries, style, max_height, rtl);
@@ -867,12 +890,24 @@ fn show_mode(
             let sub_max_height =
                 (sub_style == MenuStyle::Language).then(|| ctx.content_rect().height() - 5.0 * REM);
             let sub_pos = if rtl {
-                Pos2::new(layout.rect.left() + 1.0, layout.item_rects[index].top() - 1.0)
+                Pos2::new(
+                    layout.rect.left() + 1.0,
+                    layout.item_rects[index].top() - 1.0,
+                )
             } else {
-                Pos2::new(layout.rect.right() - 1.0, layout.item_rects[index].top() - 1.0)
+                Pos2::new(
+                    layout.rect.right() - 1.0,
+                    layout.item_rects[index].top() - 1.0,
+                )
             };
-            let sub_layout =
-                dropdown::layout_aligned(&ctx, sub_pos, sub_entries, sub_style, sub_max_height, rtl);
+            let sub_layout = dropdown::layout_aligned(
+                &ctx,
+                sub_pos,
+                sub_entries,
+                sub_style,
+                sub_max_height,
+                rtl,
+            );
 
             if ms.sub != ms.last_sub {
                 ms.last_sub = ms.sub;
@@ -1041,22 +1076,6 @@ fn edit_entries(state: &AppState, menu: &MenuBarState, player: bool) -> Vec<Entr
     } else {
         rw_i18n::t("tw.menuBar.60on", "Turn on 60 FPS Mode")
     };
-    let cloud_entry = if !state.can_use_cloud_variables {
-        Entry::item(rw_i18n::t(
-            "tw.menuBar.cloudUnavailable",
-            "Cloud Variables are not Available",
-        ))
-        .disabled()
-    } else {
-        Entry::action(
-            if state.cloud_variables_enabled {
-                rw_i18n::t("tw.menuBar.cloudOff", "Disable Cloud Variables")
-            } else {
-                rw_i18n::t("tw.menuBar.cloudOn", "Enable Cloud Variables")
-            },
-            Action::ToggleCloudVariables,
-        )
-    };
     let mut entries = Vec::with_capacity(6);
     // WP-4.3: Hide Restore item in Player Mode (scratch-gui components/menu-bar/menu-bar.jsx:749).
     if !player && !state.player_only {
@@ -1082,7 +1101,18 @@ fn edit_entries(state: &AppState, menu: &MenuBarState, player: bool) -> Vec<Entr
         rw_i18n::t("tw.menuBar.changeUsername", "Change Username"),
         Action::ChangeUsername,
     ));
-    entries.push(cloud_entry);
+    // Use the capability checked by scratch-gui components/menu-bar/menu-bar.jsx:803-808.
+    // The tw-disable-cloud-variables addon clears this flag in RustWarp.
+    if state.can_use_cloud_variables {
+        entries.push(Entry::action(
+            if state.cloud_variables_enabled {
+                rw_i18n::t("tw.menuBar.cloudOff", "Disable Cloud Variables")
+            } else {
+                rw_i18n::t("tw.menuBar.cloudOn", "Enable Cloud Variables")
+            },
+            Action::ToggleCloudVariables,
+        ));
+    }
     entries.push(
         Entry::action(
             rw_i18n::t("tw.menuBar.moreSettings", "Advanced Settings"),
@@ -1626,14 +1656,20 @@ fn draw_community(
         Icon::Community.paint(
             ui,
             Rect::from_center_size(
-                Pos2::new(rect.right() - 12.0 - 10.0, rect.center().y),
-                Vec2::new(20.0, 20.0),
+                Pos2::new(
+                    rect.right() - BUTTON_PAD_X - COMMUNITY_ICON_SIZE * 0.5,
+                    rect.center().y,
+                ),
+                Vec2::splat(COMMUNITY_ICON_SIZE),
             ),
             None,
         );
         text::paint_aligned(
             ui.painter(),
-            Pos2::new(rect.right() - 12.0 - 20.0 - 8.0, rect.center().y),
+            Pos2::new(
+                rect.right() - BUTTON_PAD_X - COMMUNITY_ICON_SIZE - BUTTON_ICON_GAP,
+                rect.center().y,
+            ),
             Align2::RIGHT_CENTER,
             label,
             bar_font(),
@@ -1643,14 +1679,20 @@ fn draw_community(
         Icon::Community.paint(
             ui,
             Rect::from_center_size(
-                Pos2::new(rect.left() + 12.0 + 10.0, rect.center().y),
-                Vec2::new(20.0, 20.0),
+                Pos2::new(
+                    rect.left() + BUTTON_PAD_X + COMMUNITY_ICON_SIZE * 0.5,
+                    rect.center().y,
+                ),
+                Vec2::splat(COMMUNITY_ICON_SIZE),
             ),
             None,
         );
         text::paint_aligned(
             ui.painter(),
-            Pos2::new(rect.left() + 12.0 + 20.0 + 8.0, rect.center().y),
+            Pos2::new(
+                rect.left() + BUTTON_PAD_X + COMMUNITY_ICON_SIZE + BUTTON_ICON_GAP,
+                rect.center().y,
+            ),
             Align2::LEFT_CENTER,
             label,
             bar_font(),
@@ -1679,11 +1721,11 @@ fn draw_community(
 }
 
 fn draw_feedback(ui: &mut egui::Ui, rect: Rect, label: &str, theme: &Theme) {
-    // `.feedback-button { background-color: white; height: 34px }`
+    // `.feedback-button { background-color: white; height: 34px }` (scratch-gui components/menu-bar/menu-bar.css:108-112)
     ui.painter().rect_filled(rect, 4.0, Color32::WHITE);
     text::paint_aligned(
         ui.painter(),
-        Pos2::new(rect.left() + 12.0, rect.center().y),
+        Pos2::new(rect.left() + BUTTON_PAD_X, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         bar_font(),
@@ -1791,7 +1833,19 @@ mod tests {
         theme: &Theme,
         player: bool,
     ) -> egui::FullOutput {
-        let bar_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, metrics::MENU_BAR_HEIGHT));
+        run_bar_width(ctx, 1280.0, input, state, rt, theme, player)
+    }
+
+    fn run_bar_width(
+        ctx: &egui::Context,
+        width: f32,
+        input: egui::RawInput,
+        state: &mut AppState,
+        rt: &mut RecordingRuntime,
+        theme: &Theme,
+        player: bool,
+    ) -> egui::FullOutput {
+        let bar_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(width, metrics::MENU_BAR_HEIGHT));
         let mut raw = input;
         raw.screen_rect = Some(bar_rect);
         ctx.run_ui(raw, |ui| {
@@ -1805,12 +1859,48 @@ mod tests {
         })
     }
 
+    fn install_custom_menu_bar(ctx: &egui::Context, mode: Option<&str>) {
+        let mut store = rw_addons::SettingsStore::new(rw_addons::Capabilities::default());
+        if let Some(labels_mode) = mode {
+            store.set_enabled("custom-menu-bar", Some(true)).unwrap();
+            store
+                .set_setting(
+                    "custom-menu-bar",
+                    "menu-labels",
+                    serde_json::json!(labels_mode),
+                )
+                .unwrap();
+        }
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("rw-active-addons"),
+                std::sync::Arc::new(store),
+            );
+        });
+    }
+
+    fn title_input_left(output: &egui::FullOutput, theme: &Theme) -> f32 {
+        output
+            .shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Rect(r) if r.fill == theme.project_title_inactive => {
+                    // padding-box is inset by 1px from outer `.title-field` (`project-title-input.css:12,17`).
+                    Some(r.rect.left() - 1.0)
+                }
+                _ => None,
+            })
+            .expect("Expected unfocused project title padding-box fill rect")
+    }
+
     fn painted_texts(output: &egui::FullOutput) -> Vec<(String, Rect)> {
         output
             .shapes
             .iter()
             .filter_map(|cs| match &cs.shape {
-                egui::epaint::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                egui::epaint::Shape::Text(t) => {
+                    Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                }
                 _ => None,
             })
             .collect()
@@ -2205,6 +2295,142 @@ mod tests {
         assert!(
             menu_state.open.is_none(),
             "Clicking Settings -> About must close the dropdown menu"
+        );
+    }
+
+    #[test]
+    fn custom_menu_bar_collapses_labels_to_icons_at_1124px_breakpoint() {
+        let _locale = crate::target_pane::locale_test_guard();
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState::default();
+        let mut rt = RecordingRuntime::default();
+
+        let mut wide_title_left = None;
+        for (width, mode, show_labels) in [
+            (1125.0, Some("both"), true),
+            (1124.0, Some("both"), false),
+            (1100.0, None, false),
+            (1100.0, Some("labels"), false),
+        ] {
+            install_custom_menu_bar(&ctx, mode);
+            let output = run_bar_width(
+                &ctx,
+                width,
+                egui::RawInput::default(),
+                &mut state,
+                &mut rt,
+                &theme,
+                false,
+            );
+            let texts = painted_texts(&output);
+            let title_left = title_input_left(&output, &theme);
+            output.drop_without_applying_deltas();
+            for label in ["Settings", "File", "Edit", "Addons", "Advanced"] {
+                assert_eq!(
+                    texts.iter().any(|(text, _)| text == label),
+                    show_labels,
+                    "unexpected visibility for {label} at {width}px in mode {mode:?}"
+                );
+            }
+            if let Some(wide_left) = wide_title_left {
+                assert!(
+                    title_left <= wide_left - 150.0,
+                    "expected room for the project title at {width}px in mode {mode:?}"
+                );
+            } else {
+                wide_title_left = Some(title_left);
+            }
+        }
+    }
+
+    #[test]
+    fn custom_menu_bar_labels_mode_hides_icons_and_carets_and_reduces_width() {
+        let _locale = crate::target_pane::locale_test_guard();
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState::default();
+        let mut rt = RecordingRuntime::default();
+
+        install_custom_menu_bar(&ctx, Some("both"));
+        let out_both = run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
+        let title_left_both = title_input_left(&out_both, &theme);
+        out_both.drop_without_applying_deltas();
+
+        install_custom_menu_bar(&ctx, Some("labels"));
+        let out_labels = run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
+        let texts_labels = painted_texts(&out_labels);
+        let title_left_labels = title_input_left(&out_labels, &theme);
+        out_labels.drop_without_applying_deltas();
+
+        assert!(
+            texts_labels.iter().any(|(t, _)| t == "Settings")
+                && texts_labels.iter().any(|(t, _)| t == "File")
+                && texts_labels.iter().any(|(t, _)| t == "Edit"),
+            "Expected menu labels visible in custom-menu-bar labels mode, got {texts_labels:?}"
+        );
+        // 5 icons (5*20=100) + 5 start margins (5*4=20) + end margins (8+4+4+4+4=24) + 3 carets (3*8=24) = 168px.
+        let delta = title_left_both - title_left_labels;
+        assert!(
+            (delta - 168.0).abs() < 0.01,
+            "Expected labels mode to reduce menu bar width by 168px, got delta={delta} (both={title_left_both}, labels={title_left_labels})"
+        );
+    }
+
+    #[test]
+    fn edit_menu_hides_cloud_variables_when_unavailable_or_disabled() {
+        let _locale = crate::target_pane::locale_test_guard();
+        let menu_state = MenuBarState::default();
+
+        let mut unavailable_state = AppState {
+            can_use_cloud_variables: false,
+            cloud_variables_enabled: false,
+            ..Default::default()
+        };
+        let entries_hidden = edit_entries(&unavailable_state, &menu_state, false);
+        assert!(
+            !entries_hidden
+                .iter()
+                .any(|e| e.label.to_ascii_lowercase().contains("cloud variables")),
+            "Edit menu must omit Cloud Variables item when !state.can_use_cloud_variables, got {:?}",
+            entries_hidden.iter().map(|e| &e.label).collect::<Vec<_>>()
+        );
+
+        unavailable_state.can_use_cloud_variables = true;
+        unavailable_state.cloud_variables_enabled = true;
+        let entries_disable = edit_entries(&unavailable_state, &menu_state, false);
+        assert!(
+            entries_disable
+                .iter()
+                .any(|e| e.label == "Disable Cloud Variables"
+                    && e.action == Some(Action::ToggleCloudVariables)),
+            "Edit menu should show Disable Cloud Variables when available and enabled"
+        );
+
+        unavailable_state.cloud_variables_enabled = false;
+        let entries_enable = edit_entries(&unavailable_state, &menu_state, false);
+        assert!(
+            entries_enable
+                .iter()
+                .any(|e| e.label == "Enable Cloud Variables"
+                    && e.action == Some(Action::ToggleCloudVariables)),
+            "Edit menu should show Enable Cloud Variables when available and disabled"
         );
     }
 
