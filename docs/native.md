@@ -159,9 +159,18 @@ Capture runs need Playwright from `tools/pixeldiff`, the Reference build, and a 
   bubble canvas is `Math.ceil(size * scale)` tall (`TextBubbleSkin.js:179-180`) and the native
   rasterizer ceils the scaled logical size the same way, but the body height there is
   `lines * 16 + 20 + 4 + 12` in floats before the ceiling, so a one-pixel band can land at a
-  different edge. Measured `>16/255` for `bubble-say-cjk` / `bubble-think-cjk`: 1.35 % at 480×360
-  and 1.17 % at 960×720, with the bubble's ink bounds agreeing exactly (`x=224,y=64,w=213,h=132`).
-- **Reference font loading.** Canvas2D bubble metrics depend on the fonts Chromium has resolved when
-  the skin is first rasterized; the same CJK fixture measured 2.58 % on one run and 1.35 % on the
-  next purely from that race. The harness waits for `document.fonts.ready` and re-wraps every text
-  skin after the scripted ticks, so the numbers above are reproducible.
+  different edge. Measured `>16/255` for `bubble-say-cjk` / `bubble-think-cjk`: 2.24 % at 480×360
+  and 2.04 % at 960×720.
+- **CJK bubble font.** Latin bubble glyphs come from the embedded Ubuntu face in both renderers, but
+  CJK needs a system fallback and the two sides pick different ones: TurboWarp asks Canvas2D for
+  `14px Helvetica, sans-serif` and Chromium resolves through fontconfig, while resvg resolves
+  through `fontdb`. Both wrap the fixture to the same line count, but the glyph advances inside a
+  line differ, which is the remaining 2.0–2.2 %. Naming the Noto CJK families in the SVG
+  `font-family` list (and loading system fonts in sorted order) made the native side deterministic
+  -- it previously produced 5 or 6 wrapped lines at random, depending on the directory order
+  `load_system_fonts` happened to use -- but it does not change which face Chromium itself picks.
+- **Reference font timing.** Canvas2D bubble metrics depend on the fonts Chromium has resolved when
+  the skin is first rasterized. The harness loads the bubble's glyph set, waits for
+  `document.fonts.ready`, then re-runs the looks extension's `_renderBubble` so the bubble is
+  re-measured and re-positioned; without that, the same fixture measured between 1.35 % and 2.58 %
+  across runs while the native frame was byte-identical.
