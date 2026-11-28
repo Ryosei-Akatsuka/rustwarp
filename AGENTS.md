@@ -87,8 +87,19 @@ run at startup.
 
 ## Git
 
-Work on the branch your task names. Commit in small logical steps with clear messages. Do not push, do not touch
-`main`, do not rewrite history. Before finishing, make sure `git status` is clean and the builds pass.
+Work on the branch your task names. Commit in small logical steps with clear messages. Do not touch `main`, do
+not rewrite shared history, never force-push.
+
+The public repository is `rbstxt/rustwarp` (remote `origin`). Heavy checks run in GitHub Actions
+(`.github/workflows/ci.yml`: native clippy/test/build, wasm32 release build + webpack, wasm size limit, host smoke
+test). Locally run only what you need to iterate (`cargo check`, a single crate's tests); do not run full
+release/wasm-opt/webpack/Playwright gates locally unless CI cannot cover them.
+
+- Task branches (`fix/*`, `feat/*`, `ci/*`): rebase on the latest `origin/integration`, push to `origin`, and open a
+  pull request into `integration` (`gh pr create --base integration`). CI on the PR is the gate.
+- Only the integrator merges into `integration`, and only when the PR's CI is green.
+
+Before finishing, make sure `git status` is clean, your branch is pushed, and its CI is green.
 
 ## License
 
