@@ -402,9 +402,12 @@ impl Flyout {
                     match child.tag_name().name() {
                         "block" | "shadow" => {
                             self.workspace.add_root(child);
-                            if let Some(id) = self.workspace.roots.last() {
+                            if let Some(id) = self.workspace.roots.last().cloned() {
+                                if !extension {
+                                    localize_toolbox_text_fields(&mut self.workspace, &id);
+                                }
                                 let gap = child.attribute("gap").and_then(|s| s.parse().ok());
-                                entries.push(Entry::Block(id.clone(), gap));
+                                entries.push(Entry::Block(id, gap));
                             }
                         }
                         "label" => entries.push(Entry::Label(
@@ -473,6 +476,36 @@ impl Flyout {
             y: 0.0,
             entries,
         });
+    }
+}
+
+fn localize_toolbox_text_fields(workspace: &mut Workspace, root: &str) {
+    let mut stack = vec![root.to_owned()];
+    let mut visited = BTreeSet::new();
+    while let Some(id) = stack.pop() {
+        if !visited.insert(id.clone()) {
+            continue;
+        }
+        let Some(block) = workspace.blocks.get_mut(&id) else {
+            continue;
+        };
+        if block.opcode == "text"
+            && let Some(field) = block.fields.get_mut("TEXT")
+            && field.text.contains("%{BKY_")
+        {
+            field.text = message(&field.text).into_owned();
+        }
+        for input in block.inputs.values() {
+            if let Some(child) = &input.active {
+                stack.push(child.clone());
+            }
+            if let Some(shadow) = &input.shadow {
+                stack.push(shadow.clone());
+            }
+        }
+        if let Some(next) = &block.next {
+            stack.push(next.clone());
+        }
     }
 }
 

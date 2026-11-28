@@ -796,6 +796,9 @@ impl Editor {
             if self.palette_signature.is_some_and(|prev| prev.4 != locale) {
                 self.target_cache.clear();
                 self.flyout_fields.clear();
+                if let Some(field) = &mut self.field {
+                    field.cached_options = None;
+                }
             }
             self.palette_signature = Some(signature);
             self.layout_dirty = true;
@@ -2009,5 +2012,300 @@ mod tests {
             ]
         );
         assert_eq!(ws.delete_count("def", false), 1);
+    }
+
+    #[test]
+    fn blocks_editor_full_i18n_and_live_locale_switching() {
+        use std::sync::Mutex;
+        static LOCALE_LOCK: Mutex<()> = Mutex::new(());
+        let _guard = LOCALE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let prev_locale = rw_i18n::locale();
+
+        let _restore = {
+            struct Restore(rw_i18n::Locale);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    rw_i18n::set_locale(self.0);
+                }
+            }
+            Restore(prev_locale)
+        };
+
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            procedure_returns_enabled: true,
+            targets: vec![
+                rw_core::Target {
+                    id: "stage".into(),
+                    name: "Stage".into(),
+                    is_stage: true,
+                    costumes: vec![rw_core::Costume {
+                        name: "backdrop1".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                rw_core::Target {
+                    id: "sprite".into(),
+                    name: "Sprite1".into(),
+                    costumes: vec![rw_core::Costume {
+                        name: "costume1".into(),
+                        ..Default::default()
+                    }],
+                    sounds: vec![rw_core::Sound {
+                        name: "Meow".into(),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let sample_xml = r#"<xml>
+            <variables>
+                <variable type="list" id="list1">! List</variable>
+            </variables>
+            <block id="move" type="motion_movesteps">
+                <value name="STEPS"><shadow type="math_number"><field name="NUM">10</field></shadow></value>
+            </block>
+            <block id="def" type="procedures_definition">
+                <statement name="custom_block">
+                    <shadow id="proto" type="procedures_prototype">
+                        <mutation proccode="my proc" argumentids="[]"/>
+                    </shadow>
+                </statement>
+                <next>
+                    <block id="ret" type="procedures_return">
+                        <value name="VALUE"><shadow type="text"><field name="TEXT">42</field></shadow></value>
+                    </block>
+                </next>
+            </block>
+            <block id="item" type="data_itemoflist">
+                <value name="INDEX"><shadow type="math_integer"><field name="NUM">1</field></shadow></value>
+                <field name="LIST" id="list1" variabletype="list">! List</field>
+            </block>
+            <block id="goto" type="motion_goto">
+                <value name="TO"><shadow id="goto_menu" type="motion_goto_menu"><field name="TO">_random_</field></shadow></value>
+            </block>
+            <block id="stop" type="control_stop"><field name="STOP_OPTION">this script</field></block>
+            <block id="key" type="event_whenkeypressed"><field name="KEY_OPTION">up arrow</field></block>
+            <block id="fx" type="looks_changeeffectby">
+                <field name="EFFECT">COLOR</field>
+                <value name="CHANGE"><shadow type="math_number"><field name="NUM">25</field></shadow></value>
+            </block>
+        </xml>"#;
+
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: sample_xml.into(),
+        });
+
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let mut run_frame = |editor: &mut Editor, state: &mut AppState| {
+            let input = egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                editor.show(ui, state, &mut runtime, &theme);
+            })
+            .drop_without_applying_deltas();
+        };
+
+        let block_texts = |editor: &Editor, id: &str| -> Vec<String> {
+            editor
+                .layout
+                .block(id)
+                .expect("block in layout")
+                .measure
+                .decorations
+                .iter()
+                .filter_map(|v| match v {
+                    layout::Visual::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let category_name = |editor: &Editor, id: &str| -> String {
+            editor
+                .flyout
+                .categories
+                .iter()
+                .find(|c| c.id == id)
+                .expect("category exists")
+                .name
+                .clone()
+        };
+        let flyout_buttons = |editor: &Editor| -> Vec<String> {
+            editor
+                .flyout
+                .labels
+                .iter()
+                .filter(|l| l.action.is_some())
+                .map(|l| l.text.clone())
+                .collect()
+        };
+        let flyout_text_values = |editor: &Editor| -> Vec<String> {
+            editor
+                .flyout
+                .workspace
+                .blocks
+                .values()
+                .filter(|b| b.opcode == "text")
+                .filter_map(|b| b.fields.get("TEXT").map(|f| f.text.clone()))
+                .collect()
+        };
+
+        // 1. English baseline
+        assert!(rw_i18n::set_locale_code("en"));
+        run_frame(&mut editor, &mut state);
+        assert_eq!(block_texts(&editor, "move"), vec!["move", "steps"]);
+        assert_eq!(block_texts(&editor, "def"), vec!["define"]);
+        assert_eq!(block_texts(&editor, "ret"), vec!["return"]);
+        assert_eq!(block_texts(&editor, "item"), vec!["item", "of", "! List"]);
+        assert_eq!(block_texts(&editor, "goto_menu"), vec!["random position"]);
+        assert_eq!(block_texts(&editor, "stop"), vec!["stop", "this script"]);
+        assert_eq!(block_texts(&editor, "key"), vec!["when", "up arrow", "key pressed"]);
+        assert_eq!(block_texts(&editor, "fx"), vec!["change", "color", "effect by"]);
+        assert_eq!(category_name(&editor, "motion"), "Motion");
+        assert_eq!(category_name(&editor, "looks"), "Looks");
+        assert_eq!(category_name(&editor, "variables"), "Variables");
+        assert_eq!(category_name(&editor, "myBlocks"), "My Blocks");
+        let en_buttons = flyout_buttons(&editor);
+        assert!(en_buttons.contains(&"Make a Variable".to_owned()));
+        assert!(en_buttons.contains(&"Make a List".to_owned()));
+        assert!(en_buttons.contains(&"Make a Block".to_owned()));
+        assert!(en_buttons.contains(&"How to use return".to_owned()));
+        let en_texts = flyout_text_values(&editor);
+        assert!(en_texts.contains(&"Hello!".to_owned()));
+        assert!(en_texts.contains(&"Hmm...".to_owned()));
+        assert!(en_texts.contains(&"What's your name?".to_owned()));
+        assert!(en_texts.contains(&"apple ".to_owned()));
+        assert!(en_texts.contains(&"banana".to_owned()));
+        assert!(en_texts.contains(&"thing".to_owned()));
+
+        // 2. Live switch to Japanese (`ja`)
+        assert!(rw_i18n::set_locale_code("ja"));
+        run_frame(&mut editor, &mut state);
+        // Core blocks
+        assert_eq!(block_texts(&editor, "move"), vec!["歩動かす"]);
+        assert_eq!(block_texts(&editor, "def"), vec!["定義"]);
+        assert_eq!(block_texts(&editor, "ret"), vec!["を返す"]);
+        assert_eq!(block_texts(&editor, "item"), vec!["! List", "の", "番目"]);
+        // Dropdown labels on blocks
+        assert_eq!(block_texts(&editor, "goto_menu"), vec!["どこかの場所"]);
+        assert_eq!(block_texts(&editor, "stop"), vec!["このスクリプトを止める"]);
+        assert_eq!(block_texts(&editor, "key"), vec!["上向き矢印", "キーが押されたとき"]);
+        assert_eq!(block_texts(&editor, "fx"), vec!["色", "の効果を", "ずつ変える"]);
+        // Categories
+        assert_eq!(category_name(&editor, "motion"), "動き");
+        assert_eq!(category_name(&editor, "looks"), "見た目");
+        assert_eq!(category_name(&editor, "sound"), "音");
+        assert_eq!(category_name(&editor, "events"), "イベント");
+        assert_eq!(category_name(&editor, "control"), "制御");
+        assert_eq!(category_name(&editor, "sensing"), "調べる");
+        assert_eq!(category_name(&editor, "operators"), "演算");
+        assert_eq!(category_name(&editor, "variables"), "変数");
+        assert_eq!(category_name(&editor, "myBlocks"), "ブロック定義");
+        // Flyout buttons
+        let ja_buttons = flyout_buttons(&editor);
+        assert!(ja_buttons.contains(&"変数を作る".to_owned()));
+        assert!(ja_buttons.contains(&"リストを作る".to_owned()));
+        assert!(ja_buttons.contains(&"ブロックを作る".to_owned()));
+        assert!(ja_buttons.contains(&"～を返すの使い方".to_owned()));
+        // Toolbox default text shadows & default list item
+        let ja_texts = flyout_text_values(&editor);
+        assert!(ja_texts.contains(&"こんにちは!".to_owned()));
+        assert!(ja_texts.contains(&"うーん...".to_owned()));
+        assert!(ja_texts.contains(&"あなたの名前は何ですか?".to_owned()));
+        assert!(ja_texts.contains(&"りんご ".to_owned()));
+        assert!(ja_texts.contains(&"バナナ".to_owned()));
+        assert!(ja_texts.contains(&"り".to_owned()));
+        assert!(ja_texts.contains(&"なにか".to_owned()));
+        assert!(!ja_texts.iter().any(|t| t.contains("%{BKY_")));
+
+        // Dropdown options API checks in Japanese
+        let defs = Definitions::new();
+        let goto_def = definitions::definition(&defs, "motion_goto_menu").unwrap();
+        let goto_choices = goto_def.rows[0].1[0].choices();
+        assert!(goto_choices.contains(&("どこかの場所".into(), "_random_".into())));
+        assert!(goto_choices.contains(&("マウスのポインター".into(), "_mouse_".into())));
+
+        let stop_def = definitions::definition(&defs, "control_stop").unwrap();
+        let stop_choices = stop_def.rows[0].1[0].choices();
+        assert!(stop_choices.contains(&("すべてを止める".into(), "all".into())));
+        assert!(stop_choices.contains(&("このスクリプトを止める".into(), "this script".into())));
+
+        let key_def = definitions::definition(&defs, "event_whenkeypressed").unwrap();
+        let key_choices = key_def.rows[0].1[0].choices();
+        assert!(key_choices.contains(&("スペース".into(), "space".into())));
+        assert!(key_choices.contains(&("上向き矢印".into(), "up arrow".into())));
+
+        let broadcast_def = definitions::definition(&defs, "event_broadcast_menu").unwrap();
+        assert_eq!(broadcast_def.rows[0].1[0].default_value(), "メッセージ1");
+
+        // Dynamic menus (backdropsMenu, properties, soundsMenu)
+        let backdrop_block = model::Block {
+            opcode: "looks_backdrops".into(),
+            ..Default::default()
+        };
+        let backdrop_arg = &definitions::definition(&defs, "looks_backdrops").unwrap().rows[0].1[0];
+        let backdrop_opts = toolbox::menu_options(&editor.workspace, &state, &backdrop_block, backdrop_arg);
+        assert!(backdrop_opts.contains(&("次の背景".into(), "next backdrop".into())));
+
+        let sensing_of_block = model::Block {
+            opcode: "sensing_of".into(),
+            ..Default::default()
+        };
+        let sensing_of_arg = &definitions::definition(&defs, "sensing_of").unwrap().rows[0].1[0];
+        let sensing_of_opts = toolbox::menu_options(&editor.workspace, &state, &sensing_of_block, sensing_of_arg);
+        assert!(sensing_of_opts.contains(&("背景 #".into(), "backdrop #".into())));
+        assert!(sensing_of_opts.contains(&("背景の名前".into(), "backdrop name".into())));
+
+        // Aliased widget block_msg_or keys
+        assert_eq!(definitions::block_msg_or("PROCEDURES_EDIT", "Edit"), "編集");
+        assert_eq!(
+            definitions::block_msg_or("COMMENT_TEXT", "Type comment here..."),
+            "コメントを書く..."
+        );
+
+        // Stage selected motion label in Japanese
+        state.editing_target = Some("stage".into());
+        run_frame(&mut editor, &mut state);
+        assert!(
+            editor
+                .flyout
+                .labels
+                .iter()
+                .any(|l| l.text == "ステージに動きブロックはありません"),
+            "stage motion label should be localized in ja"
+        );
+        state.editing_target = Some("sprite".into());
+
+        // 3. Live switch to Arabic RTL (`ar`)
+        assert!(rw_i18n::set_locale_code("ar"));
+        run_frame(&mut editor, &mut state);
+        assert_eq!(category_name(&editor, "motion"), "الحركة");
+        assert_eq!(category_name(&editor, "variables"), "المتغيرات");
+        assert_eq!(category_name(&editor, "myBlocks"), "لبناتي");
+        assert!(flyout_buttons(&editor).contains(&"إنشاء متغير".to_owned()));
+        assert!(block_texts(&editor, "move").iter().any(|t| t.contains("تحرك")));
+        assert!(block_texts(&editor, "def").iter().any(|t| t.contains("عر")));
+
+        // 4. Live switch back to English (`en`)
+        assert!(rw_i18n::set_locale_code("en"));
+        run_frame(&mut editor, &mut state);
+        assert_eq!(block_texts(&editor, "move"), vec!["move", "steps"]);
+        assert_eq!(block_texts(&editor, "def"), vec!["define"]);
+        assert_eq!(category_name(&editor, "motion"), "Motion");
+        assert_eq!(category_name(&editor, "myBlocks"), "My Blocks");
+        assert!(flyout_buttons(&editor).contains(&"Make a Variable".to_owned()));
+        assert!(flyout_text_values(&editor).contains(&"Hello!".to_owned()));
     }
 }

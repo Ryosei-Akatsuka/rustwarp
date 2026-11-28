@@ -6,7 +6,7 @@
 //   scratch-blocks msg/scratch_msgs.js  (block labels)
 //   scratch-gui addons/addons-l10n/*.json (addon strings)
 //
-// 80 locales, 838 gui ids, 283 block ids,
+// 80 locales, 838 gui ids, 287 block ids,
 // 728 addon ids.
 
 pub(crate) struct LocaleMeta {

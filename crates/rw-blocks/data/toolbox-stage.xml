@@ -2,7 +2,7 @@
 
     <category name="%{BKY_CATEGORY_MOTION}" id="motion" colour="#4C97FF" secondaryColour="#3373CC">
 
-        <label text="Stage selected: no motion blocks"></label>
+        <label text="%{BKY_MOTION_STAGE_SELECTED}"></label>
 
         <sep gap="36"/>
     </category>
@@ -194,7 +194,7 @@
             <block id="askandwait" type="sensing_askandwait">
                 <value name="QUESTION">
                     <shadow type="text">
-                        <field name="TEXT">What's your name?</field>
+                        <field name="TEXT">%{BKY_SENSING_ASK_TEXT}</field>
                     </shadow>
                 </value>
             </block>
@@ -344,12 +344,12 @@
             <block type="operator_join">
                 <value name="STRING1">
                     <shadow type="text">
-                        <field name="TEXT">apple </field>
+                        <field name="TEXT">%{BKY_OPERATORS_JOIN_APPLE} </field>
                     </shadow>
                 </value>
                 <value name="STRING2">
                     <shadow type="text">
-                        <field name="TEXT">banana</field>
+                        <field name="TEXT">%{BKY_OPERATORS_JOIN_BANANA}</field>
                     </shadow>
                 </value>
             </block>
@@ -361,26 +361,26 @@
                 </value>
                 <value name="STRING">
                     <shadow type="text">
-                        <field name="TEXT">apple</field>
+                        <field name="TEXT">%{BKY_OPERATORS_JOIN_APPLE}</field>
                     </shadow>
                 </value>
             </block>
             <block type="operator_length">
                 <value name="STRING">
                     <shadow type="text">
-                        <field name="TEXT">apple</field>
+                        <field name="TEXT">%{BKY_OPERATORS_JOIN_APPLE}</field>
                     </shadow>
                 </value>
             </block>
             <block type="operator_contains" id="operator_contains">
               <value name="STRING1">
                 <shadow type="text">
-                  <field name="TEXT">apple</field>
+                  <field name="TEXT">%{BKY_OPERATORS_JOIN_APPLE}</field>
                 </shadow>
               </value>
               <value name="STRING2">
                 <shadow type="text">
-                  <field name="TEXT">a</field>
+                  <field name="TEXT">%{BKY_OPERATORS_LETTEROF_APPLE}</field>
                 </shadow>
               </value>
             </block>

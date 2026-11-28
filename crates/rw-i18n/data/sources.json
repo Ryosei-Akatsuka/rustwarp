@@ -6,13 +6,13 @@
   "scratchGuiAddons": "src/addons/addons-l10n",
   "locales": 80,
   "guiIds": 838,
-  "blockIds": 283,
+  "blockIds": 287,
   "addonIds": 728,
   "bytes": {
     "gui": 1393260,
-    "blocks": 500271,
+    "blocks": 502058,
     "addons": 582319,
-    "total": 2477699
+    "total": 2479490
   },
   "rtlLocales": [
     "ar",
