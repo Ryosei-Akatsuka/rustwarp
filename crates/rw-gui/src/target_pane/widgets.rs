@@ -1019,44 +1019,57 @@ pub fn trigger_received_blocks_glow(ctx: &egui::Context, target_id: &str) {
 pub fn track_block_drag_drop(ctx: &egui::Context, state: &rw_core::AppState) {
     let now = ctx.input(|i| i.time);
     let pass = ctx.cumulative_pass_nr();
-    let pointer = ctx.input(|i| {
-        i.pointer
-            .interact_pos()
-            .or_else(|| i.pointer.hover_pos())
-            .or_else(|| i.pointer.latest_pos())
+    let (pointer, released) = ctx.input(|i| {
+        (
+            i.pointer
+                .interact_pos()
+                .or_else(|| i.pointer.hover_pos())
+                .or_else(|| i.pointer.latest_pos()),
+            i.pointer.button_released(egui::PointerButton::Primary),
+        )
     });
     let mut triggered = false;
     ctx.data_mut(|d| {
         let mut fb = d
             .get_temp::<TargetDropFeedback>(drop_feedback_id())
             .unwrap_or_default();
+        // The drop ends either when `rw-blocks` has already cancelled the drag (`dragging_block`
+        // false) or, on the release frame, while the drag flag is still set. Accept both so the
+        // `receivedBlocks` glow can never be lost to widget ordering.
+        let mut drop_at = None;
         if state.dragging_block {
             fb.was_dragging_block = true;
             if pointer.is_some() {
                 fb.last_drag_pointer = pointer;
             }
-        } else if fb.was_dragging_block {
-            fb.was_dragging_block = false;
-            if let Some(p) = pointer.or(fb.last_drag_pointer)
-                && let Some((dest_id, _)) = state.block_drop_targets.iter().find(|(id, rect)| {
-                    Some(id.as_str()) != state.editing_target.as_deref()
-                        && Rect::from_min_max(
-                            Pos2::new(rect[0], rect[1]),
-                            Pos2::new(rect[2], rect[3]),
-                        )
-                        .contains(p)
-                })
-            {
-                fb.received_glow = Some(ReceivedGlow {
-                    target_id: dest_id.clone(),
-                    elapsed: 0.0,
-                    last_time: now,
-                    last_pass: pass,
-                });
-                triggered = true;
+            if released {
+                drop_at = pointer.or(fb.last_drag_pointer);
             }
+        } else if fb.was_dragging_block {
+            drop_at = pointer.or(fb.last_drag_pointer);
+        }
+        if drop_at.is_some() {
+            fb.was_dragging_block = false;
             fb.last_drag_pointer = None;
             fb.wiggle_target = None;
+        }
+        if let Some(p) = drop_at
+            && let Some((dest_id, _)) = state.block_drop_targets.iter().find(|(id, rect)| {
+                Some(id.as_str()) != state.editing_target.as_deref()
+                    && Rect::from_min_max(
+                        Pos2::new(rect[0], rect[1]),
+                        Pos2::new(rect[2], rect[3]),
+                    )
+                    .contains(p)
+            })
+        {
+            fb.received_glow = Some(ReceivedGlow {
+                target_id: dest_id.clone(),
+                elapsed: 0.0,
+                last_time: now,
+                last_pass: pass,
+            });
+            triggered = true;
         }
         d.insert_temp(drop_feedback_id(), fb);
     });
@@ -1344,6 +1357,52 @@ mod tests {
             ev3.submitted.or(ev4.submitted).as_deref(),
             Some("-33"),
             "buffered_input must commit on Shift+Tab"
+        );
+    }
+
+    #[test]
+    fn received_blocks_glow_triggers_when_release_arrives_before_drag_flag_clears() {
+        let ctx = egui::Context::default();
+        let state = rw_core::AppState {
+            editing_target: Some("sprite1".into()),
+            dragging_block: true,
+            block_drop_targets: vec![
+                ("sprite1".into(), [799.0, 572.0, 869.0, 636.0]),
+                ("sprite2".into(), [877.0, 572.0, 947.0, 636.0]),
+            ],
+            ..Default::default()
+        };
+        // Frame 1: hovering the target tile with the block drag active.
+        ctx.run_ui(
+            egui::RawInput {
+                time: Some(2.0),
+                events: vec![egui::Event::PointerMoved(Pos2::new(912.0, 604.0))],
+                ..Default::default()
+            },
+            |ui| track_block_drag_drop(ui.ctx(), &state),
+        )
+        .drop_without_applying_deltas();
+
+        // Frame 2: primary released while `rw-blocks` still reports the drag as active.
+        let mut release = egui::RawInput {
+            time: Some(2.02),
+            ..Default::default()
+        };
+        release.events.push(egui::Event::PointerButton {
+            pos: Pos2::new(912.0, 604.0),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let mut alpha = None;
+        ctx.run_ui(release, |ui| {
+            track_block_drag_drop(ui.ctx(), &state);
+            alpha = received_blocks_glow_alpha(ui.ctx(), "sprite2");
+        })
+        .drop_without_applying_deltas();
+        assert!(
+            alpha.is_some_and(|a| a > 0.9),
+            "release frame must start the #7fff1e glow even if dragging_block lags, got {alpha:?}"
         );
     }
 
