@@ -17,10 +17,12 @@ pub const DEFAULT_INTERVAL_MS: u64 = 5 * 60 * 1000;
 const SUBGROUP_PERIOD_SECONDS: u64 = 60 * 60;
 const MAX_FOR_FIRST_SUBGROUP: usize = 4;
 const MAX_PER_GROUP: usize = ((MAX_FOR_FIRST_SUBGROUP + 1) * MAX_FOR_FIRST_SUBGROUP / 2) + 2;
-/// Default total restore point count cap (`MAX_PER_GROUP * 2 = 24`).
+/// TurboWarp's total automatic restore point cap (`MAX_TOTAL = MAX_PER_GROUP * 2 = 24`,
+/// `tw-restore-point-api.js:200-201`). Manual restore points do not count against it.
 pub const DEFAULT_MAX_COUNT: usize = MAX_PER_GROUP * 2;
-/// Default byte budget across deduplicated restore point payloads (128 MiB).
-pub const DEFAULT_MAX_BYTES: usize = 128 * 1024 * 1024;
+/// TurboWarp has no byte cap: retention is purely count/subgroup based. The field is kept for
+/// optional native safety limits and defaults to unlimited.
+pub const DEFAULT_MAX_BYTES: usize = usize::MAX;
 
 /// Restore point creation source (`TYPE_AUTOMATIC = 0`, `TYPE_MANUAL = 1` in `web/restore-points.js:5-6`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,14 +231,18 @@ impl RestorePointManager {
         total
     }
 
-    /// Record a new snapshot at `now_ms`, applying count & byte budget eviction.
+    /// Record a new snapshot at `now_ms`.
+    ///
+    /// Automatic snapshots immediately run TurboWarp's subgroup retention pass. Manual snapshots
+    /// are never automatically deleted (`tw-restore-point-api.js:203-208`).
     ///
     /// Returns `(new_entry_id, evicted_ids)`.
     pub fn add_snapshot(&mut self, input: RestorePointInput, now_ms: u64) -> (u64, Vec<u64>) {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
 
-        if input.kind == RestorePointKind::Automatic {
+        let kind = input.kind;
+        if kind == RestorePointKind::Automatic {
             self.last_auto_saved_ms = Some(now_ms);
         }
 
@@ -244,7 +250,7 @@ impl RestorePointManager {
             id,
             title: input.title,
             created_ms: now_ms,
-            kind: input.kind,
+            kind,
             project_size: input.project_size,
             thumbnail_size: input.thumbnail_size,
             thumbnail_width: input.thumbnail_width,
@@ -252,7 +258,14 @@ impl RestorePointManager {
             assets: input.assets,
         });
 
-        let evicted = self.evict();
+        let mut evicted = if kind == RestorePointKind::Automatic {
+            self.prune_turbowarp_subgroups()
+        } else {
+            Vec::new()
+        };
+        if kind == RestorePointKind::Automatic {
+            evicted.extend(self.evict());
+        }
         (id, evicted)
     }
 
@@ -281,24 +294,31 @@ impl RestorePointManager {
         self.entries.clear();
     }
 
-    /// Evict entries until both `max_count` and `max_bytes` constraints are satisfied.
+    /// Evict automatic entries until the optional `max_count` / `max_bytes` safety limits are
+    /// satisfied.
     ///
-    /// Always prefers evicting the **oldest automatic** snapshot first so manual snapshots are
-    /// preserved whenever possible. Only evicts the oldest manual snapshot once no automatic
-    /// snapshots remain and limits are still exceeded.
+    /// Manual restore points are never evicted here, matching TurboWarp's retention rules. The
+    /// default configuration (`max_count = 24`, `max_bytes = unlimited`) is exactly TurboWarp's
+    /// automatic cap; [`Self::prune_turbowarp_subgroups`] additionally applies the per-title
+    /// hourly subgroup rule.
     pub fn evict(&mut self) -> Vec<u64> {
         let mut evicted = Vec::new();
-        while self.entries.len() > self.config.max_count || self.total_bytes() > self.config.max_bytes
-        {
-            if self.entries.is_empty() {
+        loop {
+            let automatic = self
+                .entries
+                .iter()
+                .filter(|e| e.kind == RestorePointKind::Automatic)
+                .count();
+            if automatic <= self.config.max_count && self.total_bytes() <= self.config.max_bytes {
                 break;
             }
-            // Prefer evicting the oldest automatic snapshot.
-            let victim_idx = self
+            let Some(victim_idx) = self
                 .entries
                 .iter()
                 .position(|e| e.kind == RestorePointKind::Automatic)
-                .unwrap_or(0);
+            else {
+                break;
+            };
             let removed = self.entries.remove(victim_idx);
             evicted.push(removed.id);
         }
@@ -330,7 +350,7 @@ impl RestorePointManager {
             }
 
             let mut delete = false;
-            if auto_kept >= DEFAULT_MAX_COUNT {
+            if auto_kept >= self.config.max_count {
                 delete = true;
             } else {
                 let group = groups.entry(entry.title.clone()).or_insert_with(|| GroupMeta {
@@ -486,10 +506,10 @@ mod tests {
     }
 
     #[test]
-    fn count_cap_evicts_oldest_auto_and_preserves_manual() {
+    fn automatic_cap_uses_turbowarp_subgroups_and_preserves_manual() {
         let mut mgr = RestorePointManager::new(RestorePointConfig {
             interval_ms: DEFAULT_INTERVAL_MS,
-            max_count: 3,
+            max_count: DEFAULT_MAX_COUNT,
             max_bytes: DEFAULT_MAX_BYTES,
         });
 
@@ -497,37 +517,32 @@ mod tests {
             make_input("P", RestorePointKind::Manual, 100, &[("a.svg", 50)]),
             1_000,
         );
-        let (a1, _) = mgr.add_snapshot(
-            make_input("P", RestorePointKind::Automatic, 100, &[("a.svg", 50)]),
-            2_000,
-        );
-        let (a2, _) = mgr.add_snapshot(
-            make_input("P", RestorePointKind::Automatic, 100, &[("a.svg", 50)]),
-            3_000,
-        );
-        assert_eq!(mgr.len(), 3);
+        let mut auto_ids = Vec::new();
+        for i in 0..6 {
+            let (id, _) = mgr.add_snapshot(
+                make_input("P", RestorePointKind::Automatic, 100, &[("a.svg", 50)]),
+                2_000 + i * 1_000,
+            );
+            auto_ids.push(id);
+        }
 
-        // Adding a 4th snapshot must evict `a1` (oldest auto), NOT `m1` (manual).
-        let (a3, evicted) = mgr.add_snapshot(
-            make_input("P", RestorePointKind::Automatic, 100, &[("a.svg", 50)]),
-            4_000,
-        );
-        assert_eq!(evicted, vec![a1]);
+        // TurboWarp keeps at most 4 automatic points in the first hourly subgroup
+        // (`MAX_FOR_FIRST_SUBGROUP = 4`, tw-restore-point-api.js:197).
+        assert_eq!(mgr.len(), 5);
         assert!(mgr.get(m1).is_some(), "manual snapshot must be preserved");
-        assert!(mgr.get(a1).is_none());
-        assert!(mgr.get(a2).is_some());
-        assert!(mgr.get(a3).is_some());
+        assert!(mgr.get(auto_ids[0]).is_none());
+        assert!(mgr.get(auto_ids[1]).is_none());
+        assert!(mgr.get(auto_ids[5]).is_some());
     }
 
     #[test]
-    fn byte_budget_deduplicates_assets_and_evicts_auto_before_manual() {
+    fn optional_byte_budget_evicts_only_automatic_snapshots() {
         let mut mgr = RestorePointManager::new(RestorePointConfig {
             interval_ms: DEFAULT_INTERVAL_MS,
-            max_count: 10,
-            max_bytes: 1_000,
+            max_count: DEFAULT_MAX_COUNT,
+            max_bytes: 900,
         });
 
-        // Shared asset (400B) is only counted once across snapshots!
         // m1: 200 project + 100 thumb + 400 shared = 700B
         let (m1, ev1) = mgr.add_snapshot(
             make_input("P", RestorePointKind::Manual, 200, &[("shared.svg", 400)]),
@@ -536,34 +551,15 @@ mod tests {
         assert!(ev1.is_empty());
         assert_eq!(mgr.total_bytes(), 700);
 
-        // a1: +150 project + 100 thumb + 0 (shared already counted) = 950B <= 1000B
+        // a1 would bring the total over the budget, so it evicts itself and the manual point
+        // survives even though the configured byte budget is exceeded.
         let (a1, ev2) = mgr.add_snapshot(
-            make_input(
-                "P",
-                RestorePointKind::Automatic,
-                150,
-                &[("shared.svg", 400)],
-            ),
+            make_input("P", RestorePointKind::Automatic, 300, &[("shared.svg", 400)]),
             2_000,
         );
-        assert!(ev2.is_empty());
-        assert_eq!(mgr.total_bytes(), 950);
-
-        // a2 introduces a unique 200B asset: total would be 950 + 100 + 100 + 200 = 1350 > 1000.
-        // Evicts a1 (oldest auto) -> 1350 - 250 = 1100 > 1000 -> evicts a2 (remaining auto) -> 700 <= 1000!
-        // Manual m1 is preserved!
-        let (a2, ev3) = mgr.add_snapshot(
-            make_input(
-                "P",
-                RestorePointKind::Automatic,
-                100,
-                &[("shared.svg", 400), ("unique.svg", 200)],
-            ),
-            3_000,
-        );
-        assert_eq!(ev3, vec![a1, a2]);
+        assert_eq!(ev2, vec![a1]);
         assert!(mgr.get(m1).is_some());
-        assert!(mgr.total_bytes() <= 1_000);
+        assert_eq!(mgr.len(), 1);
 
         // Unreferenced assets check identifies `unique.svg` for GC.
         let stored = vec!["shared.svg".to_string(), "unique.svg".to_string()];
@@ -608,15 +604,16 @@ mod tests {
 
         // Add 6 automatic snapshots in the same 1-hour subgroup (limit for first subgroup = 4).
         let mut auto_ids = Vec::new();
+        let mut evicted = Vec::new();
         for i in 0..6 {
-            let (id, _) = mgr.add_snapshot(
+            let (id, removed) = mgr.add_snapshot(
                 make_input("Proj", RestorePointKind::Automatic, 100, &[]),
                 100_000 + (i as u64) * 10_000,
             );
             auto_ids.push(id);
+            evicted.extend(removed);
         }
 
-        let evicted = mgr.prune_turbowarp_subgroups();
         assert_eq!(evicted.len(), 2);
         // Oldest 2 auto snapshots in the hour were pruned; newest 4 and manual remain.
         assert!(evicted.contains(&auto_ids[0]));
@@ -626,31 +623,31 @@ mod tests {
     }
 
     #[test]
-    fn manual_only_eviction_and_delete_operations() {
+    fn manual_delete_operations_and_never_auto_evicted() {
         let mut mgr = RestorePointManager::new(RestorePointConfig {
             interval_ms: DEFAULT_INTERVAL_MS,
             max_count: 2,
             max_bytes: DEFAULT_MAX_BYTES,
         });
 
-        let (m1, _) = mgr.add_snapshot(make_input("M1", RestorePointKind::Manual, 100, &[]), 1_000);
-        let (m2, _) = mgr.add_snapshot(make_input("M2", RestorePointKind::Manual, 100, &[]), 2_000);
-        let (m3, evicted) =
-            mgr.add_snapshot(make_input("M3", RestorePointKind::Manual, 100, &[]), 3_000);
+        let (m1, ev1) = mgr.add_snapshot(make_input("M1", RestorePointKind::Manual, 100, &[]), 1_000);
+        let (m2, ev2) = mgr.add_snapshot(make_input("M2", RestorePointKind::Manual, 100, &[]), 2_000);
+        let (m3, ev3) = mgr.add_snapshot(make_input("M3", RestorePointKind::Manual, 100, &[]), 3_000);
 
-        // When only manual snapshots exist and max_count is exceeded, oldest manual is evicted.
-        assert_eq!(evicted, vec![m1]);
+        // TurboWarp never automatically deletes manual restore points
+        // (`tw-restore-point-api.js:203-208`), even when max_count is exceeded.
+        assert!(ev1.is_empty() && ev2.is_empty() && ev3.is_empty());
         assert_eq!(
             mgr.list_newest_first()
                 .iter()
                 .map(|e| e.id)
                 .collect::<Vec<_>>(),
-            vec![m3, m2]
+            vec![m3, m2, m1]
         );
 
         assert!(mgr.delete(m2));
         assert!(!mgr.delete(m2));
-        assert_eq!(mgr.len(), 1);
+        assert_eq!(mgr.len(), 2);
 
         mgr.delete_all();
         assert!(mgr.is_empty());
