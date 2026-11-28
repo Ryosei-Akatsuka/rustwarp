@@ -136,17 +136,23 @@ pub fn show(
         Pos2::new(header.left() + 2.0, header.top()),
         Pos2::new(header.right() - 2.0, header.bottom() - 1.0),
     );
-    widgets::draw_text_truncated(
+    let title_color = if selected {
+        // `.stage-selector.is-selected .header-title { color: #ffffff }` (`stage-selector.css:65-67`).
+        Color32::WHITE
+    } else {
+        theme.text_primary
+    };
+    paint_label(
         &painter,
         header_content,
         &rw_i18n::t("gui.stageSelector.stage", "Stage"),
-        10.0,
-        if selected {
-            Color32::WHITE
-        } else {
-            theme.text_primary
+        LabelStyle {
+            size: 10.0,
+            color: title_color,
+            background: header_bg,
+            bold: true,
+            truncate: true,
         },
-        true,
     );
 
     // 背景サムネイル（最大 64x48、上に 4px のマージン）
@@ -232,25 +238,57 @@ pub fn show(
         Pos2::new(rect.left() + 2.0, y),
         Vec2::new((rect.width() - 4.0).max(1.0), label_h),
     );
-    widgets::draw_text_truncated(
+    paint_label(
         &painter,
         backdrops_rect,
         &backdrops_label,
-        9.6,
-        theme.text_primary,
-        false,
+        LabelStyle {
+            size: 9.6,
+            color: theme.text_primary,
+            background: card_bg,
+            bold: false,
+            truncate: true,
+        },
     );
     // scratch-gui components/stage-selector/stage-selector.css:70-74,78 (label margin-bottom: 4px; count padding-top: 0.3rem = 4.8px; font-size: 0.625rem = 10px)
     y += label_h + 4.0;
-    draw_text(
-        &painter,
-        Pos2::new(rect.center().x, y + 4.8),
-        Align2::CENTER_TOP,
-        &count.to_string(),
-        10.0,
-        theme.text_primary,
-        false,
+    let count_text = count.to_string();
+    let count_layout = rw_theme::text::layout(
+        ui.ctx(),
+        &count_text,
+        rw_theme::text::TextStyle::gui(10.0),
+        rw_theme::text::Overflow::Visible,
     );
+    let count_rect = Rect::from_min_size(
+        Pos2::new(
+            rect.center().x - count_layout.size.x / 2.0,
+            y + 4.8,
+        ),
+        count_layout.size,
+    );
+    #[cfg(target_arch = "wasm32")]
+    let count_painted = rw_theme::text::paint_opaque(
+        ui.ctx(),
+        &painter,
+        count_rect,
+        &count_layout,
+        theme.text_primary,
+        card_bg,
+    )
+    .is_some();
+    #[cfg(not(target_arch = "wasm32"))]
+    let count_painted = false;
+    if !count_painted {
+        draw_text(
+            &painter,
+            Pos2::new(rect.center().x, y + 4.8),
+            Align2::CENTER_TOP,
+            &count_text,
+            10.0,
+            theme.text_primary,
+            false,
+        );
+    }
 
     // 右下の「背景を選ぶ」ボタン（stage selector は align-items:center なので中央）
     let main_btn = rw_addons::Addons::settings_for(ui.ctx())
@@ -373,6 +411,53 @@ pub fn show(
     {
         rt.send(Command::SetEditingTarget { id });
     }
+}
+
+/// How to paint one of the stage selector's text labels.
+struct LabelStyle {
+    size: f32,
+    color: Color32,
+    /// The opaque surface behind the glyphs. Chromium only uses LCD (subpixel) coverage over an
+    /// opaque background, which is what the reference HTML labels get (`stage-selector.css:42,47`
+    /// `.header` / `.label` / `.count` all sit on `$ui-white` or `$looks-secondary`).
+    background: Color32,
+    bold: bool,
+    truncate: bool,
+}
+
+/// Centre `text` in `rect`, preferring Chromium's LCD rasterizer over `background`.
+///
+/// Falls back to the grayscale `widgets::draw_text_truncated` painter for native builds, for
+/// zoomed-in pages where the reference itself drops to grayscale coverage
+/// (`rw_theme::text::lcd_text_enabled`), and when no tile can be allocated.
+fn paint_label(painter: &egui::Painter, rect: Rect, text: &str, label: LabelStyle) {
+    let style = rw_theme::text::TextStyle::gui(label.size);
+    let style = if label.bold { style.bold() } else { style };
+    let overflow = if label.truncate {
+        rw_theme::text::Overflow::Ellipsis(rect.width())
+    } else {
+        rw_theme::text::Overflow::Visible
+    };
+    let layout = rw_theme::text::layout(painter.ctx(), text, style, overflow);
+    let position = Pos2::new(
+        (rect.center().x - layout.size.x / 2.0).max(rect.left()),
+        rect.center().y - layout.size.y / 2.0,
+    );
+    let line_box = Rect::from_min_size(position, layout.size);
+    #[cfg(target_arch = "wasm32")]
+    if rw_theme::text::paint_opaque(
+        painter.ctx(),
+        painter,
+        line_box,
+        &layout,
+        label.color,
+        label.background,
+    )
+    .is_some()
+    {
+        return;
+    }
+    widgets::draw_text_truncated(painter, rect, text, label.size, label.color, label.bold);
 }
 
 /// Width / height ratio from a PNG's `IHDR` chunk, if it is a well-formed PNG.
