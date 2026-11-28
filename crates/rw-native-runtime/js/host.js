@@ -205,6 +205,53 @@
         }
     }
 
+    function monitorVariable(id, opcode) {
+        const monitor = runtime.getMonitorState().get(id);
+        if (!monitor?.visible || monitor.opcode !== opcode) return null;
+        const owner = monitor.targetId == null ? runtime.getTargetForStage() :
+            runtime.getTargetById(monitor.targetId);
+        return owner?.lookupVariableById(id) ? owner : null;
+    }
+
+    // Match the web editor's wav-encoder PCM16 output.
+    function encodeSoundEdit(pcm) {
+        const {sampleRate, channels} = pcm;
+        const count = channels?.length;
+        const length = channels?.[0]?.length;
+        if (!Number.isInteger(sampleRate) || sampleRate < 1 || sampleRate > 0x3fffffff ||
+            (count !== 1 && count !== 2) || !length ||
+            length * count * 2 > 0xffffffff - 36 ||
+            !channels.every(channel => Array.isArray(channel) && channel.length === length)) {
+            throw new Error('Invalid sound editor PCM');
+        }
+        const samples = new Float32Array(length * count);
+        const bytes = new Uint8Array(44 + samples.length * 2);
+        const wav = new DataView(bytes.buffer);
+        bytes.set([82, 73, 70, 70], 0); // RIFF
+        wav.setUint32(4, bytes.length - 8, true);
+        bytes.set([87, 65, 86, 69, 102, 109, 116, 32], 8); // WAVEfmt
+        wav.setUint32(16, 16, true);
+        wav.setUint16(20, 1, true); // PCM
+        wav.setUint16(22, count, true);
+        wav.setUint32(24, sampleRate, true);
+        wav.setUint32(28, sampleRate * count * 2, true);
+        wav.setUint16(32, count * 2, true);
+        wav.setUint16(34, 16, true);
+        bytes.set([100, 97, 116, 97], 36); // data
+        wav.setUint32(40, samples.length * 2, true);
+        for (let frame = 0; frame < length; ++frame) {
+            for (let channel = 0; channel < count; ++channel) {
+                const sample = channels[channel][frame];
+                if (!Number.isFinite(sample)) throw new Error('Non-finite sound editor sample');
+                const offset = frame * count + channel;
+                samples[offset] = Math.max(-1, Math.min(1, sample));
+                const clamped = samples[offset];
+                wav.setInt16(44 + offset * 2, Math.round(clamped * (clamped < 0 ? 32768 : 32767)), true);
+            }
+        }
+        return {bytes, samples, buffer: {sampleRate, numberOfChannels: count, length, duration: length / sampleRate}};
+    }
+
     // scratch-vm/src/engine/adapter.js reads only outerHTML from the event XML.
     function decodeBlockEvent(event) {
         if (typeof event.xml !== 'string') return event;
@@ -217,7 +264,34 @@
     // -------------------------------------------------------------------------
     const rawHandlers = {
         getSoundBuffer(index, target) {
+            if (typeof index === 'object' && index !== null) {
+                target = index.target ?? index.id;
+                index = index.index;
+            }
             emitSound(target, index, false);
+        },
+        updateSoundBuffer(index, pcm, target) {
+            if (typeof index === 'object' && index !== null) {
+                pcm = index;
+                index = pcm.index;
+                target = pcm.target ?? pcm.id ?? target;
+            }
+            const [owner, sound] = requireAsset(target, index, 'sound');
+            const player = owner.sprite.soundBank.getSoundPlayer(sound.soundId);
+            if (!player) throw new Error(`Missing sound player for ${sound.name}`);
+            const {bytes, samples, buffer} = encodeSoundEdit(pcm);
+            const format = storage.DataFormat.WAV;
+            const asset = storage.createAsset(storage.AssetType.Sound, format, bytes, null, true);
+            if (!g.__rw_audio_replace_pcm(player.id, buffer.sampleRate, buffer.numberOfChannels, samples)) {
+                throw new Error('Could not register edited sound PCM');
+            }
+            player.buffer = buffer;
+            Object.assign(sound, {
+                asset, assetId: asset.assetId, dataFormat: format, format: '', md5: `${asset.assetId}.${format}`,
+                sampleCount: buffer.length, rate: buffer.sampleRate,
+            });
+            delete sound.broken;
+            vm.emitTargetsUpdate();
         },
         setCostume(index) {
             vm.editingTarget?.setCostume(index);
@@ -226,6 +300,29 @@
         updateSvg(index, svg, x, y, target) {
             const [, costume] = requireAsset(target, index, 'costume');
             vm._updateSvg(costume, svg, x, y);
+        },
+        updateBitmap(index, bitmap, x, y, resolution, target) {
+            const [, costume] = requireAsset(target, index, 'costume');
+            if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isInteger(resolution) || resolution < 1) {
+                throw new Error('Invalid bitmap rotation center or resolution');
+            }
+            // rw-paint already exports PNG. Decode it for the native renderer and
+            // keep the same bytes for storage, without a canvas or FileReader.
+            const url = typeof bitmap === 'string' ? bitmap :
+                g.__rw_encode_png_data_url(Uint8Array.from(bitmap.data), bitmap.width, bitmap.height);
+            const bytes = url?.startsWith('data:image/png;base64,') && g.__rw_decode_data_url(url);
+            const decoded = bytes && g.__rw_decode_bitmap(bytes);
+            if (!decoded) throw new Error('Invalid costume PNG');
+            const [width, height, pixels] = decoded;
+            const format = storage.DataFormat.PNG;
+            const asset = storage.createAsset(storage.AssetType.ImageBitmap, format, bytes, null, true);
+            renderer.updateBitmapSkin(costume.skinId, pixels, width, height, resolution, x / resolution, y / resolution);
+            Object.assign(costume, {
+                asset, assetId: asset.assetId, dataFormat: format, md5: `${asset.assetId}.${format}`,
+                size: [width, height], bitmapResolution: resolution, rotationCenterX: x, rotationCenterY: y,
+            });
+            delete costume.broken;
+            vm.emitTargetsUpdate();
         },
         setLocale(locale) {
             vm.setLocale(locale, {}).catch(error => emit('error', {message: String(error), operation: 'setLocale'}));
@@ -293,6 +390,35 @@
         },
         setVariableValue(targetId, variableId, value) {
             vm.setVariableValue(targetId, variableId, value);
+        },
+        updateStageMonitor(id, changes, edited = true) {
+            if (runtime.requestUpdateMonitor({...changes, id}) && edited) {
+                runtime.emitProjectChanged();
+            }
+        },
+        setStageMonitorValue(id, value) {
+            const owner = monitorVariable(id, 'data_variable');
+            if (owner && Number.isFinite(value)) vm.setVariableValue(owner.id, id, value);
+        },
+        editStageMonitorList(id, operation, index, value) {
+            const owner = monitorVariable(id, 'data_listcontents');
+            const list = owner?.lookupVariableById(id);
+            if (!list || !Array.isArray(list.value)) return;
+            const items = list.value.slice();
+            if (!Number.isInteger(index) || index < 0 || index > items.length) return;
+            if (operation === 'insert' && typeof value === 'string') {
+                items.splice(index, 0, value);
+            } else if (operation === 'replace' && index < items.length && typeof value === 'string') {
+                items[index] = value;
+            } else if (operation === 'remove' && index < items.length) {
+                items.splice(index, 1);
+            } else {
+                return;
+            }
+            if (vm.setVariableValue(owner.id, id, items)) {
+                list._monitorUpToDate = false;
+                runtime.emitProjectChanged();
+            }
         },
         precompile() {
             if (typeof runtime.precompile === 'function') {

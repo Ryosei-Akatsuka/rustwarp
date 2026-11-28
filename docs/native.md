@@ -12,7 +12,7 @@ The `rustwarp` desktop binary runs TurboWarp's `scratch-vm` in an embedded V8 is
 | 3B. Host | Open and Save As use native file pickers. Smart Save overwrites the associated local file after a successful open or save. Manual restore points are in memory. |
 | 4. Extensions | Pen, Music and Makey Makey run locally. Video Sensing, Translate and Text to Speech load with the fallback behaviors below. |
 | 5. Releases | [Native Release](../.github/workflows/native-release.yml) builds and packages macOS arm64, Linux x86_64 and Windows x86_64. Version tags publish archives and SHA-256 checksums. |
-| 6. Desktop editor | Green flag, Stop, stage keyboard and pointer input, read-only stage monitors, costume thumbnails and costume/sound asset delivery use the native VM. Desktop editing coverage is narrower than Web. |
+| 6. Desktop editor | Green flag, Stop, stage keyboard and pointer input, and stage monitor controls use the embedded VM. The costume and sound editors write edited assets back to the project. Sound editor preview uses the native mixer. |
 
 Video Sensing reports `-1` and its motion hat stays inactive without a camera provider. Translate returns the original text and Text to Speech completes without audio. The editor reports each unavailable provider once per session when its block is used. Custom extensions and hardware extensions outside the six listed above are unavailable.
 
@@ -35,7 +35,7 @@ CARGO_BUILD_JOBS=1 cargo run --locked -p rw-app -- --smoke-sb3 --builtin
 
 The built-in smoke project runs green-flag scripts, draws with pen, displays a speech bubble and a variable monitor, requests a bitmap thumbnail and sound editor PCM, mixes a tone, stops and serializes the project. Pass an `.sb3` path in place of `--builtin` to exercise a local project. The default smoke mode uses offline audio with deterministic mixer output. Add `--audio-output` to try the same CPAL stream and silent fallback used by the desktop window. The report shows which backend opened.
 
-Native integration tests check talk bubble pixels, monitor values while the project is idle, stage texture and monitor placement, file association, and the results of calling extension blocks without their providers. The headless checks exercise the same host commands as the editor. Checking the platform file picker itself, the window's GPU composition and device output requires a desktop session with those capabilities.
+Native integration tests check talk bubble pixels, monitor values and layout, stage texture, file association, and extension fallback behavior. The headless tests also exercise the editor's monitor commands, trimmed sound previews through the offline mixer, and costume and sound writeback to a saved `.sb3`. Checking the file picker, the window's GPU composition and device output requires a desktop session.
 
 To rebuild the embedded VM bundle, install the Web workspace's pinned dependencies first.
 
@@ -49,7 +49,8 @@ gzip -9 -c crates/rw-native-runtime/js/scratch-vm.bundle.js \
 ## Remaining native checklist
 
 - [ ] Add desktop providers for camera frames, translation and speech synthesis, and microphone input for the loudness reporter.
-- [ ] Add monitor dragging, context menus, slider input, and list scrolling and editing. The current monitor display is read-only and uses the default block colors.
-- [ ] Wire bitmap and sound edits back to the VM, play the sound editor's preview audio, and add recording, asset imports and library actions, and sprite dragging.
+- [x] Move and resize monitors, set scalar readout modes and slider ranges from the context menu, change variables with sliders, and scroll and edit list items.
+- [x] Save edited bitmap and SVG costumes and edited sound PCM to the project. Preview selected or edited sounds through the native mixer.
+- [ ] Add sound recording, asset imports and library actions, monitor list import and export, and sprite dragging.
 - [ ] Validate the GPU stage and bubble typography against TurboWarp across stage sizes, themes and locales. Bubble fonts depend on the fonts available on the system.
 - [ ] Add persistent and automatic restore points, remote project loading and cloud variables.

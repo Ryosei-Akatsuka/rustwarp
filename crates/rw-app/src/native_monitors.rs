@@ -1,10 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-only
 
-use egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
+use std::collections::HashMap;
+
+use egui::{Color32, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
 use rw_host_core::{MonitorLayout, MonitorRect};
 use rw_theme::text::TextStyle;
 use rw_theme::{Mode, Theme};
-use serde_json::Value;
+use serde_json::{Value, json};
+
+mod controls;
+
+use controls::{MonitorUi, Surface};
 
 // scratch-gui src/components/monitor/monitor.css and css/units.css.
 const BORDER: f32 = 1.0;
@@ -24,7 +30,16 @@ const LIST_HEIGHT: f64 = 200.0;
 const LIST_ROW_HEIGHT: f32 = 24.0;
 
 #[derive(Default)]
-pub(crate) struct StageMonitors(Vec<Monitor>);
+pub(crate) struct StageMonitors {
+    monitors: Vec<Monitor>,
+    views: HashMap<String, MonitorUi>,
+    hit_rects: Vec<Rect>,
+}
+
+pub(crate) struct MonitorCommand {
+    pub method: &'static str,
+    pub args: Value,
+}
 
 #[derive(serde::Deserialize)]
 struct Monitor {
@@ -40,6 +55,12 @@ struct Monitor {
     y: Option<f64>,
     width: f64,
     height: f64,
+    #[serde(rename = "sliderMin")]
+    slider_min: f64,
+    #[serde(rename = "sliderMax")]
+    slider_max: f64,
+    #[serde(rename = "isDiscrete")]
+    is_discrete: bool,
 }
 
 impl Monitor {
@@ -86,6 +107,13 @@ impl Monitor {
         };
         Color32::from_rgb(rgb[0], rgb[1], rgb[2])
     }
+
+    fn update(&self, fields: Value) -> MonitorCommand {
+        MonitorCommand {
+            method: "updateStageMonitor",
+            args: json!([self.id, fields]),
+        }
+    }
 }
 
 fn value_text(value: &Value) -> String {
@@ -106,18 +134,35 @@ fn value_text(value: &Value) -> String {
 impl StageMonitors {
     pub(crate) fn update(&mut self, json: &str) {
         match serde_json::from_str(json) {
-            Ok(monitors) => self.0 = monitors,
+            Ok(monitors) => {
+                self.monitors = monitors;
+                self.views.retain(|id, _| {
+                    self.monitors
+                        .iter()
+                        .any(|monitor| monitor.visible && monitor.id == *id)
+                });
+            }
             Err(error) => log::warn!("Could not read native stage monitors: {error}"),
         }
     }
 
-    pub(crate) fn shapes(
-        &self,
-        painter: &Painter,
+    pub(crate) fn contains(&self, point: Pos2) -> bool {
+        self.hit_rects.iter().any(|rect| rect.contains(point))
+    }
+
+    pub(crate) fn clear_hit_rects(&mut self) {
+        self.hit_rects.clear();
+    }
+
+    pub(crate) fn show(
+        &mut self,
+        ui: &mut egui::Ui,
         stage: Rect,
         layout: &mut MonitorLayout,
-    ) -> Vec<Shape> {
-        let mode = if painter.ctx().global_style().visuals.dark_mode {
+        blocked: bool,
+        editor: bool,
+    ) -> (Vec<Shape>, Vec<MonitorCommand>) {
+        let mode = if ui.visuals().dark_mode {
             Mode::Dark
         } else {
             Mode::Light
@@ -128,14 +173,30 @@ impl StageMonitors {
             stage.width() / width.max(1.0) as f32,
             stage.height() / height.max(1.0) as f32,
         );
-        let font_scale = scale.x.min(scale.y);
+        let surface = Surface {
+            stage,
+            scale,
+            theme: &theme,
+            blocked,
+            editor,
+        };
+        let font_scale = surface.font_scale();
+        let mut ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt("native_monitors")
+                .max_rect(stage),
+        );
+        ui.set_clip_rect(ui.clip_rect().intersect(stage));
+        let painter = ui.painter().clone();
         let mut shapes = Vec::new();
+        let mut commands = Vec::new();
+        self.hit_rects.clear();
         let removed: Vec<_> = layout
             .monitors()
             .keys()
             .filter(|id| {
                 !self
-                    .0
+                    .monitors
                     .iter()
                     .any(|monitor| monitor.visible && monitor.id == **id)
             })
@@ -145,7 +206,10 @@ impl StageMonitors {
             layout.remove_monitor(&id);
         }
 
-        for monitor in self.0.iter().filter(|monitor| monitor.visible) {
+        for monitor in self.monitors.iter_mut().filter(|monitor| monitor.visible) {
+            let view = self.views.entry(monitor.id.clone()).or_default();
+            let mut monitor_ui =
+                ui.new_child(egui::UiBuilder::new().id_salt(&monitor.id).max_rect(stage));
             let color = monitor.color();
             let layout_text = |text, size, bold, color| {
                 let style = TextStyle::gui(size * font_scale);
@@ -155,6 +219,13 @@ impl StageMonitors {
             let label = layout_text(monitor.label(), FONT, true, theme.text_primary);
             let large = monitor.mode == "large";
             let list = monitor.mode == "list";
+            let slider = monitor.mode == "slider";
+            let slider_height = if slider {
+                // The web monitor uses the browser's intrinsic range-control height.
+                rw_theme::REM * font_scale / scale.y
+            } else {
+                0.0
+            };
             let value = layout_text(
                 if list {
                     String::new()
@@ -196,22 +267,52 @@ impl StageMonitors {
                             + 4.0 * LABEL_GAP
                             + 2.0 * (BORDER + PADDING),
                     ),
-                    f64::from(row_height + 2.0 * (BORDER + PADDING)),
+                    f64::from(row_height + slider_height + 2.0 * (BORDER + PADDING)),
                 )
             };
             let bounds = if let Some(pos) = layout.get_monitor(&monitor.id) {
                 layout.resize_monitor(&monitor.id, w, h);
-                MonitorRect::new(pos.x, pos.y, w, h)
+                let (x, y) = monitor.x.zip(monitor.y).unwrap_or((pos.x, pos.y));
+                if (pos.x, pos.y) != (x, y) {
+                    layout.move_monitor(&monitor.id, x, y);
+                }
+                MonitorRect::new(x, y, w, h)
             } else if let (Some(x), Some(y)) = (monitor.x, monitor.y) {
                 let rect = MonitorRect::new(x, y, w, h);
                 layout.add_monitor(&monitor.id, rect, true);
                 rect
             } else {
-                layout.place_and_add_monitor(&monitor.id, (w, h))
+                let rect = layout.place_and_add_monitor(&monitor.id, (w, h));
+                monitor.x = Some(rect.x);
+                monitor.y = Some(rect.y);
+                commands.push(MonitorCommand {
+                    method: "updateStageMonitor",
+                    args: json!([monitor.id, {"x": rect.x, "y": rect.y}, false]),
+                });
+                rect
             };
-            let rect = Rect::from_min_size(
-                stage.min + vec2(bounds.x as f32, bounds.y as f32) * scale,
-                vec2(bounds.width as f32, bounds.height as f32) * scale,
+            let bounds = view.display_bounds(bounds);
+            let rect = surface.rect(bounds);
+            self.hit_rects.push(rect.intersect(stage));
+            let list_header = (row_height + 2.0 * PADDING) * scale.y;
+            let drag_rect = if list {
+                Rect::from_min_max(
+                    rect.min,
+                    pos2(rect.right(), (rect.top() + list_header).min(rect.bottom())),
+                )
+            } else {
+                Rect::from_min_max(
+                    rect.min,
+                    pos2(rect.right(), rect.bottom() - slider_height * scale.y),
+                )
+            };
+            view.header(
+                &mut monitor_ui,
+                &surface,
+                monitor,
+                bounds,
+                drag_rect,
+                &mut commands,
             );
             let radius = (RADIUS * font_scale).round() as u8;
             shapes.push(Shape::rect_filled(
@@ -225,69 +326,48 @@ impl StageMonitors {
                 Stroke::new(BORDER * font_scale, theme.ui_black_transparent),
                 StrokeKind::Inside,
             ));
-            let mut paint_text = |anchor: Pos2, galley: std::sync::Arc<egui::Galley>, color| {
-                shapes.push(Shape::galley(anchor - galley.size() * 0.5, galley, color));
-            };
             if large {
-                paint_text(rect.center(), value, Color32::WHITE);
+                shapes.push(center_text(rect.center(), value, Color32::WHITE));
             } else if list {
-                let header = row_height + 2.0 * PADDING;
-                let num_rows =
-                    ((bounds.height as f32 - 2.0 * header) / LIST_ROW_HEIGHT).max(0.0) as usize;
-                paint_text(
-                    pos2(rect.center().x, rect.top() + header * scale.y * 0.5),
-                    label,
-                    theme.text_primary,
-                );
-                if let Some(items) = monitor.value.as_array() {
-                    for (index, item) in items.iter().take(num_rows).enumerate() {
-                        let mut job = egui::text::LayoutJob::simple_singleline(
-                            format!("{}  {}", index + 1, value_text(item)),
-                            TextStyle::gui(FONT * font_scale).egui_id(),
-                            theme.text_primary,
-                        );
-                        job.wrap.max_width = (rect.width() - 2.0 * PADDING * scale.x).max(0.0);
-                        job.wrap.max_rows = 1;
-                        let row = painter.ctx().fonts_mut(|fonts| fonts.layout_job(job));
-                        let y = rect.top()
-                            + (header + (index as f32 + 0.5) * LIST_ROW_HEIGHT) * scale.y;
-                        paint_text(pos2(rect.center().x, y), row, theme.text_primary);
-                    }
-                    let footer = layout_text(
-                        format!("length {}", items.len()),
-                        FONT,
-                        true,
-                        theme.text_primary,
-                    );
-                    paint_text(
-                        pos2(rect.center().x, rect.bottom() - header * scale.y * 0.5),
-                        footer,
-                        theme.text_primary,
-                    );
-                }
+                shapes.push(center_text(drag_rect.center(), label, theme.text_primary));
+                let mut list_ui = controls::ListUi {
+                    ui: &mut monitor_ui,
+                    surface: &surface,
+                    shapes: &mut shapes,
+                    commands: &mut commands,
+                };
+                list_ui.show(view, monitor, bounds, list_header);
             } else {
+                let row = drag_rect.shrink2(vec2(scale.x, scale.y) * (BORDER + PADDING));
                 let label_center = pos2(
                     rect.left() + (BORDER + PADDING + LABEL_GAP + label_width * 0.5) * scale.x,
-                    rect.center().y,
+                    row.center().y,
                 );
                 let value_right = rect.right() - (BORDER + PADDING + LABEL_GAP) * scale.x;
                 let value_box = Rect::from_min_max(
                     pos2(
                         value_right
                             - (value_width + 2.0 * VALUE_PADDING).max(VALUE_MIN_WIDTH) * scale.x,
-                        rect.top() + (BORDER + PADDING) * scale.y,
+                        row.top(),
                     ),
-                    pos2(value_right, rect.bottom() - (BORDER + PADDING) * scale.y),
+                    pos2(value_right, row.bottom()),
                 );
-                paint_text(label_center, label, theme.text_primary);
+                shapes.push(center_text(label_center, label, theme.text_primary));
                 shapes.push(Shape::rect_filled(value_box, radius, color));
-                shapes.push(Shape::galley(
-                    value_box.center() - value.size() * 0.5,
-                    value,
-                    Color32::WHITE,
-                ));
+                shapes.push(center_text(value_box.center(), value, Color32::WHITE));
+                if slider {
+                    let slider_rect = Rect::from_min_max(
+                        pos2(row.left(), row.bottom()),
+                        pos2(row.right(), row.bottom() + slider_height * scale.y),
+                    );
+                    surface.slider(&mut monitor_ui, monitor, slider_rect, &mut commands);
+                }
             }
         }
-        shapes
+        (shapes, commands)
     }
+}
+
+fn center_text(anchor: Pos2, galley: std::sync::Arc<egui::Galley>, color: Color32) -> Shape {
+    Shape::galley(anchor - galley.size() * 0.5, galley, color)
 }
