@@ -203,8 +203,9 @@ fn rasterize(
             &mut indices,
             &mut scratch,
         );
-        for triangle in indices.chunks_exact(3) {
-            let vertices = [triangle[0], triangle[1], triangle[2]].map(|i| vertices[i as usize]);
+        let (triangles, _) = indices.as_chunks::<3>();
+        for &triangle in triangles {
+            let vertices = triangle.map(|i| vertices[i as usize]);
             // The stroke's antialias fringe is omitted from the source mask.
             if vertices.iter().any(|vertex| vertex.color[3] == 0) {
                 continue;
