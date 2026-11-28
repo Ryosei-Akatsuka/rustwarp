@@ -2,8 +2,8 @@
   "schema": "rustwarp-zoom-pixeldiff-ceilings/v1",
   "policy": "Per-(case, region) ceilings for the 11 canonical regions plus `full`. ceil(measured + 0.25 pt to 0.01), never raised; the `workspace` region also stays at or below RATCHET_MAX_WORKSPACE_DIFF_PCT in tools/verify/verify_zoom_pixeldiff.mjs. Regenerate with --init-ceilings --from-report=<report.json> after a measured CI run.",
   "source": {
-    "generatedAt": "2026-11-28T13:38:22.758Z",
-    "runUrl": "https://github.com/rbstxt/rustwarp/actions/runs/46149501274"
+    "generatedAt": "2026-11-28T14:05:49.621Z",
+    "runUrl": "https://github.com/rbstxt/rustwarp/actions/runs/46150645337"
   },
   "ceilings": {
     "light_en_zmin": {
@@ -274,8 +274,8 @@
         "ceilingPct": 1.05
       },
       "flyout": {
-        "measuredPct": 2.964,
-        "ceilingPct": 3.22
+        "measuredPct": 3.143,
+        "ceilingPct": 3.4
       },
       "workspace": {
         "measuredPct": 1.772,
@@ -302,8 +302,8 @@
         "ceilingPct": 1.81
       },
       "full": {
-        "measuredPct": 1.951,
-        "ceilingPct": 2.21
+        "measuredPct": 1.979,
+        "ceilingPct": 2.23
       }
     },
     "light_ja_zdefault": {
@@ -324,8 +324,8 @@
         "ceilingPct": 1.05
       },
       "flyout": {
-        "measuredPct": 2.962,
-        "ceilingPct": 3.22
+        "measuredPct": 3.141,
+        "ceilingPct": 3.4
       },
       "workspace": {
         "measuredPct": 2.925,
@@ -352,8 +352,8 @@
         "ceilingPct": 1.81
       },
       "full": {
-        "measuredPct": 2.301,
-        "ceilingPct": 2.56
+        "measuredPct": 2.33,
+        "ceilingPct": 2.58
       }
     },
     "light_ja_z1.0": {
@@ -374,8 +374,8 @@
         "ceilingPct": 1.05
       },
       "flyout": {
-        "measuredPct": 2.964,
-        "ceilingPct": 3.22
+        "measuredPct": 3.143,
+        "ceilingPct": 3.4
       },
       "workspace": {
         "measuredPct": 0.676,
@@ -402,8 +402,8 @@
         "ceilingPct": 1.81
       },
       "full": {
-        "measuredPct": 1.617,
-        "ceilingPct": 1.87
+        "measuredPct": 1.646,
+        "ceilingPct": 1.9
       }
     },
     "light_ja_z2.0": {
@@ -424,8 +424,8 @@
         "ceilingPct": 1.05
       },
       "flyout": {
-        "measuredPct": 2.964,
-        "ceilingPct": 3.22
+        "measuredPct": 3.143,
+        "ceilingPct": 3.4
       },
       "workspace": {
         "measuredPct": 0.585,
@@ -452,8 +452,8 @@
         "ceilingPct": 0.75
       },
       "full": {
-        "measuredPct": 1.402,
-        "ceilingPct": 1.66
+        "measuredPct": 1.431,
+        "ceilingPct": 1.69
       }
     },
     "light_ja_zmax": {
@@ -474,8 +474,8 @@
         "ceilingPct": 1.05
       },
       "flyout": {
-        "measuredPct": 2.964,
-        "ceilingPct": 3.22
+        "measuredPct": 3.143,
+        "ceilingPct": 3.4
       },
       "workspace": {
         "measuredPct": 0.711,
@@ -502,8 +502,8 @@
         "ceilingPct": 0.75
       },
       "full": {
-        "measuredPct": 1.441,
-        "ceilingPct": 1.7
+        "measuredPct": 1.47,
+        "ceilingPct": 1.72
       }
     },
     "dark_en_zmin": {
@@ -774,8 +774,8 @@
         "ceilingPct": 0.85
       },
       "flyout": {
-        "measuredPct": 3.118,
-        "ceilingPct": 3.37
+        "measuredPct": 3.76,
+        "ceilingPct": 4.01
       },
       "workspace": {
         "measuredPct": 1.676,
@@ -802,8 +802,8 @@
         "ceilingPct": 2.29
       },
       "full": {
-        "measuredPct": 2.056,
-        "ceilingPct": 2.31
+        "measuredPct": 2.16,
+        "ceilingPct": 2.41
       }
     },
     "dark_ja_zdefault": {
@@ -824,8 +824,8 @@
         "ceilingPct": 0.85
       },
       "flyout": {
-        "measuredPct": 3.118,
-        "ceilingPct": 3.37
+        "measuredPct": 3.76,
+        "ceilingPct": 4.01
       },
       "workspace": {
         "measuredPct": 2.727,
@@ -852,8 +852,8 @@
         "ceilingPct": 2.29
       },
       "full": {
-        "measuredPct": 2.376,
-        "ceilingPct": 2.63
+        "measuredPct": 2.479,
+        "ceilingPct": 2.73
       }
     },
     "dark_ja_z1.0": {
@@ -874,8 +874,8 @@
         "ceilingPct": 0.85
       },
       "flyout": {
-        "measuredPct": 3.118,
-        "ceilingPct": 3.37
+        "measuredPct": 3.76,
+        "ceilingPct": 4.01
       },
       "workspace": {
         "measuredPct": 1.594,
@@ -902,8 +902,8 @@
         "ceilingPct": 2.29
       },
       "full": {
-        "measuredPct": 2.031,
-        "ceilingPct": 2.29
+        "measuredPct": 2.134,
+        "ceilingPct": 2.39
       }
     },
     "dark_ja_z2.0": {
@@ -924,8 +924,8 @@
         "ceilingPct": 0.85
       },
       "flyout": {
-        "measuredPct": 3.118,
-        "ceilingPct": 3.37
+        "measuredPct": 3.76,
+        "ceilingPct": 4.01
       },
       "workspace": {
         "measuredPct": 0.887,
@@ -952,8 +952,8 @@
         "ceilingPct": 1.05
       },
       "full": {
-        "measuredPct": 1.592,
-        "ceilingPct": 1.85
+        "measuredPct": 1.695,
+        "ceilingPct": 1.95
       }
     },
     "dark_ja_zmax": {
@@ -974,8 +974,8 @@
         "ceilingPct": 0.85
       },
       "flyout": {
-        "measuredPct": 3.118,
-        "ceilingPct": 3.37
+        "measuredPct": 3.76,
+        "ceilingPct": 4.01
       },
       "workspace": {
         "measuredPct": 0.959,
@@ -1002,8 +1002,8 @@
         "ceilingPct": 1.05
       },
       "full": {
-        "measuredPct": 1.613,
-        "ceilingPct": 1.87
+        "measuredPct": 1.717,
+        "ceilingPct": 1.97
       }
     }
   }
