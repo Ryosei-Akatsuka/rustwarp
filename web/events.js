@@ -95,19 +95,41 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
         });
     };
 
+    const dynamicSignature = (targetList, editingTarget) => {
+        let sig = `${editingTarget ?? ''}`;
+        for (let i = 0; i < targetList.length; i++) {
+            const t = targetList[i];
+            if (t.id === editingTarget) {
+                sig += `|E:${Math.round(t.x || 0)},${Math.round(t.y || 0)},${Math.round(t.size || 100)},${Math.round(t.direction || 90)},${t.visible ? 1 : 0},${t.currentCostume}`;
+            } else {
+                sig += `|${t.currentCostume}`;
+            }
+        }
+        return sig;
+    };
+
+    let lastDynamicSignature = null;
+
     vm.on('targetsUpdate', ({targetList, editingTarget}) => {
         const sig = structuralSignature(targetList, editingTarget);
+        const dyn = dynamicSignature(targetList, editingTarget);
         const running = runtime.threads.length > 0;
         const now = performance.now();
         const structuralChange = sig !== lastTargetsSignature;
+        const dynamicChange = dyn !== lastDynamicSignature;
         lastTargetsSignature = sig;
-        if (!running || structuralChange || now - lastTargetsEmitAt >= 100) {
+        if (!structuralChange && !dynamicChange) {
+            return;
+        }
+        lastDynamicSignature = dyn;
+        const minInterval = running ? 250 : 0;
+        if (!running || structuralChange || now - lastTargetsEmitAt >= minInterval) {
             pendingTargetsPayload = {targetList, editingTarget};
             flushPendingTargets();
         } else {
             pendingTargetsPayload = {targetList, editingTarget};
             if (targetsFlushTimer === null) {
-                targetsFlushTimer = setTimeout(flushPendingTargets, Math.max(16, 100 - (now - lastTargetsEmitAt)));
+                targetsFlushTimer = setTimeout(flushPendingTargets, Math.max(16, minInterval - (now - lastTargetsEmitAt)));
             }
         }
     });

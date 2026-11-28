@@ -130,8 +130,19 @@ export function createHost(editorCanvas) {
             }
             activeThumbs++;
             Promise.resolve()
-                .then(() => emitCostumeThumbnail(vm, emitBinary, job.command))
-                .catch(error => reportError(error, 'getCostumeThumbnail'))
+                .then(() => {
+                    if (job.gen !== projectGen) return;
+                    return emitCostumeThumbnail(
+                        vm,
+                        frame => {
+                            if (job.gen === projectGen) emitBinary(frame);
+                        },
+                        job.command,
+                    );
+                })
+                .catch(error => {
+                    if (job.gen === projectGen) reportError(error, 'getCostumeThumbnail');
+                })
                 .finally(() => {
                     activeThumbs--;
                     job.resolve();
@@ -343,6 +354,18 @@ export function createHost(editorCanvas) {
             await renderer._rwWaitHydratingSkins?.();
             renderer.draw();
             renderer._rwStartBackgroundPrehydrate?.(vm);
+            const loadedGen = projectGen;
+            if (vm.runtime.compilerOptions?.enabled && typeof vm.runtime.precompile === 'function') {
+                setTimeout(() => {
+                    if (loadedGen === projectGen && vm.runtime.threads.length === 0) {
+                        try {
+                            vm.runtime.precompile();
+                        } catch {
+                            // Ignore compiler errors on malformed projects; runtime will fall back.
+                        }
+                    }
+                }, 50);
+            }
             emit('projectLoaded');
             holdingBinary = false;
             if (deferredBinary.length > 0) {
@@ -442,7 +465,10 @@ export function createHost(editorCanvas) {
         },
         addSprite: input => vm.addSprite(Array.isArray(input) ? Uint8Array.from(input) : input),
         duplicateSprite: id => vm.duplicateSprite(id),
-        renameSprite: (id, name) => vm.renameSprite(id, name),
+        renameSprite: (id, name) => {
+            vm.renameSprite(id, name);
+            vm.emitWorkspaceUpdate();
+        },
         reorderTarget: (from, to) => vm.reorderTarget(from, to),
         postSpriteInfo: data => vm.postSpriteInfo(data),
         setCostume: (value, id) => {
@@ -471,7 +497,7 @@ export function createHost(editorCanvas) {
 
     const commands = {
         greenFlag: async () => {
-            await renderer._rwPrioritizeRunSkins?.(vm, 180);
+            await renderer._rwPrioritizeRunSkins?.(vm, 800);
             vm.greenFlag();
         },
         stopAll: () => {
