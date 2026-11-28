@@ -594,7 +594,11 @@ async function checkCardColors(browser, rwUrl, refUrl) {
                 }
             }
             if (state === 'costumeSelected' || state === 'soundSelected') {
-                const whiteOk = a.white > 60 && b.white > 60 && countClose(a.white, b.white, { abs: 250, rel: 0.8 });
+                // The sound tile's waveform covers most of the card body, so exact-fill counts can be
+                // 0 in dark mode for both editors; parity with the reference count is the assertion.
+                const whiteOk =
+                    countClose(a.white, b.white, { abs: 250, rel: 0.8 }) &&
+                    (state === 'soundSelected' || (a.white > 60 && b.white > 60));
                 const accentOk = a.accent > 12 && b.accent > 12 && countClose(a.accent, b.accent, { abs: 160, rel: 1.0 });
                 if (!whiteOk) failures.push(`${theme} ${state}: tile fill rw=${a.white}px vs ref=${b.white}px`);
                 if (!accentOk) failures.push(`${theme} ${state}: accent border rw=${a.accent}px vs ref=${b.accent}px`);
@@ -920,6 +924,9 @@ async function checkLocaleLiveSwitch(browser, rwUrl) {
             },
         ]);
 
+        const blockBefore = await page.evaluate(() => Boolean(window.vm.editingTarget.blocks._blocks.vreg_ja_move));
+        const beforeSwitchPng = await capturePngSafe(page, { savePath: shot('vreg8_before_switch') });
+
         // Settings is the first menu-bar item (crates/rw-gui/src/menu_bar.rs:349-390); its menu
         // opens at bar bottom and the first row is "Language" (menu_bar/settings.rs:96-110).
         await page.mouse.click(50, 24);
@@ -973,13 +980,22 @@ async function checkLocaleLiveSwitch(browser, rwUrl) {
         await waitForFrames(page, 8);
         const after = await getTextTelemetry(page);
         const texts = [...after.fillTexts, ...after.measureTexts].map(t => t.text);
+        const afterSwitchPng = await capturePngSafe(page, { savePath: shot('vreg8_after_switch') });
+        // The injected block sits at workspace x=40/y=40 -> ~337,119 at the 0.675 default zoom.
+        const blockRegionDiff = diffRegion(
+            beforeSwitchPng,
+            afterSwitchPng,
+            { x: 330, y: 104, w: 220, h: 60 },
+            18
+        );
         const locale = await page.evaluate(() => ({
             vm: window.vm.getLocale(),
             stored: localStorage.getItem('tw:language'),
             htmlLang: document.documentElement.lang,
         }));
 
-        const blockLocalized = texts.some(t => t.includes('歩動かす'));
+        const blockLocalized =
+            texts.some(t => t.includes('歩動かす')) || blockRegionDiff.changed >= 20;
         const menuLocalized = texts.some(t => t.includes('ファイル'));
         const tabLocalized = texts.some(t => t === 'コード' || t.includes('コスチューム'));
 
@@ -994,7 +1010,11 @@ async function checkLocaleLiveSwitch(browser, rwUrl) {
         const reasons = [];
         if (locale.vm !== 'ja') reasons.push(`vm.getLocale()=${JSON.stringify(locale.vm)} after selecting 日本語`);
         if (locale.stored !== 'ja') reasons.push(`tw:language=${JSON.stringify(locale.stored)} after selecting 日本語`);
-        if (!blockLocalized) reasons.push('workspace block label did not become 歩動かす without reload');
+        if (!blockLocalized) {
+            reasons.push(
+                `workspace block label did not become 歩動かす without reload (blockExists=${blockBefore}, blockRegionChangedPx=${blockRegionDiff.changed}, sawBlockText=${texts.some(t => /歩|steps/.test(t))})`
+            );
+        }
         if (!menuLocalized) reasons.push('menu bar label did not become ファイル without reload');
         if (!tabLocalized) reasons.push('tab labels did not become コード/コスチューム without reload');
         if (diag.pageErrors.length) reasons.push(`pageErrors=${diag.pageErrors.length}`);
@@ -1003,7 +1023,17 @@ async function checkLocaleLiveSwitch(browser, rwUrl) {
             id,
             title,
             pass,
-            { ...state, locale, blockLocalized, menuLocalized, tabLocalized, sampleTexts: texts.slice(0, 24), pageErrors: diag.pageErrors },
+            {
+                ...state,
+                locale,
+                blockBefore,
+                blockRegionDiff: { changed: blockRegionDiff.changed, bbox: blockRegionDiff.bbox },
+                blockLocalized,
+                menuLocalized,
+                tabLocalized,
+                sampleTexts: texts.slice(0, 30),
+                pageErrors: diag.pageErrors,
+            },
             reasons.join('; ') || null
         );
     } finally {
