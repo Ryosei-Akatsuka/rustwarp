@@ -125,7 +125,10 @@ mod desktop {
                 }
             }
 
-            let inner = rw_app::RustWarpApp::new(cc);
+            let mut inner = rw_app::RustWarpApp::new(cc);
+            if let Some(handle) = runtime_handle.clone() {
+                inner.set_native_sound_preview(move |samples, rate| handle.play_editor_preview(samples, rate));
+            }
             Self {
                 inner,
                 runtime: runtime_handle,

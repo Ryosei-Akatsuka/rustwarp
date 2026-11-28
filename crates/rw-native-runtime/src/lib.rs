@@ -34,7 +34,7 @@ mod runtime_impl {
 
     use rw_bridge::Runtime;
     use rw_core::{Command, Event, Target};
-    use rw_native_audio::NativeAudioEngine;
+    use rw_native_audio::{AudioBackend, DecodedSound, NativeAudioEngine, VoiceId};
     use rw_native_extensions::{
         NativeExtensions, SpeechProvider, TranslateProvider, VideoFrameProvider,
     };
@@ -174,6 +174,19 @@ mod runtime_impl {
         /// Mutable access to configure audio or render a headless mix.
         pub fn audio_engine_mut(&mut self) -> &mut NativeAudioEngine {
             self.host.audio_engine_mut()
+        }
+
+        /// Mix the sound editor's selection independently of sprite volume and effects.
+        pub fn play_editor_preview(&mut self, samples: &[f32], rate: u32) -> Option<VoiceId> {
+            crate::audio_bindings::play_generated(
+                self.host.audio_engine_mut(),
+                "\0sound-editor",
+                DecodedSound::from_mono(rate, samples.to_vec()),
+            )
+        }
+
+        pub fn stop_editor_preview(&mut self, voice: VoiceId) {
+            self.host.audio_engine_mut().stop_voice(voice);
         }
 
         /// Built-in extension state for this VM.

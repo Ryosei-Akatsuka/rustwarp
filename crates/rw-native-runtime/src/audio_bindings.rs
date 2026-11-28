@@ -11,6 +11,7 @@ pub(crate) fn register(
     global: v8::Local<v8::ObjectTemplate>,
 ) {
     bind_fn(scope, global, "__rw_audio_decode_sound", decode_sound);
+    bind_fn(scope, global, "__rw_audio_replace_pcm", replace_pcm);
     bind_fn(scope, global, "__rw_audio_unload_sound", unload_sound);
     bind_fn(scope, global, "__rw_audio_play_sound", play_sound);
     bind_fn(scope, global, "__rw_audio_stop_voice", stop_voice);
@@ -120,6 +121,33 @@ fn unload_sound(
 ) {
     let id = args.get(0).to_rust_string_lossy(scope);
     engine_mut(scope).unload_sound(&id);
+}
+
+fn replace_pcm(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let id = args.get(0).to_rust_string_lossy(scope);
+    let rate = args.get(1).uint32_value(scope).unwrap_or_default();
+    let channels = args.get(2).uint32_value(scope).unwrap_or_default();
+    let Ok(view) = v8::Local::<v8::Float32Array>::try_from(args.get(3)) else {
+        return;
+    };
+    if rate == 0 || !matches!(channels, 1 | 2) {
+        return;
+    }
+    let mut bytes = vec![0; view.byte_length()];
+    view.copy_contents(&mut bytes);
+    let samples = bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .map(f32::from_ne_bytes)
+        .collect();
+    engine_mut(scope).register_decoded_sound(&id, DecodedSound::new(rate, channels as u16, samples));
+    rv.set_bool(true);
 }
 
 fn play_sound(

@@ -109,6 +109,16 @@ pub struct RustWarpApp {
     last_doc_title_key: (String, bool, &'static str),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+impl RustWarpApp {
+    pub fn set_native_sound_preview(
+        &mut self,
+        play: impl Fn(&[f32], u32) -> Option<Box<dyn FnOnce()>> + 'static,
+    ) {
+        self.sound.set_native_preview(play);
+    }
+}
+
 impl RustWarpApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);

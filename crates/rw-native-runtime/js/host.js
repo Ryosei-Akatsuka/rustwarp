@@ -205,6 +205,45 @@
         }
     }
 
+    // Match the web editor's wav-encoder PCM16 output.
+    function encodeSoundEdit(pcm) {
+        const {sampleRate, channels} = pcm;
+        const count = channels?.length;
+        const length = channels?.[0]?.length;
+        if (!Number.isInteger(sampleRate) || sampleRate < 1 || sampleRate > 0x3fffffff ||
+            (count !== 1 && count !== 2) || !length ||
+            length * count * 2 > 0xffffffff - 36 ||
+            !channels.every(channel => Array.isArray(channel) && channel.length === length)) {
+            throw new Error('Invalid sound editor PCM');
+        }
+        const samples = new Float32Array(length * count);
+        const bytes = new Uint8Array(44 + samples.length * 2);
+        const wav = new DataView(bytes.buffer);
+        bytes.set([82, 73, 70, 70], 0); // RIFF
+        wav.setUint32(4, bytes.length - 8, true);
+        bytes.set([87, 65, 86, 69, 102, 109, 116, 32], 8); // WAVEfmt
+        wav.setUint32(16, 16, true);
+        wav.setUint16(20, 1, true); // PCM
+        wav.setUint16(22, count, true);
+        wav.setUint32(24, sampleRate, true);
+        wav.setUint32(28, sampleRate * count * 2, true);
+        wav.setUint16(32, count * 2, true);
+        wav.setUint16(34, 16, true);
+        bytes.set([100, 97, 116, 97], 36); // data
+        wav.setUint32(40, samples.length * 2, true);
+        for (let frame = 0; frame < length; ++frame) {
+            for (let channel = 0; channel < count; ++channel) {
+                const sample = channels[channel][frame];
+                if (!Number.isFinite(sample)) throw new Error('Non-finite sound editor sample');
+                const offset = frame * count + channel;
+                samples[offset] = Math.max(-1, Math.min(1, sample));
+                const clamped = samples[offset];
+                wav.setInt16(44 + offset * 2, Math.round(clamped * (clamped < 0 ? 32768 : 32767)), true);
+            }
+        }
+        return {bytes, samples, buffer: {sampleRate, numberOfChannels: count, length, duration: length / sampleRate}};
+    }
+
     // scratch-vm/src/engine/adapter.js reads only outerHTML from the event XML.
     function decodeBlockEvent(event) {
         if (typeof event.xml !== 'string') return event;
@@ -217,7 +256,34 @@
     // -------------------------------------------------------------------------
     const rawHandlers = {
         getSoundBuffer(index, target) {
+            if (typeof index === 'object' && index !== null) {
+                target = index.target ?? index.id;
+                index = index.index;
+            }
             emitSound(target, index, false);
+        },
+        updateSoundBuffer(index, pcm, target) {
+            if (typeof index === 'object' && index !== null) {
+                pcm = index;
+                index = pcm.index;
+                target = pcm.target ?? pcm.id ?? target;
+            }
+            const [owner, sound] = requireAsset(target, index, 'sound');
+            const player = owner.sprite.soundBank.getSoundPlayer(sound.soundId);
+            if (!player) throw new Error(`Missing sound player for ${sound.name}`);
+            const {bytes, samples, buffer} = encodeSoundEdit(pcm);
+            const format = storage.DataFormat.WAV;
+            const asset = storage.createAsset(storage.AssetType.Sound, format, bytes, null, true);
+            if (!g.__rw_audio_replace_pcm(player.id, buffer.sampleRate, buffer.numberOfChannels, samples)) {
+                throw new Error('Could not register edited sound PCM');
+            }
+            player.buffer = buffer;
+            Object.assign(sound, {
+                asset, assetId: asset.assetId, dataFormat: format, format: '', md5: `${asset.assetId}.${format}`,
+                sampleCount: buffer.length, rate: buffer.sampleRate,
+            });
+            delete sound.broken;
+            vm.emitTargetsUpdate();
         },
         setCostume(index) {
             vm.editingTarget?.setCostume(index);

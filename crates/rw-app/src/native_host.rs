@@ -53,6 +53,7 @@ const V8_RAW_METHODS: &[&str] = &[
     "clearFlyoutBlocks",
     "refreshWorkspace",
     "getSoundBuffer",
+    "updateSoundBuffer",
     "setCostume",
     "updateSvg",
     "updateBitmap",
@@ -851,6 +852,16 @@ impl Runtime for DesktopNativeRuntime {
 }
 
 impl DesktopRuntimeHandle {
+    pub fn play_editor_preview(&self, samples: &[f32], rate: u32) -> Option<Box<dyn FnOnce()>> {
+        let voice = self.inner.borrow_mut().vm.play_editor_preview(samples, rate)?;
+        let inner = Rc::downgrade(&self.inner);
+        Some(Box::new(move || {
+            if let Some(inner) = inner.upgrade() {
+                inner.borrow_mut().vm.stop_editor_preview(voice);
+            }
+        }))
+    }
+
     pub fn load_sb3_file(&self, path: &Path) -> Result<(), String> {
         self.inner.borrow_mut().load_sb3_file(path)
     }
@@ -1438,6 +1449,125 @@ mod tests {
         assert_eq!(report.monitor_count, 1);
         assert!(report.costume_bytes > 0);
         assert!(report.stopped);
+    }
+
+    #[test]
+    fn costume_edits_update_the_stage_and_saved_assets() {
+        let mut rt = DesktopNativeRuntime::new_headless().unwrap();
+        rt.load_sb3_bytes(&crate::native_smoke_fixture::build().unwrap())
+            .unwrap();
+        let target = rt.with_state_mut(|state| state.vm.get_target(Some("PenBot")).unwrap().unwrap());
+        let url = rt.with_state_mut(|state| {
+            state.vm.eval_json(
+                "globalThis.__rw_encode_png_data_url(new Uint8Array(16 * 16 * 4).fill(255).map((v,i) => i % 4 === 1 ? 0 : v), 16, 16)"
+            ).unwrap()
+        });
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="16"><rect width="20" height="16" fill="#00ff00"/></svg>"##;
+
+        for (method, args, format, color) in [
+            (
+                "updateBitmap",
+                json!([0, url, 6, 4, 2, target.id]),
+                "png",
+                [255, 0, 255, 255],
+            ),
+            (
+                "updateSvg",
+                json!([0, svg, 6, 4, target.id]),
+                "svg",
+                [0, 255, 0, 255],
+            ),
+        ] {
+            rt.send(Command::Raw {
+                method: method.into(),
+                args_json: args.to_string(),
+            });
+            let (_, _, rgba) = rt.render_stage_rgba();
+            assert!(rgba.chunks_exact(4).any(|pixel| pixel == color));
+
+            let saved = Sb3Project::from_zip_bytes(&rt.save_sb3_bytes().unwrap()).unwrap();
+            let costume = &saved.project_json["targets"][1]["costumes"][0];
+            assert_ne!(costume["assetId"], target.costumes[0].asset_id);
+            assert_eq!(costume["dataFormat"], format);
+            assert_eq!(costume["rotationCenterX"], 6);
+            assert_eq!(costume["rotationCenterY"], 4);
+            let bytes = &saved.assets[costume["md5ext"].as_str().unwrap()];
+            if format == "svg" {
+                assert_eq!(bytes, svg.as_bytes());
+                assert_eq!(costume["bitmapResolution"], 1);
+            } else {
+                assert!(bytes.starts_with(b"\x89PNG"));
+                assert_eq!(costume["bitmapResolution"], 2);
+            }
+        }
+        assert!(rt.poll().iter().all(|event| !matches!(event, Event::Error { .. })));
+    }
+
+    #[test]
+    fn sound_editor_previews_original_and_edited_pcm_and_saves_the_edit() {
+        let (mut rt, handle) = DesktopNativeRuntime::new_shared(false).unwrap();
+        rt.load_sb3_bytes(&crate::native_smoke_fixture::build().unwrap())
+            .unwrap();
+        let target = rt.with_state_mut(|state| state.vm.get_target(Some("PenBot")).unwrap().unwrap());
+        let get_buffer = |rt: &mut DesktopNativeRuntime| {
+            rt.send(Command::Raw {
+                method: "getSoundBuffer".into(),
+                args_json: json!([0, target.id]).to_string(),
+            });
+            rt.poll().into_iter().find_map(|event| match event {
+                Event::SoundData { samples, rate, .. } => {
+                    Some(rw_sound::audio::AudioBuffer::new(samples, rate))
+                }
+                Event::Error { message, .. } => panic!("{message}"),
+                _ => None,
+            }).unwrap()
+        };
+        let mut player = rw_sound::player::Player::default();
+        let preview_handle = handle.clone();
+        player.set_native_preview(move |samples, rate| preview_handle.play_editor_preview(samples, rate));
+        let mut mix = [0.0; 256];
+        let render = |mix: &mut [f32]| {
+            handle.with_state_mut(|state| state.vm.audio_engine_mut().render_frames(mix));
+        };
+        player.play(&get_buffer(&mut rt), 0.0, 1.0);
+        render(&mut mix);
+        assert!(mix.iter().any(|sample| sample.abs() > 0.001));
+        player.stop();
+        render(&mut mix);
+        assert!(mix.iter().all(|sample| *sample == 0.0));
+
+        let samples = vec![0.0; 128].into_iter().chain(vec![0.5; 128]).collect::<Vec<_>>();
+        rt.send(Command::Raw {
+            method: "updateSoundBuffer".into(),
+            args_json: json!([0, {"sampleRate": 44100, "channels": [samples]}, target.id]).to_string(),
+        });
+        let edited = get_buffer(&mut rt);
+        assert_eq!(edited.samples, samples);
+        assert_eq!(edited.sample_rate, 44_100);
+        player.play(&edited, 0.5, 1.0);
+        render(&mut mix);
+        assert!(mix.first().is_some_and(|sample| *sample > 0.1));
+
+        let saved_bytes = rt.save_sb3_bytes().unwrap();
+        let saved = Sb3Project::from_zip_bytes(&saved_bytes).unwrap();
+        let sound = &saved.project_json["targets"][1]["sounds"][0];
+        assert_ne!(sound["assetId"], target.sounds[0].asset_id);
+        assert_eq!(sound["rate"], 44_100);
+        assert_eq!(sound["sampleCount"], samples.len());
+        let bytes = &saved.assets[sound["md5ext"].as_str().unwrap()];
+        assert!(bytes.starts_with(b"RIFF"));
+
+        player.stop();
+        rt.load_sb3_bytes(&saved_bytes).unwrap();
+        rt.send(Command::Raw {
+            method: "getSoundBuffer".into(),
+            args_json: r#"[0,"PenBot"]"#.into(),
+        });
+        assert!(rt.poll().iter().any(|event| matches!(
+            event,
+            Event::SoundData { samples, rate: 44_100, .. }
+                if samples.len() == 256 && (samples[128] - 0.5).abs() < 0.001
+        )));
     }
 
     #[test]
