@@ -16,6 +16,17 @@ The `rustwarp` desktop binary runs TurboWarp's `scratch-vm` in an embedded V8 is
 
 Video Sensing reports `-1` and its motion hat stays inactive without a camera provider. Translate returns the original text and Text to Speech completes without audio. The editor reports each unavailable provider once per session when its block is used. Custom extensions and hardware extensions outside the six listed above are unavailable.
 
+## Asset imports, libraries and stage dragging
+
+The desktop build performs the same conversions as TurboWarp's browser code without a DOM.
+
+- **Uploads** (`crates/rw-app/src/native_assets.rs`). Sprite, costume, backdrop and sound uploads use native file pickers; the same conversions run for OS drag-and-drop (`web/asset-actions.js` `dropFiles`). Bitmaps are decoded and rescaled with `@turbowarp/scratch-svg-renderer`'s `BitmapAdapter` rules (images at most the 480×360 stage are doubled; larger ones are capped at twice the stage while preserving the aspect ratio) and re-encoded as PNG at `bitmapResolution` 2. Animated GIFs become one costume per frame with disposal-method compositing. SVG uploads go through a port of `scratch-svg-renderer`'s `fixup-svg-string.js` plus the sanitising rules (`script`, `foreignObject`, `on*` handlers and `javascript:` URLs are removed) while TurboWarp's `<!--rotationCenter:x:y-->` metadata comment is preserved. The `better-img-uploads` HD upload wraps the bitmap in a stage-sized SVG. WAV and MP3 bytes are stored untouched; other formats (`ogg`, `flac`, `m4a`, …) are decoded and re-encoded as 16-bit PCM WAV, which is what `lib/tw-convert-audio-wav.js` does in the browser. `.sprite3`/`.sprite2`/`.sprite` archives are passed to `scratch-vm`'s sprite loader; images dropped on the sprite list become a new sprite with the uploaded costume.
+- **Libraries** (`crates/rw-app/src/native_library.rs`). Library entries only carry an `md5ext`, so the desktop fetches the asset from `cdn.assets.scratch.mit.edu` (the host `lib/storage.js` registers as the official store) through a content-addressed disk cache and a small background prefetch queue, then caches the bytes in the VM's `ScratchStorage` before posting `addCostumeFromLibrary` / `addBackdrop` / `addSound` / `addSprite`. Sprites wait for all their costume and sound assets. Hovering a library sound decodes it and plays it through the native mixer. The same disk cache backs an egui bytes loader, so library thumbnails keep working offline after they have been viewed once.
+- **List monitors** (`crates/rw-app/src/native_monitors/`). A list monitor's context menu offers import and export (`containers/monitor.jsx`): import reads `.csv`, `.tsv` or `.txt` with Papa-compatible quoted fields and, for multi-column files, asks which column to use; export writes the values joined with CRLF to `<list>.txt`.
+- **Stage dragging** (`crates/rw-app/src/native_stage_input.rs`). `containers/stage.jsx`'s state machine: the sprite under the pointer is picked with `renderer.pick`, the drag starts after 400 ms or a 3 px move, the sprite is brought to the front and follows the pointer, and blocks cannot move it until release. In the player (`?player`, `?embed`, fullscreen) only sprites with the draggable flag move, matching `useEditorDragStyle`. `wasDragged` is forwarded so a drag does not also fire click hats.
+
+Sound recording is still missing and is tracked as its own checklist item below.
+
 ## Run and verify
 
 Use the repository's Rust toolchain. On Debian or Ubuntu, install the development packages used by the native matrix.
@@ -51,6 +62,7 @@ gzip -9 -c crates/rw-native-runtime/js/scratch-vm.bundle.js \
 - [ ] Add desktop providers for camera frames, translation and speech synthesis, and microphone input for the loudness reporter.
 - [x] Move and resize monitors, set scalar readout modes and slider ranges from the context menu, change variables with sliders, and scroll and edit list items.
 - [x] Save edited bitmap and SVG costumes and edited sound PCM to the project. Preview selected or edited sounds through the native mixer.
-- [ ] Add sound recording, asset imports and library actions, monitor list import and export, and sprite dragging.
+- [x] Add asset imports (file pickers and OS drops), costume/sound/sprite/backdrop library actions with a disk cache and sound hover preview, monitor list import and export, and sprite dragging on the stage.
+- [ ] Add sound recording.
 - [ ] Validate the GPU stage and bubble typography against TurboWarp across stage sizes, themes and locales. Bubble fonts depend on the fonts available on the system.
 - [ ] Add persistent and automatic restore points, remote project loading and cloud variables.

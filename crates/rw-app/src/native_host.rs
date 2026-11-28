@@ -927,14 +927,13 @@ impl DesktopRuntimeState {
                 }
             }
             "listExport" => {
-                let id = args.get(0).and_then(Value::as_str).unwrap_or_default();
                 let name = args
                     .get(1)
                     .and_then(Value::as_str)
                     .unwrap_or("list")
                     .to_owned();
                 if let Some(values) = args.get(2) {
-                    self.export_list(id, &name, values);
+                    self.export_list(&name, values);
                 }
             }
             // OS drag-and-drop (`web/asset-actions.js` dropFiles). Files arrive base64-encoded
@@ -1522,7 +1521,8 @@ impl DesktopRuntimeState {
         let _ = self.vm.pump();
     }
 
-    fn export_list(&mut self, monitor_id: &str, list_name: &str, values: &Value) {        if !self.interactive_dialogs {
+    fn export_list(&mut self, list_name: &str, values: &Value) {
+        if !self.interactive_dialogs {
             return;
         }
         let items: Vec<String> = crate::native_assets::monitor_list_values(&json!({
@@ -1542,7 +1542,6 @@ impl DesktopRuntimeState {
                 operation: Some("Export list".into()),
             });
         }
-        let _ = monitor_id;
     }
 
     /// Answer a pending list import column prompt (called by the window shell after its prompt).
@@ -1741,14 +1740,13 @@ impl DesktopRuntimeHandle {
                     }
                 }
                 "listExport" => {
-                    let id = command.args.get(0).and_then(Value::as_str).unwrap_or_default();
                     let name = command
                         .args
                         .get(1)
                         .and_then(Value::as_str)
                         .unwrap_or("list");
                     if let Some(values) = command.args.get(2) {
-                        state.export_list(id, name, values);
+                        state.export_list(name, values);
                     }
                 }
                 method => state.vm.send_raw(method, command.args),
