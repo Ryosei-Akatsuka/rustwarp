@@ -1275,25 +1275,6 @@ impl Editor {
         state.dragging_block = self.drag.is_some();
         self.rebuild(ui.ctx(), state, theme, palette);
         self.draw(ui, outer, workspace, flyout, categories, state, rt, theme, palette);
-        let border = egui::Stroke::new(1.0, theme.ui_black_transparent);
-        ui.painter().rect_stroke(
-            outer,
-            if rtl {
-                egui::CornerRadius {
-                    nw: 8,
-                    sw: 8,
-                    ..Default::default()
-                }
-            } else {
-                egui::CornerRadius {
-                    ne: 8,
-                    se: 8,
-                    ..Default::default()
-                }
-            },
-            border,
-            egui::StrokeKind::Inside,
-        );
         self.context_menu(ui, &response, workspace, flyout, state, rt, palette);
         self.show_field(ui, workspace, flyout, state, rt, palette);
         self.show_dialog(ui, state, rt, theme);
@@ -3579,8 +3560,8 @@ mod tests {
         .drop_without_applying_deltas();
 
         // SVG dominant-baseline="middle" shifts baseline by +x_height/2 (field.js:252).
-        assert_eq!(render::middle_baseline_offset(Some(8.0), 18.0, 14.0), 4.0);
+        assert_eq!(render::middle_baseline_offset(Some(8.0), 1.0, 18.0, 14.0), 4.0);
         // Fallback when x-height is unavailable uses baseline - line_height / 2.
-        assert_eq!(render::middle_baseline_offset(None, 18.0, 14.0), 5.0);
+        assert_eq!(render::middle_baseline_offset(None, 1.0, 18.0, 14.0), 5.0);
     }
 }
