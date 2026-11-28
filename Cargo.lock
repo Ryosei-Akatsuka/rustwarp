@@ -2718,6 +2718,7 @@ dependencies = [
  "log",
  "rw-bridge",
  "rw-core",
+ "rw-stage-render",
  "serde",
  "serde_json",
  "v8",
@@ -2771,8 +2772,10 @@ name = "rw-stage-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "js-sys",
  "naga",
  "resvg",
+ "wasm-bindgen",
  "wgpu",
 ]
 

@@ -13,6 +13,8 @@ pub mod timers;
 #[cfg(not(target_arch = "wasm32"))]
 mod isolate;
 #[cfg(not(target_arch = "wasm32"))]
+mod stage_bindings;
+#[cfg(not(target_arch = "wasm32"))]
 mod v8_platform;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -119,6 +121,27 @@ mod runtime_impl {
         /// Last stage rectangle set via [`Runtime::set_stage_rect`].
         pub fn stage_rect(&self) -> Option<[f32; 4]> {
             self.stage_rect
+        }
+
+        /// Flush any pending batched JS renderer commands into the Rust [`rw_stage_render::StageRenderer`].
+        pub fn flush_stage_commands(&mut self) -> Result<(), NativeError> {
+            self.host.flush_stage_commands()
+        }
+
+        /// Direct immutable access to the Rust [`rw_stage_render::StageRenderer`] backing this VM.
+        pub fn stage_renderer(&self) -> &rw_stage_render::StageRenderer {
+            self.host.stage_renderer()
+        }
+
+        /// Direct mutable access to the Rust [`rw_stage_render::StageRenderer`] backing this VM,
+        /// allowing native `rw-app` to render directly via `GpuStageRenderer` on egui's `wgpu::Device`.
+        pub fn stage_renderer_mut(&mut self) -> &mut rw_stage_render::StageRenderer {
+            self.host.stage_renderer_mut()
+        }
+
+        /// Render the current stage frame to an RGBA8 pixel buffer (`native_width * native_height * 4`).
+        pub fn render_stage_rgba(&mut self) -> Vec<u8> {
+            self.host.render_stage_rgba()
         }
     }
 
