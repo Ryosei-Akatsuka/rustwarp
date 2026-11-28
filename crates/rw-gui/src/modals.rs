@@ -22,6 +22,7 @@
 //! Runtime commands are documented in docs/bridge.md.
 
 mod alerts;
+mod connection;
 mod custom_extension;
 pub mod data;
 mod dialogs;
@@ -45,8 +46,9 @@ use rw_theme::Theme;
 // このクレートで egui_extras の `http` feature を有効にしている。
 use egui_extras as _;
 
-pub use dialogs::open_about;
 pub use alerts::localized_message as localized_alert_message;
+pub use connection::{is_hardware_extension, open_for_extension as open_connection_modal};
+pub use dialogs::open_about;
 pub use library::variable_prompt_command;
 pub use settings::open_framerate_prompt;
 
@@ -87,6 +89,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             ModalKind::SecurityManager => security_manager::show(ctx, state, rt, theme),
             ModalKind::UnknownPlatform => unknown_platform::show(ctx, state, rt, theme),
             ModalKind::Fonts => fonts::show(ctx, state, rt, theme),
+            ModalKind::Connection => connection::show(ctx, state, rt, theme),
             ModalKind::Confirm
             | ModalKind::RestorePoints
             | ModalKind::InvalidProject

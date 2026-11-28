@@ -348,10 +348,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             }
             AlertButtonKind::Reconnect(ext_id) => {
                 if !ext_id.is_empty() {
-                    rt.send(Command::Raw {
-                        method: "extensionManager.loadExtensionURL".into(),
-                        args_json: serde_json::json!([ext_id]).to_string(),
-                    });
+                    super::connection::open_for_extension(state, rt, &ext_id);
                 }
                 close_index = Some(index);
             }
