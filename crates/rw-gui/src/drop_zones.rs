@@ -69,7 +69,41 @@ impl DropZones {
             .map(|r| (DropZone::EditorRoot, r))
     }
 
+    /// Returns true when the `drag-drop` addon is enabled and OS files are being dragged over `rect`.
+    pub fn file_drag_hovering(ctx: &Context, rect: Rect) -> bool {
+        let enabled = rw_addons::Addons::settings_for(ctx)
+            .is_some_and(|settings| settings.enabled("drag-drop"));
+        if !enabled {
+            return false;
+        }
+        ctx.input(|input| {
+            !input.raw.hovered_files.is_empty()
+                && input
+                    .pointer
+                    .latest_pos()
+                    .is_some_and(|pos| rect.contains(pos))
+        })
+    }
+
+    /// 250ms animated highlight factor for a specific drop zone.
+    pub fn zone_highlight_factor(ctx: &Context, zone: DropZone, hovered: bool) -> f32 {
+        let key = match zone {
+            DropZone::SpriteList => "sprite",
+            DropZone::StageSelector => "stage",
+            DropZone::CostumesList => "costumes",
+            DropZone::SoundsList => "sounds",
+            DropZone::EditorRoot => "root",
+        };
+        ctx.animate_value_with_time(
+            Id::unique(("rw_drop_anim", key)),
+            if hovered { 1.0 } else { 0.0 },
+            0.25,
+        )
+    }
+
     /// Paint animated 250ms drop highlight over any hovered specific drop zone.
+    /// (`DropZone::SpriteList` paints `theme.drop_highlight` directly as its container background
+    /// behind `sprite-info` and sprite cards in `target_pane.rs` to match TurboWarp pixel-for-pixel.)
     pub fn paint_highlights(&self, ctx: &Context, active: bool, pointer: Option<Pos2>, theme: &Theme) {
         let hovered_zone = if active {
             pointer.and_then(|pos| self.hit(pos)).map(|(z, _)| z)
@@ -77,9 +111,8 @@ impl DropZones {
             None
         };
         let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("rw_drop_overlay")));
-        let base_highlight = Color32::from_rgb(0xFF, 0x8A, 0x8A);
+        let base_highlight = theme.drop_highlight;
         let zones = [
-            (DropZone::SpriteList, "sprite", self.sprite_selector),
             (DropZone::StageSelector, "stage", self.stage_selector),
             (DropZone::CostumesList, "costumes", self.costumes_list),
             (DropZone::SoundsList, "sounds", self.sounds_list),
