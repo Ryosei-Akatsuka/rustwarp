@@ -20,7 +20,36 @@ pub fn app_data_dir() -> Option<PathBuf> {
     {
         return Some(PathBuf::from(dir));
     }
-    eframe::storage_dir("RustWarp")
+    platform_app_data_dir()
+}
+
+#[cfg(target_os = "macos")]
+fn platform_app_data_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| {
+        PathBuf::from(home)
+            .join("Library")
+            .join("Application Support")
+            .join("RustWarp")
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn platform_app_data_dir() -> Option<PathBuf> {
+    std::env::var_os("APPDATA").map(|appdata| PathBuf::from(appdata).join("RustWarp").join("data"))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn platform_app_data_dir() -> Option<PathBuf> {
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share")))?;
+    Some(data_home.join("rustwarp"))
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+fn platform_app_data_dir() -> Option<PathBuf> {
+    None
 }
 
 /// Subdirectory that holds restore point metadata, archives and thumbnails.

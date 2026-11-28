@@ -639,9 +639,9 @@ impl DesktopRuntimeState {
         let mut png = Vec::new();
         image::ImageEncoder::write_image(
             image::codecs::png::PngEncoder::new(&mut png),
+            image.as_raw(),
             image.width(),
             image.height(),
-            image.as_raw(),
             image::ColorType::Rgba8.into(),
         )
         .ok()?;

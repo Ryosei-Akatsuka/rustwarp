@@ -328,7 +328,7 @@ pub fn fetch_remote_project(
             }
             let bytes = project_body_to_sb3(&agent, body, endpoints)?;
             let mut metadata = metadata.unwrap_or_else(|| RemoteProjectMetadata {
-                project_id: id,
+                project_id: id.clone(),
                 ..Default::default()
             });
             metadata.project_id = id;
