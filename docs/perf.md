@@ -343,6 +343,7 @@ measured on the same runner.
 | Same flags with Rust `opt-level=s` and Binaryen `-O3` | 1251.3 | 861.1 | 1009.9 | 743.2 | [Rust size trial](https://github.com/rbstxt/rustwarp/actions/runs/46149927076) |
 | Early fetch and Rust `opt-level=s`, original font schedule, unified headless with Web smoke flags | 1259.1 | 718.5 | 1335.0 | 742.9 | [Unified headless trial](https://github.com/rbstxt/rustwarp/actions/runs/46150216165) |
 | Early fetch and Rust `opt-level=s`, unified headless and Web smoke flags, repeated after integrating #59 | 1739.2 | 977.0 | 1865.8 | 1023.7 | [Repeat trial](https://github.com/rbstxt/rustwarp/actions/runs/46150279660) |
+| Same loading path, unified headless and Web smoke flags, repeated after integrating #65 | 1783.9 | 1402.4 | 1830.5 | 1048.8 | [Third trial](https://github.com/rbstxt/rustwarp/actions/runs/46151444846) |
 | Stream compilation from the HTML with `opt-level=s`, unified headless with only ANGLE SwiftShader flags | 1731.6 | 1005.7 | 1593.7 | 842.6 | [Early compilation trial](https://github.com/rbstxt/rustwarp/actions/runs/46150616612) |
 
 The live baseline transferred 8260.6 KiB cold and 0.5 KiB warm for
@@ -365,11 +366,11 @@ lets wasm-bindgen instantiate the original HTTP response. It uses Rust
 `opt-level=s` and keeps Binaryen `-O3`. Separate runs have runner and
 network variation.
 
-Both unified headless runs with the final loading path reported lower
-Editor Ready medians for the loopback build than for live TurboWarp.
-In the repeat trial's live comparison, RustWarp took 2099.1 ms cold and
-1362.9 ms warm. TurboWarp took 1937.9 ms cold and 1041.8 ms warm. The
-first unified headless trial measured loopback first-frame spans of
-587.0 ms cold and 405.6 ms warm after `start()` returned. A production run
-after merge is needed to measure the branch's improvements with
-Cloudflare delivery.
+The loopback build's cold Editor Ready median was lower than live
+TurboWarp's in all three unified headless runs with this loading path.
+Its warm median was lower in two runs. In the third run, all eight warm
+samples reused the Wasm HTTP response from disk, and six took over 1.3 s
+to reach Editor Ready. The same run measured both deployed editors at
+2103.8 ms cold and 1331.0 ms warm for RustWarp, and 1885.4 ms cold and
+1060.0 ms warm for TurboWarp. A production run after merge is needed to
+measure the branch's improvements with Cloudflare delivery.
