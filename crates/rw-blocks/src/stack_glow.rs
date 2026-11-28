@@ -1,0 +1,300 @@
+use std::sync::Arc;
+
+use egui::{
+    Color32, ColorImage, Painter, Pos2, Rect, Shape, Stroke, TextureHandle, TextureOptions, Vec2,
+    pos2, vec2,
+};
+
+use crate::{geometry, layout, render::View};
+
+const SIGMA: f32 = 4.0; // scratch-blocks core/colours.js:112, core/inject.js:142–147
+const FLOOD_OPACITY: f32 = 1.0; // scratch-blocks core/colours.js:113, core/inject.js:157–163
+const TRANSFER_SCALE: f32 = 16.0; // scratch-blocks core/inject.js:148–155 (0 followed by 16 ones)
+const FILTER_MARGIN: Vec2 = vec2(0.40, 0.30); // scratch-blocks core/inject.js:133–141
+const PATH_STROKE: f32 = 1.0; // scratch-blocks core/css.js:384–386
+
+/// Cached per script. Both the Gaussian and the block outlines are sampled at zoom × DPR.
+pub(crate) struct StackGlow {
+    blocks: Vec<(Pos2, Arc<layout::Measure>)>,
+    clip: Rect,
+    color: Color32,
+    origin: Pos2,
+    zoom: f32,
+    pixels_per_point: f32,
+    texture: TextureHandle,
+    rect: Rect,
+    uv: Rect,
+}
+
+impl StackGlow {
+    pub(crate) fn shape<'a>(
+        cached: &mut Option<Self>,
+        painter: &Painter,
+        view: View,
+        color: Color32,
+        blocks: impl Iterator<Item = &'a layout::PlacedBlock>,
+    ) -> Option<Shape> {
+        let clip = painter.clip_rect();
+        let pixels_per_point = painter.pixels_per_point();
+        let sigma = SIGMA * view.zoom * pixels_per_point;
+        let radius = kernel_radius(sigma);
+        // Retain input just outside the viewport so clipping can't cut off the blur early.
+        let input_clip = clip.expand(radius as f32 / pixels_per_point);
+        let mut bounds = Rect::NOTHING;
+        let visible: Vec<_> = blocks
+            .filter(|block| {
+                let rect = view.rect(
+                    block
+                        .measure
+                        .outline
+                        .bounds()
+                        .translate(block.at.to_vec2())
+                        .expand(PATH_STROKE),
+                );
+                bounds = bounds.union(rect);
+                rect.intersects(input_clip)
+            })
+            .collect();
+        if visible.is_empty() {
+            *cached = None;
+            return None;
+        }
+        let visible_bounds = bounds.expand2(bounds.size() * FILTER_MARGIN).intersect(clip);
+        if !visible_bounds.is_positive() {
+            *cached = None;
+            return None;
+        }
+        let previous = cached.as_ref().filter(|prev| {
+            prev.clip == visible_bounds
+                && prev.color == color
+                && prev.origin == view.origin
+                && prev.zoom == view.zoom
+                && prev.pixels_per_point == pixels_per_point
+                && prev.blocks.len() == visible.len()
+                && prev.blocks.iter().zip(&visible).all(|((at, measure), block)| {
+                    *at == block.at && Arc::ptr_eq(measure, &block.measure)
+                })
+        });
+        if let Some(prev) = previous {
+            return Some(prev.as_shape());
+        }
+
+        let raster_rect = bounds
+            .expand(radius as f32 / pixels_per_point)
+            .intersect(input_clip);
+        let (rect, uv, image) = rasterize(
+            &visible,
+            view,
+            pixels_per_point,
+            raster_rect,
+            visible_bounds,
+            &gaussian_kernel(sigma, radius),
+            color,
+        )?;
+        let texture = painter
+            .ctx()
+            .load_texture("running stack glow", image, TextureOptions::LINEAR);
+        let glow = Self {
+            blocks: visible
+                .into_iter()
+                .map(|block| (block.at, Arc::clone(&block.measure)))
+                .collect(),
+            clip: visible_bounds,
+            color,
+            origin: view.origin,
+            zoom: view.zoom,
+            pixels_per_point,
+            texture,
+            rect,
+            uv,
+        };
+        let shape = glow.as_shape();
+        *cached = Some(glow);
+        Some(shape)
+    }
+
+    fn as_shape(&self) -> Shape {
+        Shape::image(self.texture.id(), self.rect, self.uv, Color32::WHITE)
+    }
+}
+
+fn kernel_radius(sigma: f32) -> usize {
+    // Drop the Gaussian tail where even a fully covered half-plane would round to zero
+    // after the SVG alpha transfer and conversion to eight-bit alpha.
+    let threshold = 0.5 / (f32::from(u8::MAX) * TRANSFER_SCALE);
+    (sigma * (-2.0 * threshold.ln()).sqrt()).ceil() as usize
+}
+
+fn gaussian_kernel(sigma: f32, radius: usize) -> Vec<f32> {
+    let radius = radius as isize;
+    let mut kernel: Vec<_> = (-radius..=radius)
+        .map(|x| (-0.5 * (x as f32 / sigma).powi(2)).exp())
+        .collect();
+    let total: f32 = kernel.iter().sum();
+    for sample in &mut kernel {
+        *sample /= total;
+    }
+    kernel
+}
+
+fn blur_axis(input: &[f32], output: &mut [f32], width: usize, kernel: &[f32], horizontal: bool) {
+    let radius = kernel.len() / 2;
+    let (stride, axis_len) = if horizontal {
+        (1, width)
+    } else {
+        (width, input.len() / width)
+    };
+    for (i, output) in output.iter_mut().enumerate() {
+        let axis_pos = if horizontal { i % width } else { i / width };
+        let start = radius.saturating_sub(axis_pos);
+        let end = kernel.len().min(radius + axis_len - axis_pos);
+        let input_start = i - (radius - start) * stride;
+        *output = kernel[start..end]
+            .iter()
+            .zip(input[input_start..].iter().step_by(stride))
+            .map(|(weight, sample)| weight * sample)
+            .sum();
+    }
+}
+
+fn transfer_alpha(alpha: f32) -> f32 {
+    // Linear interpolation between entries in feFuncA's table, then the feFlood opacity.
+    (alpha * TRANSFER_SCALE).min(1.0) * FLOOD_OPACITY
+}
+
+fn rasterize(
+    blocks: &[&layout::PlacedBlock],
+    view: View,
+    pixels_per_point: f32,
+    raster_rect: Rect,
+    visible: Rect,
+    kernel: &[f32],
+    color: Color32,
+) -> Option<(Rect, Rect, ColorImage)> {
+    let min = (raster_rect.min.to_vec2() * pixels_per_point).floor();
+    let max = (raster_rect.max.to_vec2() * pixels_per_point).ceil();
+    let width = (max.x - min.x) as usize;
+    let height = (max.y - min.y) as usize;
+    let full_rect = Rect::from_min_max(
+        (min / pixels_per_point).to_pos2(),
+        (max / pixels_per_point).to_pos2(),
+    );
+    let rect = visible.intersect(full_rect);
+    if !rect.is_positive() {
+        return None;
+    }
+    let uv = Rect::from_min_max(
+        ((rect.min - full_rect.min) / full_rect.size()).to_pos2(),
+        ((rect.max - full_rect.min) / full_rect.size()).to_pos2(),
+    );
+    let mut mask = vec![0.0; width * height];
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    let mut scratch = geometry::TriangulateScratch::default();
+    for block in blocks {
+        vertices.clear();
+        indices.clear();
+        geometry::triangulate_outline(
+            &block.measure.outline,
+            block.at.to_vec2(),
+            Color32::WHITE,
+            Stroke::new(PATH_STROKE, Color32::WHITE),
+            &mut vertices,
+            &mut indices,
+            &mut scratch,
+        );
+        for triangle in indices.chunks_exact(3) {
+            let vertices = [triangle[0], triangle[1], triangle[2]].map(|i| vertices[i as usize]);
+            // The stroke's antialias fringe is omitted from the source mask.
+            if vertices.iter().any(|vertex| vertex.color[3] == 0) {
+                continue;
+            }
+            let points = vertices.map(|vertex| {
+                let offset = vec2(vertex.normal[0], vertex.normal[1]) * (vertex.extrude[0] / 2.0);
+                let at = view.point(pos2(vertex.pos[0], vertex.pos[1]) + offset);
+                (at.to_vec2() * pixels_per_point - min).to_pos2()
+            });
+            rasterize_triangle(&mut mask, width, points);
+        }
+    }
+
+    let mut horizontal = vec![0.0; mask.len()];
+    blur_axis(&mask, &mut horizontal, width, kernel, true);
+    blur_axis(&horizontal, &mut mask, width, kernel, false);
+    let pixels = mask
+        .into_iter()
+        .map(|alpha| {
+            Color32::from_rgba_unmultiplied(
+                color.r(),
+                color.g(),
+                color.b(),
+                (transfer_alpha(alpha) * f32::from(color.a())).round() as u8,
+            )
+        })
+        .collect();
+    Some((rect, uv, ColorImage::new([width, height], pixels)))
+}
+
+fn rasterize_triangle(mask: &mut [f32], width: usize, [a, b, c]: [Pos2; 3]) {
+    let pixel = |pos: f32| (pos - 0.5).ceil() as usize;
+    let first_y = pixel(a.y.min(b.y).min(c.y));
+    let end_y = pixel(a.y.max(b.y).max(c.y)).min(mask.len() / width);
+    for y in first_y..end_y {
+        let sample_y = y as f32 + 0.5;
+        let mut left = f32::INFINITY;
+        let mut right = f32::NEG_INFINITY;
+        for (start, end) in [(a, b), (b, c), (c, a)] {
+            if sample_y >= start.y.min(end.y) && sample_y < start.y.max(end.y) {
+                let x = start.x + (end.x - start.x) * (sample_y - start.y) / (end.y - start.y);
+                left = left.min(x);
+                right = right.max(x);
+            }
+        }
+        let x0 = pixel(left).min(width);
+        let x1 = pixel(right).min(width).max(x0);
+        mask[y * width + x0..y * width + x1].fill(1.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn svg_transfer_saturates_the_first_sixteenth() {
+        assert_eq!(transfer_alpha(0.0), 0.0);
+        assert_eq!(transfer_alpha(1.0 / (2.0 * TRANSFER_SCALE)), 0.5);
+        assert_eq!(transfer_alpha(1.0 / TRANSFER_SCALE), 1.0);
+        assert_eq!(transfer_alpha(1.0), FLOOD_OPACITY);
+    }
+
+    #[test]
+    fn glow_reaches_farther_at_higher_zoom_with_no_seam_between_blocks() {
+        let width = 128;
+        let mut mask = vec![0.0; width * width];
+        for y in [32.0, 64.0] {
+            let a = pos2(32.0, y);
+            let b = pos2(96.0, y);
+            let c = pos2(96.0, y + 32.0);
+            let d = pos2(32.0, y + 32.0);
+            rasterize_triangle(&mut mask, width, [a, b, c]);
+            rasterize_triangle(&mut mask, width, [a, c, d]);
+        }
+        let glow_at = |zoom| {
+            let sigma = SIGMA * zoom;
+            let kernel = gaussian_kernel(sigma, kernel_radius(sigma));
+            let mut intermediate = vec![0.0; mask.len()];
+            let mut blurred = vec![0.0; mask.len()];
+            blur_axis(&mask, &mut intermediate, width, &kernel, true);
+            blur_axis(&intermediate, &mut blurred, width, &kernel, false);
+            assert_eq!(transfer_alpha(blurred[64 * width + 64]), 1.0);
+            for x in 20..32 {
+                let seam = 64 * width + x;
+                assert!((blurred[seam] - intermediate[seam]).abs() < 0.001);
+            }
+            transfer_alpha(blurred[64 * width + 23])
+        };
+        assert!(glow_at(1.0) < 0.5);
+        assert_eq!(glow_at(2.0), 1.0);
+    }
+}

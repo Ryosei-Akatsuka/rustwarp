@@ -12,6 +12,7 @@ mod layout;
 mod model;
 mod render;
 mod special_fields;
+mod stack_glow;
 mod toolbox;
 mod widgets;
 
@@ -325,6 +326,7 @@ pub struct Editor {
     instance_key: String,
     clipboard: Option<(Workspace, Id, Pos2, bool)>,
     script_glows: BTreeSet<Id>,
+    stack_glow_textures: BTreeMap<Id, Option<stack_glow::StackGlow>>,
     block_glows: BTreeSet<Id>,
     executing_blocks: Vec<Id>,
     flash: Option<(Id, f64)>,
@@ -426,6 +428,7 @@ impl Editor {
             instance_key: format!("rw-{time:x}-{instance:x}"),
             clipboard: None,
             script_glows: BTreeSet::new(),
+            stack_glow_textures: BTreeMap::new(),
             block_glows: BTreeSet::new(),
             executing_blocks: Vec::new(),
             flash: None,

@@ -199,37 +199,51 @@ impl Editor {
         let skip_script = preview
             .and_then(|p| p.hidden_script)
             .or_else(|| self.drag.as_ref().and_then(|d| d.hidden_script));
-        // Paint ScriptGlow BEHIND workspace blocks across every descendant of each glowing stack
-        // so internal seams between stacked blocks are covered cleanly by the block bodies.
-        if !self.script_glows.is_empty() {
-            let stack_glow = palette.get("stackGlow");
-            let outer_glow = stack_glow.gamma_multiply(0.35);
-            let inner_glow = stack_glow.gamma_multiply(0.85);
-            for root_id in &self.script_glows {
-                for desc_id in self.workspace.descendants(root_id) {
-                    let b = preview
-                        .and_then(|p| p.overlay.block(desc_id))
-                        .or_else(|| self.layout.block(desc_id));
-                    if let Some(b) = b {
-                        let pts: Vec<Pos2> = b
-                            .measure
-                            .outline
-                            .points()
-                            .into_iter()
-                            .map(|p| view.point(b.at + p.to_vec2()))
-                            .collect();
-                        wp.add(egui::Shape::closed_line(
-                            pts.clone(),
-                            Stroke::new(8.0 * view.zoom, outer_glow),
-                        ));
-                        wp.add(egui::Shape::closed_line(
-                            pts,
-                            Stroke::new(4.0 * view.zoom, inner_glow),
-                        ));
-                    }
-                }
+        self.stack_glow_textures
+            .retain(|id, _| self.script_glows.contains(id));
+        let stack_glows: Vec<_> = self
+            .script_glows
+            .iter()
+            .filter_map(|id| {
+                let blocks = self
+                    .workspace
+                    .descendants(id)
+                    .into_iter()
+                    .filter_map(|desc_id| {
+                        preview
+                            .and_then(|p| p.overlay.block(desc_id))
+                            .or_else(|| self.layout.block(desc_id))
+                    });
+                stack_glow::StackGlow::shape(
+                    self.stack_glow_textures.entry(id.clone()).or_default(),
+                    &wp,
+                    view,
+                    palette.get("stackGlow"),
+                    blocks,
+                )
+            })
+            .collect();
+        let workspace_grid = if stack_glows.is_empty() {
+            workspace_grid
+        } else {
+            // The filter composites its glow over the workspace grid and under the stack
+            // (scratch-blocks core/inject.js:164–178, core/block_svg.js:234–242).
+            if workspace_grid.is_some() {
+                render::draw(
+                    &painter,
+                    &Layout::default(),
+                    workspace,
+                    view,
+                    self.format,
+                    WidgetId::unique((&self.instance_key, "workspace-glow-grid")),
+                    workspace_grid,
+                    None,
+                    None,
+                );
             }
-        }
+            wp.extend(stack_glows);
+            None
+        };
         // Build transient BlockGlow `colourSecondary` fill overlay (drawn under Pass 3 text).
         let glow_solid = if self.block_glows.is_empty() {
             None
