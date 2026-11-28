@@ -11,16 +11,17 @@
 //! - [`rfd::FileDialog`] (native macOS / Linux / Windows `.sb3` open & save dialogs)
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rw_bridge::Runtime;
 use rw_core::{Command, Event, ProjectLoadErrorKind};
 use rw_host_core::sb3::{Sb3Project, plan_initial_asset_priority};
 use rw_host_core::{
-    MonitorLayout, RestorePointInput, RestorePointKind, RestorePointManager, SecurityCapability,
+    MonitorLayout, RestorePointInput, RestorePointKind, RestoreStore, SecurityCapability,
     SecurityDecision, SecurityPolicy,
 };
 use rw_native_extensions::BuiltinExtensionId;
@@ -28,7 +29,13 @@ use rw_native_runtime::{NativeError, NativeRuntime};
 use rw_stage_render::GpuStageRenderer;
 use serde_json::{Value, json};
 
+use crate::native_cloud::{self, CloudEvent, CloudSession};
+use crate::native_media::DesktopMedia;
 use crate::native_monitors::StageMonitors;
+use crate::native_projects::{self, RemoteProject, RemoteProjectEndpoints, RemoteProjectError,
+    RemoteProjectMetadata};
+use crate::native_restore::RestoreRepository;
+use crate::native_settings::{self, NativeSettings};
 
 const DEFAULT_FPS: u32 = 30;
 const MIN_FPS: u32 = 1;
@@ -85,9 +92,17 @@ pub struct SmokeReport {
 /// and the native window shell (via [`DesktopRuntimeHandle`]).
 pub struct DesktopRuntimeState {
     vm: NativeRuntime,
+    media: DesktopMedia,
     security: SecurityPolicy,
-    restore_points: RestorePointManager,
-    restore_archives: HashMap<u64, Vec<u8>>,
+    restore: RestoreRepository,
+    settings: NativeSettings,
+    data_dir: Option<PathBuf>,
+    cloud: CloudController,
+    remote_load: Option<RemoteLoadJob>,
+    project_id: Option<String>,
+    project_meta: Option<RemoteProjectMetadata>,
+    project_changed_since_restore: bool,
+    has_cloud_variables: bool,
     monitor_layout: MonitorLayout,
     monitors: StageMonitors,
     monitor_editor_controls: bool,
@@ -109,6 +124,22 @@ pub struct DesktopRuntimeState {
     save_target_override: Option<PathBuf>,
 }
 
+struct RemoteLoadJob {
+    handle: JoinHandle<Result<RemoteProject, RemoteProjectError>>,
+}
+
+/// Cloud variables state that is not visible to the VM.
+pub struct CloudController {
+    session: Option<CloudSession>,
+    connected_key: Option<(String, String)>,
+    configured_host: Option<String>,
+    username: String,
+    enabled: bool,
+    invalid_username: bool,
+    /// Last state reported to the UI (`enabled`, `available`, host).
+    last_state: (bool, bool, Option<String>),
+}
+
 /// Cloneable UI-thread handle sharing [`DesktopRuntimeState`] with `NativeDesktopApp`.
 #[derive(Clone)]
 pub struct DesktopRuntimeHandle {
@@ -121,12 +152,17 @@ pub struct DesktopNativeRuntime {
 }
 
 impl DesktopRuntimeState {
-    fn new(interactive_dialogs: bool, realtime_audio: bool) -> Result<Self, NativeError> {
-        let vm = if realtime_audio {
+    fn new(
+        interactive_dialogs: bool,
+        realtime_audio: bool,
+        data_dir: Option<PathBuf>,
+    ) -> Result<Self, NativeError> {
+        let mut vm = if realtime_audio {
             NativeRuntime::new()?
         } else {
             NativeRuntime::new_headless(44_100)?
         };
+        let media = DesktopMedia::install(&mut vm, interactive_dialogs);
         let mut pending_events = Vec::new();
         if interactive_dialogs && !vm.audio_engine().is_hardware_active() {
             pending_events.push(Event::Error {
@@ -139,11 +175,63 @@ impl DesktopRuntimeState {
             security.register_builtin_extension(ext.as_scratch_id());
             security.register_builtin_extension(format!("builtin:{}", ext.as_scratch_id()));
         }
+
+        let mut settings = NativeSettings::load(data_dir.as_deref());
+        let username = settings
+            .username()
+            .filter(|name| !name.is_empty() && native_cloud::is_valid_username(name))
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                let generated = native_cloud::random_username();
+                settings.username = Some(generated.clone());
+                generated
+            });
+        settings.save(data_dir.as_deref());
+
+        let interval_ms = settings.restore_interval_ms(rw_host_core::DEFAULT_INTERVAL_MS);
+        let store = data_dir
+            .as_deref()
+            .map(|dir| RestoreStore::new(native_settings::restore_store_dir(dir)));
+        let mut restore = RestoreRepository::load(store);
+        restore.set_interval_ms(interval_ms);
+
+        let cloud = CloudController {
+            session: None,
+            connected_key: None,
+            configured_host: settings
+                .cloud_host
+                .as_deref()
+                .map(str::trim)
+                .filter(|host| !host.is_empty())
+                .map(str::to_owned),
+            username: username.clone(),
+            enabled: settings.cloud_enabled(),
+            invalid_username: false,
+            last_state: (settings.cloud_enabled(), false, None),
+        };
+        pending_events.push(Event::UsernameChanged {
+            username: username.clone(),
+        });
+        pending_events.push(Event::CloudVariablesChanged {
+            enabled: cloud.enabled,
+            available: Some(false),
+            cloud_host: None,
+        });
+        vm_send_username(&mut vm, &username);
+
         Ok(Self {
             vm,
+            media,
             security,
-            restore_points: RestorePointManager::default(),
-            restore_archives: HashMap::new(),
+            restore,
+            settings,
+            data_dir,
+            cloud,
+            remote_load: None,
+            project_id: None,
+            project_meta: None,
+            project_changed_since_restore: false,
+            has_cloud_variables: false,
             monitor_layout: MonitorLayout::new(),
             monitors: StageMonitors::default(),
             monitor_editor_controls: true,
@@ -199,6 +287,7 @@ impl DesktopRuntimeState {
             );
         }
 
+        self.media.reset(&mut self.vm);
         self.vm
             .load_project_sync(bytes)
             .map_err(|err| err.to_string())?;
@@ -209,10 +298,15 @@ impl DesktopRuntimeState {
         self.last_step_at = None;
         self.project_title = "Project".to_owned();
         self.current_file_path = None;
+        self.project_id = None;
+        self.project_meta = None;
+        self.has_cloud_variables = false;
+        self.project_changed_since_restore = false;
+        self.disconnect_cloud();
         self.publish_file_metadata(true, None);
         let _ = self.vm.flush_stage_commands();
-        self.restore_points
-            .set_auto_save_baseline(Self::now_unix_ms());
+        self.restore.set_auto_save_baseline(Self::now_unix_ms());
+        self.sync_cloud();
         Ok(())
     }
 
@@ -240,15 +334,16 @@ impl DesktopRuntimeState {
     }
 
     fn publish_file_metadata(&mut self, is_default: bool, file_name: Option<String>) {
+        let meta = self.project_meta.clone().unwrap_or_default();
         self.pending_events.push(Event::ProjectMetadata {
             title: self.project_title.clone(),
-            project_id: None,
+            project_id: self.project_id.clone(),
             is_default: Some(is_default),
-            author_username: None,
-            author_id: None,
-            author_thumbnail: None,
-            instructions: String::new(),
-            credits: String::new(),
+            author_username: meta.author_username,
+            author_id: meta.author_id,
+            author_thumbnail: meta.author_thumbnail,
+            instructions: meta.instructions,
+            credits: meta.credits,
         });
         self.pending_events.push(Event::FileSystemAccessChanged {
             available: true,
@@ -403,6 +498,9 @@ impl DesktopRuntimeState {
     /// Scratch runs monitor reporters and edge-activated hats even when the
     /// green flag is idle. Keep stepping on the VM's frame cadence.
     pub fn tick_frame(&mut self, now: Instant) -> Duration {
+        self.poll_remote_load();
+        self.tick_cloud();
+        self.maybe_auto_restore();
         if std::mem::take(&mut self.open_dialog_pending) {
             self.pick_and_load_file();
         }
@@ -471,51 +569,373 @@ impl DesktopRuntimeState {
     }
 
     fn emit_restore_points_updated(&mut self) {
-        let interval_minutes = (self.restore_points.config().interval_ms / 60_000) as u32;
         self.pending_events.push(Event::RestorePointsUpdated {
-            points: self.restore_points.to_core_restore_points(),
-            interval_minutes,
-            total_size: self.restore_points.total_bytes(),
+            points: self.restore.to_core_restore_points(),
+            interval_minutes: self.restore.interval_minutes(),
+            total_size: self.restore.total_bytes(),
         });
     }
 
     fn create_restore_point(&mut self, kind: RestorePointKind) {
-        match self.save_sb3_bytes() {
-            Ok(bytes) => {
-                let Ok(parsed) = Sb3Project::from_zip_bytes(&bytes) else {
-                    return;
-                };
-                let assets: BTreeMap<String, usize> = parsed
-                    .assets
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.len()))
-                    .collect();
-                let project_size = serde_json::to_vec(&parsed.project_json)
-                    .map_or(bytes.len(), |v| v.len());
-                let [w, h] = self.vm.stage_renderer().native_size();
-                let (id, evicted) = self.restore_points.add_snapshot(
-                    RestorePointInput {
-                        title: self.project_title.clone(),
-                        kind,
-                        project_size,
-                        thumbnail_size: 0,
-                        thumbnail_width: w,
-                        thumbnail_height: h,
-                        assets,
-                    },
-                    Self::now_unix_ms(),
+        if kind == RestorePointKind::Manual {
+            self.pending_events.push(Event::RestorePointStatus {
+                status: "creating".into(),
+            });
+        }
+        let thumbnail = self.capture_stage_png();
+        let result = self.save_sb3_bytes().and_then(|bytes| {
+            let parsed = Sb3Project::from_zip_bytes(&bytes).map_err(|err| err.to_string())?;
+            let assets: BTreeMap<String, usize> = parsed
+                .assets
+                .iter()
+                .map(|(k, v)| (k.clone(), v.len()))
+                .collect();
+            let project_size =
+                serde_json::to_vec(&parsed.project_json).map_or(bytes.len(), |v| v.len());
+            let [w, h] = self.vm.stage_renderer().native_size();
+            let thumbnail_size = thumbnail.as_ref().map_or(0, Vec::len);
+            let (_, evicted) = self.restore.add(
+                RestorePointInput {
+                    title: self.project_title.clone(),
+                    kind,
+                    project_size,
+                    thumbnail_size,
+                    thumbnail_width: w,
+                    thumbnail_height: h,
+                    assets,
+                },
+                bytes,
+                thumbnail,
+                Self::now_unix_ms(),
+            );
+            if !evicted.is_empty() {
+                log::info!(
+                    "[native-restore] removed {} restore point(s) by TurboWarp retention",
+                    evicted.len()
                 );
-                for old_id in evicted {
-                    self.restore_archives.remove(&old_id);
+            }
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                self.project_changed_since_restore = false;
+                if kind == RestorePointKind::Manual {
+                    self.pending_events.push(Event::RestorePointStatus {
+                        status: "success".into(),
+                    });
                 }
-                self.restore_archives.insert(id, bytes);
                 self.emit_restore_points_updated();
             }
             Err(message) => {
+                if kind == RestorePointKind::Manual {
+                    self.pending_events.push(Event::RestorePointStatus {
+                        status: "error".into(),
+                    });
+                }
                 self.pending_events
                     .push(Event::RestorePointsError { message });
             }
         }
+    }
+
+    fn capture_stage_png(&mut self) -> Option<Vec<u8>> {
+        let (width, height, rgba) = self.render_stage_rgba();
+        if width == 0 || height == 0 || rgba.len() != width as usize * height as usize * 4 {
+            return None;
+        }
+        let image = image::RgbaImage::from_raw(width, height, rgba)?;
+        let mut png = Vec::new();
+        image::ImageEncoder::write_image(
+            image::codecs::png::PngEncoder::new(&mut png),
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ColorType::Rgba8.into(),
+        )
+        .ok()?;
+        Some(png)
+    }
+
+    fn maybe_auto_restore(&mut self) {
+        let now = Self::now_unix_ms();
+        if !self.restore.should_auto_save(now) {
+            return;
+        }
+        if self.project_changed_since_restore {
+            self.create_restore_point(RestorePointKind::Automatic);
+        } else {
+            // The interval elapsed without edits; move the window forward like
+            // `scheduleRestore`'s recurring `setTimeout` (web/editor-actions.js:196-207).
+            self.restore.set_auto_save_baseline(now);
+        }
+    }
+
+    fn begin_remote_load(&mut self, input: &str) {
+        if self.remote_load.is_some() {
+            log::warn!("[native-projects] a remote project is already loading");
+            return;
+        }
+        let input = input.trim().to_owned();
+        self.pending_events.push(Event::ProjectLoadStart { creating: false });
+        let spawn = std::thread::Builder::new()
+            .name("rustwarp-project-fetch".into())
+            .spawn(move || {
+                native_projects::fetch_remote_project(&input, &RemoteProjectEndpoints::default())
+            });
+        match spawn {
+            Ok(handle) => self.remote_load = Some(RemoteLoadJob { handle }),
+            Err(err) => {
+                self.pending_events.push(Event::ProjectLoadEnd);
+                self.pending_events.push(Event::ProjectLoadError {
+                    kind: ProjectLoadErrorKind::Invalid,
+                    message: format!("Could not start the project loader: {err}"),
+                    more_url: None,
+                });
+            }
+        }
+    }
+
+    fn poll_remote_load(&mut self) {
+        let Some(job) = self.remote_load.as_ref() else {
+            return;
+        };
+        if !job.handle.is_finished() {
+            return;
+        }
+        let job = self.remote_load.take().unwrap();
+        match job.handle.join() {
+            Ok(Ok(project)) => self.apply_remote_project(project),
+            Ok(Err(err)) => {
+                self.pending_events.push(Event::ProjectLoadEnd);
+                self.pending_events.push(Event::ProjectLoadError {
+                    kind: err.kind,
+                    message: err.message,
+                    more_url: err.more_url,
+                });
+            }
+            Err(_) => {
+                self.pending_events.push(Event::ProjectLoadEnd);
+                self.pending_events.push(Event::ProjectLoadError {
+                    kind: ProjectLoadErrorKind::Invalid,
+                    message: "The remote project loader stopped unexpectedly".into(),
+                    more_url: None,
+                });
+            }
+        }
+    }
+
+    fn apply_remote_project(&mut self, project: RemoteProject) {
+        if let Err(message) = self.load_sb3_bytes(&project.bytes) {
+            self.pending_events.push(Event::ProjectLoadEnd);
+            self.pending_events.push(Event::ProjectLoadError {
+                kind: ProjectLoadErrorKind::Invalid,
+                message,
+                more_url: None,
+            });
+            return;
+        }
+        let metadata = project.metadata;
+        self.project_title = metadata
+            .title
+            .clone()
+            .filter(|title| !title.is_empty())
+            .unwrap_or_else(|| format!("Project {}", metadata.project_id));
+        self.project_id = Some(metadata.project_id.clone()).filter(|id| !id.is_empty());
+        self.project_meta = Some(metadata);
+        self.current_file_path = None;
+        self.publish_file_metadata(false, None);
+        self.sync_cloud();
+    }
+
+    fn set_username(&mut self, username: &str, persist: bool) {
+        if !native_cloud::is_valid_username(username) {
+            self.pending_events.push(Event::Error {
+                message: "Invalid username".into(),
+                operation: Some("cloud".into()),
+            });
+            return;
+        }
+        self.cloud.username = username.to_owned();
+        self.cloud.invalid_username = false;
+        vm_send_username(&mut self.vm, username);
+        if persist {
+            self.settings.username = Some(username.to_owned());
+            self.settings.save(self.data_dir.as_deref());
+        }
+        self.pending_events.push(Event::UsernameChanged {
+            username: username.to_owned(),
+        });
+        self.disconnect_cloud();
+        self.sync_cloud();
+    }
+
+    fn set_cloud_enabled(&mut self, enabled: bool, persist: bool) {
+        self.cloud.enabled = enabled;
+        if persist {
+            self.settings.cloud_enabled = Some(enabled);
+            self.settings.save(self.data_dir.as_deref());
+        }
+        self.sync_cloud();
+    }
+
+    fn cloud_host(&self) -> Option<String> {
+        let project_id = self.project_id.as_deref()?;
+        if project_id.is_empty() {
+            return None;
+        }
+        Some(
+            self.cloud
+                .configured_host
+                .clone()
+                .unwrap_or_else(|| native_cloud::DEFAULT_CLOUD_HOST.to_owned()),
+        )
+    }
+
+    fn cloud_state(&self) -> (bool, bool, Option<String>) {
+        (self.cloud.enabled, self.cloud_host().is_some(), self.cloud_host())
+    }
+
+    fn disconnect_cloud(&mut self) {
+        if self.cloud.session.take().is_some() {
+            self.vm.send_raw("setCloudProvider", json!([false]));
+        }
+        self.cloud.connected_key = None;
+    }
+
+    fn sync_cloud(&mut self) {
+        let before = self.cloud.last_state.clone();
+        let host = self.cloud_host();
+        let project_id = self.project_id.clone();
+        let should_connect = self.cloud.enabled
+            && !self.cloud.invalid_username
+            && self.has_cloud_variables
+            && host.is_some()
+            && project_id.is_some();
+        if should_connect {
+            let host = host.unwrap();
+            let project_id = project_id.unwrap();
+            let key = (host.clone(), project_id.clone());
+            if self.cloud.connected_key.as_ref() != Some(&key) || self.cloud.session.is_none() {
+                self.disconnect_cloud();
+                let session =
+                    CloudSession::start(&host, &self.cloud.username, &project_id);
+                self.vm.send_raw("setCloudProvider", json!([true]));
+                self.cloud.session = Some(session);
+                self.cloud.connected_key = Some(key);
+                log::info!("[native-cloud] connecting to {host} for project {project_id}");
+            }
+        } else if self.cloud.session.is_some() {
+            self.disconnect_cloud();
+        }
+        let after = self.cloud_state();
+        if before != after {
+            self.cloud.last_state = after.clone();
+            self.pending_events.push(Event::CloudVariablesChanged {
+                enabled: after.0,
+                available: Some(after.1),
+                cloud_host: after.2,
+            });
+        }
+    }
+
+    fn tick_cloud(&mut self) {
+        let events = self
+            .cloud
+            .session
+            .as_ref()
+            .map(CloudSession::poll)
+            .unwrap_or_default();
+        for event in events {
+            match event {
+                CloudEvent::Connected => {
+                    log::info!("[native-cloud] connected to cloud data server");
+                }
+                CloudEvent::VarUpdate { name, value } => {
+                    self.vm.send_raw(
+                        "postIOData",
+                        json!(["cloud", {"varUpdate": {"name": name, "value": value}}]),
+                    );
+                }
+                CloudEvent::InvalidUsername => {
+                    log::warn!("[native-cloud] server rejected the username");
+                    self.disconnect_cloud();
+                    self.cloud.invalid_username = true;
+                    self.pending_events
+                        .push(Event::OpenUsernameModal { must_change: true });
+                }
+                CloudEvent::Stopped { code } => {
+                    log::warn!("[native-cloud] server closed the connection with code {code}");
+                    self.disconnect_cloud();
+                }
+            }
+        }
+    }
+
+    fn handle_cloud_send(
+        &mut self,
+        method: String,
+        name: Option<String>,
+        value: Option<Value>,
+        new_name: Option<String>,
+    ) {
+        let Some(project_id) = self.project_id.as_deref() else {
+            return;
+        };
+        let Some(session) = self.cloud.session.as_ref() else {
+            return;
+        };
+        // TurboWarp only queues create/rename/delete while the socket is closed; `set`
+        // messages are dropped (cloud-provider.js:172-178).
+        if method == "set" && !session.is_connected() {
+            return;
+        }
+        let message = native_cloud::cloud_message(
+            &method,
+            &native_cloud::anonymize_username(&self.cloud.username),
+            project_id,
+            name.as_deref(),
+            value,
+            new_name.as_deref(),
+        );
+        session.send(message);
+    }
+
+    fn export_restore_point(&mut self, id: u64) {
+        let title = self
+            .restore
+            .get(id)
+            .map(|entry| entry.title.clone())
+            .unwrap_or_else(|| "Project".to_owned());
+        let Some(bytes) = self.restore.archive(id) else {
+            self.pending_events.push(Event::RestorePointsError {
+                message: format!("Restore point {id} is unavailable"),
+            });
+            self.pending_events.push(Event::RestorePointExported { id });
+            return;
+        };
+        if self.interactive_dialogs {
+            let suggested = format!("{}.sb3", sanitize_filename(&title));
+            if let Some(path) = rfd::FileDialog::new()
+                .add_filter("Scratch 3 Project", &["sb3"])
+                .set_file_name(&suggested)
+                .save_file()
+            {
+                let path = if path.extension().is_none() {
+                    path.with_extension("sb3")
+                } else {
+                    path
+                };
+                if let Err(err) = std::fs::write(&path, &bytes) {
+                    self.pending_events.push(Event::RestorePointsError {
+                        message: format!(
+                            "Error exporting restore point: could not write '{}': {err}",
+                            path.display()
+                        ),
+                    });
+                }
+            }
+        }
+        self.pending_events.push(Event::RestorePointExported { id });
     }
 
     fn handle_raw_command(&mut self, method: &str, args_json: &str) {
@@ -528,6 +948,10 @@ impl DesktopRuntimeState {
         }
 
         let args: Value = serde_json::from_str(args_json).unwrap_or(Value::Null);
+        let media_args = if args.is_array() { &args[0] } else { &args };
+        if self.media.command(&mut self.vm, &mut self.pending_events, method, media_args) {
+            return;
+        }
         match method {
             "step" => {
                 if let Err(err) = self.step_frame() {
@@ -589,32 +1013,90 @@ impl DesktopRuntimeState {
             "restorePoints.create" => self.create_restore_point(RestorePointKind::Manual),
             "restorePoints.delete" => {
                 if let Some(id) = args.get(0).and_then(Value::as_u64) {
-                    self.restore_points.delete(id);
-                    self.restore_archives.remove(&id);
+                    self.restore.delete(id);
                     self.emit_restore_points_updated();
                 }
             }
             "restorePoints.deleteAll" => {
-                self.restore_points.delete_all();
-                self.restore_archives.clear();
+                self.restore.delete_all();
                 self.emit_restore_points_updated();
             }
             "restorePoints.setInterval" => {
                 if let Some(minutes) = args.get(0).and_then(Value::as_u64) {
-                    self.restore_points
-                        .set_interval_ms(minutes.saturating_mul(60_000));
+                    let interval_ms = minutes.saturating_mul(60_000);
+                    self.restore.set_interval_ms(interval_ms);
+                    self.restore.set_auto_save_baseline(Self::now_unix_ms());
+                    self.settings.set_restore_interval_ms(interval_ms);
+                    self.settings.save(self.data_dir.as_deref());
                     self.emit_restore_points_updated();
                 }
             }
+            "restorePoints.getThumbnail" => {
+                if let Some(id) = args.get(0).and_then(Value::as_u64) {
+                    let png = self.restore.thumbnail(id);
+                    self.pending_events
+                        .push(Event::RestorePointThumbnail { id, png });
+                }
+            }
+            "restorePoints.export" => {
+                if let Some(id) = args.get(0).and_then(Value::as_u64) {
+                    self.export_restore_point(id);
+                }
+            }
             "restorePoints.load" => {
-                if let Some(id) = args.get(0).and_then(Value::as_u64)
-                    && let Some(bytes) = self.restore_archives.get(&id).cloned()
-                    && let Err(message) = self.load_sb3_bytes(&bytes)
-                {
-                    self.pending_events.push(Event::Error {
-                        message,
-                        operation: Some("restorePoints.load".into()),
-                    });
+                if let Some(id) = args.get(0).and_then(Value::as_u64) {
+                    let title = self
+                        .restore
+                        .get(id)
+                        .map(|entry| entry.title.clone())
+                        .unwrap_or_else(|| "Project".to_owned());
+                    match self.restore.archive(id) {
+                        Some(bytes) => match self.load_sb3_bytes(&bytes) {
+                            Ok(()) => {
+                                self.project_title = title;
+                                self.publish_file_metadata(false, None);
+                            }
+                            Err(message) => {
+                                self.pending_events.push(Event::Error {
+                                    message,
+                                    operation: Some("restorePoints.load".into()),
+                                });
+                            }
+                        },
+                        None => {
+                            self.pending_events.push(Event::RestorePointsError {
+                                message: format!("Restore point {id} is unavailable"),
+                            });
+                        }
+                    }
+                }
+            }
+            "tw.setUsername" | "tw.changeUsername" => {
+                if let Some(username) = args.get(0).and_then(Value::as_str) {
+                    self.set_username(username, true);
+                }
+            }
+            "tw.resetUsername" => {
+                let username = native_cloud::random_username();
+                self.set_username(&username, true);
+            }
+            "tw.toggleCloudVariables" => {
+                let enabled = !self.cloud.enabled;
+                self.set_cloud_enabled(enabled, true);
+            }
+            "tw.loadProjectURL" | "loadProjectURL" => {
+                if let Some(input) = args.get(0).and_then(Value::as_str) {
+                    self.begin_remote_load(input);
+                }
+            }
+            "tw.loadProjectId" | "loadProjectId" => {
+                if let Some(id) = args.get(0).and_then(Value::as_str) {
+                    let token = args.get(1).and_then(Value::as_str);
+                    let input = match token {
+                        Some(token) => format!("#{id}?token={token}"),
+                        None => format!("#{id}"),
+                    };
+                    self.begin_remote_load(&input);
                 }
             }
             "extensionManager.loadExtensionURL" | "loadExtensionURL" => {
@@ -679,6 +1161,8 @@ impl DesktopRuntimeState {
                     });
                 }
             }
+            Command::LoadProjectUrl { url } => self.begin_remote_load(&url),
+            Command::LoadProjectId { id } => self.begin_remote_load(&format!("#{id}")),
             Command::SaveProject => {
                 if self.interactive_dialogs {
                     self.save_target_override = None;
@@ -698,24 +1182,59 @@ impl DesktopRuntimeState {
 
     fn poll_events(&mut self) -> Vec<Event> {
         let mut out = std::mem::take(&mut self.pending_events);
-        out.extend(self.vm.poll());
-        for ev in &out {
-            match ev {
-                Event::FramerateChanged { fps } if *fps > 0.0 => {
+        let mut cloud_state_changed = false;
+        for event in self.vm.poll() {
+            match event {
+                Event::CloudSend {
+                    method,
+                    name,
+                    value,
+                    new_name,
+                } => self.handle_cloud_send(method, name, value, new_name),
+                Event::HasCloudVariablesChanged {
+                    has_cloud_variables,
+                } => {
+                    self.has_cloud_variables = has_cloud_variables;
+                    cloud_state_changed = true;
+                    out.push(Event::HasCloudVariablesChanged {
+                        has_cloud_variables,
+                    });
+                }
+                Event::ProjectChanged => {
+                    self.project_changed_since_restore = true;
+                    out.push(Event::ProjectChanged);
+                }
+                Event::ProjectLoaded => {
+                    // `virtual-machine.js:913` emits PROJECT_CHANGED while loading; re-loading a
+                    // project is not a user edit, matching `projectLoaded()` in
+                    // `web/editor-actions.js:246-251`.
+                    self.project_changed_since_restore = false;
+                    out.push(Event::ProjectLoaded);
+                }
+                Event::FramerateChanged { fps } if fps > 0.0 => {
                     self.fps = (fps.round() as u32).clamp(MIN_FPS, MAX_FPS);
+                    out.push(Event::FramerateChanged { fps });
                 }
                 Event::StageSizeChanged { width, height } => {
                     self.monitor_layout
-                        .set_stage_size(*width as f64, *height as f64);
+                        .set_stage_size(width as f64, height as f64);
+                    out.push(Event::StageSizeChanged { width, height });
                 }
                 Event::MonitorsUpdate { monitors_json } => {
-                    self.monitors.update(monitors_json);
+                    self.monitors.update(&monitors_json);
+                    out.push(Event::MonitorsUpdate { monitors_json });
                 }
                 Event::TurboModeChanged { enabled } => {
-                    self.turbo = *enabled;
+                    self.turbo = enabled;
+                    out.push(Event::TurboModeChanged { enabled });
                 }
-                _ => {}
+                other => out.push(other),
             }
+        }
+        self.media.poll(&self.vm, &mut out);
+        if cloud_state_changed {
+            self.sync_cloud();
+            out.append(&mut self.pending_events);
         }
         out
     }
@@ -754,7 +1273,7 @@ impl DesktopNativeRuntime {
     /// Suitable for unit tests and CLI `--smoke-sb3` verification in headless CI environments.
     #[allow(dead_code)]
     pub fn new_headless() -> Result<Self, NativeError> {
-        let state = DesktopRuntimeState::new(false, false)?;
+        let state = DesktopRuntimeState::new(false, false, None)?;
         Ok(Self {
             inner: Rc::new(RefCell::new(state)),
         })
@@ -764,9 +1283,15 @@ impl DesktopNativeRuntime {
     pub fn new_shared(
         interactive_dialogs: bool,
     ) -> Result<(Self, DesktopRuntimeHandle), NativeError> {
+        let data_dir = if interactive_dialogs {
+            native_settings::app_data_dir()
+        } else {
+            None
+        };
         let inner = Rc::new(RefCell::new(DesktopRuntimeState::new(
             interactive_dialogs,
             interactive_dialogs,
+            data_dir,
         )?));
         Ok((
             Self {
@@ -784,6 +1309,11 @@ impl DesktopNativeRuntime {
     #[allow(dead_code)]
     pub fn load_sb3_file(&mut self, path: &Path) -> Result<(), String> {
         self.inner.borrow_mut().load_sb3_file(path)
+    }
+
+    #[allow(dead_code)]
+    pub fn begin_remote_load(&mut self, input: &str) {
+        self.inner.borrow_mut().begin_remote_load(input);
     }
 
     #[allow(dead_code)]
@@ -879,6 +1409,10 @@ impl DesktopRuntimeHandle {
 
     pub fn load_sb3_file(&self, path: &Path) -> Result<(), String> {
         self.inner.borrow_mut().load_sb3_file(path)
+    }
+
+    pub fn begin_remote_load(&self, input: &str) {
+        self.inner.borrow_mut().begin_remote_load(input);
     }
 
     pub fn report_project_load_error(&self, message: String) {
@@ -1173,7 +1707,7 @@ impl DesktopStagePresenter {
 pub fn run_smoke_sb3(path: Option<&Path>, realtime_audio: bool) -> Result<SmokeReport, String> {
     let mut rt = DesktopNativeRuntime {
         inner: Rc::new(RefCell::new(
-            DesktopRuntimeState::new(false, realtime_audio).map_err(|err| err.to_string())?,
+            DesktopRuntimeState::new(false, realtime_audio, None).map_err(|err| err.to_string())?,
         )),
     };
     match path {
@@ -1333,6 +1867,10 @@ pub fn run_smoke_sb3(path: Option<&Path>, realtime_audio: bool) -> Result<SmokeR
         audio_mode,
         stopped,
     })
+}
+
+fn vm_send_username(vm: &mut NativeRuntime, username: &str) {
+    vm.send_raw("postIOData", json!(["userData", {"username": username}]));
 }
 
 fn sanitize_filename(title: &str) -> String {
@@ -1980,5 +2518,222 @@ mod tests {
             ),
             "expected RestorePointsUpdated with 1 point, got {rp_events:?}"
         );
+    }
+
+    fn temp_data_dir(label: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "rustwarp_native_host_{label}_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn runtime_with_data_dir(label: &str) -> (DesktopNativeRuntime, PathBuf) {
+        let dir = temp_data_dir(label);
+        let state = DesktopRuntimeState::new(false, false, Some(dir.clone())).unwrap();
+        (
+            DesktopNativeRuntime {
+                inner: Rc::new(RefCell::new(state)),
+            },
+            dir,
+        )
+    }
+
+    #[test]
+    fn restore_points_persist_across_runtime_restarts() {
+        let (mut rt, dir) = runtime_with_data_dir("persist");
+        rt.load_sb3_bytes(&build_svg_sprite_sb3()).unwrap();
+        let _ = rt.poll();
+
+        rt.send(Command::Raw {
+            method: "restorePoints.create".into(),
+            args_json: "[]".into(),
+        });
+        let events = rt.poll();
+        let point_id = events
+            .iter()
+            .find_map(|event| match event {
+                Event::RestorePointsUpdated { points, interval_minutes, .. } => {
+                    assert_eq!(*interval_minutes, 5);
+                    points.first().map(|point| point.id)
+                }
+                _ => None,
+            })
+            .expect("manual restore point created");
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::RestorePointStatus { status } if status == "success"))
+        );
+
+        // Thumbnail was captured from the live stage and persisted next to the archive.
+        rt.send(Command::Raw {
+            method: "restorePoints.getThumbnail".into(),
+            args_json: serde_json::json!([point_id]).to_string(),
+        });
+        let thumb_events = rt.poll();
+        assert!(
+            thumb_events.iter().any(|event| matches!(event, Event::RestorePointThumbnail { png: Some(png), .. } if !png.is_empty())),
+            "expected PNG thumbnail, got {thumb_events:?}"
+        );
+        drop(rt);
+
+        // Simulate a fresh launch: metadata, archive and thumbnail are read from app data.
+        let state = DesktopRuntimeState::new(false, false, Some(dir.clone())).unwrap();
+        let mut restarted = DesktopNativeRuntime {
+            inner: Rc::new(RefCell::new(state)),
+        };
+        restarted.send(Command::Raw {
+            method: "restorePoints.list".into(),
+            args_json: "[]".into(),
+        });
+        let list_events = restarted.poll();
+        assert!(
+            list_events.iter().any(
+                |event| matches!(event, Event::RestorePointsUpdated { points, .. } if points.len() == 1 && points[0].id == point_id)
+            ),
+            "restore point must survive a restart: {list_events:?}"
+        );
+        restarted.send(Command::Raw {
+            method: "restorePoints.load".into(),
+            args_json: serde_json::json!([point_id]).to_string(),
+        });
+        let load_events = restarted.poll();
+        assert!(
+            load_events.iter().any(|event| matches!(event, Event::ProjectLoaded)),
+            "loading a persisted restore point must reload the project: {load_events:?}"
+        );
+
+        restarted.send(Command::Raw {
+            method: "restorePoints.deleteAll".into(),
+            args_json: "[]".into(),
+        });
+        let _ = restarted.poll();
+        assert!(!native_settings::restore_store_dir(&dir).join("archives").exists()
+            || std::fs::read_dir(native_settings::restore_store_dir(&dir).join("archives"))
+                .unwrap()
+                .count()
+                == 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn automatic_restore_points_follow_the_interval_and_edit_flag() {
+        let mut state = DesktopRuntimeState::new(false, false, None).unwrap();
+        state.load_sb3_bytes(&build_svg_sprite_sb3()).unwrap();
+        let _ = state.poll_events();
+
+        state.restore.set_interval_ms(1);
+        state
+            .restore
+            .set_auto_save_baseline(DesktopRuntimeState::now_unix_ms().saturating_sub(10));
+
+        // No edits since the last restore: the interval advances without a snapshot.
+        state.maybe_auto_restore();
+        assert!(state.restore.is_empty());
+
+        state.project_changed_since_restore = true;
+        state
+            .restore
+            .set_auto_save_baseline(DesktopRuntimeState::now_unix_ms().saturating_sub(10));
+        state.maybe_auto_restore();
+        assert_eq!(state.restore.len(), 1);
+        assert_eq!(
+            state.restore.manager().list_newest_first()[0].kind,
+            RestorePointKind::Automatic
+        );
+
+        // Creating an automatic point clears the changed flag, so a second interval without an
+        // edit stays quiet.
+        state
+            .restore
+            .set_auto_save_baseline(DesktopRuntimeState::now_unix_ms().saturating_sub(10));
+        state.maybe_auto_restore();
+        assert_eq!(state.restore.len(), 1);
+    }
+
+    #[test]
+    fn remote_project_metadata_and_id_feed_the_cloud_badge_and_window_title() {
+        let mut state = DesktopRuntimeState::new(false, false, None).unwrap();
+        let project = RemoteProject {
+            bytes: build_svg_sprite_sb3(),
+            metadata: RemoteProjectMetadata {
+                title: Some("Remote Game".into()),
+                project_id: "123".into(),
+                author_username: Some("Scratcher".into()),
+                author_id: Some("42".into()),
+                author_thumbnail: Some("https://trampoline.turbowarp.org/avatars/42".into()),
+                instructions: "Instructions".into(),
+                credits: "Credits".into(),
+                project_token: Some("token".into()),
+            },
+        };
+        state.apply_remote_project(project);
+        assert_eq!(state.project_title, "Remote Game");
+        assert_eq!(state.project_id.as_deref(), Some("123"));
+        assert_eq!(
+            state.cloud_host().as_deref(),
+            Some(native_cloud::DEFAULT_CLOUD_HOST)
+        );
+
+        let events = state.poll_events();
+        let metadata = events
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::ProjectMetadata {
+                    title,
+                    project_id,
+                    author_username,
+                    instructions,
+                    credits,
+                    ..
+                } => Some((
+                    title.clone(),
+                    project_id.clone(),
+                    author_username.clone(),
+                    instructions.clone(),
+                    credits.clone(),
+                )),
+                _ => None,
+            })
+            .expect("project metadata event");
+        assert_eq!(metadata.0, "Remote Game");
+        assert_eq!(metadata.1.as_deref(), Some("123"));
+        assert_eq!(metadata.2.as_deref(), Some("Scratcher"));
+        assert_eq!(metadata.3, "Instructions");
+        assert_eq!(metadata.4, "Credits");
+        assert!(
+            events.iter().any(|event| matches!(event, Event::CloudVariablesChanged { available: Some(true), cloud_host: Some(host), .. } if host == native_cloud::DEFAULT_CLOUD_HOST)),
+            "cloud availability must update for a project with an id: {events:?}"
+        );
+    }
+
+    #[test]
+    fn username_rules_and_cloud_toggle_persist_in_settings() {
+        let (mut rt, dir) = runtime_with_data_dir("settings");
+        rt.with_state_mut(|state| {
+            state.set_username("bad name", true);
+        });
+        let events = rt.poll();
+        assert!(events.iter().any(|event| matches!(event, Event::Error { message, .. } if message == "Invalid username")));
+
+        rt.with_state_mut(|state| {
+            state.set_username("player1234", true);
+            assert!(state.cloud.enabled);
+            state.set_cloud_enabled(true, true);
+        });
+        let events = rt.poll();
+        assert!(events.iter().any(|event| matches!(event, Event::UsernameChanged { username } if username == "player1234")));
+
+        let settings = NativeSettings::load(Some(&dir));
+        assert_eq!(settings.username(), Some("player1234"));
+        assert_eq!(settings.cloud_enabled, Some(true));
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

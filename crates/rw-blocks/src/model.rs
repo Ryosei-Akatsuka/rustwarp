@@ -616,6 +616,26 @@ impl Workspace {
         ws
     }
 
+    pub fn duplicate_source(&self, root: &str) -> Self {
+        let mut source = self.single_script(root);
+        // The context-menu duplicate clones block XML, which omits empty comment text.
+        // scratch-blocks core/scratch_blocks_utils.js:184–197, core/xml.js:194–196,276–281,
+        // core/block_svg.js:916–922 (trailing whitespace is trimmed).
+        source.comments.extend(
+            self.comments
+                .iter()
+                .filter(|(_, comment)| {
+                    comment
+                        .block
+                        .as_ref()
+                        .is_some_and(|id| source.blocks.contains_key(id))
+                        && !comment.text.trim_end().is_empty()
+                })
+                .map(|(id, comment)| (id.clone(), comment.clone())),
+        );
+        source
+    }
+
     pub fn delete_count(&self, id: &str, heal: bool) -> usize {
         let Some(root) = self.blocks.get(id) else {
             return 0;
@@ -1094,6 +1114,43 @@ pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_omits_blank_comments_and_keeps_written_comments_on_their_blocks() {
+        let original = Workspace::parse(
+            r#"<xml>
+            <block type="event_whenflagclicked" id="hat"><comment id="blank"></comment>
+                <next><block type="motion_movesteps" id="move"><comment id="written">Walk</comment>
+                    <next><block type="motion_turnright" id="turn"><comment id="space">   </comment></block></next>
+                </block></next>
+            </block>
+            <comment id="loose">Independent note</comment>
+            </xml>"#,
+        )
+        .unwrap();
+        let source = original.duplicate_source("hat");
+        let mut destination = original.clone();
+        let mut keys = ["hat-copy", "move-copy", "turn-copy", "note-copy"].into_iter();
+        let root = destination
+            .import(&source, "hat", Pos2::ZERO, true, || {
+                keys.next().unwrap().to_owned()
+            })
+            .unwrap();
+
+        assert_eq!(destination.blocks[&root].next.as_deref(), Some("move-copy"));
+        assert_eq!(
+            destination.blocks["move-copy"].next.as_deref(),
+            Some("turn-copy")
+        );
+        assert_eq!(
+            destination.comments["note-copy"].block.as_deref(),
+            Some("move-copy")
+        );
+        assert_eq!(destination.comments["note-copy"].text, "Walk");
+        let mut expected = original.comments;
+        expected.insert("note-copy".into(), destination.comments["note-copy"].clone());
+        assert_eq!(destination.comments, expected);
+    }
 
     #[test]
     fn carries_project_xml_fields_shadows_mutations_and_comments() {

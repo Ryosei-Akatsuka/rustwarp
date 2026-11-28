@@ -440,7 +440,9 @@ mod web {
             );
             if let Some(body) = document.body() {
                 let _ = body.append_child(&input);
-                input.click();
+                if input.show_picker().is_err() {
+                    input.click();
+                }
                 let _ = body.remove_child(&input);
             } else {
                 input.click();
