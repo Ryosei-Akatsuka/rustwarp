@@ -227,6 +227,29 @@
             const [, costume] = requireAsset(target, index, 'costume');
             vm._updateSvg(costume, svg, x, y);
         },
+        updateBitmap(index, bitmap, x, y, resolution, target) {
+            const [, costume] = requireAsset(target, index, 'costume');
+            if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isInteger(resolution) || resolution < 1) {
+                throw new Error('Invalid bitmap rotation center or resolution');
+            }
+            // rw-paint already exports PNG. Decode it for the native renderer and
+            // keep the same bytes for storage, without a canvas or FileReader.
+            const url = typeof bitmap === 'string' ? bitmap :
+                g.__rw_encode_png_data_url(Uint8Array.from(bitmap.data), bitmap.width, bitmap.height);
+            const bytes = url?.startsWith('data:image/png;base64,') && g.__rw_decode_data_url(url);
+            const decoded = bytes && g.__rw_decode_bitmap(bytes);
+            if (!decoded) throw new Error('Invalid costume PNG');
+            const [width, height, pixels] = decoded;
+            const format = storage.DataFormat.PNG;
+            const asset = storage.createAsset(storage.AssetType.ImageBitmap, format, bytes, null, true);
+            renderer.updateBitmapSkin(costume.skinId, pixels, width, height, resolution, x / resolution, y / resolution);
+            Object.assign(costume, {
+                asset, assetId: asset.assetId, dataFormat: format, md5: `${asset.assetId}.${format}`,
+                size: [width, height], bitmapResolution: resolution, rotationCenterX: x, rotationCenterY: y,
+            });
+            delete costume.broken;
+            vm.emitTargetsUpdate();
+        },
         setLocale(locale) {
             vm.setLocale(locale, {}).catch(error => emit('error', {message: String(error), operation: 'setLocale'}));
         },

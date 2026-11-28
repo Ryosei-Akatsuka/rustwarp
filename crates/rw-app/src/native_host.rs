@@ -55,6 +55,7 @@ const V8_RAW_METHODS: &[&str] = &[
     "getSoundBuffer",
     "setCostume",
     "updateSvg",
+    "updateBitmap",
 ];
 
 /// Summary returned by [`run_smoke_sb3`] for headless verification & CI smoke tests.
