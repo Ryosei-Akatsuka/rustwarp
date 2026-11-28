@@ -569,7 +569,7 @@ mod grayscale_label {
         painter.image(
             texture.id(),
             Rect::from_min_max(to_points(tile.min), to_points(tile.max)),
-            Rect::from_min_max(Pos2::ZERO, Vec2::splat(1.0)),
+            Rect::from_min_max(Pos2::ZERO, Vec2::splat(1.0).to_pos2()),
             Color32::WHITE,
         );
         Some(())
