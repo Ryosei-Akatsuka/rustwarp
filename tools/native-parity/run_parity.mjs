@@ -514,8 +514,9 @@ async function main() {
     await mkdir(fixtureDir, { recursive: true });
     for (const fixture of allFixtures) {
         const path = join(fixtureDir, `${fixture.id}.sb3`);
-        await writeFile(path, buildFixture(fixture));
-        fixturePaths.set(fixture.id, { path });
+        const bytes = buildFixture(fixture);
+        await writeFile(path, bytes);
+        fixturePaths.set(fixture.id, { path, bytes });
     }
     if (options.fixturesOnly) {
         console.log(`wrote ${allFixtures.length} fixture(s) to ${fixtureDir}`);
