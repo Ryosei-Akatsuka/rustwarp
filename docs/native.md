@@ -113,10 +113,13 @@ anonymized to `player`, and the choice is persisted in `settings.json`. `tw.togg
 backend). Both sides capture after the same number of VM ticks, with no animation frames in
 between, at 480×360 and 960×720.
 
-The comparison reuses the `>16/255` metric from `tools/verify/region_diff.mjs` and ratchets a
-per-fixture ceiling from the first measurement (measured + 0.25 percentage points, only ever
-tightening). The job is `.github/workflows/native-stage-parity.yml`; it runs on pushes and pull
-requests that touch `crates/rw-stage-render`, `crates/rw-native-runtime` or `tools/native-parity`.
+The comparison reuses the `>16/255` metric from `tools/verify/region_diff.mjs`. Per-fixture
+ceilings live in `tools/native-parity/ceilings.json`: each is a measurement plus 0.25 percentage
+points, `run_parity.mjs` never loosens an entry, and a measurement above its ceiling fails the job.
+Regenerate the file with `--write-ceilings` only when a renderer change is a real improvement.
+
+The job is `.github/workflows/native-stage-parity.yml`; it runs on pushes and pull requests that
+touch `crates/rw-stage-render`, `crates/rw-native-runtime` or `tools/native-parity`.
 The markdown table with `>16/255`, `>64/255`, MAE and RMSE per fixture and size is rendered into
 the run's step summary, and the PNGs (reference, RustWarp, side-by-side, heatmap) are uploaded as
 the `native-stage-parity` artifact.
@@ -153,5 +156,4 @@ Capture runs need Playwright from `tools/pixeldiff`, the Reference build, and a 
 - **Bubble typography.** TurboWarp measures and draws with `14px Helvetica, sans-serif`
   (`TextBubbleSkin.js:24-31`) through Canvas2D, so glyph advances depend on the fonts the system
   resolves. Native text goes through `resvg` with the same font stack but its own shaping, so the
-  CJK fixtures differ a little more than Latin (2.40–2.61 % at both sizes) even at matching line
-  counts.
+  CJK fixtures differ more than Latin (1.17–1.40 % at both sizes) even at matching line counts.
