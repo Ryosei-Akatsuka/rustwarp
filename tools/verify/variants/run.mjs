@@ -957,7 +957,12 @@ async function runSuite(cli) {
                             const zoom = meta.zoom ?? START_ZOOM;
                             const locale = meta.locale ?? 'en';
                             const theme = meta.theme ?? 'light';
-                            const caseDiagStart = { rw: rwDiag.pageErrors.length, ref: refDiag.pageErrors.length };
+                            const caseDiagStart = {
+                                rw: rwDiag.pageErrors.length,
+                                ref: refDiag.pageErrors.length,
+                                refConsole: refDiag.consoleErrors.length,
+                                rwConsole: rwDiag.consoleErrors.length,
+                            };
                             const shots = { ref: null, rw: null, diff: null };
                             const caseErrors = [];
 
@@ -1022,6 +1027,19 @@ async function runSuite(cli) {
                                 if (panics.length > 0) {
                                     caseErrors.push(`panic detected: ${panics[0].split('\n')[0]}`);
                                 }
+                                // scratch-gui catches "Workspace Update Error" and leaves the
+                                // workspace half-loaded, which would silently compare against a
+                                // missing block. That is a broken case project, not a parity result.
+                                const consoleErrors = [
+                                    ...rwDiag.consoleErrors.slice(caseDiagStart.rwConsole ?? rwDiag.consoleErrors.length)
+                                        .map(text => `rustwarp: ${text}`),
+                                    ...refDiag.consoleErrors.slice(caseDiagStart.refConsole)
+                                        .map(text => `reference: ${text}`),
+                                ];
+                                const workspaceErrors = consoleErrors.filter(text => /Workspace Update Error/i.test(text));
+                                if (workspaceErrors.length > 0) {
+                                    caseErrors.push(`reference workspace update failed (invalid case project): ${workspaceErrors[0]}`);
+                                }
 
                                 const entry = {
                                     id: item.id,
@@ -1046,6 +1064,7 @@ async function runSuite(cli) {
                                     suggestedCeiling: suggestedCeiling(stats.gt16Pct),
                                     errors: caseErrors,
                                     pageErrors,
+                                    consoleErrors,
                                     shots: cli.shots ? shots : null,
                                 };
                                 results.push(entry);

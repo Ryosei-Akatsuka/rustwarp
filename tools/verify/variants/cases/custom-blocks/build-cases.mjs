@@ -17,26 +17,26 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-// Measured `>16/255` percentages from the first full CI run, rounded up by run.mjs'
-// suggested ceiling rule. A ceiling is a ratchet: it only ever goes down.
-// Keep 100 until a case has a measured value.
+// Measured `>16/255` percentages from the first full CI run (Verify Variants 46199760484),
+// ceil(measured + 0.25) per run.mjs' suggested ceiling rule. A ceiling is a ratchet: it only
+// ever goes down. 100 means "not measured yet" and must be replaced before merge.
 const CEILINGS = {
-    'args-0': 100,
-    'args-1char': 100,
-    'args-empty-name': 100,
-    'args-name-long': 100,
-    'args-japanese': 100,
-    'args-emoji': 100,
-    'args-many-10': 100,
+    'args-0': 0.58,
+    'args-1char': 0.45,
+    'args-empty-name': 0.68,
+    'args-name-long': 0.8,
+    'args-japanese': 0.57,
+    'args-emoji': 0.53,
+    'args-many-10': 0.71,
     'args-mixed-types': 100,
-    'args-alternating-labels': 100,
-    'args-warp': 100,
-    'return-reporter': 100,
-    'zoom-050': 100,
-    'zoom-100': 100,
-    'zoom-200': 100,
-    'ja-zoom-100': 100,
-    'dark-args-mixed': 100,
+    'args-alternating-labels': 0.82,
+    'args-warp': 0.66,
+    'return-reporter': 0.57,
+    'zoom-050': 0.55,
+    'zoom-100': 0.54,
+    'zoom-200': 1.01,
+    'ja-zoom-100': 0.64,
+    'dark-args-mixed': 0.39,
 };
 
 // Default Scratch project costumes (web/default-project). The runner ships these bytes in
@@ -501,7 +501,9 @@ function addCase(name, project, meta) {
                     d: {
                         block: {
                             opcode: 'operator_not',
-                            inputs: { OPERAND: [1, [10, 'false']] },
+                            // Boolean socket: no text shadow (a string literal in a boolean
+                            // input makes scratch-blocks reject the whole workspace XML).
+                            inputs: { OPERAND: [1, null] },
                             fields: {},
                         },
                     },
