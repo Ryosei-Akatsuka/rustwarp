@@ -90,8 +90,8 @@ over all 20 matrix cases (5 zooms × light/dark × en/ja) and reports the 11 can
 
 - **Goal.** Every (case, region) pair at or below **0.5%** `>16/255`, except the pairs in the structural
   allow-list below. The step summary prints
-  `N of M (case, region) pairs at or below 0.5% (excluding K structural)`; no run reports "PASS" or "MATCH",
-  only measured percentages.
+  `N of M (case, region) pairs at or below 0.5% (excluding K structural)`; the tables report measured
+  percentages only, never a parity label.
 - **Region matrix.** The report contains a 20×12 table of `>16/255` percentages (one row per case, one column per
   region plus `full`, with a trailing per-case maximum), a per-region maximum table (worst case per region), and
   the 15 worst (case, region) pairs. A bold cell exceeds its ratchet ceiling; `‡` marks a structural pair.
