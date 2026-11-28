@@ -26,7 +26,6 @@ use icons::{Icon, Icons};
 /// 1rem = 16px。sound-editor.css と実測 DOM の値。
 const ROW_HEIGHT: f32 = 46.0;
 const NAME_INPUT_WIDTH: f32 = 139.0;
-const NAME_INPUT_Y: f32 = 7.0;
 const UNDO_FIRST_WIDTH: f32 = 32.1875;
 const UNDO_SECOND_WIDTH: f32 = 33.1875;
 const TOOL_BUTTON_WIDTH: f32 = 64.0;
@@ -144,7 +143,7 @@ enum Action {
     Rename,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 struct Layout {
     editor: Rect,
     rtl: bool,
@@ -153,7 +152,7 @@ struct Layout {
     name_input: Rect,
     undo_group: Rect,
     divider_1_x: f32,
-    tool_group: Rect,
+    tool_rects: [Rect; 3],
     divider_2_x: f32,
     delete: Rect,
     wave_outer: Rect,
@@ -161,22 +160,35 @@ struct Layout {
     row3: Rect,
     play: Rect,
     effects: Rect,
-    effect_cols: usize,
+    effect_rects: [Rect; 10],
     info: Rect,
 }
 
 impl Layout {
-    fn new(editor: Rect, label_width: f32, rtl: bool) -> Self {
+    fn new(
+        editor: Rect,
+        label_width: f32,
+        tool_sizes: [(f32, f32); 4],
+        effect_sizes: [(f32, f32); 10],
+        rtl: bool,
+    ) -> Self {
         let content = editor.shrink(16.0);
-        let row1 = Rect::from_min_size(content.min, Vec2::new(content.width(), ROW_HEIGHT));
+        let row1_height = tool_sizes
+            .iter()
+            .map(|&(_, h)| h)
+            .fold(ROW_HEIGHT, f32::max);
+        let row1 = Rect::from_min_size(content.min, Vec2::new(content.width(), row1_height));
         // The label and undo/redo retain their intrinsic widths. The input can
         // shrink when the panel is narrower than the toolbar.
         let name_offset = label_width + 8.0;
         let undo_width = UNDO_FIRST_WIDTH + UNDO_SECOND_WIDTH;
-        let reserved = name_offset + undo_width + 16.0 * 4.0 + 2.0 + TOOL_BUTTON_WIDTH * 4.0;
+        let tool_group_width = tool_sizes[0].0 + tool_sizes[1].0 + tool_sizes[2].0;
+        let delete_width = tool_sizes[3].0;
+        let reserved = name_offset + undo_width + 16.0 * 4.0 + 2.0 + tool_group_width + delete_width;
         let input_width = NAME_INPUT_WIDTH.min((content.width() - reserved).max(26.0));
+        let input_top = row1.top() + ((row1_height - 32.0) / 2.0).round();
         let name_input = Rect::from_min_size(
-            Pos2::new(content.left() + name_offset, row1.top() + NAME_INPUT_Y),
+            Pos2::new(content.left() + name_offset, input_top),
             Vec2::new(input_width, 32.0),
         );
         let undo_group = Rect::from_min_size(
@@ -184,14 +196,20 @@ impl Layout {
             Vec2::new(undo_width, 32.0),
         );
         let divider_1_x = undo_group.right() + 16.5;
-        let tool_group = Rect::from_min_size(
-            Pos2::new(divider_1_x + 16.5, row1.top()),
-            Vec2::new(TOOL_BUTTON_WIDTH * 3.0, ROW_HEIGHT),
-        );
-        let divider_2_x = tool_group.right() + 16.5;
+        let tool_group_left = divider_1_x + 16.5;
+        let mut tool_rects = [Rect::NOTHING; 3];
+        let mut cursor_x = tool_group_left;
+        for i in 0..3 {
+            let (w, h) = tool_sizes[i];
+            let top = row1.top() + ((row1_height - h) / 2.0).round();
+            tool_rects[i] = Rect::from_min_size(Pos2::new(cursor_x, top), Vec2::new(w, h));
+            cursor_x += w;
+        }
+        let divider_2_x = cursor_x + 16.5;
+        let delete_top = row1.top() + ((row1_height - tool_sizes[3].1) / 2.0).round();
         let delete = Rect::from_min_size(
-            Pos2::new(divider_2_x + 0.5, row1.top()),
-            Vec2::new(TOOL_BUTTON_WIDTH, ROW_HEIGHT),
+            Pos2::new(divider_2_x + 0.5, delete_top),
+            Vec2::new(delete_width, tool_sizes[3].1),
         );
         let reflect_x = |x: f32| {
             if rtl {
@@ -206,6 +224,9 @@ impl Layout {
                 Pos2::new(reflect_x(rect.right()), rect.bottom()),
             )
         };
+        for rect in &mut tool_rects {
+            *rect = reflect_rect(*rect);
+        }
 
         let wave_width = content.width();
         let wave_height = ((wave_width - 2.0) * crate::waveform::VIEWBOX_HEIGHT
@@ -221,22 +242,56 @@ impl Layout {
         let wave_inner = wave_outer.shrink(1.0);
 
         let effects_width = (content.width() - PLAY_OUTER_WIDTH).max(EFFECT_WIDTH);
-        let effect_cols = ((effects_width / EFFECT_WIDTH).floor() as usize).max(1);
-        let effect_rows = 10usize.div_ceil(effect_cols);
-        let row3_height = (EFFECT_HEIGHT * effect_rows as f32).max(48.0);
+        let effects_origin = Pos2::new(content.left() + PLAY_OUTER_WIDTH, wave_outer.bottom() + 20.0 + 16.0);
+        let mut effect_rects = [Rect::NOTHING; 10];
+        let mut row_items: Vec<(usize, f32, f32)> = Vec::new();
+        let mut row_w = 0.0f32;
+        let mut cursor_y = 0.0f32;
+        let flush_row = |items: &mut Vec<(usize, f32, f32)>,
+                         y: &mut f32,
+                         rects: &mut [Rect; 10]| {
+            if items.is_empty() {
+                return;
+            }
+            let row_h = items
+                .iter()
+                .map(|&(_, _, h)| h)
+                .fold(EFFECT_HEIGHT, f32::max);
+            let mut x = 0.0f32;
+            for &(idx, w, _) in items.iter() {
+                let left = if rtl {
+                    effects_origin.x + effects_width - x - w
+                } else {
+                    effects_origin.x + x
+                };
+                rects[idx] = Rect::from_min_size(
+                    Pos2::new(left, effects_origin.y + *y),
+                    Vec2::new(w, row_h),
+                );
+                x += w;
+            }
+            *y += row_h;
+            items.clear();
+        };
+        for (idx, &(w, h)) in effect_sizes.iter().enumerate() {
+            if !row_items.is_empty() && row_w + w > effects_width + 0.01 {
+                flush_row(&mut row_items, &mut cursor_y, &mut effect_rects);
+                row_w = 0.0;
+            }
+            row_items.push((idx, w, h));
+            row_w += w;
+        }
+        flush_row(&mut row_items, &mut cursor_y, &mut effect_rects);
+
+        let effects_height = cursor_y.max(EFFECT_HEIGHT);
+        let row3_height = effects_height.max(48.0);
         let row3 = Rect::from_min_size(
             Pos2::new(content.left(), wave_outer.bottom() + 20.0 + 16.0),
             Vec2::new(content.width(), row3_height),
         );
         let play_top = (row3.center().y - 24.0).round();
-        let play = Rect::from_min_size(
-            Pos2::new(row3.left(), play_top),
-            Vec2::splat(48.0),
-        );
-        let effects = Rect::from_min_size(
-            Pos2::new(row3.left() + PLAY_OUTER_WIDTH, row3.top()),
-            Vec2::new(effects_width, EFFECT_HEIGHT * effect_rows as f32),
-        );
+        let play = Rect::from_min_size(Pos2::new(row3.left(), play_top), Vec2::splat(48.0));
+        let effects = Rect::from_min_size(effects_origin, Vec2::new(effects_width, effects_height));
         let info = Rect::from_min_size(
             Pos2::new(content.left(), row3.bottom() + 16.0),
             Vec2::new(content.width(), 16.0),
@@ -250,7 +305,7 @@ impl Layout {
             name_input: reflect_rect(name_input),
             undo_group: reflect_rect(undo_group),
             divider_1_x: reflect_x(divider_1_x),
-            tool_group: reflect_rect(tool_group),
+            tool_rects,
             divider_2_x: reflect_x(divider_2_x),
             delete: reflect_rect(delete),
             wave_outer,
@@ -258,29 +313,13 @@ impl Layout {
             row3,
             play,
             effects,
-            effect_cols,
+            effect_rects,
             info,
         }
     }
 
     fn effect_rect(&self, index: usize) -> Rect {
-        let col = index % self.effect_cols;
-        let row = index / self.effect_cols;
-        Rect::from_min_size(
-            Pos2::new(
-                self.item_x(self.effects, col, EFFECT_WIDTH),
-                self.effects.top() + row as f32 * EFFECT_HEIGHT,
-            ),
-            Vec2::new(EFFECT_WIDTH, EFFECT_HEIGHT),
-        )
-    }
-
-    fn item_x(&self, group: Rect, index: usize, width: f32) -> f32 {
-        if self.rtl {
-            group.right() - (index + 1) as f32 * width
-        } else {
-            group.left() + index as f32 * width
-        }
+        self.effect_rects[index]
     }
 
     fn text_anchor(&self, rect: Rect, start: bool) -> (Pos2, Align2) {
@@ -290,6 +329,38 @@ impl Layout {
             (rect.right_center(), Align2::RIGHT_CENTER)
         }
     }
+}
+
+fn is_cjk_breakable(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3040..=0x30FF // Hiragana & Katakana
+            | 0x3400..=0x4DBF // CJK Extension A
+            | 0x4E00..=0x9FFF // CJK Unified Ideographs
+            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
+            | 0xFF00..=0xFFEF // Halfwidth and Fullwidth Forms
+    )
+}
+
+fn measure_icon_button(
+    ctx: &egui::Context,
+    title: &str,
+    min_width: f32,
+    icon_size: f32,
+    min_height: f32,
+) -> (f32, f32, text::TextLayout) {
+    let mut min_content_w = 0.0f32;
+    for word in title.split_whitespace() {
+        if word.chars().any(is_cjk_breakable) {
+            continue;
+        }
+        min_content_w = min_content_w.max(text::measure_width(ctx, word, FONT_TINY));
+    }
+    let cell_w = min_width.max((min_content_w + 8.0).ceil());
+    let wrap_limit = (cell_w - 4.0).max(1.0);
+    let label_layout = text::layout(ctx, title, FONT_TINY, text::Overflow::Wrap(wrap_limit));
+    let cell_h = min_height.max((4.0 + icon_size + 2.0 + label_layout.size.y + 4.0).ceil());
+    (cell_w, cell_h, label_layout)
 }
 
 struct SoundInfo {
@@ -741,7 +812,36 @@ impl Editor {
 
         let label = rw_i18n::t("gui.soundEditor.sound", "Sound");
         let label_width = text::measure(ui.ctx(), &label, FONT_TINY.bold()).x;
-        let layout = Layout::new(editor_rect, label_width, rw_i18n::is_rtl());
+        let tool_labels = [
+            rw_i18n::t("gui.soundEditor.copy", "Copy"),
+            rw_i18n::t("gui.soundEditor.paste", "Paste"),
+            rw_i18n::t("gui.soundEditor.copyToNew", "Copy to New"),
+            rw_i18n::t("gui.soundEditor.delete", "Delete"),
+        ];
+        let mut tool_sizes = [(TOOL_BUTTON_WIDTH, ROW_HEIGHT); 4];
+        let mut tool_layouts = Vec::with_capacity(4);
+        for (i, title) in tool_labels.iter().enumerate() {
+            let (w, h, text_layout) =
+                measure_icon_button(ui.ctx(), title, TOOL_BUTTON_WIDTH, 24.0, ROW_HEIGHT);
+            tool_sizes[i] = (w, h);
+            tool_layouts.push(text_layout);
+        }
+        let mut effect_sizes = [(EFFECT_WIDTH, EFFECT_HEIGHT); 10];
+        let mut effect_layouts = Vec::with_capacity(10);
+        for (i, (_, _, id, default)) in EFFECTS.iter().enumerate() {
+            let title = rw_i18n::t(id, default);
+            let (w, h, text_layout) =
+                measure_icon_button(ui.ctx(), &title, EFFECT_WIDTH, 20.0, EFFECT_HEIGHT);
+            effect_sizes[i] = (w, h);
+            effect_layouts.push(text_layout);
+        }
+        let layout = Layout::new(
+            editor_rect,
+            label_width,
+            tool_sizes,
+            effect_sizes,
+            rw_i18n::is_rtl(),
+        );
         if layout.content.width() < 100.0 || layout.content.height() < 100.0 {
             return;
         }
@@ -768,10 +868,10 @@ impl Editor {
         if let Some(action) = self.draw_undo_group(ui, &layout, theme) {
             actions.push(action);
         }
-        if let Some(action) = self.draw_tool_group(ui, &layout, theme) {
+        if let Some(action) = self.draw_tool_group(ui, &layout, theme, &tool_layouts[..3]) {
             actions.push(action);
         }
-        if let Some(action) = self.draw_delete_button(ui, &layout, theme) {
+        if let Some(action) = self.draw_delete_button(ui, &layout, theme, &tool_layouts[3]) {
             actions.push(action);
         }
         paint_divider(&painter, layout.divider_1_x, layout.undo_group, theme);
@@ -786,15 +886,20 @@ impl Editor {
         if self.draw_play_button(ui, &layout, theme, playing) {
             actions.push(if playing { Action::Stop } else { Action::Play });
         }
-        if let Some(effect) = self.draw_effects(ui, &layout, theme) {
+        if let Some(effect) = self.draw_effects(ui, &layout, theme, &effect_layouts) {
             actions.push(Action::ApplyEffect(effect));
         }
 
         // 情報行 + 警告
         if let Some(loaded) = self.loaded.as_ref() {
             let duration = loaded.buffer.duration();
-            let duration_text =
-                format_duration(self.playhead, self.trim_start, self.trim_end, duration);
+            let duration_text = format_duration(
+                self.playhead,
+                self.trim_start,
+                self.trim_end,
+                duration,
+                layout.rtl,
+            );
             let (anchor, align) = layout.text_anchor(layout.info, true);
             text::paint_aligned(
                 &painter,
@@ -1587,45 +1692,22 @@ impl Editor {
         ui: &mut egui::Ui,
         layout: &Layout,
         theme: &Theme,
+        label_layouts: &[text::TextLayout],
     ) -> Option<Action> {
         let buttons = [
-            (
-                Icon::Copy,
-                "gui.soundEditor.copy",
-                "Copy",
-                true,
-                Action::Copy,
-            ),
-            (
-                Icon::Paste,
-                "gui.soundEditor.paste",
-                "Paste",
-                self.copy_buffer.is_some(),
-                Action::Paste,
-            ),
-            (
-                Icon::CopyToNew,
-                "gui.soundEditor.copyToNew",
-                "Copy to New",
-                true,
-                Action::CopyToNew,
-            ),
+            (Icon::Copy, true, Action::Copy),
+            (Icon::Paste, self.copy_buffer.is_some(), Action::Paste),
+            (Icon::CopyToNew, true, Action::CopyToNew),
         ];
         let mut action = None;
-        for (i, (icon, id, default, enabled, act)) in buttons.into_iter().enumerate() {
-            let rect = Rect::from_min_size(
-                Pos2::new(
-                    layout.item_x(layout.tool_group, i, TOOL_BUTTON_WIDTH),
-                    layout.tool_group.top(),
-                ),
-                Vec2::new(TOOL_BUTTON_WIDTH, ROW_HEIGHT),
-            );
+        for (i, (icon, enabled, act)) in buttons.into_iter().enumerate() {
+            let rect = layout.tool_rects[i];
             if draw_icon_button(
                 &mut self.icons,
                 ui,
                 rect,
                 icon,
-                &rw_i18n::t(id, default),
+                &label_layouts[i],
                 enabled,
                 layout.rtl && icon == Icon::CopyToNew,
                 false,
@@ -1644,6 +1726,7 @@ impl Editor {
         ui: &mut egui::Ui,
         layout: &Layout,
         theme: &Theme,
+        label_layout: &text::TextLayout,
     ) -> Option<Action> {
         let enabled = self.trim_start.is_some();
         if draw_icon_button(
@@ -1651,7 +1734,7 @@ impl Editor {
             ui,
             layout.delete,
             Icon::Delete,
-            &rw_i18n::t("gui.soundEditor.delete", "Delete"),
+            label_layout,
             enabled,
             false,
             false,
@@ -1707,10 +1790,11 @@ impl Editor {
         ui: &mut egui::Ui,
         layout: &Layout,
         theme: &Theme,
+        label_layouts: &[text::TextLayout],
     ) -> Option<Effect> {
         let loud = self.too_loud();
         let mut action = None;
-        for (i, (effect, icon, id, default)) in EFFECTS.iter().enumerate() {
+        for (i, (effect, icon, _, _)) in EFFECTS.iter().enumerate() {
             let enabled = !(*effect == Effect::Louder && loud);
             let rect = layout.effect_rect(i);
             if draw_icon_button(
@@ -1718,7 +1802,7 @@ impl Editor {
                 ui,
                 rect,
                 *icon,
-                &rw_i18n::t(id, default),
+                &label_layouts[i],
                 enabled,
                 layout.rtl && matches!(effect, Effect::Louder | Effect::Softer | Effect::Mute),
                 self.test_hover == Some(*effect),
@@ -1757,13 +1841,7 @@ impl Editor {
             StrokeKind::Inside,
         );
         if let Some(loaded) = self.loaded.as_ref() {
-            let mut clipped = ui.new_child(
-                egui::UiBuilder::new()
-                    .max_rect(layout.wave_inner)
-                    .layout(egui::Layout::top_down(egui::Align::Min)),
-            );
-            clipped.set_clip_rect(layout.wave_inner);
-            let painted_uri = loaded.waveform.paint(&clipped, layout.wave_inner);
+            let painted_uri = loaded.waveform.paint(ui, layout.wave_inner);
             if painted_uri.as_deref() != self.last_waveform_uri.as_deref() {
                 if let Some(previous) = self.last_waveform_uri.take() {
                     ui.ctx().forget_image(&previous);
@@ -1908,7 +1986,7 @@ fn draw_icon_button(
     ui: &egui::Ui,
     rect: Rect,
     icon: Icon,
-    title: &str,
+    label_layout: &text::TextLayout,
     enabled: bool,
     flip: bool,
     test_hover: bool,
@@ -1943,14 +2021,19 @@ fn draw_icon_button(
         flip,
         false,
     );
-    text::paint_aligned(
-        painter,
-        Pos2::new(rect.center().x, rect.top() + icon_size + 6.0),
-        Align2::CENTER_TOP,
-        title,
-        FONT_TINY,
-        theme.text_primary.gamma_multiply(opacity),
-    );
+    let color = theme.text_primary.gamma_multiply(opacity);
+    let mut top = rect.top() + 4.0 + icon_size + 2.0;
+    for line in &label_layout.lines {
+        let x = rect.center().x - line.width / 2.0;
+        text::paint_baseline(
+            painter,
+            Pos2::new(x, top + line.baseline),
+            &line.text,
+            FONT_TINY,
+            color,
+        );
+        top += line.height;
+    }
     enabled && response.clicked()
 }
 
@@ -2014,12 +2097,13 @@ fn format_time(seconds: f64) -> String {
     format!("{:02}:{:05.2}", minutes as i64, seconds)
 }
 
-/// `formatDuration`。
+/// `formatDuration`。RTL 環境では HTML `dir="rtl"` の UBA 規則に従い `<total> / <current>` 順で描画する。
 fn format_duration(
     playhead: Option<f64>,
     trim_start: Option<f64>,
     trim_end: Option<f64>,
     duration: f64,
+    rtl: bool,
 ) -> String {
     let trim_start = trim_start.unwrap_or(0.0);
     let trim_end = trim_end.unwrap_or(1.0);
@@ -2031,7 +2115,13 @@ fn format_duration(
     let trim_duration = size * duration;
     let progress = (playhead - trim_start) / size;
     let current = progress * trim_duration;
-    format!("{} / {}", format_time(current), format_time(trim_duration))
+    let current_str = format_time(current);
+    let total_str = format_time(trim_duration);
+    if rtl {
+        format!("{total_str} / {current_str}")
+    } else {
+        format!("{current_str} / {total_str}")
+    }
 }
 
 /// `formatSoundSize`。
@@ -2319,13 +2409,50 @@ mod tests {
     #[test]
     fn rtl_reverses_the_toolbar_and_effects_but_keeps_play_at_left() {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(629.0, 592.0));
-        let ltr = Layout::new(rect, 30.578125, false);
-        let rtl = Layout::new(rect, 30.578125, true);
+        let tools = [(TOOL_BUTTON_WIDTH, ROW_HEIGHT); 4];
+        let effects = [(EFFECT_WIDTH, EFFECT_HEIGHT); 10];
+        let ltr = Layout::new(rect, 30.578125, tools, effects, false);
+        let rtl = Layout::new(rect, 30.578125, tools, effects, true);
         assert!((ltr.name_input.left() - (rect.right() - rtl.name_input.right())).abs() < 0.001);
         assert_eq!(ltr.play, rtl.play);
         assert_eq!(ltr.effect_rect(0).left(), ltr.effects.left());
         assert_eq!(rtl.effect_rect(0).right(), rtl.effects.right());
         assert!(rtl.effect_rect(1).right() < rtl.effect_rect(0).left() + 1.0);
+    }
+
+    #[test]
+    fn multilocale_layout_expands_wide_words_and_avoids_overlap() {
+        let ctx = egui::Context::default();
+        Theme::default().install(&ctx);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(629.0, 592.0));
+        let de_effects = [
+            "Schneller", "Langsamer", "Lauter", "Leiser", "Stummschalten",
+            "Einblenden", "Ausblenden", "Umkehren", "Roboter", "Echo",
+        ];
+        let mut sizes = [(EFFECT_WIDTH, EFFECT_HEIGHT); 10];
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            for (i, label) in de_effects.iter().enumerate() {
+                let (w, h, _) =
+                    measure_icon_button(ui.ctx(), label, EFFECT_WIDTH, 20.0, EFFECT_HEIGHT);
+                sizes[i] = (w, h);
+            }
+        });
+        output.textures_delta.clear();
+        assert!(
+            sizes[4].0 > EFFECT_WIDTH,
+            "Stummschalten should expand past 60px, got {}",
+            sizes[4].0
+        );
+        let layout = Layout::new(rect, 32.0, [(TOOL_BUTTON_WIDTH, ROW_HEIGHT); 4], sizes, false);
+        for i in 0..10 {
+            for j in (i + 1)..10 {
+                let overlap = layout.effect_rect(i).intersect(layout.effect_rect(j));
+                assert!(
+                    !overlap.is_positive(),
+                    "effect {i} and {j} overlapped: {overlap:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -2412,12 +2539,33 @@ mod tests {
 
     #[test]
     fn format_duration_uses_selection() {
-        assert_eq!(format_duration(Some(0.5), None, None, 2.0), "00:01.00 / 00:02.00");
-        assert_eq!(format_duration(Some(0.75), Some(0.5), Some(1.0), 2.0), "00:00.50 / 00:01.00");
+        assert_eq!(
+            format_duration(Some(0.5), None, None, 2.0, false),
+            "00:01.00 / 00:02.00"
+        );
+        assert_eq!(
+            format_duration(Some(0.75), Some(0.5), Some(1.0), 2.0, false),
+            "00:00.50 / 00:01.00"
+        );
         // playhead null -> trim start
-        assert_eq!(format_duration(None, Some(0.5), Some(1.0), 2.0), "00:00.00 / 00:01.00");
+        assert_eq!(
+            format_duration(None, Some(0.5), Some(1.0), 2.0, false),
+            "00:00.00 / 00:01.00"
+        );
         // zero-length selection behaves as the whole sound
-        assert_eq!(format_duration(None, Some(0.4), Some(0.4), 2.0), "00:00.00 / 00:02.00");
+        assert_eq!(
+            format_duration(None, Some(0.4), Some(0.4), 2.0, false),
+            "00:00.00 / 00:02.00"
+        );
+        // RTL swaps visual order to `<total> / <current>` matching HTML dir="rtl"
+        assert_eq!(
+            format_duration(None, None, None, 2.0, true),
+            "00:02.00 / 00:00.00"
+        );
+        assert_eq!(
+            format_duration(Some(0.75), Some(0.5), Some(1.0), 2.0, true),
+            "00:01.00 / 00:00.50"
+        );
     }
 
     #[test]
