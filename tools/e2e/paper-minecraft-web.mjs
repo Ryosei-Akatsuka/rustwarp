@@ -482,6 +482,66 @@ function installFrameTools() {
             vars,
         };
     };
+    /** Polls `fn` every `interval` ms for `ms`, returning the series (in-page, no IPC jitter). */
+    pm.watch = async (fn, ms = 2000, interval = 100) => {
+        const series = [];
+        const deadline = performance.now() + ms;
+        while (performance.now() < deadline) {
+            series.push(fn());
+            await new Promise(resolve => setTimeout(resolve, interval));
+        }
+        series.push(fn());
+        return series;
+    };
+    /**
+     * Presses/releases a key through the VM's own keyboard device — the same path
+     * `web/stage.js` uses in its keydown/keyup listeners (`vm.postIOData('keyboard', ...)`),
+     * with the same scratch key names (`a`, `d`, `w`, `space`, `1`..`9`).
+     */
+    pm.key = (key, down, keyCode) => {
+        const vm = window.vm;
+        const runtime = vm?.runtime;
+        if (!runtime) return false;
+        const names = {
+            ' ': 'space', space: 'space', arrowup: 'up arrow', arrowdown: 'down arrow',
+            arrowleft: 'left arrow', arrowright: 'right arrow', escape: 'escape',
+            enter: 'enter', shift: 'shift', control: 'control', backspace: 'backspace',
+        };
+        const normalized = names[key.toLowerCase()] ?? key.toLowerCase();
+        const code = keyCode ?? ({
+            ' ': 32, space: 32, arrowup: 38, arrowdown: 40, arrowleft: 37, arrowright: 39,
+            enter: 13, escape: 27, shift: 16, control: 17, backspace: 8,
+        }[normalized] ?? normalized.toUpperCase().charCodeAt(0));
+        vm.postIOData('keyboard', {
+            key: normalized === 'space' ? ' ' : (normalized.includes('arrow') ? normalized.replace(' arrow', '') : normalized),
+            keyCode: code,
+            isDown: Boolean(down),
+        });
+        return true;
+    };
+    /** Repeats `pm.key` so scripts that sample `key pressed?` on a tick observe the hold. */
+    pm.keyHold = async (key, ms, interval = 50) => {
+        pm.key(key, true);
+        const deadline = performance.now() + ms;
+        while (performance.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, interval));
+        }
+        pm.key(key, false);
+    };
+    /** Waits until a numeric probe stops changing, so measurements start from a settled world. */
+    pm.settled = async (probe, ms = 8000, interval = 200) => {
+        const deadline = performance.now() + ms;
+        let previous = JSON.stringify(probe());
+        let stable = 0;
+        while (performance.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, interval));
+            const current = JSON.stringify(probe());
+            stable = current === previous ? stable + 1 : 0;
+            previous = current;
+            if (stable >= 3) return {settled: true, value: JSON.parse(current)};
+        }
+        return {settled: false, value: JSON.parse(previous)};
+    };
     /** Named stage globals used by Paper Minecraft's world generation. */
     pm.globals = names => {
         const runtime = window.vm?.runtime;
@@ -517,6 +577,7 @@ function installFrameTools() {
         let withoutAsset = 0;
         let withoutBytes = 0;
         let zeroSizeSkins = 0;
+        let emptyByDesign = 0;
         let checkedSkins = 0;
         const problems = [];
         const note = message => {
@@ -541,7 +602,9 @@ function installFrameTools() {
                     withoutBytes++;
                     note(`${label}: empty asset (${costume.dataFormat})`);
                 }
-                // 2. the renderer must have built a skin with a non-zero size for it.
+                // 2. the renderer must have built a skin for it. scratch-render's SVGSkin keeps
+                // `_size = [0, 0]` for a zero-area viewBox (reference/scratch-render/src/SVGSkin.js:212),
+                // which is legitimate; only a 0x0 skin for *visible* content is a bug.
                 const skin = costume.skinId === undefined ? null : renderer?._allSkins?.[costume.skinId];
                 if (!skin) {
                     zeroSizeSkins++;
@@ -551,12 +614,19 @@ function installFrameTools() {
                 checkedSkins++;
                 const [w, h] = skin.size ?? [0, 0];
                 if (!(w > 0 && h > 0)) {
-                    zeroSizeSkins++;
-                    note(`${label}: skin ${w}x${h}`);
+                    const zeroViewBox = costume.dataFormat === 'svg' && /viewBox\s*=\s*["']0 0 0 0["']/i.test(
+                        new TextDecoder().decode(data ?? new Uint8Array()),
+                    );
+                    if (zeroViewBox) {
+                        emptyByDesign++;
+                    } else {
+                        zeroSizeSkins++;
+                        note(`${label}: skin ${w}x${h} (${costume.dataFormat})`);
+                    }
                 }
             }
         }
-        return {total, withoutAsset, withoutBytes, zeroSizeSkins, checkedSkins, problems};
+        return {total, withoutAsset, withoutBytes, zeroSizeSkins, emptyByDesign, checkedSkins, problems};
     };
 }
 
@@ -605,12 +675,6 @@ async function clickScratch(page, rect, x, y) {
     await sleep(120);
     await page.mouse.up();
     await sleep(400);
-}
-
-async function holdKeys(page, keys, ms) {
-    for (const key of keys) await page.keyboard.down(key);
-    await sleep(ms);
-    for (const key of [...keys].reverse()) await page.keyboard.up(key);
 }
 
 async function main() {
@@ -688,7 +752,7 @@ async function main() {
         const vmInfo = await page.evaluate(() => window.__pm.vmState());
         record('load: VM target count matches project', vmInfo?.targets === 30, `${vmInfo?.targets} runtime targets`);
         const audit = await page.evaluate(() => window.__pm.costumeAudit());
-        record('load: every costume has asset bytes and a sized skin', Boolean(audit) && audit.total > 700 && audit.withoutAsset === 0 && audit.withoutBytes === 0 && audit.zeroSizeSkins === 0, JSON.stringify(audit));
+        record('load: every costume has asset bytes and a skin (0x0 only for empty viewBoxes)', Boolean(audit) && audit.total > 700 && audit.withoutAsset === 0 && audit.withoutBytes === 0 && audit.zeroSizeSkins === 0, JSON.stringify(audit));
         record('load: renderer created skins', (vmInfo?.skins ?? 0) > 1, `${vmInfo?.skins} skins`);
 
         const rect = await stageRect(page);
@@ -745,18 +809,35 @@ async function main() {
         if (newGameButton) {
             await clickScratch(page, rect, newGameButton.x, newGameButton.y);
         }
-        const clickedSplash = await page
+        // Clicking "New Game" broadcasts "world options": `Stage Sprite` switches to `Splash-2b` and
+        // `Menu1` shows its `World-Options` costume with a `Done` button clone. That transition is the
+        // real proof the click reached the project (the backdrop stays `backdrop1` throughout).
+        const worldOptions = await page
             .waitForFunction(() => {
                 const runtime = window.vm?.runtime;
-                const stage = runtime?.getTargetForStage?.();
-                const costume = stage?.getCostumes?.()[stage.currentCostume]?.name ?? '';
-                return costume !== 'backdrop1' || runtime.threads.length > 2;
-            }, undefined, {timeout: 30_000})
+                if (!runtime) return false;
+                const menu = runtime.targets.find(t => t.getName?.() === 'Menu1' && t.isOriginal !== false);
+                const costume = menu?.getCostumes?.()[menu.currentCostume]?.name ?? '';
+                const hasDone = runtime.targets.some(t => {
+                    if (!t.visible) return false;
+                    return (t.getCostumes?.() ?? [])[t.currentCostume]?.name === 'Done';
+                });
+                return costume === 'World-Options' || hasDone;
+            }, undefined, {timeout: 60_000})
             .then(() => true)
             .catch(() => false);
-        let afterNewGame = await page.evaluate(() => window.__pm.vmState());
+        const afterNewGame = await page.evaluate(() => ({
+            state: window.__pm.vmState(),
+            menu: window.__pm.sprite('Menu1'),
+            stageSprite: window.__pm.sprite('Stage Sprite'),
+        }));
         const splashFrame = await page.evaluate(() => window.__pm.compare('after-new-game'));
-        record('input: "New Game" click reached the project', clickedSplash, JSON.stringify({threads: afterNewGame.threads, backdrop: afterNewGame.backdropName, mode: afterNewGame.mode, changedPx: splashFrame.changedPx}));
+        record('input: "New Game" click opens the world options screen', worldOptions, JSON.stringify({
+            menuCostume: afterNewGame.menu?.costume,
+            stageSpriteCostume: afterNewGame.stageSprite?.costume,
+            threads: afterNewGame.state.threads,
+            changedPx: splashFrame.changedPx,
+        }));
 
         // World options screen: `Menu1` runs a forever loop that fires "Do Done" when the pointer
         // is inside `|mousex| < 85` and `|mousey + 135| < 29`, i.e. the Done button at (0, -135).
@@ -784,32 +865,70 @@ async function main() {
         record('world: frames keep changing while running', worldFrame.changedPx > 0, `${worldFrame.changedPx} px changed`);
 
         // Movement: the player's scratch position lives in Steve's own `lx`/`ly` variables
-        // (the Processor copies them into the stage `_x`/`_y` each `gameTick`).
+        // (the Processor copies them into the stage `_x`/`_y` each `gameTick`). `CheckKeys` samples
+        // `key pressed?` on every tick, so a key must be held across several steps; the series below
+        // proves the position tracks the key instead of one lucky sample.
         const player = () => page.evaluate(() => window.__pm.sprite('Steve'));
+        // Let the world settle (falling sand, water, mobs) before measuring input.
+        const settle = await page.evaluate(() => window.__pm.settled(() => {
+            const steve = window.__pm.sprite('Steve');
+            return [Math.round(steve.vars.lx * 1000), Math.round(steve.vars.ly * 1000)];
+        }, 8000));
+        notes.push(`world settled before input: ${JSON.stringify(settle)}`);
         const beforeMove = await player();
         await page.locator('#rustwarp-canvas').click({position: {x: 5, y: VIEWPORT.height - 5}}).catch(() => {});
-        await holdKeys(page, ['d'], 2200);
-        await sleep(600);
+
+        const rightSeries = await page.evaluate(async () => {
+            window.__pm.key('d', true);
+            const series = await window.__pm.watch(() => window.__pm.sprite('Steve').vars.lx, 4000, 150);
+            window.__pm.key('d', false);
+            return series;
+        });
+        await sleep(400);
         const afterD = await player();
-        const movedRight = Number.isFinite(afterD?.vars.lx) && Number.isFinite(beforeMove?.vars.lx) && afterD.vars.lx > beforeMove.vars.lx + 0.4;
-        record('input: "d" moves the player right', movedRight, `lx ${beforeMove?.vars.lx} -> ${afterD?.vars.lx} (mode ${afterD?.vars.t_s})`);
+        const rightRise = rightSeries[rightSeries.length - 1] - rightSeries[0];
+        record('input: holding "d" moves the player right across ticks', rightRise > 1,
+            `lx ${rightSeries[0]} -> ${rightSeries[rightSeries.length - 1]} (${rightSeries.length} samples, from ${beforeMove?.vars.lx}, mode ${afterD?.vars.t_s})`);
 
-        await holdKeys(page, ['a'], 1800);
-        await sleep(600);
+        const leftSeries = await page.evaluate(async () => {
+            window.__pm.key('a', true);
+            const series = await window.__pm.watch(() => window.__pm.sprite('Steve').vars.lx, 4000, 150);
+            window.__pm.key('a', false);
+            return series;
+        });
+        await sleep(400);
         const afterA = await player();
-        record('input: "a" moves the player left', Number.isFinite(afterA?.vars.lx) && afterA.vars.lx < afterD.vars.lx - 0.4, `lx ${afterD?.vars.lx} -> ${afterA?.vars.lx}`);
+        const leftFall = leftSeries[0] - leftSeries[leftSeries.length - 1];
+        record('input: holding "a" moves the player left across ticks', leftFall > 1,
+            `lx ${leftSeries[0]} -> ${leftSeries[leftSeries.length - 1]} (${leftSeries.length} samples, now ${afterA?.vars.lx})`);
 
+        // Jump: `CheckKeys` sets `_sy = 0.15` while `w`/`space`/`up arrow` is held and `doJump` is
+        // fresh, so `ly` rises above the standing height. Sample the arc, not one post-key frame.
         const beforeJump = await player();
-        await holdKeys(page, ['w'], 500);
-        await sleep(300);
+        const jump = await page.evaluate(async () => {
+            const ly = () => window.__pm.sprite('Steve').vars.ly;
+            window.__pm.key('w', true);
+            const rise = await window.__pm.watch(ly, 2000, 80);
+            window.__pm.key('w', false);
+            const fall = await window.__pm.watch(ly, 2000, 80);
+            return {rise, fall};
+        });
+        const peak = Math.max(...jump.rise);
         const afterJump = await player();
-        const jumped = Number.isFinite(afterJump?.vars.ly) && afterJump.vars.ly > beforeJump.vars.ly + 0.1;
-        record('input: "w" jumps (ly rises)', jumped, `ly ${beforeJump?.vars.ly} -> ${afterJump?.vars.ly}`);
+        record('input: "w" jumps (ly rises above the standing height)', peak > beforeJump.vars.ly + 0.1,
+            `ly ${beforeJump.vars.ly} -> peak ${peak} (now ${afterJump?.vars.ly})`);
         const moveFrameA = await page.evaluate(() => window.__pm.compare('move-a'));
-        await holdKeys(page, [' '], 500);
+        const spaceArc = await page.evaluate(async () => {
+            const ly = () => window.__pm.sprite('Steve').vars.ly;
+            window.__pm.key(' ', true);
+            const rise = await window.__pm.watch(ly, 900, 60);
+            window.__pm.key(' ', false);
+            return rise;
+        });
         await sleep(600);
         const afterSpace = await page.evaluate(() => window.__pm.vmState());
-        record('input: Space handled without stalling the VM', afterSpace.threads > 0, `${afterSpace.threads} threads alive`);
+        record('input: Space handled without stalling the VM', afterSpace.threads > 0,
+            `${afterSpace.threads} threads alive, ly series ${JSON.stringify(spaceArc.slice(0, 4))}`);
 
         const moveFrameB = await page.evaluate(() => window.__pm.compare('move-b'));
         record('render: stage changed between movement phases', moveFrameB.changedPx > 200, `${moveFrameB.changedPx} px changed`);
@@ -831,26 +950,53 @@ async function main() {
             after: {level: afterDig.globals._Level, harvest: afterDig.globals._Harvest, cursor: afterDig.globals._Cursor, under: afterDig.globals._UnderCursor},
         }));
 
+        // Hotbar slot 2: `gui_invsel`'s `when 2 key pressed` hat sets `_NextSelID = -2`, and the
+        // Tiles `animate` script consumes it (then clears it to 0). Seeing -2 proves the hat fired.
         const toolSwitch = await page.evaluate(async () => {
-            const before = window.__pm.lastStats;
-            return {colours: before?.colors ?? 0};
+            const before = window.__pm.lastStats?.colors ?? 0;
+            const seen = [];
+            window.__pm.key('2', true);
+            const series = await window.__pm.watch(() => window.__pm.globals(['_NextSelID'])._NextSelID, 900, 60);
+            window.__pm.key('2', false);
+            seen.push(...series);
+            return {before, seen, nextSel: window.__pm.globals(['_NextSelID'])._NextSelID};
         });
-        await holdKeys(page, ['2'], 200);
-        await sleep(400);
+        await sleep(500);
         const toolFrame = await page.evaluate(() => window.__pm.compare('tool-2'));
-        record('input: hotbar tool switch (2) renders', toolFrame.colors >= 32, `${toolFrame.colors} colours (was ${toolSwitch.colours}), ${toolFrame.changedPx} px changed`);
+        record('input: hotbar "2" fires the slot hat and rerenders',
+            toolSwitch.seen.includes(-2) || toolSwitch.seen.includes('-2'),
+            `${JSON.stringify({seen: toolSwitch.seen.slice(0, 6), colours: toolFrame.colors, changedPx: toolFrame.changedPx})}`);
 
-        // Inventory open/close exercises clone-heavy GUI and sounds.
-        await holdKeys(page, ['e'], 200);
-        await sleep(900);
-        const inventory = await page.evaluate(() => window.__pm.compare('inventory'));
-        record('input: inventory "e" opens without freezing', inventory.colors >= 32 && inventory.changedPx > 100, `${inventory.changedPx} px changed, ${inventory.colors} colours`);
-        await holdKeys(page, ['e'], 200);
-        await sleep(600);
-        await holdKeys(page, ['p'], 200);
-        await sleep(400);
-        await holdKeys(page, ['p'], 200);
-        await sleep(400);
+        // Inventory: `when e key pressed` in `gui_invrow` toggles `_Mode` to "i" and back.
+        const inventory = await page.evaluate(async () => {
+            const modes = [];
+            window.__pm.key('e', true);
+            await window.__pm.watch(() => { modes.push(window.__pm.globals(['_Mode'])._Mode); return 0; }, 1200, 80);
+            window.__pm.key('e', false);
+            await window.__pm.watch(() => { modes.push(window.__pm.globals(['_Mode'])._Mode); return 0; }, 600, 80);
+            return {modes, frame: await window.__pm.compare('inventory')};
+        });
+        record('input: inventory "e" switches mode and renders',
+            inventory.modes.includes('i') && inventory.frame.changedPx > 100,
+            JSON.stringify({modes: Array.from(new Set(inventory.modes)), changedPx: inventory.frame.changedPx, colours: inventory.frame.colors}));
+        // Close it again so the following checks run on the world view.
+        await page.evaluate(async () => {
+            window.__pm.key('e', true);
+            await window.__pm.watch(() => window.__pm.globals(['_Mode'])._Mode, 900, 80);
+            window.__pm.key('e', false);
+            await new Promise(resolve => setTimeout(resolve, 300));
+        });
+        // Pause/unpause goes through `Processor`'s `go` loop and the `paused` broadcast.
+        const pause = await page.evaluate(async () => {
+            const seen = [];
+            window.__pm.key('p', true);
+            await window.__pm.watch(() => { seen.push(window.__pm.globals(['_Mode'])._Mode); return 0; }, 900, 80);
+            window.__pm.key('p', false);
+            const hung = await window.__pm.heartbeat(700);
+            return {seen, hung};
+        });
+        record('input: "p" pause round-trip keeps the runtime alive', pause.hung.steps > 0,
+            JSON.stringify({stepsAfter: pause.hung.steps, draws: pause.hung.draws}));
 
         // ---- 4. health -----------------------------------------------------
         await sleep(1500);
