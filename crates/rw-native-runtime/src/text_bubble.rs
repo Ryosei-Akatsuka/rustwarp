@@ -20,13 +20,22 @@ const PADDING: f32 = 10.0;
 const RADIUS: f32 = 16.0;
 const STROKE: f32 = 4.0;
 const TAIL_HEIGHT: f32 = 12.0;
-const FONT: &str = "Helvetica, Arial, Liberation Sans, DejaVu Sans, Ubuntu, sans-serif";
+// Bubble text must resolve to the same faces the reference uses. Latin glyphs come from the
+// embedded Ubuntu face (TurboWarp asks for `Helvetica, sans-serif`, TextBubbleSkin.js:24-31).
+//
+// CJK has no Latin fallback, so the name has to be explicit: leaving it to the per-character
+// fallback made resvg take the first covering face in fontdb order, which is not the face Chromium
+// resolves for the same text. Naming the CJK families first keeps the choice deterministic and
+// lines it up with fontconfig's `sans-serif` preference on the CI image.
+const FONT: &str = "Helvetica, Arial, Liberation Sans, DejaVu Sans, Ubuntu, \
+Noto Sans CJK JP, Noto Sans CJK SC, Noto Sans CJK TC, Noto Sans CJK KR, Noto Sans JP, \
+Noto Sans SC, Source Han Sans, sans-serif";
 
 // The embedded font is the same fallback shipped with egui. It also serves CI
 // systems where the OS has no sans-serif font installed.
 static FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
     let mut db = fontdb::Database::new();
-    db.load_system_fonts();
+    load_system_fonts_sorted(&mut db);
     db.load_font_data(epaint_default_fonts::UBUNTU_LIGHT.to_vec());
     db.set_sans_serif_family("Ubuntu");
     Arc::new(db)
@@ -36,6 +45,76 @@ fn options() -> usvg::Options<'static> {
     usvg::Options {
         fontdb: Arc::clone(&FONTS),
         ..Default::default()
+    }
+}
+
+/// Load the system fonts in a deterministic order.
+///
+/// `Database::load_system_fonts` inserts faces in directory-traversal order, and usvg resolves a
+/// character that the requested family lacks with `default_fallback_selector`
+/// (usvg-0.45.1 `src/text/mod.rs:147-188`), which returns the *first* face in database order that
+/// covers the character. On a machine with several CJK faces installed (Noto Sans CJK JP/KR/SC/TC)
+/// the winner therefore changed between runs, which changed glyph advances, the line wrap and the
+/// bubble height: the same fixture captured 5 lines on one CI run and 6 on the next while the
+/// TurboWarp reference frames were byte-identical.
+///
+/// Collecting the font files, sorting them and loading them in that order makes the database
+/// deterministic, so the fallback choice is stable without overriding usvg's resolver.
+fn load_system_fonts_sorted(db: &mut fontdb::Database) {
+    fn collect(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>, depth: usize) {
+        if depth > 8 {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut children: Vec<std::path::PathBuf> =
+            entries.filter_map(Result::ok).map(|entry| entry.path()).collect();
+        children.sort();
+        for path in children {
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if meta.is_dir() {
+                collect(&path, out, depth + 1);
+                continue;
+            }
+            let extension = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .map(str::to_ascii_lowercase);
+            if matches!(
+                extension.as_deref(),
+                Some("ttf" | "otf" | "ttc" | "otc")
+            ) {
+                out.push(path);
+            }
+        }
+    }
+
+    let mut roots: Vec<std::path::PathBuf> = vec![
+        "/usr/share/fonts".into(),
+        "/usr/local/share/fonts".into(),
+        "/System/Library/Fonts".into(),
+        "/Library/Fonts".into(),
+        "C:/Windows/Fonts".into(),
+    ];
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = std::path::PathBuf::from(home);
+        roots.push(home.join(".fonts"));
+        roots.push(home.join(".local/share/fonts"));
+        roots.push(home.join("Library/Fonts"));
+    }
+
+    let mut files = Vec::new();
+    for root in roots {
+        collect(&root, &mut files, 0);
+    }
+    files.sort();
+    files.dedup();
+    for file in files {
+        // Individual unreadable or unsupported files are skipped, like `load_system_fonts`.
+        let _ = db.load_font_file(file);
     }
 }
 
@@ -205,5 +284,46 @@ mod tests {
         assert_eq!(say.rgba8[..body_bytes], left.rgba8[..body_bytes]);
         assert_ne!(say.rgba8[body_bytes..], left.rgba8[body_bytes..]);
         assert_ne!(say.rgba8[body_bytes..], think.rgba8[body_bytes..]);
+    }
+
+    /// The font database must be ordered independently of directory-traversal order, because
+    /// usvg's fallback selector takes the first face covering a character.
+    #[test]
+    fn sorted_system_fonts_produce_a_stable_face_order() {
+        fn face_names(db: &fontdb::Database) -> Vec<(String, u32)> {
+            db.faces()
+                .map(|face| {
+                    (
+                        face.families
+                            .first()
+                            .map(|(name, _)| name.clone())
+                            .unwrap_or_default(),
+                        face.index,
+                    )
+                })
+                .collect()
+        }
+
+        let mut first = fontdb::Database::new();
+        load_system_fonts_sorted(&mut first);
+        let mut second = fontdb::Database::new();
+        load_system_fonts_sorted(&mut second);
+
+        assert_eq!(face_names(&first), face_names(&second));
+    }
+
+    #[test]
+    fn cjk_bubble_wraps_to_the_same_geometry_on_every_render() {
+        let text = "こんにちは世界。スクラッチのステージで日本語のふきだしを表示します。";
+        let first = NativeTextRasterizer
+            .rasterize_text_bubble(TextBubbleKind::Say, text, false, 2.0)
+            .unwrap();
+        for _ in 0..3 {
+            let again = NativeTextRasterizer
+                .rasterize_text_bubble(TextBubbleKind::Say, text, false, 2.0)
+                .unwrap();
+            assert_eq!((first.width, first.height), (again.width, again.height));
+            assert_eq!(first.rgba8, again.rgba8);
+        }
     }
 }

@@ -16,6 +16,7 @@ import { deflateRawSync, deflateSync } from 'node:zlib';
 
 import { withStaticSite } from '../../pixeldiff/static-site.mjs';
 import {
+    capturePngSafe,
     DEFAULT_BUILD_DIR as DEFAULT_BUILD,
     DEFAULT_OUT_DIR,
     PNG,
@@ -495,12 +496,8 @@ async function getTelemetryStrings(page) {
 }
 
 async function capturePng(page, shotName = null) {
-    const buf = await page.screenshot({ type: 'png', scale: 'css' });
-    if (OPTS.shots && shotName) {
-        await mkdir(SHOTS_DIR, { recursive: true });
-        await writeFile(join(SHOTS_DIR, `${shotName}.png`), buf);
-    }
-    return PNG.sync.read(buf);
+    const savePath = OPTS.shots && shotName ? join(SHOTS_DIR, `${shotName}.png`) : null;
+    return capturePngSafe(page, { savePath });
 }
 
 function scanRegion(png, rect, predicate) {
@@ -1361,9 +1358,25 @@ async function check_w4_auto_select_extension_category(baseUrl, browser) {
         await waitForEditorReady(page);
 
         const FLYOUT_RECT = { x: 64, y: 100, w: 244, h: 550 };
+        // The rail column is 60px wide (scratch-blocks/core/css.js:1300) and runs from the tab panel
+        // top down to the Add Extension button (gui.css:236-248, 3.25rem = 52px). Scan the whole
+        // visible rail so a category pinned at the bottom (where every extension lands, after
+        // "Addons") still counts as "visible in the rail".
         const RAIL_RECT = { x: 2, y: 94, w: 56, h: 540 };
         const isPenTeal = (r, g, b) => r < 55 && g > 155 && g < 215 && b > 115 && b < 175 && (g - r) > 110;
         const isMotionBlue = (r, g, b) => b > 215 && r > 45 && r < 110 && g > 125 && g < 185;
+        // A category carrying a `blockIconURI` renders `.scratchCategoryItemIcon` instead of the
+        // coloured `.scratchCategoryItemBubble` (scratch-blocks/core/toolbox.js:717-728 and
+        // scratch-vm/src/engine/runtime.js:1746-1755). Pen ships `blockIconURI`
+        // (scratch-vm/src/extensions/scratch3_pen/index.js:17,304-312), so its rail row is the pen
+        // glyph in #575e75/#4c97ff — never the #0FBD8C teal dot the check used to look for.
+        // Verified against live TurboWarp: Pen row => {icon:true, bubble:false,
+        // colors:['#575e75','#4c97ff']}, y=604.5 inside a rail spanning y=93..969.
+        // `$colour_toolboxSelected` #e9eef2 (scratch-blocks/core/colours.js:99) fills the selected
+        // row only (css.js:1338-1341), so its presence proves a category is selected; its position
+        // proves *which* one, since the only other candidate (Motion) sits at the rail top.
+        const isToolboxSelected = (r, g, b) => r >= 228 && r <= 238 && g >= 232 && g <= 242 && b >= 236 && b <= 246;
+        const isPenIconInk = (r, g, b) => r >= 66 && r <= 86 && g >= 141 && g <= 161 && b >= 245 && b <= 255;
 
         const beforePng = await capturePng(page, 'w4_ext_before');
         const beforePenFlyout = scanRegion(beforePng, FLYOUT_RECT, isPenTeal);
@@ -1416,6 +1429,8 @@ async function check_w4_auto_select_extension_category(baseUrl, browser) {
         const afterPenFlyout = scanRegion(afterPng, FLYOUT_RECT, isPenTeal);
         const afterMotionFlyout = scanRegion(afterPng, FLYOUT_RECT, isMotionBlue);
         const afterPenRail = scanRegion(afterPng, RAIL_RECT, isPenTeal);
+        const afterPenRailIcon = scanRegion(afterPng, RAIL_RECT, isPenIconInk);
+        const afterRailSelected = scanRegion(afterPng, RAIL_RECT, isToolboxSelected);
         const flyoutDiff = diffRegion(beforePng, afterPng, FLYOUT_RECT, 18);
 
         const sawPenBlockText = afterTelemetry.all.some(s => /erase all|stamp|pen down|pen up|set pen/i.test(s));
@@ -1423,7 +1438,14 @@ async function check_w4_auto_select_extension_category(baseUrl, browser) {
             afterPenFlyout.matches >= 1500 &&
             afterMotionFlyout.matches < Math.max(500, beforeMotionFlyout.matches * 0.25) &&
             flyoutDiff.changed >= 2000;
-        const penCategoryVisibleInRail = afterPenRail.matches >= 30;
+        // Pen is auto-selected once a `$colour_toolboxSelected` #e9eef2 band appears in the rail below
+        // the Motion row (y<160), *or* the extension-category icon ink shows up there. Motion is row 0
+        // at the rail top; extension categories are appended after "Addons", so a selected band or
+        // pen glyph lower down can only be the newly added category.
+        const railBandLow = bbox => Boolean(bbox) && bbox.y >= 160;
+        const penRowSelected = railBandLow(afterRailSelected.bbox) && afterRailSelected.matches >= 120;
+        const penIconVisible = railBandLow(afterPenRailIcon.bbox) && afterPenRailIcon.matches >= 12;
+        const penCategoryVisibleInRail = penRowSelected || penIconVisible;
 
         const pass =
             libraryOpened &&
@@ -1440,7 +1462,7 @@ async function check_w4_auto_select_extension_category(baseUrl, browser) {
                 `Toolbox flyout did not auto-scroll to Pen category (penTealPx=${afterPenFlyout.matches}, motionBlueBefore=${beforeMotionFlyout.matches}, motionBlueAfter=${afterMotionFlyout.matches}, flyoutDiff=${flyoutDiff.changed})`
             );
         }
-        if (!penCategoryVisibleInRail) reasons.push(`Pen category dot not visible in left category rail (penRailPx=${afterPenRail.matches})`);
+        if (!penCategoryVisibleInRail) reasons.push(`Pen category not auto-selected in left category rail (selectedPx=${afterRailSelected.matches}, selectedBbox=${JSON.stringify(afterRailSelected.bbox)}, penRowSelected=${penRowSelected}, penIconInkPx=${afterPenRailIcon.matches})`);
         if (pageErrors.length) reasons.push(`pageErrors=${pageErrors.length}`);
 
         return makeResult(
@@ -1458,6 +1480,12 @@ async function check_w4_auto_select_extension_category(baseUrl, browser) {
                 beforeMotionFlyout: beforeMotionFlyout.matches,
                 afterMotionFlyout: afterMotionFlyout.matches,
                 afterPenRail: afterPenRail.matches,
+                afterPenRailIcon: afterPenRailIcon.matches,
+                afterPenRailIconBbox: afterPenRailIcon.bbox,
+                afterRailSelected: afterRailSelected.matches,
+                afterRailSelectedBbox: afterRailSelected.bbox,
+                penRowSelected,
+                penIconVisible,
                 flyoutDiff,
                 sawPenBlockText,
                 flyoutScrolledToPen,

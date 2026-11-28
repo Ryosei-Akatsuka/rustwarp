@@ -7,6 +7,7 @@ use egui::{
     Align2, Color32, CornerRadius, ImageSource, Pos2, Rect, Response, Sense, Stroke, StrokeKind,
     Ui, Vec2,
 };
+use rw_theme::text::{self, Overflow, TextStyle};
 use rw_theme::Theme;
 
 use super::widgets::{self, black_transparent, draw_text, draw_text_truncated, looks_transparent};
@@ -124,7 +125,19 @@ fn paint_thumbnail(
             let scale = (rect.width() / texture.size.x)
                 .min(rect.height() / texture.size.y)
                 .min(1.0);
-            let dst = Rect::from_center_size(rect.center(), texture.size * scale);
+            // `.sprite-image` is a replaced `<img>` laid out by the browser, so its box lands on
+            // whole layout pixels and the 32px thumbnail is resampled from integer edges. Keeping
+            // the fractional centre here instead produced an extra antialiased row/column and
+            // shifted the ink by half a pixel against TurboWarp.
+            // reference/scratch-gui/src/components/sprite-selector-item/sprite-selector-item.css:60-64
+            let size = texture.size * scale;
+            let dst = Rect::from_min_size(
+                Pos2::new(
+                    (rect.center().x - size.x / 2.0).round(),
+                    (rect.center().y - size.y / 2.0).round(),
+                ),
+                size,
+            );
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             if let Some(tint) = shadow_tint {
                 for offset in [
@@ -174,9 +187,27 @@ pub(crate) fn draw_with_thumbnail_limit(
     }
 
     let inner = rect.shrink(2.0);
-    // `.sprite-info`: padding 0.25rem (4px) + 10px line (~12px) = 20px;
-    // with `.sprite-details` (+2px gap + 8px line ~10px) = 32px.
-    let info_h = if options.details.is_some() { 32.0 } else { 20.0 };
+    // `.sprite-info` is the last flex child of the column, so `.sprite-image-outer`
+    // (`height: 100%`, flex-shrink) gives up exactly the footer's height. That height is
+    // `padding: 0.25rem` top+bottom (sprite-selector-item.css:63) plus the text row's CSS line
+    // box for `font-size: 0.625rem` (css:68). Deriving it from the real font metrics (and
+    // rounding, as the browser snaps painted background boxes) reproduces TurboWarp's 19px
+    // footer; a hardcoded 20px drew the seam and the thumbnail one row high.
+    // With `.sprite-details` (css:79 `margin-top: 0.125rem`, css:80 `font-size: 0.5rem`) the
+    // asset-tile footer keeps its existing 32px box.
+    let info_h = if options.details.is_some() {
+        32.0
+    } else {
+        let pad = 4.0; // sprite-selector-item.css:63 `padding: 0.25rem`
+        let name_line = text::layout(
+            ui.ctx(),
+            options.name,
+            TextStyle::gui(10.0), // sprite-selector-item.css:68 `font-size: 0.625rem`
+            Overflow::Ellipsis(inner.width()),
+        )
+        .line_height;
+        (pad * 2.0 + name_line).round()
+    };
     let image_area = Rect::from_min_max(
         inner.min,
         Pos2::new(inner.right(), (inner.bottom() - info_h).max(inner.top())),

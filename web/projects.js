@@ -3,6 +3,7 @@ import ScratchStorage from '@turbowarp/scratch-storage';
 import defaultProject from './default-project/project.json';
 import backdrop from './default-project/cd21514d0531fdffb22204e0ec5ed84a.svg?raw';
 import costume from './default-project/dango-cat.svg?raw';
+import {resolveRoute} from './routing.js';
 
 const PROJECT_HOST = 'https://projects.scratch.mit.edu';
 const ASSET_HOST = 'https://assets.scratch.mit.edu';
@@ -136,59 +137,41 @@ export async function fetchFeaturedProjects(studioId = '27205657', offset = 0) {
 }
 
 export function extractProjectIdFromLocation() {
-    const hash = location.hash;
-    const hashMatch =
-        /^#(\d+)(?:\?|\/|$)/.exec(hash) ||
-        /^#(?:embed|player|editor|fullscreen)\/(\d+)(?:\?|\/|$)/i.exec(hash);
-    if (hashMatch) return hashMatch[1];
-    const pathMatch = /\/(\d+)(?:\/(?:embed|fullscreen|editor|player))?\/?$/i.exec(location.pathname);
-    if (pathMatch) return pathMatch[1];
-    return null;
+    const {projectId} = resolveRoute({
+        pathname: location.pathname,
+        search: location.search,
+        hash: location.hash,
+        protocol: location.protocol,
+    });
+    return projectId;
 }
 
 export function parseRouteFromLocation(pathname = location.pathname, search = location.search, hash = location.hash) {
-    const params = new URLSearchParams(search);
-    const truthy = name =>
-        params.has(name) && !['0', 'false', 'no', 'off'].includes((params.get(name) || '').toLowerCase());
-    const pathLower = pathname.replace(/\/+$/, '').toLowerCase();
-    const hashPart = hash.replace(/^#/, '').split('?')[0];
-    const hashLower = hashPart.toLowerCase();
-
-    const embedded =
-        pathLower.endsWith('/embed') || pathLower.endsWith('/embed.html') ||
-        hashLower === 'embed' || hashLower.startsWith('embed/') || hashLower.endsWith('/embed') ||
-        truthy('embed');
-    const editorExplicit =
-        pathLower.endsWith('/editor') || pathLower.endsWith('/editor.html') ||
-        hashLower === 'editor' || hashLower.startsWith('editor/') || hashLower.endsWith('/editor');
-    const playerExplicit =
-        pathLower.endsWith('/player') || pathLower.endsWith('/player.html') ||
-        hashLower === 'player' || hashLower.startsWith('player/') || hashLower.endsWith('/player') ||
-        truthy('player');
-    const fullscreenExplicit =
-        pathLower.endsWith('/fullscreen') || pathLower.endsWith('/fullscreen.html') ||
-        hashLower === 'fullscreen' || hashLower.startsWith('fullscreen/') || hashLower.endsWith('/fullscreen') ||
-        truthy('fullscreen');
-
-    const fullscreen = !embedded && fullscreenExplicit;
-    const playerOnly = embedded || (!editorExplicit && (playerExplicit || fullscreenExplicit));
-
-    const hashIdMatch =
-        /^(\d+)(?:\/|$)/.exec(hashPart) ||
-        /^(?:embed|player|editor|fullscreen)\/(\d+)(?:\/|$)/i.exec(hashPart);
-    const pathIdMatch = /\/(\d+)(?:\/(?:embed|fullscreen|editor|player))?\/?$/i.exec(pathname);
-    const projectId = hashIdMatch?.[1] ?? pathIdMatch?.[1] ?? null;
-
-    return {embedded, playerOnly, fullscreen, projectId};
+    const route = resolveRoute({pathname, search, hash, protocol: location.protocol});
+    return {
+        embedded: route.embedded,
+        playerOnly: route.playerOnly,
+        fullscreen: route.fullscreen,
+        projectId: route.projectId,
+    };
 }
 
+/**
+ * `?project_url=` wins over the route project id, exactly like
+ * `project-fetcher-hoc.jsx` (a project URL loads a project without an id).
+ */
 export function initialProject(onMeta) {
     const url = new URLSearchParams(location.search).get('project_url');
     if (url) return loadProjectUrl(url);
-    const id = extractProjectIdFromLocation();
-    if (id) {
+    const route = resolveRoute({
+        pathname: location.pathname,
+        search: location.search,
+        hash: location.hash,
+        protocol: location.protocol,
+    });
+    if (route.projectId) {
         const hashQuery = location.hash.includes('?') ? location.hash.slice(location.hash.indexOf('?')) : '';
-        return loadProjectId(`${id}${hashQuery}`, onMeta);
+        return loadProjectId(`${route.projectId}${hashQuery}`, onMeta);
     }
     return defaultProject;
 }

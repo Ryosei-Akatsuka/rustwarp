@@ -35,6 +35,33 @@ mod url_params;
 #[cfg(target_arch = "wasm32")]
 mod web_assets;
 
+// Pure-native desktop host (embedded V8 + TurboWarp `scratch-vm`, `rw-stage-render`, remote
+// project loading, cloud variables, restore points). Exposed from the library so the CLI binary
+// (`src/main.rs`), the `paper_minecraft` example harness, and integration tests all drive exactly
+// the same code path the desktop editor uses.
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_assets;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_cloud;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_host;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_library;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_media;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_monitors;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_projects;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_restore;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_settings;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_smoke_fixture;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod native_stage_input;
+
 use rw_gui::asset_list::{self, AssetKind};
 use rw_gui::backpack::{self, Backpack, Kind as BackpackKind};
 use rw_gui::stage_header::icons::{self, Filter, Icon};
@@ -117,6 +144,15 @@ impl RustWarpApp {
         play: impl Fn(&[f32], u32) -> Option<Box<dyn FnOnce()>> + 'static,
     ) {
         self.sound.set_native_preview(play);
+    }
+
+    /// Mutable editor state for the desktop window shell.
+    ///
+    /// The native shell needs this to run host-side dialogs that must live in the egui modal
+    /// stack (the list monitor column prompt in `native_host.rs`). The Web build keeps those
+    /// flows entirely inside the JS host.
+    pub fn state_mut(&mut self) -> &mut AppState {
+        &mut self.state
     }
 }
 
@@ -1179,12 +1215,16 @@ impl eframe::App for RustWarpApp {
             });
         }
         if !state.embedded && !state.pixel_test_mode {
+            // `tw-state-manager-hoc.jsx:384-399` pushes on project-id, player-only and
+            // fullscreen changes alike, and `generateURL` encodes fullscreen as the
+            // `/fullscreen` suffix in both the player and the editor
+            // (containers/stage-header.jsx:101-102 dispatch `setFullScreen`).
             let route_state = (state.player_only, state.fullscreen);
             if self.last_route_state != Some(route_state) {
                 self.last_route_state = Some(route_state);
                 rt.send(rw_core::Command::Raw {
                     method: "tw.syncRoute".into(),
-                    args_json: format!("[{},{}]", state.player_only, state.fullscreen),
+                    args_json: format!("[{},{}]", route_state.0, route_state.1),
                 });
             }
         }
@@ -1298,7 +1338,28 @@ fn handle_file_drops(
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let _ = (zone_name, want, hd, fitting, rt);
+        use base64::Engine as _;
+        let files: Vec<serde_json::Value> = dropped
+            .iter()
+            .filter(|f| {
+                let (name, mime) = dropped_file_meta(f);
+                settings.file_drop(&name, &mime).is_some_and(want)
+            })
+            .filter_map(|f| {
+                let (name, _) = dropped_file_meta(f);
+                let bytes = f.bytes().ok()?;
+                Some(serde_json::json!({
+                    "name": name,
+                    "bytes": base64::engine::general_purpose::STANDARD.encode(bytes),
+                }))
+            })
+            .collect();
+        if !files.is_empty() {
+            rt.send(rw_core::Command::Raw {
+                method: "dropFiles".into(),
+                args_json: serde_json::json!([zone_name, files, hd, fitting]).to_string(),
+            });
+        }
     }
 }
 

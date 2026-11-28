@@ -16,7 +16,7 @@ import { dirname } from 'node:path';
 import { parseArgs } from 'node:util';
 
 import { withStaticSite } from '../../pixeldiff/static-site.mjs';
-import { DEFAULT_BUILD_DIR, PNG, chromium, getChromiumLaunchOptions } from '../helpers.mjs';
+import { DEFAULT_BUILD_DIR, PNG, capturePngSafe, chromium, getChromiumLaunchOptions } from '../helpers.mjs';
 
 const VIEWPORT = { width: 1280, height: 720 };
 
@@ -98,8 +98,7 @@ function scanRegion(png, rect, predicate) {
 }
 
 async function capturePng(page) {
-    const buf = await page.screenshot({ type: 'png', scale: 'css' });
-    return PNG.sync.read(buf);
+    return capturePngSafe(page);
 }
 
 async function waitForFrames(page, count = 4) {
