@@ -72,14 +72,14 @@ pub fn svg_options() -> resvg::usvg::Options<'static> {
         // Point the generic `sans-serif`/`serif` keywords at the Scratch equivalents, using the
         // family name the font file actually declares (the Scratch names only exist as CSS
         // `@font-face` rules). `TextBubbleSkin.js:135` falls back to `sans-serif` the same way.
-        let family_of = |slot: usize| -> Option<String> {
+        let family_of = |database: &usvg::fontdb::Database, slot: usize| -> Option<String> {
             let face = database.face(ids[slot]?)?;
             face.families.first().map(|(name, _)| name.clone())
         };
-        if let Some(name) = family_of(0) {
+        if let Some(name) = family_of(&database, 0) {
             database.set_sans_serif_family(name);
         }
-        if let Some(name) = family_of(1) {
+        if let Some(name) = family_of(&database, 1) {
             database.set_serif_family(name);
         }
         ScratchFonts {
