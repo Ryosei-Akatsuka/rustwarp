@@ -346,6 +346,8 @@ impl Editor {
             mouths: Vec::new(),
             define_hat: false,
             rtl: rw_i18n::is_rtl(),
+            scale: rw_addons::theme::ShapeScale::DEFAULT,
+            cat_ears: false,
         };
         let path: Vec<_> = outline
             .points()
@@ -429,6 +431,8 @@ impl Editor {
                     mouths: Vec::new(),
                     define_hat: false,
                     rtl: false,
+                    scale: rw_addons::theme::ShapeScale::DEFAULT,
+                    cat_ears: false,
                 };
                 let mut mesh = egui::Mesh::default();
                 layout::tessellate(
