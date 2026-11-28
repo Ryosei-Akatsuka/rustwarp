@@ -298,24 +298,30 @@ impl Editor {
                         .as_deref()
                         .is_some_and(|s| s.enabled("columns"));
                     if !columns {
-                        let row_h = if compact.active {
-                            36.0
-                        } else {
-                            self.category_row_height
-                        };
                         let ext_h = if compact.active {
                             compact.toolbox_ext_btn_height
                         } else {
                             EXTENSION_HEIGHT
                         };
                         let rail_h = (categories.height() - ext_h).max(0.0);
-                        self.category_scroll = toolbox::ensure_category_visible(
-                            index,
-                            row_h,
-                            rail_h,
-                            self.category_scroll,
-                            self.flyout.categories.len(),
-                        );
+                        self.category_scroll = if compact.active {
+                            toolbox::ensure_category_visible(
+                                index,
+                                36.0,
+                                rail_h,
+                                self.category_scroll,
+                                self.flyout.categories.len(),
+                            )
+                        } else {
+                            toolbox::ensure_category_visible_heights(
+                                index,
+                                &self.category_row_heights,
+                                CATEGORY_ROW,
+                                rail_h,
+                                self.category_scroll,
+                                self.flyout.categories.len(),
+                            )
+                        };
                     }
                     ui.ctx().request_repaint();
                 }
@@ -1312,17 +1318,23 @@ impl Editor {
                     - self.category_scroll;
                 rects.push(Rect::from_min_size(pos2(x, y), vec2(col_w, row_h)));
             }
-        } else {
-            let row_h = if compact.active {
-                36.0
-            } else {
-                self.category_row_height
-            };
+        } else if compact.active {
+            let row_h = 36.0;
             for i in 0..count {
                 rects.push(Rect::from_min_size(
                     categories.min + vec2(0.0, i as f32 * row_h - self.category_scroll),
                     vec2(categories.width(), row_h),
                 ));
+            }
+        } else {
+            let mut y = categories.top() - self.category_scroll;
+            for i in 0..count {
+                let row_h = self.category_row_height_at(i);
+                rects.push(Rect::from_min_size(
+                    pos2(categories.left(), y),
+                    vec2(categories.width(), row_h),
+                ));
+                y += row_h;
             }
         }
         (rects, extension)
@@ -1346,30 +1358,27 @@ impl Editor {
             .addon_settings
             .as_deref()
             .is_some_and(|s| s.enabled("columns"));
-        let (rows, row_h, ext_h) = if columns {
+        let (total_cat_h, ext_h) = if columns {
             (
-                columns_total_rows(&self.flyout.categories) as f32,
-                columns_row_height(compact),
+                columns_total_rows(&self.flyout.categories) as f32 * columns_row_height(compact),
                 columns_ext_height(&self.flyout.categories, compact),
+            )
+        } else if compact.active {
+            (
+                self.flyout.categories.len() as f32 * 36.0,
+                compact.toolbox_ext_btn_height,
             )
         } else {
             (
-                self.flyout.categories.len() as f32,
-                if compact.active {
-                    36.0
-                } else {
-                    self.category_row_height
-                },
-                if compact.active {
-                    compact.toolbox_ext_btn_height
-                } else {
-                    EXTENSION_HEIGHT
-                },
+                (0..self.flyout.categories.len())
+                    .map(|i| self.category_row_height_at(i))
+                    .sum::<f32>(),
+                EXTENSION_HEIGHT,
             )
         };
         self.category_scroll = self.category_scroll.clamp(
             0.0,
-            (row_h * rows - (categories.height() - ext_h).max(0.0)).max(0.0),
+            (total_cat_h - (categories.height() - ext_h).max(0.0)).max(0.0),
         );
         let (min, max) = self.pan_limits(workspace);
         self.pan = self.pan.clamp(min, max);
