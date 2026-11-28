@@ -154,6 +154,7 @@ export function emitSoundSamples(vm, emitBinary, {target, index}) {
 }
 
 export function emitSoundData(vm, emitBinary, index, id) {
+    if (!vm.runtime.audioEngine) return;
     const target = getTarget(vm, id);
     const {sound, buffer} = soundBuffer(target, index);
     emitBinary(frameSoundData(

@@ -627,6 +627,31 @@ impl Editor {
             self.reset_for_sound_change(false);
             return;
         };
+        if !state.audio_supported {
+            let inner = editor_rect.shrink(16.0);
+            if inner.width() > 0.0 && inner.height() > 0.0 {
+                let message = rw_i18n::t(
+                    "tw.soundEditorNotSupported",
+                    "Sound editor is not supported in this browser.",
+                );
+                let style = TextStyle::gui(24.0);
+                let layout = text::layout(ui.ctx(), &message, style, text::Overflow::Wrap(inner.width()));
+                let top = inner.center().y - layout.size.y / 2.0;
+                let mut y = top;
+                for line in &layout.lines {
+                    let x = inner.center().x - line.width / 2.0;
+                    text::paint_baseline(
+                        ui.painter(),
+                        Pos2::new(x, y + line.baseline),
+                        &line.text,
+                        style,
+                        theme.text_primary,
+                    );
+                    y += line.height;
+                }
+            }
+            return;
+        }
         if sound.index != self.selected {
             self.selected = sound.index;
         }
@@ -2453,5 +2478,44 @@ mod tests {
             raw_commands(&rt).iter().all(|(m, _)| *m != "renameSound"),
             "Escape must not dispatch renameSound"
         );
+    }
+
+    #[test]
+    fn unsupported_audio_skips_get_sound_buffer() {
+        let target = Target {
+            id: "t1".into(),
+            name: "Sprite1".into(),
+            sounds: vec![Sound {
+                name: "tone".into(),
+                asset_id: "asset".into(),
+                data_format: "wav".into(),
+                rate: 44_100,
+                sample_count: 44_100,
+            }],
+            ..Default::default()
+        };
+        let state = AppState {
+            editing_target: Some("t1".into()),
+            targets: vec![target],
+            audio_supported: false,
+            ..Default::default()
+        };
+        let mut editor = Editor {
+            demo_enabled: false,
+            ..Default::default()
+        };
+        let mut rt = Recorder {
+            commands: Vec::new(),
+        };
+        let theme = Theme::default();
+        let ctx = egui::Context::default();
+        theme.install(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                editor.show(ui, &state, &mut rt, &theme);
+            });
+        });
+        output.textures_delta.clear();
+        assert!(rt.commands.is_empty());
     }
 }

@@ -50,7 +50,7 @@ impl Player {
         #[cfg(target_arch = "wasm32")]
         let (source, ended, onended) = {
             if self.context.is_none() {
-                if let Some(shared) = shared_vm_audio_context() {
+                if let Some(shared) = shared_editor_audio_context() {
                     self.context = Some(shared);
                     self.owns_context = false;
                 } else if let Ok(created) = web_sys::AudioContext::new() {
@@ -182,13 +182,13 @@ impl Drop for Player {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn shared_vm_audio_context() -> Option<web_sys::AudioContext> {
+fn shared_editor_audio_context() -> Option<web_sys::AudioContext> {
     use wasm_bindgen::{JsCast, JsValue};
     let window = web_sys::window()?;
-    let vm = js_sys::Reflect::get(&window, &JsValue::from_str("vm")).ok()?;
-    let runtime = js_sys::Reflect::get(&vm, &JsValue::from_str("runtime")).ok()?;
-    let audio = js_sys::Reflect::get(&runtime, &JsValue::from_str("audioEngine")).ok()?;
-    let ctx = js_sys::Reflect::get(&audio, &JsValue::from_str("audioContext")).ok()?;
+    let host = js_sys::Reflect::get(&window, &JsValue::from_str("rustwarpHost")).ok()?;
+    let getter = js_sys::Reflect::get(&host, &JsValue::from_str("getEditorAudioContext")).ok()?;
+    let func = getter.dyn_ref::<js_sys::Function>()?;
+    let ctx = func.call0(&host).ok()?;
     ctx.dyn_into::<web_sys::AudioContext>().ok()
 }
 

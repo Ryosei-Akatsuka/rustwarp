@@ -161,6 +161,7 @@ pub enum Event {
     ProcedureReturnsEnabled,
     StageColorSampled { x: f32, y: f32, width: usize, height: usize, rgba: [u8; 4], pixels: Vec<u8>, selected: bool },
     StageEyedropperEnded,
+    AudioSupportChanged { supported: bool },
     SoundPreviewEnded,
     SoundRecorderOpened,
     SoundRecorderReady { sample_rate: u32 },
@@ -276,7 +277,6 @@ pub enum ProjectLoadErrorKind {
 }
 
 /// エディタの状態。各 UI モジュールはこれを読み書きする。
-#[derive(Default)]
 pub struct AppState {
     pub tab: EditorTab,
     pub stage_size: StageSizeMode,
@@ -301,6 +301,7 @@ pub struct AppState {
     pub procedure_returns_enabled: bool,
     pub deleted_asset_kind: Option<String>,
     pub cloud_variables_enabled: bool,
+    pub audio_supported: bool,
     pub gui_dark: Option<bool>,
     pub blocks_theme: Option<String>,
     pub accent: Option<String>,
@@ -325,6 +326,44 @@ pub struct AppState {
     pub modals: Modals,
     /// HTTP 404 (Unshared) / 451 (Legal) プロジェクト読込エラー状態。
     pub project_load_error: Option<(ProjectLoadErrorKind, Option<String>)>,
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        Self {
+            tab: EditorTab::default(),
+            stage_size: StageSizeMode::default(),
+            custom_stage_size: StageSize::default(),
+            fullscreen: false,
+            player_only: false,
+            embedded: false,
+            settings_button: false,
+            fullscreen_background: None,
+            project_changed: false,
+            has_started: false,
+            project_title: String::new(),
+            project_id: None,
+            username: String::new(),
+            procedure_returns_enabled: false,
+            deleted_asset_kind: None,
+            cloud_variables_enabled: false,
+            audio_supported: true,
+            gui_dark: None,
+            blocks_theme: None,
+            accent: None,
+            addon_settings: None,
+            running: false,
+            turbo: false,
+            targets: Vec::new(),
+            editing_target: None,
+            stage_rect: None,
+            costume_thumbnails: std::collections::HashMap::new(),
+            costume_thumbnail_gen: std::collections::HashMap::new(),
+            thumbnail_project_gen: 0,
+            next_thumbnail_gen: 0,
+            modals: Modals::default(),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -374,6 +413,7 @@ impl AppState {
             Event::CloudVariablesChanged { enabled } => self.cloud_variables_enabled = *enabled,
             Event::DeletionChanged { kind } => self.deleted_asset_kind.clone_from(kind),
             Event::ProcedureReturnsEnabled => self.procedure_returns_enabled = true,
+            Event::AudioSupportChanged { supported } => self.audio_supported = *supported,
             Event::SoundPreviewEnded => self.modals.library.playing = None,
             Event::SoundRecorderOpened => {
                 self.modals.recorder = SoundRecorderState::default();

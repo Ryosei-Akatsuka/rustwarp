@@ -4,21 +4,50 @@ import WavEncoder from 'wav-encoder';
 const BUFFER_LENGTH = 8192;
 const rms = samples => Math.sqrt(samples.reduce((sum, sample) => sum + sample * sample, 0) / samples.length);
 
+let editorAudioContext = null;
+let editorAudioChecked = false;
+
+export function getEditorAudioContext() {
+    if (editorAudioChecked) return editorAudioContext;
+    editorAudioChecked = true;
+    const Ctx = globalThis.AudioContext || globalThis.webkitAudioContext;
+    if (!Ctx) return null;
+    try {
+        editorAudioContext = new Ctx();
+    } catch {
+        editorAudioContext = null;
+    }
+    return editorAudioContext;
+}
+
 export function audioMethods(vm, emit, addSound) {
     let preview;
     let previewRequest = 0;
     let recorder;
     let recorded;
-    const context = () => vm.runtime.audioEngine.audioContext;
+    const context = () => {
+        const audio = getEditorAudioContext();
+        if (!audio) throw new Error('AudioContext is not supported');
+        return audio;
+    };
 
     function stopSoundPreview() {
         previewRequest++;
-        preview?.stop();
+        if (!preview) return;
+        const active = preview;
         preview = null;
+        try {
+            active.stop();
+        } catch {
+            // already ended
+        }
+        emit('soundPreviewEnded');
     }
 
     async function playSoundPreview(md5ext) {
         stopSoundPreview();
+        const audio = getEditorAudioContext();
+        if (!vm.runtime.audioEngine || !audio) return;
         const request = previewRequest;
         const storage = vm.runtime.storage;
         const split = md5ext.lastIndexOf('.');
@@ -29,9 +58,10 @@ export function audioMethods(vm, emit, addSound) {
             md5: md5ext, name: md5ext, data: new Uint8Array(asset.data),
         });
         if (request !== previewRequest) return;
-        const source = context().createBufferSource();
+        audio.resume?.().catch?.(() => {});
+        const source = audio.createBufferSource();
         source.buffer = player.buffer;
-        source.connect(context().destination);
+        source.connect(audio.destination);
         source.onended = () => {
             source.disconnect();
             if (preview === source) {
