@@ -517,10 +517,12 @@ pub fn toggle_buttons(
             Pos2::new(b.left() + 1.0, b.top() + 1.0),
             Pos2::new(b.right() - if last { 1.0 } else { 0.0 }, b.bottom() - 1.0),
         );
+        // CSS paints the pressed background under the translucent border
+        // (scratch-gui components/toggle-buttons/toggle-buttons.css:13,69-81).
         if !disabled && response.is_pointer_button_down_on() {
-            painter.rect_filled(inner_b, corner_radius, looks_transparent(theme));
+            painter.rect_filled(b, corner_radius, looks_transparent(theme));
         } else if button.selected {
-            painter.rect_filled(inner_b, corner_radius, looks_light_transparent(theme));
+            painter.rect_filled(b, corner_radius, looks_light_transparent(theme));
         }
         if !disabled && response.has_focus() {
             painter.rect_stroke(
