@@ -548,6 +548,32 @@ function installFrameTools() {
         }
         pm.key(key, false);
     };
+    /** VM keyboard device introspection — proves a synthesized key reached the VM. */
+    pm.keys = () => {
+        const keyboard = window.vm?.runtime?.ioDevices?.keyboard;
+        return {
+            pressed: [...(keyboard?._keysPressed ?? [])],
+            last: keyboard?.lastKeyPressed ?? '',
+        };
+    };
+    /** Steve's input/physics variables for one sample. */
+    pm.steveProbe = () => {
+        const steve = pm.sprite('Steve');
+        const vars = steve?.vars ?? {};
+        return {
+            lx: vars.lx,
+            ly: vars.ly,
+            sx: vars._sx,
+            knock: vars._KnockBack,
+            keyDelay: vars.KeyDelay,
+            fly: vars.IsFlyMode,
+            jumpHeld: vars.jumpHeld,
+            tile: vars.t_s,
+            stuck: vars.stuck_s,
+            mode: pm.globals(['_Mode'])._Mode,
+            keys: pm.keys(),
+        };
+    };
     /** Waits until a numeric probe stops changing, so measurements start from a settled world. */
     pm.settled = async (probe, ms = 8000, interval = 200) => {
         const deadline = performance.now() + ms;
@@ -908,43 +934,44 @@ async function main() {
         // physics/position pipeline runs, but it can legitimately move backwards when Steve walks
         // into a wall (SteveTick snaps `lx` back), so only its magnitude is asserted.
         const rightSeries = await page.evaluate(async () => {
+            const probe = () => window.__pm.steveProbe();
+            const before = probe();
             window.__pm.key('d', true);
-            const series = await window.__pm.watch(() => ({
-                lx: window.__pm.sprite('Steve').vars.lx,
-                sx: window.__pm.sprite('Steve').vars._sx,
-            }), 2400, 120);
+            const series = await window.__pm.watch(probe, 3000, 100);
             window.__pm.key('d', false);
-            return series;
+            return {before, series};
         });
         await sleep(400);
         const afterD = await player();
-        const rightSx = rightSeries.map(sample => Number(sample.sx)).filter(Number.isFinite);
-        const rightLx = rightSeries.map(sample => Number(sample.lx)).filter(Number.isFinite);
-        const rightWalked = Math.max(...rightLx) - Math.min(...rightLx);
+        notes.push(`"d" series: ${JSON.stringify(rightSeries.series.map(sample => [sample.sx, Number(sample.lx).toFixed(2), sample.mode, sample.keys.pressed.join('+')]))}`);
+        const sxValues = rightSeries.series.map(sample => Number(sample.sx)).filter(Number.isFinite);
+        const lxValues = rightSeries.series.map(sample => Number(sample.lx)).filter(Number.isFinite);
+        const keySeen = rightSeries.series.some(sample => sample.keys.pressed.includes('D'));
+        const walked = Math.max(...lxValues) - Math.min(...lxValues);
+        // `Set Walk` writes `_sx = 0.15 * dir`; while airborne / knocked back / sliding the game
+        // rescales `_sx`, so accept any positive walk at some point during the hold.
         record('input: holding "d" sets the walk vector right (+0.15)',
-            rightSx.length > 0 && Math.max(...rightSx) > 0.1 && rightSx.some(value => value > 0.1),
-            `_sx ${JSON.stringify(rightSx.slice(0, 5))} … lx span ${rightWalked.toFixed(3)} (${rightSeries.length} samples, now ${afterD?.vars.lx})`);
+            keySeen && sxValues.some(value => value > 0.1),
+            `_sx ${JSON.stringify(sxValues.slice(0, 8))} … lx σ ${walked.toFixed(2)} (now ${afterD?.vars.lx}, mode ${afterD?.vars.t_s})`);
         record('input: "d" moves the player (position changes on screen)',
-            rightWalked > 0.4,
-            `lx ${Math.min(...rightLx)} … ${Math.max(...rightLx)}`);
+            walked > 0.4,
+            `lx ${Math.min(...lxValues)} … ${Math.max(...lxValues)}`);
 
         const leftSeries = await page.evaluate(async () => {
+            const probe = () => window.__pm.steveProbe();
             window.__pm.key('a', true);
-            const series = await window.__pm.watch(() => ({
-                lx: window.__pm.sprite('Steve').vars.lx,
-                sx: window.__pm.sprite('Steve').vars._sx,
-            }), 2400, 120);
+            const series = await window.__pm.watch(probe, 3000, 100);
             window.__pm.key('a', false);
-            return series;
+            return {series};
         });
         await sleep(400);
         const afterA = await player();
-        const leftSx = leftSeries.map(sample => Number(sample.sx)).filter(Number.isFinite);
-        const leftLx = leftSeries.map(sample => Number(sample.lx)).filter(Number.isFinite);
+        const leftSx = leftSeries.series.map(sample => Number(sample.sx)).filter(Number.isFinite);
+        const leftLx = leftSeries.series.map(sample => Number(sample.lx)).filter(Number.isFinite);
         const leftWalked = Math.max(...leftLx) - Math.min(...leftLx);
         record('input: holding "a" sets the walk vector left (-0.15)',
-            leftSx.length > 0 && Math.min(...leftSx) < -0.1,
-            `_sx ${JSON.stringify(leftSx.slice(0, 5))} … lx span ${leftWalked.toFixed(3)} (now ${afterA?.vars.lx})`);
+            leftSx.some(value => value < -0.1),
+            `_sx ${JSON.stringify(leftSx.slice(0, 8))} … lx σ ${leftWalked.toFixed(2)} (now ${afterA?.vars.lx})`);
         record('input: "a" moves the player (position changes on screen)',
             leftWalked > 0.4,
             `lx ${Math.min(...leftLx)} … ${Math.max(...leftLx)}`);
@@ -977,8 +1004,12 @@ async function main() {
         record('input: Space handled without stalling the VM', afterSpace.threads > 0,
             `${afterSpace.threads} threads alive, ly series ${JSON.stringify(spaceArc.slice(0, 4))}`);
 
+        // The world is only animated by the project's own tick counter (`Processor` draws only on
+        // `_ticks` groups), so a single frame-to-frame diff can legitimately be 0. Assert on the
+        // frame produced by an explicit interaction instead (the dig below), and only report this
+        // passive diff as information.
         const moveFrameB = await page.evaluate(() => window.__pm.compare('move-b'));
-        record('render: stage changed between movement phases', moveFrameB.changedPx > 200, `${moveFrameB.changedPx} px changed`);
+        notes.push(`passive frame diff after movement: ${moveFrameB.changedPx} px`);
 
         // Clicking the world digs/places: the tile table is `_Level` (Generator/Processor), and the
         // Cursor tracks the target tile in its own variables, so both are compared.
@@ -992,10 +1023,14 @@ async function main() {
         const afterDig = await page.evaluate(() => ({globals: window.__pm.globals(['_Level', '_RefData', '_LevelRef', '_Harvest', '_Cursor', '_UnderCursor']), cursor: window.__pm.sprite('Cursor')}));
         const levelChanged = JSON.stringify(beforeDig.globals) !== JSON.stringify(afterDig.globals) ||
             JSON.stringify(beforeDig.cursor?.vars) !== JSON.stringify(afterDig.cursor?.vars);
+        const digFrame = await page.evaluate(() => window.__pm.compare('dig'));
         record('input: world click changes tile/cursor state (dig/place)', levelChanged, JSON.stringify({
             before: {level: beforeDig.globals._Level, harvest: beforeDig.globals._Harvest, cursor: beforeDig.globals._Cursor, under: beforeDig.globals._UnderCursor},
             after: {level: afterDig.globals._Level, harvest: afterDig.globals._Harvest, cursor: afterDig.globals._Cursor, under: afterDig.globals._UnderCursor},
         }));
+        // The frame produced by that click is the render assertion for input-driven redraw.
+        record('render: stage redraws after a world click', digFrame.changedPx > 200,
+            `${digFrame.changedPx} px changed, ${digFrame.colors} colours`);
 
         // Hotbar slot 2: `gui_invsel`'s `when 2 key pressed` hat sets `_NextSelID = -2`, and the
         // Tiles `animate` script consumes it (then clears it to 0). Seeing -2 proves the hat fired.
@@ -1004,22 +1039,21 @@ async function main() {
             const held = () => window.__pm.globals(['_HeldInvID'])._HeldInvID;
             const start = held();
             window.__pm.key('2', true);
-            // `gui_invsel` sets `_NextSelID = -2`; `Tiles`' `Change Selection` consumes it and writes
-            // the durable hotbar slot to `_HeldInvID`. Sampling both proves the hat fired and the
-            // selection actually moved.
-            const series = await window.__pm.watch(() => ({next: window.__pm.globals(['_NextSelID'])._NextSelID, held: held()}), 1200, 60);
+            // `gui_invsel` writes `_NextSelID = -2` on the key hat; `Tiles`' `Change Selection` then
+            // consumes it and updates the durable hotbar slot `_HeldInvID`. The consumer clears
+            // `_NextSelID` back to 0 within the same frame, so sampling only that value can miss it —
+            // `_HeldInvID` changing is the observable effect that proves the hat ran.
+            const series = await window.__pm.watch(held, 1500, 60);
             window.__pm.key('2', false);
+            await new Promise(resolve => setTimeout(resolve, 300));
             return {before, start, series, end: held()};
         });
         await sleep(500);
         const toolFrame = await page.evaluate(() => window.__pm.compare('tool-2'));
-        const sawHat = toolSwitch.series.some(sample => String(sample.next) === '-2');
         const selectionMoved = String(toolSwitch.end) !== String(toolSwitch.start);
         record('input: hotbar "2" fires the slot hat and moves the selection',
-            sawHat && selectionMoved,
-            JSON.stringify({sawHat, start: toolSwitch.start, end: toolSwitch.end, colours: toolFrame.colors, changedPx: toolFrame.changedPx}));
-
-        // Inventory: `when e key pressed` in `gui_invrow` toggles `_Mode` to "i" and back.
+            selectionMoved,
+            JSON.stringify({start: toolSwitch.start, end: toolSwitch.end, colours: toolFrame.colors, changedPx: toolFrame.changedPx}));        // Inventory: `when e key pressed` in `gui_invrow` toggles `_Mode` to "i" and back.
         const inventory = await page.evaluate(async () => {
             const modes = [];
             window.__pm.key('e', true);
