@@ -1,0 +1,18 @@
+[package]
+name = "rw-native-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Headless V8 + TurboWarp scratch-vm native runtime implementing rw-bridge::Runtime"
+
+[dependencies]
+rw-core.workspace = true
+rw-bridge.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log.workspace = true
+flate2 = "1"
+base64 = "0.22"
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+v8 = "152.2.0"

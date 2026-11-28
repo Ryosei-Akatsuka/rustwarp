@@ -1,0 +1,655 @@
+//! Embedded V8 isolate hosting TurboWarp's `scratch-vm` and native Rust callbacks.
+
+use std::cell::RefCell;
+use std::io::Read;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use flate2::read::GzDecoder;
+use rw_core::Event;
+
+use crate::timers::TimerQueue;
+use crate::v8_platform::ensure_v8_initialized;
+
+const SHIMS_JS: &str = include_str!("../js/shims.js");
+const HOST_JS: &str = include_str!("../js/host.js");
+const SCRATCH_VM_BUNDLE_GZ: &[u8] = include_bytes!("../js/scratch-vm.bundle.js.gz");
+
+#[derive(Debug)]
+pub enum NativeError {
+    JsException(String),
+    BundleDecompress(String),
+    InvalidJson(String),
+    Timeout(String),
+    LoadFailed(String),
+}
+
+impl std::fmt::Display for NativeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::JsException(m) => write!(f, "V8 JS exception: {m}"),
+            Self::BundleDecompress(m) => write!(f, "scratch-vm bundle decompress failed: {m}"),
+            Self::InvalidJson(m) => write!(f, "JSON error: {m}"),
+            Self::Timeout(m) => write!(f, "NativeRuntime timeout: {m}"),
+            Self::LoadFailed(m) => write!(f, "Project load failed: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for NativeError {}
+
+/// Shared mutable host state stored in the V8 isolate slot so native callbacks can
+/// push events, schedule timers, and query monotonic time without raw pointers.
+struct HostState {
+    started_at: Instant,
+    timers: TimerQueue,
+    events: Vec<Event>,
+    rng_state: u64,
+}
+
+impl HostState {
+    fn new() -> Self {
+        let now = Instant::now();
+        // Mix monotonic nanos + stack address for non-deterministic PRNG seed.
+        let seed = (now.elapsed().as_nanos() as u64)
+            ^ (&now as *const Instant as u64).rotate_left(17)
+            ^ 0x9E37_79B9_7F4A_7C15;
+        Self {
+            started_at: now,
+            timers: TimerQueue::default(),
+            events: Vec::new(),
+            rng_state: if seed == 0 { 0xCAFE_BABE_1234_5678 } else { seed },
+        }
+    }
+
+    fn now_ms(&self) -> f64 {
+        self.started_at.elapsed().as_secs_f64() * 1000.0
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        // xorshift64*
+        let mut x = self.rng_state;
+        x ^= x >> 12;
+        x ^= x << 25;
+        x ^= x >> 27;
+        self.rng_state = x;
+        x.wrapping_mul(0x2545_F491_4F6C_DD1D)
+    }
+}
+
+/// Low-level V8 isolate + context owning TurboWarp's `scratch-vm`.
+pub struct V8Host {
+    isolate: v8::OwnedIsolate,
+    context: v8::Global<v8::Context>,
+    state: Rc<RefCell<HostState>>,
+}
+
+impl V8Host {
+    pub fn new() -> Result<Self, NativeError> {
+        ensure_v8_initialized();
+
+        let state = Rc::new(RefCell::new(HostState::new()));
+        let mut isolate = v8::Isolate::new(v8::CreateParams::default());
+        isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
+        isolate.set_slot(Rc::clone(&state));
+
+        let context_global = {
+            let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
+            let scope = &mut scope.init();
+
+            let global_tmpl = v8::ObjectTemplate::new(scope);
+            register_native_bindings(scope, global_tmpl);
+
+            let context = v8::Context::new(
+                scope,
+                v8::ContextOptions {
+                    global_template: Some(global_tmpl),
+                    ..Default::default()
+                },
+            );
+            let scope = &mut v8::ContextScope::new(scope, context);
+
+            run_script(scope, "rw-native:shims.js", SHIMS_JS)?;
+            let bundle_js = decompress_bundle()?;
+            run_script(scope, "rw-native:scratch-vm.bundle.js", &bundle_js)?;
+            run_script(scope, "rw-native:host.js", HOST_JS)?;
+
+            v8::Global::new(scope, context)
+        };
+
+        isolate.perform_microtask_checkpoint();
+
+        Ok(Self {
+            isolate,
+            context: context_global,
+            state,
+        })
+    }
+
+    pub fn drain_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.state.borrow_mut().events)
+    }
+
+    /// Execute due timers and drain V8 microtasks.
+    pub fn pump(&mut self) -> Result<(), NativeError> {
+        const MAX_PUMP_ROUNDS: usize = 512;
+
+        for _ in 0..MAX_PUMP_ROUNDS {
+            self.isolate.perform_microtask_checkpoint();
+            let due_ids = {
+                let mut st = self.state.borrow_mut();
+                let now = st.now_ms();
+                st.timers.pop_due(now)
+            };
+            if due_ids.is_empty() {
+                break;
+            }
+            for id in due_ids {
+                self.fire_timer(id)?;
+            }
+        }
+        self.isolate.perform_microtask_checkpoint();
+        Ok(())
+    }
+
+    /// Send a serialized `rw_core::Command` JSON payload into the JS host.
+    pub fn send_command_json(&mut self, json: &str) -> Result<(), NativeError> {
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+        let scope = &mut scope.init();
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+
+        let arg = v8::String::new(scope, json)
+            .ok_or_else(|| NativeError::JsException("Failed to allocate command string".into()))?;
+        call_host_method(scope, "sendJson", &[arg.into()])?;
+        Ok(())
+    }
+
+    /// Pass raw `.sb3` bytes directly into V8 via an `ArrayBuffer` / `Uint8Array`
+    /// without JSON-encoding the byte array.
+    pub fn load_project_bytes(&mut self, bytes: Vec<u8>) -> Result<(), NativeError> {
+        let len = bytes.len();
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+        let scope = &mut scope.init();
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+
+        let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+        let ab = v8::ArrayBuffer::with_backing_store(scope, &store);
+        let u8arr = v8::Uint8Array::new(scope, ab, 0, len)
+            .ok_or_else(|| NativeError::JsException("Failed to allocate Uint8Array".into()))?;
+        call_host_method(scope, "loadProjectBytes", &[u8arr.into()])?;
+        Ok(())
+    }
+
+    /// Pump microtasks and timers until an in-flight `loadProject` promise settles.
+    pub fn wait_project_loaded(&mut self, timeout: Duration) -> Result<(), NativeError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            self.pump()?;
+            if !self.is_load_pending()? {
+                if let Some(err) = self.last_load_error()? {
+                    return Err(NativeError::LoadFailed(err));
+                }
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(NativeError::Timeout(
+                    "Timed out waiting for scratch-vm loadProject".into(),
+                ));
+            }
+            // Sleep briefly if waiting on a delayed timer.
+            let sleep_ms = {
+                let st = self.state.borrow();
+                st.timers
+                    .next_due_ms()
+                    .map(|due| (due - st.now_ms()).clamp(0.0, 5.0))
+                    .unwrap_or(1.0)
+            };
+            if sleep_ms > 0.0 {
+                std::thread::sleep(Duration::from_secs_f64(sleep_ms / 1000.0));
+            }
+        }
+    }
+
+    /// Execute one `vm.runtime._step()` tick and return active thread count.
+    pub fn step(&mut self) -> Result<usize, NativeError> {
+        let threads = {
+            let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+            let scope = &mut scope.init();
+            let context = v8::Local::new(scope, &self.context);
+            let scope = &mut v8::ContextScope::new(scope, context);
+
+            let res = call_host_method(scope, "step", &[])?;
+            res.uint32_value(scope).unwrap_or(0) as usize
+        };
+        self.pump()?;
+        Ok(threads)
+    }
+
+    /// Execute `count` ticks inside a single V8 call to minimize FFI boundary overhead.
+    pub fn step_n(&mut self, count: u32) -> Result<usize, NativeError> {
+        let threads = {
+            let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+            let scope = &mut scope.init();
+            let context = v8::Local::new(scope, &self.context);
+            let scope = &mut v8::ContextScope::new(scope, context);
+
+            let arg = v8::Integer::new_from_unsigned(scope, count);
+            let res = call_host_method(scope, "stepN", &[arg.into()])?;
+            res.uint32_value(scope).unwrap_or(0) as usize
+        };
+        self.pump()?;
+        Ok(threads)
+    }
+
+    pub fn emit_targets_snapshot(&mut self) -> Result<(), NativeError> {
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+        let scope = &mut scope.init();
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+        call_host_method(scope, "emitTargetsSnapshot", &[])?;
+        Ok(())
+    }
+
+    pub fn active_thread_count(&mut self) -> Result<usize, NativeError> {
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+        let scope = &mut scope.init();
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let res = call_host_method(scope, "activeThreadCount", &[])?;
+        Ok(res.uint32_value(scope).unwrap_or(0) as usize)
+    }
+
+    pub fn compiler_enabled(&mut self) -> Result<bool, NativeError> {
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+        let scope = &mut scope.init();
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let res = call_host_method(scope, "compilerEnabled", &[])?;
+        Ok(res.boolean_value(scope))
+    }
+
+    pub fn get_variable_json(
+        &mut self,
+        target: Option<&str>,
+        var_name: &str,
+    ) -> Result<String, NativeError> {
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+        let scope = &mut scope.init();
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+
+        let target_arg: v8::Local<v8::Value> = match target {
+            Some(t) => v8::String::new(scope, t)
+                .ok_or_else(|| NativeError::JsException("Failed to allocate target string".into()))?
+                .into(),
+            None => v8::null(scope).into(),
+        };
+        let var_arg = v8::String::new(scope, var_name)
+            .ok_or_else(|| NativeError::JsException("Failed to allocate var string".into()))?;
+        let res = call_host_method(scope, "getVariableJson", &[target_arg, var_arg.into()])?;
+        Ok(res.to_rust_string_lossy(scope))
+    }
+
+    pub fn get_target_json(&mut self, target: Option<&str>) -> Result<String, NativeError> {
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+        let scope = &mut scope.init();
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+
+        let target_arg: v8::Local<v8::Value> = match target {
+            Some(t) => v8::String::new(scope, t)
+                .ok_or_else(|| NativeError::JsException("Failed to allocate target string".into()))?
+                .into(),
+            None => v8::null(scope).into(),
+        };
+        let res = call_host_method(scope, "getTargetJson", &[target_arg])?;
+        Ok(res.to_rust_string_lossy(scope))
+    }
+
+    pub fn eval_json(&mut self, expr: &str) -> Result<String, NativeError> {
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+        let scope = &mut scope.init();
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+
+        let expr_arg = v8::String::new(scope, expr)
+            .ok_or_else(|| NativeError::JsException("Failed to allocate expr string".into()))?;
+        let res = call_host_method(scope, "evalJson", &[expr_arg.into()])?;
+        Ok(res.to_rust_string_lossy(scope))
+    }
+
+    fn is_load_pending(&mut self) -> Result<bool, NativeError> {
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+        let scope = &mut scope.init();
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let res = call_host_method(scope, "isLoadPending", &[])?;
+        Ok(res.boolean_value(scope))
+    }
+
+    fn last_load_error(&mut self) -> Result<Option<String>, NativeError> {
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+        let scope = &mut scope.init();
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let res = call_host_method(scope, "lastLoadError", &[])?;
+        if res.is_null_or_undefined() {
+            Ok(None)
+        } else {
+            Ok(Some(res.to_rust_string_lossy(scope)))
+        }
+    }
+
+    fn fire_timer(&mut self, id: u32) -> Result<(), NativeError> {
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+        let scope = &mut scope.init();
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+
+        let tc = std::pin::pin!(v8::TryCatch::new(scope));
+        let tc = &mut tc.init();
+
+        let global = context.global(tc);
+        let key = v8::String::new(tc, "__rw_fire_timer").unwrap();
+        if let Some(val) = global.get(tc, key.into())
+            && let Ok(func) = v8::Local::<v8::Function>::try_from(val)
+        {
+            let id_arg = v8::Integer::new_from_unsigned(tc, id);
+            if func.call(tc, global.into(), &[id_arg.into()]).is_none() {
+                return Err(format_try_catch(tc, "__rw_fire_timer"));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn decompress_bundle() -> Result<String, NativeError> {
+    let mut decoder = GzDecoder::new(SCRATCH_VM_BUNDLE_GZ);
+    let mut out = String::with_capacity(1_800_000);
+    decoder
+        .read_to_string(&mut out)
+        .map_err(|e| NativeError::BundleDecompress(e.to_string()))?;
+    Ok(out)
+}
+
+fn run_script(
+    scope: &mut v8::PinScope<'_, '_>,
+    filename: &str,
+    source: &str,
+) -> Result<(), NativeError> {
+    let tc = std::pin::pin!(v8::TryCatch::new(scope));
+    let tc = &mut tc.init();
+
+    let code = v8::String::new(tc, source)
+        .ok_or_else(|| NativeError::JsException(format!("Failed to allocate script {filename}")))?;
+    let name = v8::String::new(tc, filename).unwrap();
+    let origin = v8::ScriptOrigin::new(
+        tc,
+        name.into(),
+        0,
+        0,
+        false,
+        0,
+        None,
+        false,
+        false,
+        false,
+        None,
+    );
+    let Some(script) = v8::Script::compile(tc, code, Some(&origin)) else {
+        return Err(format_try_catch(tc, filename));
+    };
+    if script.run(tc).is_none() {
+        return Err(format_try_catch(tc, filename));
+    }
+    Ok(())
+}
+
+fn call_host_method<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    method: &str,
+    args: &[v8::Local<'s, v8::Value>],
+) -> Result<v8::Local<'s, v8::Value>, NativeError> {
+    let tc = std::pin::pin!(v8::TryCatch::new(scope));
+    let tc = &mut tc.init();
+
+    let global = tc.get_current_context().global(tc);
+    let host_key = v8::String::new(tc, "__rw_host").unwrap();
+    let host_val = global
+        .get(tc, host_key.into())
+        .ok_or_else(|| NativeError::JsException("Missing global __rw_host".into()))?;
+    let host_obj = v8::Local::<v8::Object>::try_from(host_val)
+        .map_err(|_| NativeError::JsException("__rw_host is not an object".into()))?;
+    let fn_key = v8::String::new(tc, method).unwrap();
+    let fn_val = host_obj
+        .get(tc, fn_key.into())
+        .ok_or_else(|| NativeError::JsException(format!("Missing __rw_host.{method}")))?;
+    let func = v8::Local::<v8::Function>::try_from(fn_val)
+        .map_err(|_| NativeError::JsException(format!("__rw_host.{method} is not a function")))?;
+
+    match func.call(tc, host_obj.into(), args) {
+        Some(result) => Ok(result),
+        None => Err(format_try_catch(tc, method)),
+    }
+}
+
+fn format_try_catch(tc: &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>, where_: &str) -> NativeError {
+    let msg = if let Some(stack) = tc.stack_trace() {
+        stack.to_rust_string_lossy(tc)
+    } else if let Some(exc) = tc.exception() {
+        exc.to_rust_string_lossy(tc)
+    } else {
+        "Unknown JS exception".to_string()
+    };
+    NativeError::JsException(format!("{where_}: {msg}"))
+}
+
+// -----------------------------------------------------------------------------
+// Native Rust callbacks exposed on V8 globalThis
+// -----------------------------------------------------------------------------
+
+fn bind_fn(
+    scope: &mut v8::PinScope<'_, '_, ()>,
+    global: v8::Local<v8::ObjectTemplate>,
+    name: &str,
+    cb: impl v8::MapFnTo<v8::FunctionCallback>,
+) {
+    let key = v8::String::new(scope, name).unwrap();
+    let tmpl = v8::FunctionTemplate::new(scope, cb);
+    global.set(key.into(), tmpl.into());
+}
+
+fn register_native_bindings(
+    scope: &mut v8::PinScope<'_, '_, ()>,
+    global: v8::Local<v8::ObjectTemplate>,
+) {
+    bind_fn(scope, global, "__rw_now_ms", cb_now_ms);
+    bind_fn(scope, global, "__rw_console", cb_console);
+    bind_fn(scope, global, "__rw_emit", cb_emit);
+    bind_fn(scope, global, "__rw_set_timer", cb_set_timer);
+    bind_fn(scope, global, "__rw_clear_timer", cb_clear_timer);
+    bind_fn(scope, global, "__rw_utf8_encode", cb_utf8_encode);
+    bind_fn(scope, global, "__rw_utf8_decode", cb_utf8_decode);
+    bind_fn(scope, global, "__rw_b64_encode", cb_b64_encode);
+    bind_fn(scope, global, "__rw_b64_decode", cb_b64_decode);
+    bind_fn(scope, global, "__rw_random_bytes", cb_random_bytes);
+}
+
+fn host_state(scope: &v8::PinScope<'_, '_>) -> Rc<RefCell<HostState>> {
+    Rc::clone(
+        scope
+            .get_slot::<Rc<RefCell<HostState>>>()
+            .expect("HostState slot must be installed"),
+    )
+}
+
+fn cb_now_ms(
+    scope: &mut v8::PinScope<'_, '_>,
+    _args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let ms = host_state(scope).borrow().now_ms();
+    rv.set(v8::Number::new(scope, ms).into());
+}
+
+fn cb_console(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
+    let level = args.get(0).int32_value(scope).unwrap_or(1);
+    let msg = args.get(1).to_rust_string_lossy(scope);
+    match level {
+        0 => log::debug!("[V8] {msg}"),
+        1 => log::info!("[V8] {msg}"),
+        2 => log::warn!("[V8] {msg}"),
+        _ => log::error!("[V8] {msg}"),
+    }
+}
+
+fn cb_emit(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
+    let json = args.get(0).to_rust_string_lossy(scope);
+    match serde_json::from_str::<Event>(&json) {
+        Ok(event) => {
+            host_state(scope).borrow_mut().events.push(event);
+        }
+        Err(err) => {
+            log::warn!("[rw-native-runtime] Failed to deserialize Event JSON: {err} ({json})");
+        }
+    }
+}
+
+fn cb_set_timer(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let delay = args.get(0).number_value(scope).unwrap_or(0.0);
+    let repeat = args.get(1).boolean_value(scope);
+    let st = host_state(scope);
+    let mut st = st.borrow_mut();
+    let now = st.now_ms();
+    let id = st.timers.schedule(now, delay, repeat);
+    rv.set(v8::Integer::new_from_unsigned(scope, id).into());
+}
+
+fn cb_clear_timer(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
+    if let Some(id) = args.get(0).uint32_value(scope) {
+        host_state(scope).borrow_mut().timers.cancel(id);
+    }
+}
+
+fn cb_utf8_encode(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let bytes = args.get(0).to_rust_string_lossy(scope).into_bytes();
+    let len = bytes.len();
+    let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes).make_shared();
+    let ab = v8::ArrayBuffer::with_backing_store(scope, &store);
+    if let Some(u8arr) = v8::Uint8Array::new(scope, ab, 0, len) {
+        rv.set(u8arr.into());
+    }
+}
+
+fn cb_utf8_decode(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let Ok(view) = v8::Local::<v8::ArrayBufferView>::try_from(args.get(0)) else {
+        rv.set(v8::String::empty(scope).into());
+        return;
+    };
+    let len = view.byte_length();
+    let mut buf = vec![0u8; len];
+    view.copy_contents(&mut buf);
+    let text = String::from_utf8_lossy(&buf);
+    if let Some(s) = v8::String::new(scope, &text) {
+        rv.set(s.into());
+    }
+}
+
+fn cb_b64_encode(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    // Web btoa encodes Latin-1 code points (each char <= 0xFF becomes one byte).
+    let input = args.get(0).to_rust_string_lossy(scope);
+    let bytes: Vec<u8> = input.chars().map(|c| (c as u32 & 0xFF) as u8).collect();
+    let encoded = BASE64.encode(bytes);
+    if let Some(s) = v8::String::new(scope, &encoded) {
+        rv.set(s.into());
+    }
+}
+
+fn cb_b64_decode(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let input: String = args
+        .get(0)
+        .to_rust_string_lossy(scope)
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    match BASE64.decode(input.as_bytes()) {
+        Ok(bytes) => {
+            // Web atob produces a Latin-1 binary string.
+            let decoded: String = bytes.into_iter().map(char::from).collect();
+            if let Some(s) = v8::String::new(scope, &decoded) {
+                rv.set(s.into());
+            }
+        }
+        Err(err) => {
+            let msg = v8::String::new(scope, &format!("Invalid base64: {err}")).unwrap();
+            let exc = v8::Exception::error(scope, msg);
+            scope.throw_exception(exc);
+        }
+    }
+}
+
+fn cb_random_bytes(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
+    let Ok(u8arr) = v8::Local::<v8::Uint8Array>::try_from(args.get(0)) else {
+        return;
+    };
+    let len = u8arr.byte_length();
+    let offset = u8arr.byte_offset();
+    let Some(ab) = u8arr.buffer(scope) else {
+        return;
+    };
+    let backing = ab.get_backing_store();
+    let st = host_state(scope);
+    let mut st = st.borrow_mut();
+
+    let mut i = 0;
+    while i < len {
+        let chunk = st.next_u64().to_le_bytes();
+        for &b in &chunk {
+            if i >= len {
+                break;
+            }
+            backing[offset + i].set(b);
+            i += 1;
+        }
+    }
+}
