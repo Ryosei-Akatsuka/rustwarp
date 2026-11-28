@@ -1,34 +1,151 @@
-// Monitor actions and geometry follow TurboWarp scratch-gui (GPL-3.0).
+// Monitor actions, opcode labels, virtualized list monitors, and geometry follow
+// TurboWarp scratch-gui (Copyright Scratch Foundation and TurboWarp contributors, GPL-3.0).
 import {exportList, importList, parseListText} from './monitor-list.js';
+import {createMonitorLayout} from './monitor-layout.js';
 import {animateDrop} from './dom-drop.js';
 
 const COLORS = {
-    motion: '#4c97ff',
-    looks: '#9966ff',
-    sound: '#cf63cf',
-    sensing: '#5cb1d6',
-    data: '#ff8c1a',
+    motion: '#4C97FF',
+    looks: '#9966FF',
+    sound: '#CF63CF',
+    sensing: '#5CB1D6',
+    data: '#FF8C1A',
+    list: '#FF661A',
+    extension: '#0FBD8C',
 };
 
-const LABELS = {
-    motion_xposition: 'x position',
-    motion_yposition: 'y position',
-    motion_direction: 'direction',
-    looks_costumenumbername: 'costume',
-    looks_backdropnumbername: 'backdrop',
-    looks_size: 'size',
-    sound_volume: 'volume',
-    sensing_answer: 'answer',
-    sensing_loudness: 'loudness',
-    sensing_timer: 'timer',
-    sensing_username: 'username',
+const CURRENT_LABELS = {
+    year: 'year',
+    month: 'month',
+    date: 'date',
+    dayofweek: 'day of week',
+    hour: 'hour',
+    minute: 'minute',
+    second: 'second',
 };
 
-export function connectMonitors(vm, container, reportError) {
+const OPCODE_MAP = {
+    motion_xposition: {category: 'motion', label: 'x position'},
+    motion_yposition: {category: 'motion', label: 'y position'},
+    motion_direction: {category: 'motion', label: 'direction'},
+    looks_size: {category: 'looks', label: 'size'},
+    looks_costumenumbername: {
+        category: 'looks',
+        label: params => params?.NUMBER_NAME === 'number' ? 'costume number' : 'costume name',
+    },
+    looks_backdropnumbername: {
+        category: 'looks',
+        label: params => params?.NUMBER_NAME === 'number' ? 'backdrop number' : 'backdrop name',
+    },
+    looks_backdropname: {category: 'looks', label: 'backdrop name'},
+    data_variable: {category: 'data', label: params => params?.VARIABLE ?? ''},
+    data_listcontents: {category: 'list', label: params => params?.LIST ?? ''},
+    sound_volume: {category: 'sound', label: 'volume'},
+    sound_tempo: {category: 'sound', label: 'tempo'},
+    sensing_answer: {category: 'sensing', label: 'answer'},
+    sensing_mousedown: {category: 'sensing', label: 'mouse down?'},
+    sensing_mousex: {category: 'sensing', label: 'mouse x'},
+    sensing_mousey: {category: 'sensing', label: 'mouse y'},
+    sensing_loudness: {category: 'sensing', label: 'loudness'},
+    sensing_username: {category: 'sensing', label: 'username'},
+    sensing_current: {
+        category: 'sensing',
+        label: params => CURRENT_LABELS[String(params?.CURRENTMENU ?? '').toLowerCase()] ?? '',
+    },
+    sensing_timer: {category: 'sensing', label: 'timer'},
+    sensing_dayssince2000: {category: 'sensing', label: 'days since 2000'},
+    sensing_online: {category: 'sensing', label: 'online?'},
+};
+
+const ROW_HEIGHT = 24;
+const ROW_OVERSCAN = 4;
+
+function safeStringify(input) {
+    if (typeof input === 'object' && input !== null) {
+        const seen = new WeakSet();
+        return JSON.stringify(input, (_, v) => {
+            if (typeof v === 'object' && v !== null) {
+                if (seen.has(v)) return Array.isArray(v) ? '[...]' : '{...}';
+                seen.add(v);
+            }
+            return v;
+        });
+    }
+    if (Object.is(input, -0)) return '-0';
+    return `${input}`;
+}
+
+function formatMonitorValue(value) {
+    if (typeof value === 'number' && !Object.is(value, -0)) {
+        value = Number(value.toFixed(6));
+    }
+    return safeStringify(value);
+}
+
+function lookupExtensionColor(vm, opcode) {
+    const blockInfo = vm?.runtime?._blockInfo;
+    if (!Array.isArray(blockInfo) || typeof opcode !== 'string') return null;
+    const extId = opcode.split('_')[0];
+    for (let i = 0; i < blockInfo.length; i++) {
+        const cat = blockInfo[i];
+        if (!cat) continue;
+        if (Array.isArray(cat.blocks)) {
+            for (let j = 0; j < cat.blocks.length; j++) {
+                const b = cat.blocks[j];
+                const bOpcode = b?.info?.opcode || b?.json?.type;
+                if (bOpcode === opcode) {
+                    const blockColor = b?.info?.color1 || b?.json?.colour || cat.color1;
+                    if (typeof blockColor === 'string' && blockColor.trim()) return blockColor;
+                }
+            }
+        }
+        if (cat.id === extId && typeof cat.color1 === 'string' && cat.color1.trim()) {
+            return cat.color1;
+        }
+    }
+    return null;
+}
+
+function resolveOpcode(vm, monitor) {
+    const opcode = monitor.opcode;
+    const params = monitor.params || {};
+    let category = 'extension';
+    let label = opcode || '';
+    let color = null;
+
+    const extLabel = vm.runtime?.getLabelForOpcode?.(opcode);
+    if (extLabel) {
+        category = extLabel.category || 'extension';
+        label = typeof extLabel.labelFn === 'function'
+            ? extLabel.labelFn(params)
+            : (extLabel.label ?? opcode);
+        color = category === 'extension'
+            ? (lookupExtensionColor(vm, opcode) ?? COLORS.extension)
+            : (COLORS[category] ?? COLORS.extension);
+    } else if (Object.hasOwn(OPCODE_MAP, opcode)) {
+        const entry = OPCODE_MAP[opcode];
+        category = entry.category;
+        label = typeof entry.label === 'function' ? entry.label(params) : entry.label;
+        color = COLORS[category] ?? COLORS.extension;
+    } else {
+        category = 'extension';
+        label = params.VARIABLE ?? params.LIST ?? opcode ?? '';
+        color = lookupExtensionColor(vm, opcode) ?? COLORS.extension;
+    }
+
+    const fullLabel = monitor.spriteName ? `${monitor.spriteName}: ${label}` : String(label);
+    return {category, label: fullLabel, color};
+}
+
+export function connectMonitors(vm, container, reportError, dismissPopups = () => {}) {
     const elements = new Map();
+    const layout = createMonitorLayout();
+    vm.runtime.on('PROJECT_LOADED', () => layout.reset());
 
     let draggable = true;
     let drag;
+    let resizeDrag;
+
     const menu = document.createElement('div');
     menu.className = 'monitor-menu';
     menu.hidden = true;
@@ -41,6 +158,7 @@ export function connectMonitors(vm, container, reportError) {
     document.addEventListener('keydown', event => {
         if (event.key === 'Escape') closeMenu();
     });
+    window.addEventListener('resize', closeMenu);
 
     const modes = monitor => monitor.mode === 'list' ? ['list'] :
         monitor.opcode === 'data_variable' ? ['default', 'large', 'slider'] : ['default', 'large'];
@@ -52,21 +170,68 @@ export function connectMonitors(vm, container, reportError) {
         vm.runtime.emitProjectChanged();
     }
 
+    function commitListValues(monitor, values) {
+        const owner = target(monitor);
+        if (owner && vm.setVariableValue(owner.id, monitor.id, values)) {
+            vm.runtime.emitProjectChanged();
+            return true;
+        }
+        return false;
+    }
+
+    function getListValues(view) {
+        return Array.isArray(view.listValues) ? view.listValues : [];
+    }
+
     function sliderRange(monitor) {
+        dismissPopups();
         const dialog = document.createElement('dialog');
         dialog.className = 'monitor-range';
         dialog.innerHTML = `<form method="dialog">
-            <header>Change slider range</header>
+            <header>
+                <span class="monitor-range-title">Change slider range</span>
+                <button type="button" class="monitor-range-close" aria-label="Close">×</button>
+            </header>
             <div class="monitor-range-body">
                 <label>Minimum value <input name="min" inputmode="decimal" required></label>
                 <label>Maximum value <input name="max" inputmode="decimal" required></label>
-                <footer><button value="cancel" formnovalidate>Cancel</button><button value="ok">OK</button></footer>
+                <footer>
+                    <button type="button" class="monitor-range-cancel">Cancel</button>
+                    <button type="submit" value="ok">OK</button>
+                </footer>
             </div>
         </form>`;
-        const {min, max} = dialog.querySelector('form').elements;
+        const form = dialog.querySelector('form');
+        const {min, max} = form.elements;
         const digits = monitor.isDiscrete ? 0 : 2;
         min.value = monitor.sliderMin.toFixed(digits);
         max.value = monitor.sliderMax.toFixed(digits);
+
+        dialog.querySelector('.monitor-range-close').addEventListener('click', () => dialog.close('cancel'));
+        dialog.querySelector('.monitor-range-cancel').addEventListener('click', () => dialog.close('cancel'));
+        dialog.addEventListener('click', event => {
+            if (event.target !== dialog) return;
+            const r = dialog.getBoundingClientRect();
+            const outside = event.clientX < r.left || event.clientX > r.right ||
+                event.clientY < r.top || event.clientY > r.bottom;
+            if (outside) dialog.close('cancel');
+        });
+        dialog.addEventListener('keydown', event => {
+            if (event.key !== 'Tab') return;
+            const focusables = [...dialog.querySelectorAll(
+                'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+            )];
+            if (focusables.length === 0) return;
+            const first = focusables[0];
+            const last = focusables[focusables.length - 1];
+            if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+                event.preventDefault();
+                last.focus();
+            } else if (!event.shiftKey && document.activeElement === last) {
+                event.preventDefault();
+                first.focus();
+            }
+        });
         dialog.addEventListener('close', () => {
             const limits = [parseFloat(min.value), parseFloat(max.value)];
             if (dialog.returnValue === 'ok' && limits.every(Number.isFinite)) {
@@ -80,11 +245,14 @@ export function connectMonitors(vm, container, reportError) {
         });
         document.body.append(dialog);
         dialog.showModal();
+        min.focus();
+        min.select();
     }
 
     function contextMenu(event, monitor) {
         if (!draggable && monitor.mode !== 'list') return;
         event.preventDefault();
+        dismissPopups();
         menu.replaceChildren();
         const add = (label, action, bordered = false) => {
             const button = document.createElement('button');
@@ -100,8 +268,7 @@ export function connectMonitors(vm, container, reportError) {
         };
         if (monitor.mode === 'list') {
             add('import', () => importList(values => {
-                const owner = target(monitor);
-                if (owner && vm.setVariableValue(owner.id, monitor.id, values)) vm.runtime.emitProjectChanged();
+                commitListValues(monitor, values);
             }, reportError));
             add('export', () => {
                 const variable = target(monitor)?.lookupVariableById(monitor.id);
@@ -118,17 +285,209 @@ export function connectMonitors(vm, container, reportError) {
         menu.style.top = `${Math.max(0, Math.min(event.clientY, innerHeight - menu.offsetHeight - 2))}px`;
     }
 
+    function scrollRowIntoView(view, index) {
+        if (!view.listBody) return;
+        const top = index * ROW_HEIGHT;
+        const bottom = top + ROW_HEIGHT;
+        const viewTop = view.listBody.scrollTop;
+        const viewBottom = viewTop + view.listBody.clientHeight;
+        if (top < viewTop) view.listBody.scrollTop = top;
+        else if (bottom > viewBottom) view.listBody.scrollTop = bottom - view.listBody.clientHeight;
+    }
+
+    function activateListRow(view, index, {focus = true, scroll = true} = {}) {
+        const values = getListValues(view);
+        if (!draggable || index == null || index < 0 || index >= values.length) {
+            view.activeIndex = null;
+            renderVisibleRows(view, true);
+            return;
+        }
+        view.activeIndex = index;
+        if (scroll) scrollRowIntoView(view, index);
+        renderVisibleRows(view, true);
+        if (focus) {
+            const input = view.listSpacer?.querySelector(`.monitor-list-row[data-index="${index}"] input.monitor-list-input`);
+            if (input) {
+                input.focus();
+                input.select();
+            }
+        }
+    }
+
+    function commitActiveInput(view, index, rawValue) {
+        const values = getListValues(view);
+        if (index < 0 || index >= values.length) return;
+        if (safeStringify(values[index]) !== rawValue) {
+            const copy = values.slice();
+            copy[index] = rawValue;
+            view.listValues = copy;
+            commitListValues(view.monitor, copy);
+        }
+    }
+
+    function renderVisibleRows(view, force = false) {
+        if (!view.listBody || !view.listSpacer || !view.listEmpty) return;
+        const values = getListValues(view);
+        const len = values.length;
+        view.listEmpty.hidden = len > 0;
+        view.listSpacer.hidden = len === 0;
+        view.listSpacer.style.height = `${len * ROW_HEIGHT}px`;
+
+        if (len === 0) {
+            if (view.listSpacer.childElementCount > 0) view.listSpacer.replaceChildren();
+            view.renderedRange = null;
+            return;
+        }
+
+        const scrollTop = view.listBody.scrollTop;
+        const bodyH = view.listBody.clientHeight || (parseFloat(view.element.style.height) || 200);
+        const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - ROW_OVERSCAN);
+        const endIdx = Math.min(len, Math.ceil((scrollTop + bodyH) / ROW_HEIGHT) + ROW_OVERSCAN);
+
+        // If user is actively typing in an input inside this window and neither range nor list reference changed, skip rebuild.
+        if (!force &&
+            view.renderedRange &&
+            view.renderedRange.start === startIdx &&
+            view.renderedRange.end === endIdx &&
+            view.renderedRange.values === values &&
+            view.renderedRange.activeIndex === view.activeIndex &&
+            view.renderedRange.draggable === draggable) {
+            return;
+        }
+
+        const activeInput = view.activeIndex !== null
+            ? view.listSpacer.querySelector(`.monitor-list-row[data-index="${view.activeIndex}"] input.monitor-list-input`)
+            : null;
+        if (!force && activeInput && document.activeElement === activeInput &&
+            view.renderedRange?.start === startIdx &&
+            view.renderedRange?.end === endIdx &&
+            view.renderedRange?.activeIndex === view.activeIndex &&
+            view.renderedRange?.draggable === draggable &&
+            view.renderedRange?.len === len) {
+            return;
+        }
+
+        view.renderedRange = {start: startIdx, end: endIdx, values, len, activeIndex: view.activeIndex, draggable};
+        const frag = document.createDocumentFragment();
+        for (let i = startIdx; i < endIdx; i++) {
+            const row = document.createElement('div');
+            row.className = 'monitor-list-row';
+            row.dataset.index = String(i);
+            row.style.top = `${i * ROW_HEIGHT}px`;
+
+            const idx = document.createElement('span');
+            idx.className = 'monitor-list-index';
+            idx.textContent = String(i + 1);
+            row.append(idx);
+
+            const valBox = document.createElement('div');
+            valBox.className = 'monitor-list-value';
+
+            if (draggable && view.activeIndex === i) {
+                const wrap = document.createElement('div');
+                wrap.className = 'monitor-list-input-wrap';
+
+                const input = document.createElement('input');
+                input.type = 'text';
+                input.className = 'monitor-list-input no-drag';
+                input.value = safeStringify(values[i]);
+                let handled = false;
+                input.addEventListener('blur', () => {
+                    if (handled) return;
+                    handled = true;
+                    commitActiveInput(view, i, input.value);
+                    if (view.activeIndex === i) {
+                        view.activeIndex = null;
+                        renderVisibleRows(view, true);
+                    }
+                });
+                input.addEventListener('keydown', event => {
+                    if (event.key === 'Tab' || event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+                        event.preventDefault();
+                        handled = true;
+                        commitActiveInput(view, i, input.value);
+                        const curLen = getListValues(view).length;
+                        if (curLen > 0) {
+                            const delta = (event.key === 'ArrowUp' || (event.key === 'Tab' && event.shiftKey)) ? -1 : 1;
+                            const nextIdx = (i + delta + curLen) % curLen;
+                            activateListRow(view, nextIdx);
+                        }
+                    } else if (event.key === 'Enter') {
+                        event.preventDefault();
+                        handled = true;
+                        commitActiveInput(view, i, input.value);
+                        const copy = getListValues(view).slice();
+                        const insertAt = event.shiftKey ? i : i + 1;
+                        copy.splice(insertAt, 0, '');
+                        view.listValues = copy;
+                        commitListValues(view.monitor, copy);
+                        view.listLength.textContent = `length ${copy.length}`;
+                        activateListRow(view, insertAt);
+                    } else if (event.key === 'Escape') {
+                        event.preventDefault();
+                        handled = true;
+                        commitActiveInput(view, i, input.value);
+                        view.activeIndex = null;
+                        renderVisibleRows(view, true);
+                    }
+                });
+
+                const removeBtn = document.createElement('button');
+                removeBtn.type = 'button';
+                removeBtn.className = 'monitor-list-remove no-drag';
+                removeBtn.setAttribute('aria-label', 'Remove item');
+                removeBtn.textContent = '✖︎';
+                const onRemove = event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    handled = true;
+                    const copy = getListValues(view).slice();
+                    copy.splice(i, 1);
+                    view.listValues = copy;
+                    commitListValues(view.monitor, copy);
+                    view.listLength.textContent = `length ${copy.length}`;
+                    const nextIdx = copy.length > 0 ? Math.min(copy.length - 1, i) : null;
+                    activateListRow(view, nextIdx);
+                };
+                removeBtn.addEventListener('pointerdown', onRemove);
+                removeBtn.addEventListener('mousedown', event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                });
+
+                wrap.append(input, removeBtn);
+                valBox.append(wrap);
+            } else {
+                const inner = document.createElement('div');
+                inner.className = 'monitor-list-value-inner';
+                inner.textContent = safeStringify(values[i]);
+                valBox.append(inner);
+                valBox.addEventListener('click', event => {
+                    if (!draggable) return;
+                    event.stopPropagation();
+                    activateListRow(view, i);
+                });
+            }
+
+            row.append(valBox);
+            frag.append(row);
+        }
+        view.listSpacer.replaceChildren(frag);
+    }
+
     function connectPointer(view) {
         const {element} = view;
         element.addEventListener('contextmenu', event => contextMenu(event, view.monitor));
         element.addEventListener('dblclick', event => {
             const {monitor} = view;
-            if (!draggable || monitor.mode === 'list' || event.target.closest('input')) return;
+            if (!draggable || monitor.mode === 'list' || event.target.closest('input,button')) return;
             const available = modes(monitor);
             change(monitor, {mode: available[(available.indexOf(monitor.mode) + 1) % available.length]});
         });
         element.addEventListener('pointerdown', event => {
-            if (!draggable || drag || event.button !== 0 || event.target.closest('input,ol,button')) return;
+            dismissPopups();
+            if (!draggable || drag || resizeDrag || event.button !== 0 ||
+                event.target.closest('.no-drag, input, button, .monitor-list-body')) return;
             element.setPointerCapture(event.pointerId);
             closeMenu();
             drag = {view, pointer: event.pointerId, clientX: event.clientX, clientY: event.clientY,
@@ -149,7 +508,12 @@ export function connectMonitors(vm, container, reportError) {
         });
         const finish = event => {
             if (drag?.view !== view || drag.pointer !== event.pointerId) return;
-            if (drag.moved) change(view.monitor, {x: element.offsetLeft, y: element.offsetTop});
+            if (drag.moved) {
+                const nextX = element.offsetLeft;
+                const nextY = element.offsetTop;
+                layout.move(view.monitor.id, nextX, nextY);
+                change(view.monitor, {x: nextX, y: nextY});
+            }
             element.classList.remove('dragging');
             drag = null;
         };
@@ -157,34 +521,173 @@ export function connectMonitors(vm, container, reportError) {
         element.addEventListener('lostpointercapture', finish);
     }
 
+    function connectListResize(view) {
+        const handle = view.listResize;
+        if (!handle) return;
+        handle.addEventListener('pointerdown', event => {
+            if (!draggable || event.button !== 0) return;
+            event.preventDefault();
+            event.stopPropagation();
+            dismissPopups();
+            closeMenu();
+            handle.setPointerCapture(event.pointerId);
+            resizeDrag = {
+                view,
+                pointer: event.pointerId,
+                clientX: event.clientX,
+                clientY: event.clientY,
+                startW: view.element.offsetWidth || view.monitor.width || 100,
+                startH: view.element.offsetHeight || view.monitor.height || 200,
+                width: view.element.offsetWidth || view.monitor.width || 100,
+                height: view.element.offsetHeight || view.monitor.height || 200,
+            };
+        });
+        handle.addEventListener('pointermove', event => {
+            if (resizeDrag?.view !== view || resizeDrag.pointer !== event.pointerId) return;
+            const {width, height} = container.getBoundingClientRect();
+            const [nativeWidth, nativeHeight] = vm.renderer.getNativeSize();
+            if (!width || !height) return;
+            const dx = (event.clientX - resizeDrag.clientX) * nativeWidth / width;
+            const dy = (event.clientY - resizeDrag.clientY) * nativeHeight / height;
+            const nextW = Math.round(Math.max(100, Math.min(nativeWidth, resizeDrag.startW + dx)));
+            const nextH = Math.round(Math.max(60, Math.min(nativeHeight, resizeDrag.startH + dy)));
+            resizeDrag.width = nextW;
+            resizeDrag.height = nextH;
+            view.element.style.width = `${nextW}px`;
+            view.element.style.height = `${nextH}px`;
+            renderVisibleRows(view);
+        });
+        const finishResize = event => {
+            if (resizeDrag?.view !== view || resizeDrag.pointer !== event.pointerId) return;
+            const {width, height} = resizeDrag;
+            resizeDrag = null;
+            layout.resize(view.monitor.id, width, height);
+            change(view.monitor, {width, height});
+        };
+        handle.addEventListener('pointerup', finishResize);
+        handle.addEventListener('lostpointercapture', finishResize);
+    }
+
     function create(monitor) {
         const element = document.createElement('div');
-        const label = document.createElement('span');
-        const value = document.createElement(monitor.mode === 'list' ? 'ol' : 'span');
         element.className = 'monitor';
         element.dataset.mode = monitor.mode;
         element.dataset.id = monitor.id;
         element.dataset.opcode = monitor.opcode;
-        const color = COLORS[monitor.opcode?.split('_')[0]];
+
+        const {color} = resolveOpcode(vm, monitor);
         if (color) element.style.setProperty('--monitor-color', color);
+
+        const view = {element, monitor, activeIndex: null, listValues: [], renderedRange: null};
+
+        if (monitor.mode === 'list') {
+            const label = document.createElement('div');
+            label.className = 'monitor-label monitor-list-header';
+
+            const body = document.createElement('div');
+            body.className = 'monitor-list-body';
+
+            const empty = document.createElement('div');
+            empty.className = 'monitor-list-empty';
+            empty.textContent = '(empty)';
+
+            const spacer = document.createElement('div');
+            spacer.className = 'monitor-list-spacer';
+            body.append(empty, spacer);
+            body.addEventListener('scroll', () => renderVisibleRows(view));
+
+            const footer = document.createElement('div');
+            footer.className = 'monitor-footer';
+
+            const addBtn = document.createElement('button');
+            addBtn.type = 'button';
+            addBtn.className = 'monitor-list-add no-drag';
+            addBtn.setAttribute('aria-label', 'Add item');
+            addBtn.textContent = '+';
+            addBtn.hidden = !draggable;
+            addBtn.addEventListener('click', event => {
+                if (!draggable) return;
+                event.stopPropagation();
+                const copy = getListValues(view).slice();
+                copy.push('');
+                view.listValues = copy;
+                commitListValues(view.monitor, copy);
+                view.listLength.textContent = `length ${copy.length}`;
+                activateListRow(view, copy.length - 1);
+            });
+
+            const lengthSpan = document.createElement('span');
+            lengthSpan.className = 'monitor-list-length';
+            lengthSpan.textContent = 'length 0';
+
+            const resizeHandle = document.createElement('div');
+            resizeHandle.className = 'monitor-list-resize no-drag';
+            resizeHandle.setAttribute('aria-label', 'Resize list');
+            resizeHandle.textContent = '=';
+            resizeHandle.hidden = !draggable;
+
+            footer.append(addBtn, lengthSpan, resizeHandle);
+            element.append(label, body, footer);
+
+            view.label = label;
+            view.listBody = body;
+            view.listEmpty = empty;
+            view.listSpacer = spacer;
+            view.footer = footer;
+            view.listAdd = addBtn;
+            view.listLength = lengthSpan;
+            view.listResize = resizeHandle;
+
+            container.append(element);
+            connectPointer(view);
+            connectListResize(view);
+
+            element.addEventListener('dragover', event => {
+                if (!window.rustwarpHost?.addons?.isEnabled?.('drag-drop')) return;
+                if (!event.dataTransfer?.types?.includes('Files')) return;
+                event.preventDefault();
+                event.stopPropagation();
+                event.dataTransfer.dropEffect = 'copy';
+                animateDrop([element, body], true);
+            });
+            element.addEventListener('dragleave', event => {
+                if (event.relatedTarget && element.contains(event.relatedTarget)) return;
+                animateDrop([element, body], false);
+            });
+            element.addEventListener('drop', async event => {
+                if (!window.rustwarpHost?.addons?.isEnabled?.('drag-drop')) return;
+                const file = event.dataTransfer?.files?.[0];
+                if (!file) return;
+                event.preventDefault();
+                event.stopPropagation();
+                animateDrop([element, body], false);
+                try {
+                    const text = await file.text();
+                    parseListText(text, values => {
+                        commitListValues(view.monitor, values);
+                    }, reportError);
+                } catch (error) {
+                    reportError(error, 'Import list');
+                }
+            });
+            return view;
+        }
+
+        const label = document.createElement('span');
         label.className = 'monitor-label';
+        const value = document.createElement('span');
+        value.className = 'monitor-value';
         const row = document.createElement('div');
         row.className = 'monitor-row';
-        if (monitor.mode !== 'list') value.className = 'monitor-value';
         if (monitor.mode !== 'large') row.append(label);
         row.append(value);
         element.append(row);
-        let footer;
-        if (monitor.mode === 'list') {
-            footer = document.createElement('div');
-            footer.className = 'monitor-footer';
-            element.append(footer);
-        }
 
         let slider;
         if (monitor.mode === 'slider') {
             slider = document.createElement('input');
             slider.type = 'range';
+            slider.className = 'no-drag';
             slider.addEventListener('input', () => {
                 const id = target(elements.get(monitor.id).monitor)?.id;
                 vm.setVariableValue(id, monitor.id, slider.valueAsNumber);
@@ -193,49 +696,27 @@ export function connectMonitors(vm, container, reportError) {
         }
 
         container.append(element);
-        const view = {element, label, value, slider, footer, monitor};
+        view.label = label;
+        view.value = value;
+        view.slider = slider;
         connectPointer(view);
-        if (monitor.mode === 'list') {
-            element.addEventListener('dragover', event => {
-                if (!window.rustwarpHost?.addons?.isEnabled?.('drag-drop')) return;
-                if (!event.dataTransfer?.types?.includes('Files')) return;
-                event.preventDefault();
-                event.stopPropagation();
-                event.dataTransfer.dropEffect = 'copy';
-                animateDrop([element, value], true);
-            });
-            element.addEventListener('dragleave', event => {
-                if (event.relatedTarget && element.contains(event.relatedTarget)) return;
-                animateDrop([element, value], false);
-            });
-            element.addEventListener('drop', async event => {
-                if (!window.rustwarpHost?.addons?.isEnabled?.('drag-drop')) return;
-                const file = event.dataTransfer?.files?.[0];
-                if (!file) return;
-                event.preventDefault();
-                event.stopPropagation();
-                animateDrop([element, value], false);
-                try {
-                    const text = await file.text();
-                    parseListText(text, values => {
-                        const owner = target(view.monitor);
-                        if (owner && vm.setVariableValue(owner.id, view.monitor.id, values)) {
-                            vm.runtime.emitProjectChanged();
-                        }
-                    }, reportError);
-                } catch (error) {
-                    reportError(error, 'Import list');
-                }
-            });
-        }
         return view;
     }
 
     return {
         style: container.style,
+        closeMenu,
         setDraggable(value) {
-            draggable = value;
+            draggable = Boolean(value);
             closeMenu();
+            for (const view of elements.values()) {
+                if (view.listAdd) view.listAdd.hidden = !draggable;
+                if (view.listResize) view.listResize.hidden = !draggable;
+                if (!draggable && view.activeIndex !== null) {
+                    view.activeIndex = null;
+                }
+                if (view.monitor.mode === 'list') renderVisibleRows(view, true);
+            }
         },
         update(monitors) {
             const hidden = new Set(elements.keys());
@@ -249,48 +730,60 @@ export function connectMonitors(vm, container, reportError) {
                     elements.set(monitor.id, view);
                 }
                 view.monitor = monitor;
+
+                const resolved = resolveOpcode(vm, monitor);
+                if (resolved.color) {
+                    view.element.style.setProperty('--monitor-color', resolved.color);
+                }
+                view.label.textContent = resolved.label;
+
+                if (monitor.mode === 'list') {
+                    const values = Array.isArray(monitor.value) ? monitor.value : [];
+                    view.listValues = values;
+                    if (view.activeIndex !== null && view.activeIndex >= values.length) {
+                        view.activeIndex = null;
+                    }
+                    if (resizeDrag?.view !== view) {
+                        view.element.style.width = `${monitor.width || 100}px`;
+                        view.element.style.height = `${monitor.height || 200}px`;
+                    }
+                    if (view.listAdd) view.listAdd.hidden = !draggable;
+                    if (view.listResize) view.listResize.hidden = !draggable;
+                    view.listLength.textContent = `length ${values.length}`;
+                    renderVisibleRows(view);
+                } else {
+                    view.value.textContent = formatMonitorValue(monitor.value ?? '');
+                }
+
+                if (view.slider) {
+                    view.slider.min = monitor.sliderMin;
+                    view.slider.max = monitor.sliderMax;
+                    view.slider.step = monitor.isDiscrete ? '1' : '0.01';
+                    view.slider.value = Number(monitor.value) || 0;
+                }
+
                 let x = monitor.x;
                 let y = monitor.y;
                 if (x === null || y === null) {
-                    x = 5;
-                    y = Math.max(5, ...Array.from(elements.values(), other => other === view ? 0 :
-                        other.element.offsetTop + other.element.offsetHeight + 5));
+                    const w = view.element.offsetWidth || (monitor.mode === 'list' ? (monitor.width || 100) : 100);
+                    const h = view.element.offsetHeight || (monitor.mode === 'list' ? (monitor.height || 200) : 24);
+                    const pos = layout.getInitialPosition(monitor.id, w, h);
+                    x = pos.upperStart.x;
+                    y = pos.upperStart.y;
+                    layout.add(monitor.id, x, y, w, h, false);
                     vm.runtime.requestUpdateMonitor({id: monitor.id, x, y});
+                } else if (!layout.has(monitor.id)) {
+                    const w = view.element.offsetWidth || (monitor.mode === 'list' ? (monitor.width || 100) : 100);
+                    const h = view.element.offsetHeight || (monitor.mode === 'list' ? (monitor.height || 200) : 24);
+                    layout.add(monitor.id, x, y, w, h, true);
                 }
                 if (drag?.view !== view) {
                     view.element.style.left = `${x}px`;
                     view.element.style.top = `${y}px`;
                 }
-                const name = monitor.params?.VARIABLE ?? monitor.params?.LIST ??
-                    LABELS[monitor.opcode] ?? monitor.opcode;
-                view.label.textContent = monitor.spriteName ? `${monitor.spriteName}: ${name}` : name;
-
-                if (monitor.mode === 'list') {
-                    const values = Array.isArray(monitor.value) ? monitor.value : [];
-                    if (values !== view.previousValue) {
-                        const rows = document.createDocumentFragment();
-                        for (const text of values) {
-                            const row = document.createElement('li');
-                            row.textContent = String(text);
-                            rows.append(row);
-                        }
-                        view.value.replaceChildren(rows);
-                        view.previousValue = values;
-                    }
-                    view.element.style.width = `${monitor.width || 100}px`;
-                    view.element.style.height = `${monitor.height || 200}px`;
-                    view.footer.textContent = `length ${values.length}`;
-                } else {
-                    view.value.textContent = String(monitor.value ?? '');
-                }
-                if (view.slider) {
-                    view.slider.min = monitor.sliderMin;
-                    view.slider.max = monitor.sliderMax;
-                    view.slider.step = monitor.isDiscrete ? '1' : 'any';
-                    view.slider.value = Number(monitor.value) || 0;
-                }
             }
             for (const id of hidden) {
+                layout.remove(id);
                 elements.get(id).element.remove();
                 elements.delete(id);
             }
