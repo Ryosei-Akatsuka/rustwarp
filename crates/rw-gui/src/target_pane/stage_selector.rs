@@ -160,13 +160,22 @@ pub fn show(
     // `box-sizing: border-box` (`stage-selector.css:85-95`), so the 64x48 box keeps a 1px border and
     // the browser fits the costume into the 62x46 content box *preserving its aspect ratio*. A 4:3
     // stage backdrop therefore paints 61.33x46 with a 0.33px margin on each side, not a stretched
-    // 62x46. The thumbnail texture is rasterized at the content-box size, so the aspect ratio has to
-    // come from the costume itself (scratch-vm `costume.size`, in pixels).
+    // 62x46 (the reference's `.costume-canvas` is exactly 64x48 at 1204,509).
+    //
+    // The thumbnail texture is rasterized at the content-box size, so `SizedTexture::size` cannot
+    // describe the costume; scratch-vm's `costume.size` is optional, so fall back to the dimensions
+    // encoded in the thumbnail PNG itself (scratch-vm scales it by `96 / max(w, h)`, so the PNG
+    // keeps the source ratio).
+    let thumb_key = stage.map(|s| (s.id.clone(), s.current_costume));
     let aspect = stage
         .and_then(|s| s.costumes.get(s.current_costume))
         .and_then(|c| c.size)
         .filter(|[w, h]| *w > 0.0 && *h > 0.0)
-        .map(|[w, h]| (w / h) as f32);
+        .map(|[w, h]| (w / h) as f32)
+        .or_else(|| {
+            let key = thumb_key.clone()?;
+            png_aspect_ratio(state.costume_thumbnails.get(&key)?)
+        });
     let source = stage.and_then(|s| thumbnails::source(state, &s.id, s.current_costume));
     if source.is_none() {
         painter.rect_filled(thumb_inner, CornerRadius::same(3), theme.ui_tertiary);
@@ -366,6 +375,24 @@ pub fn show(
     }
 }
 
+/// Width / height ratio from a PNG's `IHDR` chunk, if it is a well-formed PNG.
+///
+/// scratch-vm rasterizes costume thumbnails with `scale = 96 / max(width, height)`
+/// (`web/assets.js:92-96`), so the PNG keeps the costume's aspect ratio even when
+/// `costume.size` is unavailable.
+fn png_aspect_ratio(png: &[u8]) -> Option<f32> {
+    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    if png.len() < 24 || png[..8] != SIGNATURE || &png[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
+    let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(width as f32 / height as f32)
+}
+
 /// Fit a backdrop thumbnail inside `box_rect` preserving its aspect ratio.
 ///
 /// TurboWarp renders the backdrop as `<img class="costume-canvas">` with
@@ -458,6 +485,36 @@ mod tests {
             count_rect.top() > backdrops_rect.bottom(),
             "Expected backdrop count below 'Backdrops', got {count_rect:?} vs {backdrops_rect:?}"
         );
+    }
+
+    #[test]
+    fn png_aspect_ratio_reads_the_ihdr_chunk() {
+        // scratch-vm rasterizes thumbnails at `96 / max(w, h)`, so a 480x360 backdrop becomes a
+        // 96x72 PNG and the ratio survives (`web/assets.js:92-96`).
+        let header = |width: u32, height: u32| {
+            let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+            png.extend_from_slice(&13u32.to_be_bytes());
+            png.extend_from_slice(b"IHDR");
+            png.extend_from_slice(&width.to_be_bytes());
+            png.extend_from_slice(&height.to_be_bytes());
+            png
+        };
+
+        assert_eq!(png_aspect_ratio(&header(96, 72)), Some(4.0 / 3.0));
+        assert_eq!(png_aspect_ratio(&header(96, 96)), Some(1.0));
+        assert_eq!(png_aspect_ratio(&header(48, 96)), Some(0.5));
+
+        // Malformed inputs must not panic and must not claim a ratio.
+        assert_eq!(png_aspect_ratio(&[]), None);
+        assert_eq!(png_aspect_ratio(&[0x89, b'P', b'N']), None);
+        assert_eq!(png_aspect_ratio(&header(0, 72)), None);
+        assert_eq!(png_aspect_ratio(&header(96, 0)), None);
+        let mut wrong_signature = header(96, 72);
+        wrong_signature[0] = 0x00;
+        assert_eq!(png_aspect_ratio(&wrong_signature), None);
+        let mut wrong_chunk = header(96, 72);
+        wrong_chunk[12..16].copy_from_slice(b"IDAT");
+        assert_eq!(png_aspect_ratio(&wrong_chunk), None);
     }
 
     #[test]
