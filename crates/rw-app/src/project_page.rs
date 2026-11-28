@@ -803,10 +803,16 @@ pub fn tokenize_description_line(line: &str) -> Vec<InlineRun> {
         }
     };
 
+    // `i` is always a UTF-8 character boundary: it only advances by a whole
+    // character or jumps to `end`, which the scanners below keep on a boundary.
+    // Slicing `line[i..]` directly would otherwise panic on multi-byte characters
+    // (`▶`, Japanese, emoji, …), which project descriptions do contain.
     while i < len {
         // 1. `http://` / `https://` URL（description.jsx:21）
-        if (line[i..].starts_with("https://") || line[i..].starts_with("http://")) && i + 8 <= len {
-            let scheme_end = if line[i..].starts_with("https://") {
+        if (bytes[i..].starts_with(b"https://") || bytes[i..].starts_with(b"http://"))
+            && i + 8 <= len
+        {
+            let scheme_end = if bytes[i..].starts_with(b"https://") {
                 i + 8
             } else {
                 i + 7
@@ -815,7 +821,9 @@ pub fn tokenize_description_line(line: &str) -> Vec<InlineRun> {
             while end < len && !bytes[end].is_ascii_whitespace() {
                 end += 1;
             }
-            while end > scheme_end && !is_url_trailing_char(bytes[end - 1]) {
+            // Trim trailing punctuation like the upstream regex, and never leave `end`
+            // inside a multi-byte character.
+            while end > scheme_end && (!is_url_trailing_char(bytes[end - 1]) || !line.is_char_boundary(end)) {
                 end -= 1;
             }
             if end > scheme_end {
@@ -864,7 +872,8 @@ pub fn tokenize_description_line(line: &str) -> Vec<InlineRun> {
             plain_start = i;
             continue;
         }
-        i += 1;
+        // Skip one whole character (1-4 bytes) so `line[i..]` stays valid.
+        i += line[i..].chars().next().map_or(1, char::len_utf8);
     }
     flush_plain(&mut runs, plain_start, len);
     runs
@@ -1942,6 +1951,81 @@ mod tests {
             r,
             InlineRun::Action { text, .. } if text.ends_with("/ now.")
         )));
+    }
+
+    /// Regression for the UTF-8 panic in Paper Minecraft's description
+    /// (`start byte index 16 is not a char boundary; it is inside '▶'`): the tokenizer
+    /// used to advance one byte at a time and slice `line[i..]`.
+    #[test]
+    fn tokenize_is_utf8_safe_on_multibyte_descriptions() {
+        let runs = tokenize_description_line(
+            "Controls ▶ WASD 日本語 https://example.com @griffpatch #games",
+        );
+        let urls: Vec<_> = runs
+            .iter()
+            .filter_map(|run| match run {
+                InlineRun::Action { action: InlineAction::OpenUrl(url), .. } => Some(url.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            urls,
+            [
+                "https://example.com",
+                "https://scratch.mit.edu/users/griffpatch/",
+                "https://scratch.mit.edu/search/projects?q=games",
+            ]
+        );
+        // The plain text around the links survives byte-for-byte.
+        let plain: String = runs
+            .iter()
+            .filter_map(|run| match run {
+                InlineRun::Plain(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(plain, "Controls ▶ WASD 日本語 ");
+
+        // A URL immediately followed by a multi-byte character must not split it.
+        let runs = tokenize_description_line("https://example.com▶▶ next");
+        assert!(matches!(
+            runs.first(),
+            Some(InlineRun::Action { text, action: InlineAction::OpenUrl(url) })
+                if text == "https://example.com" && url == "https://example.com"
+        ));
+        let plain: String = runs
+            .iter()
+            .filter_map(|run| match run {
+                InlineRun::Plain(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(plain.contains("▶▶"), "plain text kept the characters: {plain:?}");
+
+        // Widths/layout of those runs must not panic either.
+        let style = TextStyle::gui(16.0).line_height(24.0);
+        let ctx = egui::Context::default();
+        rw_theme::Theme::default().install(&ctx);
+        ctx.run_ui(Default::default(), |ui| {
+            let _ = layout_inline_tokens(ui.ctx(), &runs, 200.0, style, style.bold(), 24.0);
+        })
+        .drop_without_applying_deltas();
+
+        // Every start position must be a boundary (fuzz-ish sweep over the description).
+        for text in [
+            "▶▶▶",
+            "日本語の説明 @user #tag",
+            "émoji 😀 https://例え.jp/テスト",
+            "\u{0301}combining",
+            "",
+        ] {
+            let runs = tokenize_description_line(text);
+            for run in &runs {
+                if let InlineRun::Plain(value) = run {
+                    assert!(text.contains(value.as_str()));
+                }
+            }
+        }
     }
 
     #[test]
