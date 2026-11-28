@@ -1,5 +1,9 @@
 use serde::{Deserialize, Serialize};
 
+fn default_one() -> u32 {
+    1
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct RuntimeState {
@@ -13,14 +17,63 @@ pub struct RuntimeState {
     pub max_clones: Option<u32>,
     pub mouse: [f64; 2],
     pub debugger: Vec<DebuggerEntry>,
+    pub debugger_state: DebuggerState,
     pub gamepad: GamepadState,
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DebuggerEntry {
     pub kind: String,
     pub message: String,
     pub target: String,
+    #[serde(default)]
+    pub target_name: String,
+    pub block: String,
+    #[serde(default = "default_one")]
+    pub count: u32,
+    #[serde(default)]
+    pub internal: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DebuggerState {
+    pub compiler_enabled: bool,
+    pub threads: Vec<DebuggerThread>,
+    pub perf_fps: Vec<f32>,
+    pub perf_clones: Vec<f32>,
+    pub max_fps: f32,
+    pub timers: Vec<DebuggerTimer>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DebuggerThread {
+    pub id: u32,
+    pub target: String,
+    pub target_name: String,
+    pub is_compiled: bool,
+    pub running: bool,
+    pub stack: Vec<DebuggerStackFrame>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DebuggerStackFrame {
+    pub block: String,
+    pub label: String,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DebuggerTimer {
+    pub label: String,
+    pub total_time: f64,
+    pub call_count: u32,
+    pub is_active: bool,
+    pub target: String,
+    pub target_name: String,
     pub block: String,
 }
 

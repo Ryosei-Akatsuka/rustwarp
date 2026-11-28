@@ -635,6 +635,10 @@ impl BlockAddons {
             self.show_find_results = true;
             ui.ctx().request_repaint();
         }
+        if rw_theme::popups_dismissed(ui.ctx()) {
+            self.show_find_results = false;
+            self.carousel = None;
+        }
         if !self.show_find_results {
             return None;
         }
@@ -860,6 +864,8 @@ impl BlockAddons {
         {
             self.show_find_results = false;
             self.carousel = None;
+        } else {
+            rw_theme::register_foreground_popup(ui.ctx(), result.response.rect);
         }
 
         let item = chosen?;
@@ -971,6 +977,10 @@ impl BlockAddons {
                 .filter(|pos| canvas.contains(*pos));
             self.open_insert(settings, pos.unwrap_or(canvas.center()));
         }
+        if rw_theme::popups_dismissed(ctx) {
+            self.insert = None;
+            return None;
+        }
         let popup = self.insert.as_mut()?;
         let opening = popup.autofocus;
         let id = Id::unique("addon-block-insert");
@@ -1080,6 +1090,8 @@ impl BlockAddons {
         let shift_held = ctx.input(|input| input.modifiers.shift);
         if closed || consume || (chosen.is_some() && !shift_held) {
             self.insert = None;
+        } else {
+            rw_theme::register_foreground_popup(ctx, result.response.rect);
         }
         let (choice, args) = chosen?;
         Some(InsertBlock {

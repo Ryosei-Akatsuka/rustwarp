@@ -58,7 +58,9 @@ export function startGamepad(addon, bridge) {
             for (const block of Object.values(target.blocks._blocks)) {
                 if (block.opcode === "event_whenkeypressed" ||
                     (block.opcode === "sensing_keyoptions" && block.parent)) {
-                    const key = block.fields.KEY_OPTION.value.toLowerCase();
+                    const rawKey = block.fields?.KEY_OPTION?.value;
+                    if (typeof rawKey !== "string" || !rawKey) continue;
+                    const key = rawKey.toLowerCase();
                     usedKeys.add(keyNames[key] ?? key.charAt(0));
                 }
             }
@@ -91,7 +93,8 @@ export function startGamepad(addon, bridge) {
         bridge.setCursor(cursor);
         hideTimer = setTimeout(hideCursor, 8000);
     }
-    const active = () => !addon.self.disabled && runtime._steppingInterval !== null;
+    const active = () => !addon.self.disabled &&
+        Boolean(runtime.frameLoop ? runtime.frameLoop.running : runtime._steppingInterval !== null);
     const keysDown = new Set();
     const buttonsDown = new Set();
     function postMouse(data) {
