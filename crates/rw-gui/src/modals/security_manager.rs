@@ -147,7 +147,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 let warn = rw_i18n::t_args(
                                     "tw.loadExtension.unsandboxedWarning",
                                     "Loading extensions without the sandbox is dangerous. It will be able to corrupt your project, delete your settings, phish for passwords, and other bad things. The {APP_NAME} developers are not responsible for any resulting issues.",
-                                    &[],
+                                    &[("APP_NAME", "RustWarp")],
                                 );
                                 y += danger_box(ui, content, y, &warn, &pal);
                             }
@@ -203,9 +203,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             ui,
                             content,
                             y,
-                            &rw_i18n::t(
+                            &rw_i18n::t_args(
                                 "tw.openWindow.dangerous",
                                 "This website has not been reviewed by the {APP_NAME} developers. It may contain dangerous or malicious content.",
+                                &[("APP_NAME", "RustWarp")],
                             ),
                             &pal,
                         );
@@ -223,9 +224,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             ui,
                             content,
                             y,
-                            &rw_i18n::t(
+                            &rw_i18n::t_args(
                                 "tw.redirect.dangerous",
                                 "This website has not been reviewed by the {APP_NAME} developers. It may contain dangerous or malicious content.",
+                                &[("APP_NAME", "RustWarp")],
                             ),
                             &pal,
                         );
@@ -244,9 +246,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             ui,
                             content,
                             y,
-                            &rw_i18n::t(
+                            &rw_i18n::t_args(
                                 "tw.download.danger",
                                 "This file has not been reviewed by the {APP_NAME} developers.",
+                                &[("APP_NAME", "RustWarp")],
                             ),
                             &pal,
                         );
