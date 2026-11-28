@@ -928,68 +928,6 @@ impl eframe::App for RustWarpApp {
                             asset_list::show_kind(ui, state, rt, &theme, kind, selected)
                         });
                         *selection = state.editing_target.clone().zip(selected);
-                        // scratch-gui addons/editor-devtools/DevTools.js:1167-1180
-                        // Ctrl/Cmd+Arrow switches costumes/sounds on Costumes/Sounds tabs before
-                        // paint/sound editors can swallow the arrow key.
-                        if self.addons.active().enabled("editor-devtools")
-                            && !ctx.text_edit_focused()
-                            && !state.modals.blocks_input()
-                            && let Some(target) = state.editing()
-                        {
-                            let delta = ctx.input_mut(|i| {
-                                let mut dir = 0_isize;
-                                i.events.retain(|ev| {
-                                    if dir == 0
-                                        && let egui::Event::Key {
-                                            key,
-                                            pressed: true,
-                                            modifiers,
-                                            ..
-                                        } = ev
-                                        && (modifiers.command || modifiers.ctrl || modifiers.mac_cmd)
-                                        && !modifiers.alt
-                                        && !modifiers.shift
-                                    {
-                                        match key {
-                                            egui::Key::ArrowLeft | egui::Key::ArrowUp => {
-                                                dir = -1;
-                                                return false;
-                                            }
-                                            egui::Key::ArrowRight | egui::Key::ArrowDown => {
-                                                dir = 1;
-                                                return false;
-                                            }
-                                            _ => {}
-                                        }
-                                    }
-                                    true
-                                });
-                                dir
-                            });
-                            if delta != 0 {
-                                match kind {
-                                    AssetKind::Costumes if target.costumes.len() > 1 => {
-                                        let len = target.costumes.len();
-                                        let cur = selected.unwrap_or(target.current_costume).min(len - 1);
-                                        let next_idx = ((cur as isize + delta).rem_euclid(len as isize)) as usize;
-                                        rt.send(rw_core::Command::Raw {
-                                            method: "setCostume".into(),
-                                            args_json: format!("[{next_idx}]"),
-                                        });
-                                        *selection = state.editing_target.clone().zip(Some(next_idx));
-                                    }
-                                    AssetKind::Sounds if target.sounds.len() > 1 => {
-                                        let len = target.sounds.len();
-                                        let cur = selected.unwrap_or(self.sound.selected_index()).min(len - 1);
-                                        let next_idx = ((cur as isize + delta).rem_euclid(len as isize)) as usize;
-                                        self.sound.set_selected_index(next_idx);
-                                        *selection = state.editing_target.clone().zip(Some(next_idx));
-                                    }
-                                    _ => {}
-                                }
-                            }
-                        }
-                        let selected = selection.as_ref().map(|(_, idx)| *idx);
                         if let Some(restored) = backpack::accept(
                             &ctx, selector_rect,
                             state.editing_target.as_deref(), &[BackpackKind::Costume, BackpackKind::Sound], None,
@@ -2191,6 +2129,9 @@ fn tokenize_description_line(line: &str) -> Vec<InlineRun> {
     runs
 }
 
+/// A laid-out inline token: x, y, width, text, and the action it triggers when clicked.
+type InlineToken = (f32, f32, f32, String, Option<InlineAction>);
+
 /// Split plain text into word-and-whitespace pieces while keeping clickable links intact as single tokens.
 fn layout_inline_tokens(
     ctx: &egui::Context,
@@ -2199,7 +2140,7 @@ fn layout_inline_tokens(
     plain_style: TextStyle,
     link_style: TextStyle,
     line_h: f32,
-) -> (Vec<(f32, f32, f32, String, Option<InlineAction>)>, f32) {
+) -> (Vec<InlineToken>, f32) {
     let mut out = Vec::new();
     let mut x = 0.0_f32;
     let mut y = 0.0_f32;
