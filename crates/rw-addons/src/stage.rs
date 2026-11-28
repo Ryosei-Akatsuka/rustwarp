@@ -651,16 +651,25 @@ impl Addons {
             && self.stage.debugger
         {
             let mut open = true;
-            // scratch-gui addons/debugger/style.css:37-41 (width: 540px, height: 25rem = 400px, min: 300px x 200px)
+            // scratch-gui addons/debugger/style.css:37-47 (width: 540px, height: 25rem = 400px;
+            // header background #29beb8, matching `.sa-debugger-interface [class*=card_header-buttons_]`).
+            // The header keeps that colour whether or not the window has focus, so opening the
+            // Gamepad window (which takes the top layer) never repaints the Debugger header.
+            const DEBUGGER_HEADER: Color32 = Color32::from_rgb(0x29, 0xBE, 0xB8);
+            let title_frame = egui::Frame::window(&ctx.global_style())
+                .fill(DEBUGGER_HEADER)
+                .inner_margin(egui::Margin::symmetric(8, 4));
+            let previous_open_fill = ctx.global_style().visuals.widgets.open.weak_bg_fill;
+            ctx.global_style_mut(|style| style.visuals.widgets.open.weak_bg_fill = DEBUGGER_HEADER);
             let resp = egui::Window::new("Debugger")
                 .default_pos(pos2(100.0, 96.0))
                 .default_size(vec2(540.0, 400.0))
                 // Keep the CSS box size so the window never grows into the Gamepad window below it.
-                // scratch-gui addons/debugger/style.css:37-41 (width: 540px, height: 25rem = 400px).
                 // The window body ratchets up to its largest measured content (egui Resize only
-                // grows), so the tab lists use fixed heights instead of `available_height()`.
+                // grows), so the tab lists use fixed heights.
                 .max_size(vec2(540.0, 400.0))
                 .min_size(vec2(300.0, 200.0))
+                .title_frame(title_frame)
                 .resizable(true)
                 .open(&mut open)
                 .show(ctx, |ui| {
@@ -961,6 +970,9 @@ impl Addons {
                         }
                     }
                 });
+            ctx.global_style_mut(|style| {
+                style.visuals.widgets.open.weak_bg_fill = previous_open_fill;
+            });
             if let Some(resp) = resp {
                 rw_theme::register_foreground_popup(ctx, resp.response.rect);
             }
