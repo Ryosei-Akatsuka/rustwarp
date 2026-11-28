@@ -126,14 +126,15 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     // カスタム FPS プロンプトの結果を反映する。
     if let Some(pending) = state.modals.settings.pending_framerate_prompt {
         if let Some(outcome) = state.modals.take_prompt_result_matching(pending) {
-            if let Ok(fps) = outcome.value.trim().parse::<f32>() {
-                if fps.is_finite() && fps >= 0.0 {
-                    state.modals.settings.framerate = fps;
-                    rt.send(Command::Raw {
-                        method: "setFramerate".into(),
-                        args_json: serde_json::to_string(&[fps]).unwrap_or_default(),
-                    });
-                }
+            if let Ok(fps) = outcome.value.trim().parse::<f32>()
+                && fps.is_finite()
+                && fps >= 0.0
+            {
+                state.modals.settings.framerate = fps;
+                rt.send(Command::Raw {
+                    method: "setFramerate".into(),
+                    args_json: serde_json::to_string(&[fps]).unwrap_or_default(),
+                });
             }
             state.modals.settings.pending_framerate_prompt = None;
         } else if !state.modals.is_open(ModalKind::Prompt) {
