@@ -85,6 +85,7 @@ impl Editor {
         let in_flyout =
             self.options.show_flyout && self.flyout_progress > 0.01 && flyout.contains(pointer);
         if click_to_drop {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             let drag_at = self.view(workspace).world(pointer);
             if let Some(drag) = &mut self.drag {
                 drag.at = drag_at - drag.offset;
@@ -172,11 +173,14 @@ impl Editor {
                 }
             } else if workspace.contains(pointer) {
                 if zoom != 1.0 {
-                    self.zoom_to(
-                        pointer,
-                        workspace,
-                        self.zoom * zoom.powf(self.zoom_speed_multiplier),
-                    );
+                    // Match scratch-blocks/core/workspace_svg.js:1755 (`Math.pow(scaleSpeed, amount)`):
+                    // `scaleSpeed = 1.2` by default (options.js:194), scaled by `custom-zoom` speed.
+                    let speed_scale = if (self.zoom_speed_multiplier - 1.0).abs() > 1e-4 {
+                        self.zoom_speed_multiplier
+                    } else {
+                        (self.options.zoom_step.ln() / DEFAULT_ZOOM_STEP.ln()).max(0.05)
+                    };
+                    self.zoom_to(pointer, workspace, self.zoom * zoom.powf(speed_scale));
                 } else if !modifiers.ctrl && !modifiers.command {
                     if modifiers.shift && wheel.x == 0.0 && wheel.y != 0.0 {
                         self.pan.x += wheel.y;
@@ -242,6 +246,7 @@ impl Editor {
                 let slide = (1.0 - self.zoom_controls_alpha) * 72.0;
                 let buttons = zoom_buttons(workspace, slide);
                 if let Some(index) = buttons.iter().position(|rect| rect.contains(pointer)) {
+                    // scratch-blocks/core/options.js:194 (scaleSpeed = 1.2), workspace_svg.js:1755
                     let next = match index {
                         0 => self.zoom * self.options.zoom_step,
                         1 => self.zoom / self.options.zoom_step,
@@ -284,6 +289,34 @@ impl Editor {
                     && let Some(category) = self.flyout.categories.get(index)
                 {
                     self.flyout_scroll_target = Some(category.y * START_SCALE);
+                    let compact = self
+                        .addon_settings
+                        .as_deref()
+                        .map_or(rw_addons::theme::CompactMetrics::NORMAL, |s| s.compact());
+                    let columns = self
+                        .addon_settings
+                        .as_deref()
+                        .is_some_and(|s| s.enabled("columns"));
+                    if !columns {
+                        let row_h = if compact.active {
+                            36.0
+                        } else {
+                            self.category_row_height
+                        };
+                        let ext_h = if compact.active {
+                            compact.toolbox_ext_btn_height
+                        } else {
+                            EXTENSION_HEIGHT
+                        };
+                        let rail_h = (categories.height() - ext_h).max(0.0);
+                        self.category_scroll = toolbox::ensure_category_visible(
+                            index,
+                            row_h,
+                            rail_h,
+                            self.category_scroll,
+                            self.flyout.categories.len(),
+                        );
+                    }
                     ui.ctx().request_repaint();
                 }
             } else if in_flyout {
@@ -629,6 +662,113 @@ impl Editor {
             self.shortcuts(ui, workspace, state, rt);
         }
         self.clamp_scroll(workspace, flyout, categories);
+        if let Some(cursor) =
+            self.desired_cursor(pointer, inside, in_flyout, workspace, flyout, categories)
+        {
+            ui.ctx().set_cursor_icon(cursor);
+        }
+    }
+
+    /// Resolve hover / drag cursor for the block workspace, flyout, and category rail
+    /// (`scratch-blocks/core/css.js:400,408,521,534,712,1332`, `field_textinput.js:102`).
+    pub(crate) fn desired_cursor(
+        &self,
+        pointer: Pos2,
+        inside: bool,
+        in_flyout: bool,
+        workspace: Rect,
+        flyout: Rect,
+        categories: Rect,
+    ) -> Option<egui::CursorIcon> {
+        if self.drag.is_some() {
+            return Some(egui::CursorIcon::Grabbing); // scratch-blocks/core/css.js:408 (.blocklyDragging)
+        }
+        if let Some(press) = &self.press {
+            return match press {
+                Press::Block { .. } | Press::Pan { .. } | Press::Comment { .. } => {
+                    Some(egui::CursorIcon::Grabbing)
+                }
+                Press::ResizeComment { .. } => Some(egui::CursorIcon::ResizeNwSe),
+                Press::FlyoutScroll { .. } | Press::Scrollbar { .. } | Press::MiddleCandidate { .. } => {
+                    None
+                }
+            };
+        }
+        if !inside {
+            return None;
+        }
+        if self.options.show_zoom_controls {
+            let slide = (1.0 - self.zoom_controls_alpha) * 72.0;
+            if zoom_buttons(workspace, slide)
+                .iter()
+                .any(|rect| rect.contains(pointer))
+            {
+                return Some(egui::CursorIcon::PointingHand); // scratch-blocks/core/css.js:521,534
+            }
+        }
+        if categories.contains(pointer) {
+            let (rects, extension) = self.category_rects(categories);
+            if extension.contains(pointer) || rects.iter().any(|r| r.contains(pointer)) {
+                return Some(egui::CursorIcon::PointingHand); // scratch-blocks/core/css.js:1332
+            }
+            return None;
+        }
+        if in_flyout {
+            let at = self.flyout_view(flyout).world(pointer);
+            if self
+                .flyout
+                .checkboxes
+                .iter()
+                .any(|c| c.rect.expand(12.0).contains(at))
+                || self
+                    .flyout
+                    .labels
+                    .iter()
+                    .any(|l| l.action.is_some() && l.rect.contains(at))
+            {
+                return Some(egui::CursorIcon::PointingHand);
+            }
+            if self.flyout.layout.hit(at).is_some() {
+                return Some(egui::CursorIcon::Grab); // scratch-blocks/core/css.js:400 (.blocklyDraggable)
+            }
+            return None;
+        }
+        if workspace.contains(pointer) {
+            let at = self.view(workspace).world(pointer);
+            if self
+                .workspace
+                .comments
+                .values()
+                .any(|c| !c.minimized && comment_resize(c).contains(at))
+            {
+                return Some(egui::CursorIcon::ResizeNwSe); // scratch-blocks/core/css.js:712
+            }
+            if self
+                .workspace
+                .comments
+                .values()
+                .any(|c| comment_header(c).contains(at))
+            {
+                return Some(egui::CursorIcon::Grab);
+            }
+            if let Some(block) = self.layout.hit(at) {
+                let local = at - block.at.to_vec2();
+                if block.measure.fields.iter().any(|f| {
+                    f.rect.contains(local)
+                        && matches!(
+                            f.arg.kind.as_str(),
+                            "field_input"
+                                | "field_number"
+                                | "field_numberdropdown"
+                                | "field_textdropdown"
+                        )
+                }) {
+                    return Some(egui::CursorIcon::Text); // scratch-blocks/core/field_textinput.js:102
+                }
+                return Some(egui::CursorIcon::Grab); // scratch-blocks/core/css.js:400 (.blocklyDraggable)
+            }
+        }
+        None
     }
 
     pub(super) fn finish_editing_comment(&mut self, rt: &mut dyn Runtime) {
@@ -1166,7 +1306,11 @@ impl Editor {
                 rects.push(Rect::from_min_size(pos2(x, y), vec2(col_w, row_h)));
             }
         } else {
-            let row_h = if compact.active { 36.0 } else { CATEGORY_ROW };
+            let row_h = if compact.active {
+                36.0
+            } else {
+                self.category_row_height
+            };
             for i in 0..count {
                 rects.push(Rect::from_min_size(
                     categories.min + vec2(0.0, i as f32 * row_h - self.category_scroll),
@@ -1204,7 +1348,11 @@ impl Editor {
         } else {
             (
                 self.flyout.categories.len() as f32,
-                if compact.active { 36.0 } else { CATEGORY_ROW },
+                if compact.active {
+                    36.0
+                } else {
+                    self.category_row_height
+                },
                 if compact.active {
                     compact.toolbox_ext_btn_height
                 } else {

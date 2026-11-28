@@ -32,6 +32,16 @@ use model::{Id, Workspace, changes};
 use render::View;
 use toolbox::{CATEGORY_WIDTH, FLYOUT_WIDTH, Flyout, START_SCALE};
 
+/// Default minimum workspace zoom (`scratch-blocks/core/options.js:189`, `minScale: 0.3`).
+pub const DEFAULT_MIN_ZOOM: f32 = 0.3;
+/// Default maximum workspace zoom (`scratch-blocks/core/options.js:184`, `maxScale: 3`).
+pub const DEFAULT_MAX_ZOOM: f32 = 3.0;
+/// Default initial workspace zoom (`scratch-gui/src/lib/layout-constants.js:39`,
+/// `BLOCKS_DEFAULT_SCALE = 0.675`; `scratch-gui/src/containers/blocks.jsx:785`).
+pub const DEFAULT_START_ZOOM: f32 = START_SCALE;
+/// Default zoom step multiplier (`scratch-blocks/core/options.js:194`, `scaleSpeed: 1.2`).
+pub const DEFAULT_ZOOM_STEP: f32 = 1.2;
+
 /// Workspace options controlled by the application or an addon.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RenderOptions {
@@ -54,10 +64,10 @@ impl Default for RenderOptions {
             show_flyout: true,
             high_contrast_blocks: false,
             dark_blocks: false,
-            min_zoom: 0.3,
-            max_zoom: 3.0,
-            start_zoom: START_SCALE,
-            zoom_step: 1.2,
+            min_zoom: DEFAULT_MIN_ZOOM,
+            max_zoom: DEFAULT_MAX_ZOOM,
+            start_zoom: DEFAULT_START_ZOOM,
+            zoom_step: DEFAULT_ZOOM_STEP,
         }
     }
 }
@@ -290,6 +300,8 @@ pub struct Editor {
     flyout_scroll: f32,
     flyout_scroll_target: Option<f32>,
     category_scroll: f32,
+    category_row_height: f32,
+    last_added_category: Option<String>,
     selected_block: Option<Id>,
     context_at: Pos2,
     context_block: Option<Id>,
@@ -388,6 +400,8 @@ impl Editor {
             flyout_scroll: 0.0,
             flyout_scroll_target: None,
             category_scroll: 0.0,
+            category_row_height: input::CATEGORY_ROW,
+            last_added_category: None,
             selected_block: None,
             context_at: Pos2::ZERO,
             context_block: None,
@@ -552,6 +566,7 @@ impl Editor {
                 self.pan = Vec2::ZERO;
                 self.flyout_scroll = 0.0;
                 self.flyout_scroll_target = None;
+                self.last_added_category = None;
                 self.field = None;
                 self.editing_comment = None;
                 self.editing_comment_before = None;
@@ -853,6 +868,12 @@ impl Editor {
         }
         if self.flyout_dirty {
             if let Some(defaults) = self.defaults.as_ref() {
+                let prev_categories: BTreeSet<String> = self
+                    .flyout
+                    .categories
+                    .iter()
+                    .map(|c| c.id.clone())
+                    .collect();
                 self.flyout = Flyout::build(
                     ctx,
                     defaults,
@@ -863,6 +884,18 @@ impl Editor {
                     state,
                     &self.flyout_fields,
                 );
+                self.category_row_height =
+                    toolbox::category_row_height(ctx, &self.flyout.categories);
+                if !prev_categories.is_empty()
+                    && let Some(added) = self
+                        .flyout
+                        .categories
+                        .iter()
+                        .rev()
+                        .find(|c| !prev_categories.contains(&c.id))
+                {
+                    self.last_added_category = Some(added.id.clone());
+                }
                 self.last_motion_xy = motion_xy;
                 self.flyout_dirty = false;
             }
@@ -883,6 +916,97 @@ impl Editor {
                     state,
                     &self.flyout_fields,
                 );
+                self.category_row_height =
+                    toolbox::category_row_height(ctx, &self.flyout.categories);
+            }
+        }
+    }
+
+    /// Scroll the flyout and category rail directly to `category_id` (`WP-7`).
+    pub(crate) fn select_category(
+        &mut self,
+        category_id: &str,
+        flyout: Rect,
+        categories: Rect,
+    ) -> bool {
+        let compact = self
+            .addon_settings
+            .as_deref()
+            .map_or(rw_addons::theme::CompactMetrics::NORMAL, |s| s.compact());
+        let columns = self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|s| s.enabled("columns"));
+        let ext_h = if columns {
+            compact.toolbox_ext_btn_height.min(36.0)
+        } else if compact.active {
+            compact.toolbox_ext_btn_height
+        } else {
+            input::EXTENSION_HEIGHT
+        };
+        let row_h = if columns {
+            if compact.active { 22.0 } else { 26.0 }
+        } else if compact.active {
+            36.0
+        } else {
+            self.category_row_height
+        };
+        let rail_h = (categories.height() - ext_h).max(0.0);
+        let Some((flyout_scroll, category_scroll)) = self.flyout.category_scroll_target(
+            category_id,
+            flyout.height(),
+            rail_h,
+            row_h,
+            self.category_scroll,
+        ) else {
+            return false;
+        };
+        self.flyout_scroll = flyout_scroll.min(self.flyout_limit(flyout));
+        self.flyout_scroll_target = None;
+        if columns {
+            if let Some(idx) = self
+                .flyout
+                .categories
+                .iter()
+                .position(|c| c.id == category_id)
+            {
+                self.category_scroll = toolbox::ensure_category_visible(
+                    idx / 2,
+                    row_h,
+                    rail_h,
+                    self.category_scroll,
+                    self.flyout.categories.len().div_ceil(2),
+                );
+            }
+        } else {
+            self.category_scroll = category_scroll;
+        }
+        true
+    }
+
+    /// Consume `AppState::pending_select_category` once the requested category (or newly added
+    /// custom extension for `"*"`) is present in `self.flyout.categories` (`WP-7`).
+    pub(crate) fn apply_pending_select_category(
+        &mut self,
+        state: &mut AppState,
+        flyout: Rect,
+        categories: Rect,
+    ) {
+        let Some(requested) = state.pending_select_category.clone() else {
+            return;
+        };
+        let target = if requested == "*" {
+            let Some(added) = self.last_added_category.clone() else {
+                return;
+            };
+            added
+        } else {
+            requested
+        };
+        if self.select_category(&target, flyout, categories) {
+            state.pending_select_category = None;
+            if self.last_added_category.as_deref() == Some(target.as_str()) {
+                self.last_added_category = None;
             }
         }
     }
@@ -1119,6 +1243,7 @@ impl Editor {
         );
         self.synchronize(state, rt);
         self.rebuild(ui.ctx(), state, theme, palette);
+        self.apply_pending_select_category(state, flyout, categories);
         self.apply_capture_state(workspace, flyout, rt);
         if !self.block_gesture(ui, &response, workspace) {
             self.input(
@@ -2421,6 +2546,344 @@ mod tests {
         assert_eq!(category_name(&editor, "myBlocks"), "My Blocks");
         assert!(flyout_buttons(&editor).contains(&"Make a Variable".to_owned()));
         assert!(flyout_text_values(&editor).contains(&"Hello!".to_owned()));
+        rw_i18n::set_locale_code("en");
+    }
+
+    #[test]
+    fn zoom_range_speed_and_custom_zoom_overrides_match_scratch_blocks() {
+        let opts = RenderOptions::default();
+        assert_eq!(opts.min_zoom, DEFAULT_MIN_ZOOM);
+        assert_eq!(opts.max_zoom, DEFAULT_MAX_ZOOM);
+        assert_eq!(opts.start_zoom, DEFAULT_START_ZOOM);
+        assert_eq!(opts.zoom_step, DEFAULT_ZOOM_STEP);
+        assert!((opts.min_zoom - 0.3).abs() < 1e-6);
+        assert!((opts.max_zoom - 3.0).abs() < 1e-6);
+        assert!((opts.start_zoom - 0.675).abs() < 1e-6);
+        assert!((opts.zoom_step - 1.2).abs() < 1e-6);
+
+        let mut editor = Editor::new(None);
+        let ws = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0));
+        assert!((editor.zoom - 0.675).abs() < 1e-6);
+
+        // Zoom in / out / clamp to [0.3, 3.0]
+        editor.zoom_to(ws.center(), ws, editor.zoom * editor.options.zoom_step);
+        assert!((editor.zoom - 0.675 * 1.2).abs() < 1e-5);
+        editor.zoom_to(ws.center(), ws, 10.0);
+        assert!((editor.zoom - 3.0).abs() < 1e-6);
+        editor.zoom_to(ws.center(), ws, 0.05);
+        assert!((editor.zoom - 0.3).abs() < 1e-6);
+
+        // `custom-zoom` addon overrides min_zoom down to >= 0.01 and custom zoom_step
+        let custom = RenderOptions {
+            min_zoom: 0.05,
+            max_zoom: 5.0,
+            start_zoom: 0.85,
+            zoom_step: 1.0 + (DEFAULT_ZOOM_STEP - 1.0) * 1.5,
+            ..RenderOptions::default()
+        };
+        editor.set_render_options(custom);
+        editor.zoom_to(ws.center(), ws, 0.05);
+        assert!((editor.zoom - 0.05).abs() < 1e-6);
+        editor.zoom_to(ws.center(), ws, 5.0);
+        assert!((editor.zoom - 5.0).abs() < 1e-6);
+        assert!((editor.options.zoom_step - 1.3).abs() < 1e-6);
+    }
+
+    #[test]
+    fn field_shapes_padding_dropdowns_high_contrast_and_dark_quaternary_match_upstream() {
+        let _locale_guard = LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
+
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let defs = Definitions::new();
+        let state = AppState::default();
+        let xml = r#"<xml>
+            <variables><variable type="list" id="l1">my list</variable></variables>
+            <block id="mv" type="motion_movesteps">
+                <value name="STEPS"><shadow id="num" type="math_number"><field name="NUM">1</field></shadow></value>
+            </block>
+            <block id="say" type="looks_say">
+                <value name="MESSAGE"><shadow id="txt" type="text"><field name="TEXT">a</field></shadow></value>
+            </block>
+            <block id="key" type="event_whenkeypressed">
+                <field name="KEY_OPTION">space</field>
+            </block>
+            <block id="del" type="data_deleteoflist">
+                <value name="INDEX"><shadow id="idx" type="math_integer"><field name="NUM">1</field></shadow></value>
+                <field name="LIST" id="l1" variabletype="list">my list</field>
+            </block>
+            <block id="idxall" type="data_listindexall" shadow="true">
+                <field name="INDEX">1</field>
+            </block>
+        </xml>"#;
+        let ws = Workspace::parse(xml).expect("parse sample xml");
+
+        ctx.run_ui(Default::default(), |ui| {
+            let ctx = ui.ctx();
+            // 1. Default Three (light) theme
+            let p_three = Palette::new(&theme, false, false);
+            let layout_three = Layout::build(ctx, &ws, &defs, p_three, None, |b, a| {
+                toolbox::menu_options(&ws, &state, b, a)
+            });
+            let num = layout_three.block("num").unwrap();
+            assert_eq!(num.measure.outline.size.x, geometry::SHADOW_WIDTH);
+            assert_eq!(num.measure.outline.size.y, geometry::SHADOW_HEIGHT);
+            assert_eq!(num.measure.outline.shape, definitions::Shape::Round);
+            assert_eq!(num.measure.fields[0].rect.width(), geometry::SHADOW_WIDTH);
+
+            let txt = layout_three.block("txt").unwrap();
+            assert_eq!(txt.measure.outline.size.y, geometry::SHADOW_HEIGHT);
+
+            // field_numberdropdown includes 20wu arrow span and uses dark text_color for arrow_color
+            let idxall = layout_three.block("idxall").unwrap();
+            assert!(
+                idxall.measure.outline.size.x > num.measure.outline.size.x,
+                "field_numberdropdown ({}) must be wider than plain number pill ({}) to fit dropdown chevron",
+                idxall.measure.outline.size.x,
+                num.measure.outline.size.x,
+            );
+            assert_eq!(idxall.measure.arrow_color, p_three.get("textFieldText"));
+            assert_ne!(idxall.measure.arrow_color, Color32::WHITE);
+
+            // Boxed dropdown (event_whenkeypressed) has 32wu box and matching FieldHit rect
+            let key = layout_three.block("key").unwrap();
+            let dd_box = key
+                .measure
+                .decorations
+                .iter()
+                .find_map(|d| match d {
+                    layout::Visual::DropdownBox { rect, .. } => Some(*rect),
+                    _ => None,
+                })
+                .expect("event_whenkeypressed has DropdownBox");
+            assert_eq!(dd_box.height(), geometry::FIELD_HEIGHT);
+            assert_eq!(key.measure.fields[0].rect, dd_box);
+            assert_eq!(key.measure.arrow_color, Color32::WHITE);
+
+            // 2. High Contrast theme: black dropdown chevron (#000) & explicit light quaternary
+            let p_hc = Palette::new(&theme, false, true);
+            let layout_hc = Layout::build(ctx, &ws, &defs, p_hc, None, |b, a| {
+                toolbox::menu_options(&ws, &state, b, a)
+            });
+            let mv_hc = layout_hc.block("mv").unwrap();
+            let key_hc = layout_hc.block("key").unwrap();
+            assert_eq!(key_hc.measure.arrow_color, Color32::BLACK);
+            assert_eq!(mv_hc.measure.quaternary, Color32::from_rgb(0xCC, 0xE1, 0xFF));
+            assert_eq!(key_hc.measure.quaternary, Color32::from_rgb(0xFF, 0xF2, 0xCC));
+
+            // 3. Dark blocks theme: quaternary == tertiary (`colors[2]`, e.g. Motion #4C97FF)
+            let dark_theme = Theme {
+                mode: rw_theme::Mode::Dark,
+                blocks: BlockTheme::Dark,
+                ..Theme::default()
+            };
+            let p_dark = Palette::new(&dark_theme, true, false);
+            let layout_dark = Layout::build(ctx, &ws, &defs, p_dark, None, |b, a| {
+                toolbox::menu_options(&ws, &state, b, a)
+            });
+            let mv_dark = layout_dark.block("mv").unwrap();
+            assert_eq!(mv_dark.measure.quaternary, mv_dark.measure.colors[2]);
+            assert_eq!(
+                layout_dark.block("idxall").unwrap().measure.arrow_color,
+                p_dark.get("textFieldText")
+            );
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn hover_and_drag_cursors_match_scratch_blocks() {
+        let _locale_guard = LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
+
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut rt = rw_bridge::NullRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: r#"<xml>
+                <block id="mv" type="motion_movesteps" x="40" y="40">
+                    <value name="STEPS"><shadow id="num" type="math_number"><field name="NUM">10</field></shadow></value>
+                </block>
+            </xml>"#
+                .into(),
+        });
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 640.0));
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                editor.show(ui, &mut state, &mut rt, &theme);
+            },
+        )
+        .drop_without_applying_deltas();
+
+        let rect = screen.translate(Vec2::splat(1.0));
+        let categories = Rect::from_min_max(rect.min, pos2(rect.left() + CATEGORY_WIDTH, screen.bottom()));
+        let flyout = Rect::from_min_max(
+            categories.right_top(),
+            pos2(categories.right() + FLYOUT_WIDTH, rect.bottom()),
+        );
+        let workspace = editor.workspace_rect;
+
+        // Category rail row -> PointingHand
+        let (cat_rects, ext_btn) = editor.category_rects(categories);
+        assert_eq!(
+            editor.desired_cursor(cat_rects[0].center(), true, false, workspace, flyout, categories),
+            Some(egui::CursorIcon::PointingHand)
+        );
+        assert_eq!(
+            editor.desired_cursor(ext_btn.center(), true, false, workspace, flyout, categories),
+            Some(egui::CursorIcon::PointingHand)
+        );
+
+        // Flyout block -> Grab
+        let first_flyout = editor.flyout.layout.scripts[0].blocks[0].bounds;
+        let flyout_pt = editor.flyout_view(flyout).rect(first_flyout).center();
+        assert_eq!(
+            editor.desired_cursor(flyout_pt, true, true, workspace, flyout, categories),
+            Some(egui::CursorIcon::Grab)
+        );
+
+        // Workspace block body -> Grab; editable number input -> Text
+        let mv_bounds = editor.layout.block("mv").unwrap().bounds;
+        let mv_pt = editor.view(workspace).point(mv_bounds.left_center() + vec2(12.0, 0.0));
+        assert_eq!(
+            editor.desired_cursor(mv_pt, true, false, workspace, flyout, categories),
+            Some(egui::CursorIcon::Grab)
+        );
+        let num_bounds = editor.layout.block("num").unwrap().bounds;
+        let num_pt = editor.view(workspace).rect(num_bounds).center();
+        assert_eq!(
+            editor.desired_cursor(num_pt, true, false, workspace, flyout, categories),
+            Some(egui::CursorIcon::Text)
+        );
+
+        // Active press/drag -> Grabbing
+        editor.press = Some(Press::Block {
+            id: "mv".into(),
+            from_flyout: false,
+            at: mv_pt,
+        });
+        assert_eq!(
+            editor.desired_cursor(mv_pt, true, false, workspace, flyout, categories),
+            Some(egui::CursorIcon::Grabbing)
+        );
+    }
+
+    #[test]
+    fn wp7_pending_select_category_and_ja_category_row_height() {
+        let _locale_guard = LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
+
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut rt = rw_bridge::NullRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(960.0, 520.0));
+        let mut run = |editor: &mut Editor, state: &mut AppState| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.show(ui, state, &mut rt, &theme);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+
+        // Initial English render: single-line 46px category rows
+        run(&mut editor, &mut state);
+        assert_eq!(editor.category_row_height, 46.0);
+
+        // Request "pen" before extension XML arrives -> pending must NOT be dropped yet
+        state.pending_select_category = Some("pen".into());
+        run(&mut editor, &mut state);
+        assert_eq!(state.pending_select_category.as_deref(), Some("pen"));
+
+        // Now deliver Pen extension XML -> auto-scrolls to Pen and clears pending_select_category
+        let pen_xml = r##"<category name="Pen" id="pen" colour="#0FBD8C" secondaryColour="#0DA57A"><block type="pen_clear"></block></category>"##;
+        editor.on_event(&Event::ToolboxUpdate {
+            target: Some("sprite".into()),
+            xml: pen_xml.into(),
+            blocks_json: String::new(),
+        });
+        run(&mut editor, &mut state);
+        assert!(state.pending_select_category.is_none());
+        assert!(editor.flyout_scroll > 0.0);
+
+        // Request "*" for a newly added custom extension with a 2-line wrapped label ->
+        // auto-scrolls once custom_ext appears AND expands `category_row_height` >= 49px.
+        state.pending_select_category = Some("*".into());
+        let custom_xml = format!(
+            "{pen_xml}{}",
+            r##"<category name="Text to Speech" id="custom_ext" colour="#8B5CF6" secondaryColour="#7C3AED"><label text="Hello"></label></category>"##
+        );
+        editor.on_event(&Event::ToolboxUpdate {
+            target: Some("sprite".into()),
+            xml: custom_xml,
+            blocks_json: String::new(),
+        });
+        run(&mut editor, &mut state);
+        assert!(state.pending_select_category.is_none());
+        assert!(editor.last_added_category.is_none());
+        let custom_cat = editor
+            .flyout
+            .categories
+            .iter()
+            .find(|c| c.id == "custom_ext")
+            .unwrap();
+        assert!(
+            editor.flyout_scroll
+                >= (custom_cat.y * START_SCALE)
+                    .min(editor.flyout_limit(Rect::from_min_size(
+                        Pos2::ZERO,
+                        vec2(FLYOUT_WIDTH, screen.height()),
+                    )))
+                    - 1.0
+        );
+        assert!(
+            editor.category_row_height >= 49.0,
+            "wrapped 2-line category label should expand category_row_height >= 49px, got {}",
+            editor.category_row_height
+        );
+        let (cat_rects, _) =
+            editor.category_rects(Rect::from_min_size(Pos2::ZERO, vec2(CATEGORY_WIDTH, screen.height())));
+        assert_eq!(cat_rects[0].height(), editor.category_row_height);
+
         rw_i18n::set_locale_code("en");
     }
 }
