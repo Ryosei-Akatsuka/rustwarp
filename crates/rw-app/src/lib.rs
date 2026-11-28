@@ -1574,17 +1574,12 @@ fn show_player(
     // 出さないので、説明文だけをステージ直下に置く（docs/pixel-parity.md の
     // 「The player capture omits the live featured-project feed」）。
     if pixel_capture {
-        let intro = rw_i18n::t_args(
-            "tw.home.description",
-            "{APP_NAME} is a Scratch mod that compiles projects to JavaScript to make them run really fast. Try it out by inputting a project ID or URL above or choosing a featured project below.",
-            &[("APP_NAME", "RustWarp")],
-        );
-        let intro_style = TextStyle::gui(16.0).line_height(24.0);
-        let intro_layout = text::layout(ui.ctx(), &intro, intro_style, text::Overflow::Wrap(width + 2.0));
-        intro_layout.paint(
-            ui.painter(),
-            pos2(frame.left(), frame.bottom() + 8.0),
-            theme.page_foreground,
+        project_page::pixel_capture_sections(
+            ui,
+            theme,
+            frame.left(),
+            frame.bottom(),
+            width + 2.0,
         );
     } else {
         project_page::probe_begin_frame(ui.ctx());

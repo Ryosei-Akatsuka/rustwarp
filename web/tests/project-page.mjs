@@ -209,7 +209,7 @@ try {
         return page.evaluate(() => JSON.parse(window.__rustwarpProjectPage()));
     };
     const texts = () => page.evaluate(() => window.__rwVerify.fillTexts.map(entry => entry.text));
-    const opened = () => page.evaluate(() => window.__openedUrls.slice());
+    const openedUrls = () => page.evaluate(() => window.__openedUrls.slice());
 
     // =================================================================================
     // 1. Player page (`#<id>` opens the player, like render-interface.jsx isHomepage)
@@ -262,8 +262,33 @@ try {
         'description.jsx:8-39',
     );
 
+    const clearTexts = () => page.evaluate(() => {
+        window.__rwVerify.fillTexts.length = 0;
+        window.__rwVerify.measureTexts.length = 0;
+    });
+    // `FeaturedProjects` starts collapsed behind the "Click to view featured projects."
+    // opener (featured-projects.jsx:19-22,52-70); clicking it mounts StudioView, which
+    // then loads the first studio page.
+    check(
+        'featured projects start collapsed behind the opener',
+        painted.includes('Click to view featured projects.') && probe.cards.length === 0,
+        {painted: painted.filter(t => /featured/i.test(t))},
+        'featured-projects.jsx:52-70 (tw.viewFeaturedProjects)',
+    );
+    await page.mouse.click(
+        probe.featured[0] + probe.featured[2] / 2,
+        probe.featured[1] + probe.featured[3] / 2,
+    );
+    await page.waitForFunction(() => {
+        const data = JSON.parse(window.__rustwarpProjectPage());
+        return data.cards.length > 0;
+    }, null, {timeout: TIMEOUT});
+    const expanded = await page.evaluate(() => JSON.parse(window.__rustwarpProjectPage()));
+    const paintedOpened = await texts();
+
     // Project input geometry: under the stage, 480px column, `.input { font-size: 23px }`.
-    const {stageFrame, projectInput, intro, featured, footerTop, cards} = probe;
+    const {stageFrame, projectInput, intro, featured, footerTop} = probe;
+    const cards = expanded.cards;
     check(
         'project input sits directly under the stage in the 480px column',
         projectInput[0] === stageFrame[0] &&
@@ -303,11 +328,28 @@ try {
     );
     check(
         'featured card titles and authors are painted',
-        FEATURED_TITLES.every(title => painted.includes(title)) &&
-            FEATURED.some(_ => painted.some(text => text.startsWith('by Featured'))),
-        {painted: painted.filter(t => /Parity|Featured/.test(t))},
+        FEATURED_TITLES.every(title => paintedOpened.includes(title)) &&
+            paintedOpened.some(text => text.startsWith('by Featured')),
+        {painted: paintedOpened.filter(t => /Parity|Featured/.test(t))},
         'studioview.js:167-172 + studioview.jsx:20-25',
     );
+
+    // Clicking an `@mention` inside Instructions opens the Scratch profile
+    // (description.jsx:11-18 uses a plain `<a href=...>`).
+    const mention = opened.links.find(entry => entry.url.endsWith('/users/griffpatch/'));
+    check('@mention link rect is inside the description box', Boolean(mention), {links: opened.links});
+    if (mention) {
+        const [rx, ry, rw, rh] = mention.rect;
+        await page.mouse.click(rx + rw / 2, ry + rh / 2);
+        await page.waitForTimeout(300);
+        const urls = await openedUrls();
+        check(
+            '@mention opens https://scratch.mit.edu/users/<name>/',
+            urls.includes('https://scratch.mit.edu/users/griffpatch/'),
+            {urls},
+            'description.jsx:11-18',
+        );
+    }
 
     // =================================================================================
     // 3. Clicking a card loads that project (featured-projects.jsx:43-45 -> setProjectId)

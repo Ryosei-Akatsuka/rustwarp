@@ -30,12 +30,6 @@ use rw_theme::{
     text::{self, Overflow, TextStyle},
 };
 
-/// `scratch-gui playground/interface.css:22` の `a { color: $link-color }` は
-/// `theme.link_color`、`h2 { font-size: 1.5rem }` は `css/typography.css:5-7`。
-/// `.player-only .center` の固定幅は `render-interface.jsx` の
-/// `width: max(480, customStageSize.width) + 2`（stage の 1px ボーダー 2 本ぶん）。
-pub const CENTER_MIN_WIDTH: f32 = 480.0;
-
 /// `.section { margin: 8px 0 8px 0 }`（scratch-gui playground/interface.css:61-63）。
 const SECTION_MARGIN: f32 = 8.0;
 
@@ -161,6 +155,62 @@ pub fn sections(
     featured_projects(ui, state, rt, col_x, y, col_w, theme)
 }
 
+/// `stage-player` のピクセル比較用の簡易描画。
+///
+/// キャプチャはライブの featured feed を出さない（`docs/pixel-parity.md`）ので、
+/// 入力欄（フォーカス枠 + `https://scratch.mit.edu/projects/`）と tooltip、
+/// `tw.home.description` の段落だけを、通常と同じ座標で描く。
+pub fn pixel_capture_sections(
+    ui: &mut Ui,
+    theme: &Theme,
+    col_x: f32,
+    y: f32,
+    col_w: f32,
+) -> f32 {
+    let input = Rect::from_min_size(pos2(col_x, y + SECTION_MARGIN), vec2(col_w, 34.0));
+    // TurboWarp の `<input>` は `outline` を消していないので、Chrome の既定
+    // `outline: -webkit-focus-ring-color auto`（rgba(0,95,204,.…）が付く。
+    // 従来のピクセル比較で使っていた 1px `#005fcc` を維持する。
+    ui.painter().rect_stroke(
+        input,
+        4,
+        Stroke::new(1.0, Color32::from_rgb(0, 95, 204)),
+        StrokeKind::Outside,
+    );
+    text::paint_aligned(
+        ui.painter(),
+        pos2(input.left() + 2.0, input.center().y),
+        Align2::LEFT_CENTER,
+        "https://scratch.mit.edu/projects/",
+        TextStyle::gui(23.0).line_height(32.0),
+        theme.text_primary,
+    );
+    tooltip(
+        ui,
+        theme,
+        input,
+        &rw_i18n::t(
+            "tw.input.tooltip",
+            "Copy and paste a Scratch project link here!",
+        ),
+    );
+
+    let intro = rw_i18n::t_args(
+        "tw.home.description",
+        "{APP_NAME} is a Scratch mod that compiles projects to JavaScript to make them run really fast. Try it out by inputting a project ID or URL above or choosing a featured project below.",
+        &[("APP_NAME", "RustWarp")],
+    );
+    let intro_layout = text::layout(
+        ui.ctx(),
+        &intro,
+        TextStyle::gui(16.0).line_height(24.0),
+        Overflow::Wrap(col_w),
+    );
+    let intro_y = input.bottom() + SECTION_MARGIN;
+    intro_layout.paint(ui.painter(), pos2(col_x, intro_y), theme.page_foreground);
+    intro_y + intro_layout.size.y
+}
+
 // ============================================================================
 // レイアウト検証用フック（`window.__rustwarpProjectPage()`）
 // ============================================================================
@@ -192,6 +242,7 @@ pub struct PageProbe {
 }
 
 impl PageProbe {
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     fn to_json(&self) -> String {
         let rect = |r: &Option<[f32; 4]>| match r {
             Some(v) => serde_json::json!(v),
@@ -310,7 +361,7 @@ pub fn project_input(
     y: f32,
     col_w: f32,
 ) -> f32 {
-    let rect = Rect::from_min_size(pos2(col_x, y + SECTION_MARGIN), vec2(col_w, 34.0));
+    let rect = Rect::from_min_size(pos2(col_x, y), vec2(col_w, 34.0));
     let input_id = egui::Id::unique("tw_player_project_input");
     // `.input { font-size: 23px; line-height: 32px }`（project-input.css:6-8）
     let input_style = TextStyle::gui(23.0).line_height(32.0);
@@ -1206,7 +1257,7 @@ fn featured_projects(
     }
 
     let box_h = if opened { EXPANDED_H } else { COLLAPSED_H };
-    let box_rect = Rect::from_min_size(pos2(col_x, y + SECTION_MARGIN), vec2(col_w, box_h));
+    let box_rect = Rect::from_min_size(pos2(col_x, y), vec2(col_w, box_h));
     let cols = ((col_w / CARD_OUTER_W).floor() as usize).max(1);
 
     if !opened {
@@ -1387,8 +1438,9 @@ fn featured_projects(
     }
 
     probe(|p| p.featured = Some(rect_array(box_rect)));
-    // `.container { margin-bottom: 8px }`（featured-projects.css:3-5）。
-    footer_rect.bottom() + SECTION_MARGIN
+    // `.container { margin-bottom: 8px }`（featured-projects.css:3-5）は
+    // `.footer { margin-top: 10px }`（interface.css:65-69）と相殺され、間隔は 10px。
+    footer_rect.bottom()
 }
 
 /// 1 枚の `.studioview-project`。
