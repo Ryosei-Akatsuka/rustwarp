@@ -92,3 +92,24 @@ node tools/verify/extras/verify_user_regressions.mjs \
 ```
 
 In CI: workflow `Verify`, job `Verify Extras (vreg)` (`.github/workflows/verify.yml`).
+
+## Past fixes and where they are checked
+
+| Fix commit | Bug | Check |
+| --- | --- | --- |
+| `af13cb6` | Inline block field input (focus, caret, commit) | `b10_buffered_input_and_small_stage_info` + `vreg_1_block_field_commit` |
+| `b95214a` | Block geometry / input field geometry | `b6_blocks_i18n_and_define_return` + `vreg_5_define_args_reference` |
+| `22d44c0` | Dropdown anchors tied to menu geometry | `vreg_3_block_dropdown_plain` |
+| `fba4421` / `23865fd` | Searchable dropdown UI (blank search, width, dark checkmark) | `b3_searchable_dropdowns` |
+| `9c96e62` | Filtered `sensing_of` dropdown commit via ArrowDown + Enter | `b6_blocks_i18n_and_define_return` |
+| `40e61be` | Dark-mode sprite card drop-shadow / drag tint | `b12_extra_1_light_blue_and_theme_tokens` (selected card) + `vreg_4_cards_reference_colors` (selected/hover/unselected, light/dark) |
+| `1f72bf2` | Selector item delete/card layout, pixel-snapped block text | `vreg_4_cards_reference_colors` + `verify_zoom_pixeldiff` |
+| `d193b2e` | Sprite-info buffered input blur/Escape, dynamic columns | `b10_buffered_input_and_small_stage_info` |
+| `2af2379` | Grapheme-cluster cursor / IME cancel | `b12_extra_4_textinput_grapheme_cursor_and_ime_escape` |
+| `0ab5776` | Live locale refresh of procedure blocks / toolbox | `vreg_8_locale_live_switch` |
+| `698151b` / `4d72184` | Find-bar UI and Escape routing | `b3_find_bar` (two-step Escape) |
+| `5a3c833` | Find-bar dynamic sizing / empty collapse | `b11x_find_bar_scroll_height` |
+| `eaaa557` | Find-bar fixtures match indexed items | `b11x_find_bar_scroll_height` |
+| `9df613d` (unmerged on `dde28c3`) | Green-flag find result colour + 128px min height | `vreg_6_find_bar_flag_green_min_height` (fails on `dde28c3`) |
+| `35b889b` / `ac1b098` | Zoom-scaled strokes, atlas text, dropdown pill at zoom | `verify_zoom_pixeldiff.mjs` (20-case matrix) |
+| `381d2a5` | Same-frame modifier races, text focus leaks | `b4_extra_4_canvas_mod_shift_f` + `b3_find_bar` |
