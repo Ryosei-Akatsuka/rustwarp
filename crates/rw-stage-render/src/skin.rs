@@ -177,8 +177,12 @@ impl Silhouette {
         }
     }
 
-    /// Nearest-neighbor premultiplied RGBA8 color sample at normalized UV `[u, v]`
-    /// (`scratch-render src/Silhouette.js:196-203`).
+    /// Nearest-neighbor premultiplied RGBA8 color sample at normalized UV `[u, v]` using the
+    /// silhouette's own sampling convention (`scratch-render src/Silhouette.js:196-203`).
+    ///
+    /// This is the *query* convention (touching / color-picking). For rendering use
+    /// [`Silhouette::texel_nearest`] / [`Silhouette::texel_linear`], which follow the GL/wgpu
+    /// sampler convention the shaders actually see.
     pub fn color_at_nearest(&self, uv: [f64; 2]) -> [u8; 4] {
         if self.width == 0 || self.height == 0 || self.color_data.is_empty() {
             return [0, 0, 0, 0];
@@ -196,6 +200,58 @@ impl Silhouette {
         }
         let x = uv[0] * (self.width.saturating_sub(1) as f64);
         let y = uv[1] * (self.height.saturating_sub(1) as f64);
+
+        let x_floor = x.floor();
+        let y_floor = y.floor();
+        let x1_d = x - x_floor;
+        let y1_d = y - y_floor;
+        let x0_d = 1.0 - x1_d;
+        let y0_d = 1.0 - y1_d;
+
+        let xi = x_floor as i32;
+        let yi = y_floor as i32;
+
+        let x0y0 = self.get_color_4b(xi, yi);
+        let x1y0 = self.get_color_4b(xi + 1, yi);
+        let x0y1 = self.get_color_4b(xi, yi + 1);
+        let x1y1 = self.get_color_4b(xi + 1, yi + 1);
+
+        let mut dst = [0u8; 4];
+        for c in 0..4 {
+            let v = (x0y0[c] as f64 * x0_d * y0_d)
+                + (x0y1[c] as f64 * x0_d * y1_d)
+                + (x1y0[c] as f64 * x1_d * y0_d)
+                + (x1y1[c] as f64 * x1_d * y1_d);
+            dst[c] = clamp_u8_round(v);
+        }
+        dst
+    }
+
+    /// Premultiplied RGBA8 sample for `gl.NEAREST` / `wgpu` nearest filtering at normalized UV
+    /// `[u, v]`: texel `floor(u * width)`, clamped to the edge.
+    ///
+    /// The shaders sample `u_skin` with these filters (`scratch-render src/RenderWebGL.js:2184`
+    /// chooses `gl.NEAREST` vs `gl.LINEAR`), and a normalized coordinate `u` covers texel
+    /// `floor(u * width)` — not `floor(u * (width - 1))`, which is the `Silhouette` query
+    /// convention and shifts geometry by up to a whole texel.
+    pub fn texel_nearest(&self, uv: [f64; 2]) -> [u8; 4] {
+        if self.width == 0 || self.height == 0 || self.color_data.is_empty() {
+            return [0, 0, 0, 0];
+        }
+        let x = (uv[0] * self.width as f64).floor() as i32;
+        let y = (uv[1] * self.height as f64).floor() as i32;
+        self.get_color_4b(x, y)
+    }
+
+    /// Premultiplied RGBA8 sample for `gl.LINEAR` / `wgpu` linear filtering at normalized UV
+    /// `[u, v]`: texel space position `u * width - 0.5`, bilinear between the two nearest
+    /// texels, clamped to the edge.
+    pub fn texel_linear(&self, uv: [f64; 2]) -> [u8; 4] {
+        if self.width == 0 || self.height == 0 || self.color_data.is_empty() {
+            return [0, 0, 0, 0];
+        }
+        let x = uv[0] * self.width as f64 - 0.5;
+        let y = uv[1] * self.height as f64 - 0.5;
 
         let x_floor = x.floor();
         let y_floor = y.floor();
@@ -1151,5 +1207,52 @@ impl Skin {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Silhouette;
+
+    /// Two transparent columns then two opaque columns, so edge clamping and texel choice are visible.
+    fn half_opaque() -> Silhouette {
+        let (w, h) = (4u32, 4u32);
+        let mut data = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                if x >= 2 {
+                    let i = ((y * w + x) * 4) as usize;
+                    data[i..i + 4].copy_from_slice(&[200, 40, 10, 255]);
+                }
+            }
+        }
+        let mut sil = Silhouette::new();
+        sil.update(w, h, data, false);
+        sil
+    }
+
+    #[test]
+    fn texel_nearest_uses_the_sampler_convention_not_the_query_convention() {
+        let sil = half_opaque();
+        // Pale only a quarter in: still the transparent texel with the sampler convention.
+        assert_eq!(sil.texel_nearest([0.24, 0.5])[3], 0);
+        // Just past halfway: opaque. The query convention would land on texel 1 here.
+        assert_eq!(sil.texel_nearest([0.5, 0.5])[3], 255);
+        // The silhouette query convention deliberately differs (Silhouette.js:196-203).
+        assert_eq!(sil.color_at_nearest([0.5, 0.5])[3], 0);
+        assert_eq!(sil.color_at_nearest([0.75, 0.5])[3], 255);
+    }
+
+    #[test]
+    fn texel_linear_interpolates_around_texel_centres_and_clamps_to_the_edge() {
+        let sil = half_opaque();
+        // Texel centres are at (n + 0.5) / 4. Between texel 1 (clear) and texel 2 (opaque) the
+        // sample is half-covered.
+        let mid = sil.texel_linear([0.625, 0.5]);
+        assert!((120..=136).contains(&mid[3]), "alpha was {}", mid[3]);
+        // Fully covered interior is exact.
+        assert_eq!(sil.texel_linear([0.9, 0.5]), [200, 40, 10, 255]);
+        // Outside [0, 1] clamps to the edge texel, matching GL_CLAMP_TO_EDGE.
+        assert_eq!(sil.texel_linear([1.4, 0.5]), [200, 40, 10, 255]);
     }
 }

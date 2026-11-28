@@ -1025,9 +1025,9 @@ impl StageRenderer {
                     v = uv[1];
                 }
                 let mut sample = if use_nearest {
-                    silhouette.color_at_nearest([u, v])
+                    silhouette.texel_nearest([u, v])
                 } else {
-                    silhouette.color_at_linear([u, v])
+                    silhouette.texel_linear([u, v])
                 };
                 if enabled_effects != 0 {
                     sample = EffectTransform::transform_color(
@@ -1280,9 +1280,9 @@ impl StageRenderer {
                         v = uv[1];
                     }
                     let mut sample = if use_nearest {
-                        sil.color_at_nearest([u, v])
+                        sil.texel_nearest([u, v])
                     } else {
-                        sil.color_at_linear([u, v])
+                        sil.texel_linear([u, v])
                     };
                     if enabled != 0 {
                         sample = EffectTransform::transform_color(
