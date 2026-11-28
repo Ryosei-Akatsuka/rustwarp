@@ -201,7 +201,7 @@ mod tests {
                 .any(|p| p == [0x57, 0x5e, 0x75, 255])
         );
         let body_bytes =
-            (say.height - 2 * TAIL_HEIGHT as u32 - 4) as usize * say.width as usize * 4;
+            (say.height - 2 * (TAIL_HEIGHT + STROKE) as u32 - 4) as usize * say.width as usize * 4;
         assert_eq!(say.rgba8[..body_bytes], left.rgba8[..body_bytes]);
         assert_ne!(say.rgba8[body_bytes..], left.rgba8[body_bytes..]);
         assert_ne!(say.rgba8[body_bytes..], think.rgba8[body_bytes..]);

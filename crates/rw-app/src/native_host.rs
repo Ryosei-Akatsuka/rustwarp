@@ -64,6 +64,7 @@ pub struct SmokeReport {
     pub stage_height: u32,
     pub rgba_bytes: usize,
     pub non_white_pixels: usize,
+    pub bubble_text_pixels: usize,
     pub steps_executed: u32,
     pub saved_sb3_bytes: usize,
     pub target_count: usize,
@@ -683,8 +684,9 @@ impl DesktopRuntimeState {
 
     fn poll_events(&mut self) -> Vec<Event> {
         let mut out = std::mem::take(&mut self.pending_events);
-        for ev in self.vm.poll() {
-            match &ev {
+        out.extend(self.vm.poll());
+        for ev in &out {
+            match ev {
                 Event::FramerateChanged { fps } if *fps > 0.0 => {
                     self.fps = (fps.round() as u32).clamp(MIN_FPS, MAX_FPS);
                 }
@@ -700,7 +702,6 @@ impl DesktopRuntimeState {
                 }
                 _ => {}
             }
-            out.push(ev);
         }
         out
     }
@@ -716,13 +717,13 @@ impl DesktopRuntimeState {
         popup_open: bool,
         popup_rects: &[[f32; 4]],
     ) {
-        self.input_blocked = modal_open || popup_open;
+        self.input_blocked = modal_open || (popup_open && popup_rects.is_empty());
         self.popup_rects.clear();
         self.popup_rects.extend_from_slice(popup_rects);
     }
 
     fn is_point_blocked_by_popup(&self, x: f32, y: f32) -> bool {
-        if self.input_blocked && self.popup_rects.is_empty() {
+        if self.input_blocked {
             return true;
         }
         self.popup_rects
@@ -851,6 +852,14 @@ impl Runtime for DesktopNativeRuntime {
 impl DesktopRuntimeHandle {
     pub fn load_sb3_file(&self, path: &Path) -> Result<(), String> {
         self.inner.borrow_mut().load_sb3_file(path)
+    }
+
+    pub fn report_project_load_error(&self, message: String) {
+        self.inner.borrow_mut().pending_events.push(Event::ProjectLoadError {
+            kind: ProjectLoadErrorKind::Invalid,
+            message,
+            more_url: None,
+        });
     }
 
     pub fn load_default_project(&self) -> Result<(), String> {
@@ -1129,6 +1138,7 @@ pub fn run_smoke_sb3(path: Option<&Path>, realtime_audio: bool) -> Result<SmokeR
         return Err("No target snapshot after project load".into());
     };
     let target_count = targets.len();
+    let mut costume_asset_loaded = false;
     let mut costume_bytes = 0;
     let mut sound_frames = 0;
     if let Some(sprite) = targets.iter().find(|target| !target.is_stage) {
@@ -1150,6 +1160,9 @@ pub fn run_smoke_sb3(path: Option<&Path>, realtime_audio: bool) -> Result<SmokeR
         }
         for event in rt.poll() {
             match event {
+                Event::CostumeAsset { data_url, .. } => {
+                    costume_asset_loaded = !data_url.is_empty();
+                }
                 Event::CostumeThumbnail { png, .. } => costume_bytes = png.len(),
                 Event::SoundData { samples, .. } => sound_frames = samples.len(),
                 Event::Error { message, .. } => return Err(message),
@@ -1187,12 +1200,11 @@ pub fn run_smoke_sb3(path: Option<&Path>, realtime_audio: bool) -> Result<SmokeR
             rgba.len()
         ));
     }
-    let non_white_pixels = rgba
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .filter(|pixel| pixel[..3] != [255; 3])
-        .count();
+    let pixels = rgba.as_chunks::<4>().0;
+    let non_white_pixels = pixels.iter().filter(|pixel| pixel[..3] != [255; 3]).count();
+    // The default bubble's text color from scratch-render/src/TextBubbleSkin.js.
+    let bubble_text_pixels = pixels.iter().filter(|pixel| pixel[..3] == [0x57, 0x5e, 0x75]).count();
+    let bitmap_visible = pixels.iter().any(|pixel| pixel[..3] == [180, 30, 215]);
     let (audio_mode, nonzero_mix_samples) = rt.with_state_mut(|st| {
         let audio = st.vm.audio_engine_mut();
         if realtime_audio {
@@ -1241,13 +1253,16 @@ pub fn run_smoke_sb3(path: Option<&Path>, realtime_audio: bool) -> Result<SmokeR
             .iter()
             .any(|event| matches!(event, Event::RunningChanged { running: true }))
             && stopped
+            && bitmap_visible
+            && bubble_text_pixels > 0
             && monitor_count == 1
+            && costume_asset_loaded
             && costume_bytes > 0
             && sound_frames == crate::native_smoke_fixture::SOUND_FRAMES as usize
             && (realtime_audio || nonzero_mix_samples > 0))
     {
         return Err(format!(
-            "Built-in smoke project did not exercise every path (stopped={stopped}, monitors={monitor_count}, costume_bytes={costume_bytes}, sound_frames={sound_frames}, nonzero_mix_samples={nonzero_mix_samples})"
+            "Built-in smoke project did not exercise every path (stopped={stopped}, bitmap_visible={bitmap_visible}, bubble_text_pixels={bubble_text_pixels}, monitors={monitor_count}, costume_asset_loaded={costume_asset_loaded}, costume_bytes={costume_bytes}, sound_frames={sound_frames}, nonzero_mix_samples={nonzero_mix_samples})"
         ));
     }
 
@@ -1257,6 +1272,7 @@ pub fn run_smoke_sb3(path: Option<&Path>, realtime_audio: bool) -> Result<SmokeR
         stage_height: h,
         rgba_bytes: rgba.len(),
         non_white_pixels,
+        bubble_text_pixels,
         steps_executed,
         saved_sb3_bytes: saved.len(),
         target_count,

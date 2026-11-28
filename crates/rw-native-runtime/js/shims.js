@@ -1067,9 +1067,9 @@
             Object.assign(this, image);
         }
         toDataURL() {
-            const png = g.__rw_encode_png(this.data, this.width, this.height);
-            if (!png) throw new Error('Could not encode bitmap costume as PNG');
-            return 'data:image/png;base64,' + g.__rw_b64_encode(png);
+            const url = g.__rw_encode_png_data_url(this.data, this.width, this.height);
+            if (!url) throw new Error('Could not encode bitmap costume as PNG');
+            return url;
         }
     }
     g.HTMLCanvasElement = NativeBitmapCanvas;
@@ -1080,7 +1080,9 @@
             return new NativeBitmapCanvas({width, height, data: resized.data});
         }
         convertDataURIToBinary(dataUrl) {
-            return g.__rw_b64_decode(dataUrl.slice(dataUrl.indexOf(',') + 1));
+            const bytes = g.__rw_decode_data_url(dataUrl);
+            if (!bytes) throw new Error('Could not decode bitmap data URL');
+            return bytes;
         }
     }
 

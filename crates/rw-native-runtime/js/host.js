@@ -328,9 +328,14 @@
         case 'setTurboMode':
             vm.setTurboMode(Boolean(cmd.enabled));
             break;
-        case 'setFramerate':
-            vm.setFramerate(Number(cmd.fps));
+        case 'setFramerate': {
+            const fps = Number(cmd.fps);
+            vm.setFramerate(fps);
+            // The native shell owns the tick loop, so frameLoop.start() never
+            // sets the sequencer's time budget.
+            runtime.currentStepTime = 1000 / (fps || 60);
             break;
+        }
         case 'setInterpolation':
             vm.setInterpolation(Boolean(cmd.enabled));
             break;

@@ -106,9 +106,11 @@ mod desktop {
                                     "[rustwarp] failed to load CLI project '{}': {err}",
                                     path.display()
                                 );
+                                handle.report_project_load_error(err);
                             }
                         } else if let Err(err) = handle.load_default_project() {
                             log::warn!("[rustwarp] failed to load default project: {err}");
+                            handle.report_project_load_error(err);
                         }
                         rw_bridge::install_next_runtime(Box::new(rt));
                         stage_presenter =
@@ -196,11 +198,12 @@ mod desktop {
             match run_smoke_sb3(smoke_target.as_deref(), cli.smoke_audio_output) {
                 Ok(report) => {
                     println!(
-                        "smoke-sb3 OK: stage={}x{} rgba={}B non_white_px={} steps={} targets={} saved_sb3={}B monitors={} costume_bytes={} sound_frames={} nonzero_mix_samples={} audio={} stopped={}",
+                        "smoke-sb3 OK: stage={}x{} rgba={}B non_white_px={} bubble_text_px={} steps={} targets={} saved_sb3={}B monitors={} costume_bytes={} sound_frames={} nonzero_mix_samples={} audio={} stopped={}",
                         report.stage_width,
                         report.stage_height,
                         report.rgba_bytes,
                         report.non_white_pixels,
+                        report.bubble_text_pixels,
                         report.steps_executed,
                         report.target_count,
                         report.saved_sb3_bytes,

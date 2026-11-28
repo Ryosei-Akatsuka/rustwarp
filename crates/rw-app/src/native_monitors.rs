@@ -124,7 +124,10 @@ impl StageMonitors {
         };
         let theme = Theme::new(mode, Default::default(), Default::default());
         let (width, height) = layout.stage_size();
-        let scale = vec2(stage.width() / width as f32, stage.height() / height as f32);
+        let scale = vec2(
+            stage.width() / width.max(1.0) as f32,
+            stage.height() / height.max(1.0) as f32,
+        );
         let font_scale = scale.x.min(scale.y);
         let mut shapes = Vec::new();
         let removed: Vec<_> = layout

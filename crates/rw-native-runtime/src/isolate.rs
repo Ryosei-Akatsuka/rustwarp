@@ -97,7 +97,7 @@ impl V8Host {
     pub fn new(audio: NativeAudioEngine, realtime: bool) -> Result<Self, NativeError> {
         ensure_v8_initialized();
 
-        let headless_audio_tick = (realtime && !audio.is_hardware_active()).then(Instant::now);
+        let silent_realtime_audio = realtime && !audio.is_hardware_active();
         let state = Rc::new(RefCell::new(HostState::new()));
         let mut isolate = v8::Isolate::new(v8::CreateParams::default());
         isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
@@ -140,7 +140,7 @@ impl V8Host {
             isolate,
             context: context_global,
             state,
-            headless_audio_tick,
+            headless_audio_tick: silent_realtime_audio.then(Instant::now),
         })
     }
 
@@ -192,6 +192,7 @@ impl V8Host {
 
     /// Send a serialized `rw_core::Command` JSON payload into the JS host.
     pub fn send_command_json(&mut self, json: &str) -> Result<(), NativeError> {
+        self.advance_headless_audio();
         let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
         let scope = &mut scope.init();
         let context = v8::Local::new(scope, &self.context);
@@ -750,5 +751,25 @@ fn cb_random_bytes(
             backing[offset + i].set(b);
             i += 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rw_native_audio::DecodedSound;
+
+    #[test]
+    fn realtime_audio_without_a_device_completes_voices_on_pump() {
+        let audio = NativeAudioEngine::new_headless(8_000);
+        let mut host = V8Host::new(audio, true).unwrap();
+        let audio = host.audio_engine_mut();
+        audio.register_decoded_sound("short", DecodedSound::from_mono(8_000, vec![0.5; 80]));
+        let voice = audio.play_sound("short", "target").unwrap();
+        assert!(audio.is_voice_playing(voice));
+
+        std::thread::sleep(Duration::from_millis(20));
+        host.pump().unwrap();
+        assert!(!host.audio_engine().is_voice_playing(voice));
     }
 }

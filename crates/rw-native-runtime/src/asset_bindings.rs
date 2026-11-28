@@ -2,6 +2,8 @@
 
 use std::io::Cursor;
 
+use base64::{Engine, engine::general_purpose::STANDARD as BASE64};
+
 use image::imageops::{self, FilterType};
 use image::{ColorType, ImageEncoder, ImageReader, RgbaImage, codecs::png::PngEncoder};
 use rw_core::Event;
@@ -16,7 +18,13 @@ pub(crate) fn register(
 ) {
     bind_fn(scope, global, "__rw_decode_bitmap", decode_bitmap);
     bind_fn(scope, global, "__rw_resize_bitmap", resize_bitmap);
-    bind_fn(scope, global, "__rw_encode_png", encode_png);
+    bind_fn(
+        scope,
+        global,
+        "__rw_encode_png_data_url",
+        encode_png_data_url,
+    );
+    bind_fn(scope, global, "__rw_decode_data_url", decode_data_url);
     bind_fn(scope, global, "__rw_emit_thumbnail", emit_thumbnail);
     bind_fn(scope, global, "__rw_emit_sound_data", emit_sound_data);
     bind_fn(scope, global, "__rw_emit_project_saved", emit_project_saved);
@@ -134,16 +142,34 @@ fn resize_bitmap(
     }
 }
 
-fn encode_png(
+fn encode_png_data_url(
     scope: &mut v8::PinScope<'_, '_>,
     args: v8::FunctionCallbackArguments,
     mut rv: v8::ReturnValue,
 ) {
     if let Some(img) = bitmap_from_args(scope, &args)
         && let Ok(encoded) = png(&img)
-        && let Some(arr) = byte_array(scope, encoded)
     {
-        rv.set(arr.into());
+        let url = format!("data:image/png;base64,{}", BASE64.encode(encoded));
+        if let Some(url) = v8::String::new(scope, &url) {
+            rv.set(url.into());
+        }
+    }
+}
+
+fn decode_data_url(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let url = args.get(0).to_rust_string_lossy(scope);
+    if let Some((prefix, payload)) = url.split_once(',')
+        && prefix.starts_with("data:")
+        && prefix.ends_with(";base64")
+        && let Ok(decoded) = BASE64.decode(payload)
+        && let Some(array) = byte_array(scope, decoded)
+    {
+        rv.set(array.into());
     }
 }
 

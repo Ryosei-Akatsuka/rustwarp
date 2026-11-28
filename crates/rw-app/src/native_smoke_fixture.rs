@@ -8,6 +8,8 @@ pub(crate) const SAMPLE_RATE: u32 = 8_000;
 pub(crate) const SOUND_FRAMES: u32 = SAMPLE_RATE / 4;
 
 // An opaque 8x8 purple PNG.
+const BITMAP_ID: &str = "9915879f2ea1ebd36bdd473cd1d32da7";
+const SOUND_ID: &str = "9ec6b7a357a644e18f84d0f16d12da47";
 const BITMAP: &[u8] = &[
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 8, 0, 0, 0, 8, 8, 6, 0,
     0, 0, 196, 15, 190, 139, 0, 0, 0, 19, 73, 68, 65, 84, 120, 156, 99, 216, 34, 119, 253, 63, 62,
@@ -44,10 +46,10 @@ fn block(opcode: &str, parent: &str, next: Option<&str>, inputs: Value) -> Value
 pub(crate) fn build() -> Result<Vec<u8>, String> {
     let mut project =
         Sb3Project::from_zip_bytes(&build_pen_motion_sb3()).map_err(|e| e.to_string())?;
-    project.assets.insert("smoke-tone.wav".into(), test_wav());
-    project
-        .assets
-        .insert("smoke-bitmap.png".into(), BITMAP.to_vec());
+    let sound_name = format!("{SOUND_ID}.wav");
+    let bitmap_name = format!("{BITMAP_ID}.png");
+    project.assets.insert(sound_name.clone(), test_wav());
+    project.assets.insert(bitmap_name.clone(), BITMAP.to_vec());
     let sprite = &mut project.project_json["targets"][1];
     let blocks = &mut sprite["blocks"];
     blocks["pen_up"]["next"] = json!("say");
@@ -66,9 +68,10 @@ pub(crate) fn build() -> Result<Vec<u8>, String> {
     blocks["sound-menu"] = json!({"opcode": "sound_sounds_menu", "parent": "play", "next": null,
         "inputs": {}, "fields": {"SOUND_MENU": ["Tone", null]}, "shadow": true, "topLevel": false});
     blocks["loop"] = block("control_forever", "play", None, json!({}));
-    sprite["sounds"] = json!([{"assetId": "smoke-tone", "name": "Tone", "dataFormat": "wav", "md5ext": "smoke-tone.wav"}]);
+    sprite["sounds"] =
+        json!([{"assetId": SOUND_ID, "name": "Tone", "dataFormat": "wav", "md5ext": sound_name}]);
     sprite["costumes"][0] = json!({
-        "assetId": "smoke-bitmap", "name": "Square", "dataFormat": "png", "md5ext": "smoke-bitmap.png",
+        "assetId": BITMAP_ID, "name": "Square", "dataFormat": "png", "md5ext": bitmap_name,
         "bitmapResolution": 1, "rotationCenterX": 4, "rotationCenterY": 4
     });
     project.project_json["targets"][0]["variables"] = json!({"score": ["score", 42]});
