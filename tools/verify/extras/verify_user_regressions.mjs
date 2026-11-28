@@ -518,6 +518,13 @@ async function measureCards(page, theme) {
     await page.waitForTimeout(350);
     const spriteUnselected = stats(await capture(`cards_${theme}_sprite_unselected`));
 
+    // Re-select Sprite1 so the costume/sound tabs show its assets (the Stage has one backdrop and
+    // no sounds, which would make the tile counts meaningless).
+    await page.mouse.click(835, 600);
+    await waitForFrames(page, 6);
+    await page.mouse.move(500, 300);
+    await page.waitForTimeout(300);
+
     const assetStats = png => ({
         white: countColor(png, ASSET_SELECTOR_RECT, white, 3),
         accent: countColor(png, ASSET_SELECTOR_RECT, ACCENT_RED, accentTol),
