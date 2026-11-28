@@ -2317,19 +2317,6 @@ fn web_options() -> eframe::WebOptions {
     // paint and the frames after it responsive on software GPU runners.
     options.wgpu_options.surface = egui_wgpu::SurfaceConfig::LOW_LATENCY;
     if let egui_wgpu::WgpuSetup::CreateNew(ref mut create_new) = options.wgpu_options.wgpu_setup {
-        // Render the editor canvas through WebGL2 rather than WebGPU.
-        //
-        // The stage (`scratch-render`) already owns a WebGL2 context, so this makes
-        // both canvases share one GPU API and one driver-side device instead of
-        // initializing Dawn's WebGPU stack next to it. In production the WebGPU
-        // stack cost ~450 ms of first-frame present time on both cold and warm loads
-        // (docs/perf.md §9), and it is the only GPU work TurboWarp does not also do.
-        // The UI only needs textured quads and simple vertex-colour geometry, both of
-        // which WebGL2 handles identically; `?webgpu=1` keeps the previous path for
-        // diagnostics.
-        if !web_requests_webgpu() {
-            create_new.instance_descriptor.backends = wgpu::Backends::GL;
-        }
         create_new.device_descriptor = std::sync::Arc::new(|adapter| {
             let base_limits = if adapter.get_info().backend == wgpu::Backend::Gl {
                 wgpu::Limits::downlevel_webgl2_defaults()
@@ -2348,19 +2335,6 @@ fn web_options() -> eframe::WebOptions {
         });
     }
     options
-}
-
-/// `?webgpu=1` selects the WebGPU backend instead of WebGL2.
-#[cfg(target_arch = "wasm32")]
-fn web_requests_webgpu() -> bool {
-    web_sys::window()
-        .and_then(|window| window.location().search().ok())
-        .is_some_and(|search| {
-            search
-                .trim_start_matches('?')
-                .split('&')
-                .any(|pair| pair == "webgpu=1")
-        })
 }
 
 /// Kick the browser's GPU stack before the first egui pass.
