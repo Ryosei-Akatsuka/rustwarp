@@ -335,6 +335,8 @@ pub struct Editor {
     flyout_report_map: BTreeMap<Id, Id>,
     last_motion_xy: Option<(i32, i32)>,
     pending_alerts: Vec<String>,
+    /// Per-device-pixel coverage of the category bubble disc (see `widgets::BubbleRaster`).
+    bubble_raster: widgets::BubbleRaster,
 }
 
 impl Default for Editor {
@@ -437,6 +439,7 @@ impl Editor {
             flyout_report_map: BTreeMap::new(),
             last_motion_xy: None,
             pending_alerts: Vec::new(),
+            bubble_raster: widgets::BubbleRaster::default(),
         }
     }
 
