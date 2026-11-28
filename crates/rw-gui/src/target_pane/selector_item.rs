@@ -44,6 +44,107 @@ pub fn draw(
     draw_with_thumbnail_limit(ui, painter, rect, id, options, theme, Some(32.0))
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CardColors {
+    fill: Color32,
+    border: Color32,
+    glow: Option<Color32>,
+    info_bg: Option<Color32>,
+    label_color: Color32,
+    detail_color: Color32,
+    number_color: Color32,
+    thumbnail_shadow: Option<Color32>,
+}
+
+/// 4-pass 1px offset tint approximating CSS `drop-shadow(0px 0px 2px $ui-black-transparent)`.
+/// Uses `theme.ui_black_transparent` (`rgba(0,0,0,0.15)` in Light, `#ffffff26` in Dark).
+fn thumbnail_shadow_tint(theme: &Theme) -> Color32 {
+    black_transparent(theme).gamma_multiply(0.5)
+}
+
+/// Resolve TurboWarp CSS colors for `.sprite-selector-item` (`sprite-selector-item.css`).
+///
+/// - Unselected: transparent background (shows parent `$ui-secondary` / `$ui-tertiary`),
+///   `2px solid $ui-black-transparent`, text `$text-primary`.
+/// - Selected: `$ui-white` card fill (`#FFFFFF` light / `#111111` dark per `dark.js`),
+///   `2px solid $looks-secondary`, outer 4px `$looks-transparent` ring, footer `$looks-secondary`,
+///   footer text `#ffffff` (`Color32::WHITE`) in both Light and Dark themes.
+/// - Hovered: `hover_fill.unwrap_or($ui-white)`, `2px solid $looks-secondary`.
+/// - Selected/hovered image: `drop-shadow(0px 0px 2px $ui-black-transparent)`.
+fn card_colors(
+    selected: bool,
+    hovered: bool,
+    hover_fill: Option<Color32>,
+    theme: &Theme,
+) -> CardColors {
+    let fill = if selected {
+        theme.ui_white
+    } else if hovered {
+        hover_fill.unwrap_or(theme.ui_white)
+    } else {
+        Color32::TRANSPARENT
+    };
+    let border = if selected || hovered {
+        theme.looks_secondary
+    } else {
+        black_transparent(theme)
+    };
+    let label_color = if selected {
+        Color32::WHITE
+    } else {
+        theme.text_primary
+    };
+    CardColors {
+        fill,
+        border,
+        glow: selected.then(|| looks_transparent(theme)),
+        info_bg: selected.then_some(theme.looks_secondary),
+        label_color,
+        detail_color: label_color,
+        number_color: theme.text_primary,
+        thumbnail_shadow: (selected || hovered).then(|| thumbnail_shadow_tint(theme)),
+    }
+}
+
+fn paint_thumbnail(
+    painter: &egui::Painter,
+    rect: Rect,
+    source: ImageSource<'static>,
+    shadow_tint: Option<Color32>,
+) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let image = egui::Image::new(source);
+    match image.load_for_size(painter.ctx(), rect.size()) {
+        Ok(egui::load::TexturePoll::Ready { texture }) => {
+            if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
+                return;
+            }
+            let scale = (rect.width() / texture.size.x)
+                .min(rect.height() / texture.size.y)
+                .min(1.0);
+            let dst = Rect::from_center_size(rect.center(), texture.size * scale);
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            if let Some(tint) = shadow_tint {
+                for offset in [
+                    Vec2::new(-1.0, 0.0),
+                    Vec2::new(1.0, 0.0),
+                    Vec2::new(0.0, -1.0),
+                    Vec2::new(0.0, 1.0),
+                ] {
+                    painter.image(texture.id, dst.translate(offset), uv, tint);
+                }
+            }
+            painter.image(texture.id, dst, uv, Color32::WHITE);
+        }
+        Ok(egui::load::TexturePoll::Pending { .. }) => {
+            painter.ctx().request_repaint();
+        }
+        Err(_) => {}
+    }
+}
+
 pub(crate) fn draw_with_thumbnail_limit(
     ui: &mut Ui,
     painter: &egui::Painter,
@@ -60,28 +161,14 @@ pub(crate) fn draw_with_thumbnail_limit(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
+    let colors = card_colors(selected, hovered, options.hover_fill, theme);
+
     // 選択時の外側 4px のリング
-    if selected {
-        painter.rect_filled(
-            rect.expand(4.0),
-            CornerRadius::same(12),
-            looks_transparent(theme),
-        );
+    if let Some(glow) = colors.glow {
+        painter.rect_filled(rect.expand(4.0), CornerRadius::same(12), glow);
     }
 
-    let fill = if selected {
-        theme.ui_white
-    } else if hovered {
-        options.hover_fill.unwrap_or(theme.ui_white)
-    } else {
-        Color32::TRANSPARENT
-    };
-    let border = if selected || hovered {
-        theme.looks_secondary
-    } else {
-        black_transparent(theme)
-    };
-    painter.rect_filled(rect, 8.0, fill);
+    painter.rect_filled(rect, 8.0, colors.fill);
     if let Some(tint) = options.background_tint {
         painter.rect_filled(rect, 8.0, tint);
     }
@@ -116,18 +203,9 @@ pub(crate) fn draw_with_thumbnail_limit(
             }
         }
     } else if let Some(source) = options.thumbnail.clone() {
-        if image_rect.width() > 0.0 && image_rect.height() > 0.0 {
-            widgets::paint_image_contained_with_shadow(
-                painter,
-                image_rect,
-                source,
-                selected || hovered,
-            );
-        }
+        paint_thumbnail(painter, image_rect, source, colors.thumbnail_shadow);
     } else if let Some(placeholder) = options.placeholder.clone() {
-        if image_rect.width() > 0.0 && image_rect.height() > 0.0 {
-            widgets::paint_image_contained_in(painter, image_rect, placeholder);
-        }
+        paint_thumbnail(painter, image_rect, placeholder, colors.thumbnail_shadow);
     } else {
         // サムネイルが届くまでのプレースホルダー。
         let ph = Rect::from_center_size(
@@ -138,7 +216,7 @@ pub(crate) fn draw_with_thumbnail_limit(
     }
 
     // 情報行（下部の角丸と 2px 外枠の間に白の AA 隙間が出ないよう 1px 重ねて塗る）
-    if selected {
+    if let Some(info_bg) = colors.info_bg {
         let info_fill = Rect::from_min_max(
             Pos2::new(rect.left() + 1.0, image_area.bottom()),
             Pos2::new(rect.right() - 1.0, rect.bottom() - 1.0),
@@ -151,16 +229,11 @@ pub(crate) fn draw_with_thumbnail_limit(
                 sw: 7,
                 se: 7,
             },
-            theme.looks_secondary,
+            info_bg,
         );
     }
-    painter.rect_stroke(rect, 8.0, Stroke::new(2.0, border), StrokeKind::Inside);
+    painter.rect_stroke(rect, 8.0, Stroke::new(2.0, colors.border), StrokeKind::Inside);
 
-    let text_color = if selected {
-        Color32::WHITE
-    } else {
-        theme.text_primary
-    };
     let padding = 4.0;
     let name_rect = Rect::from_min_max(
         Pos2::new(info_area.left() + padding, info_area.top() + padding),
@@ -171,31 +244,54 @@ pub(crate) fn draw_with_thumbnail_limit(
             name_rect.min,
             Pos2::new(name_rect.right(), name_rect.top() + 12.0),
         );
-        draw_text_truncated(painter, name_line, options.name, 10.0, text_color, false);
+        draw_text_truncated(
+            painter,
+            name_line,
+            options.name,
+            10.0,
+            colors.label_color,
+            false,
+        );
         let detail_line = Rect::from_min_max(
             Pos2::new(name_rect.left(), name_line.bottom() + 2.0),
             Pos2::new(name_rect.right(), name_line.bottom() + 12.0),
         );
-        let detail_color = if selected {
-            Color32::WHITE
-        } else {
-            theme.text_primary
-        };
-        draw_text_truncated(painter, detail_line, details, 8.0, detail_color, false);
+        draw_text_truncated(
+            painter,
+            detail_line,
+            details,
+            8.0,
+            colors.detail_color,
+            false,
+        );
     } else {
-        draw_text_truncated(painter, name_rect, options.name, 10.0, text_color, false);
+        draw_text_truncated(
+            painter,
+            name_rect,
+            options.name,
+            10.0,
+            colors.label_color,
+            false,
+        );
     }
 
     let rtl = rw_i18n::is_rtl();
     // 番号（アセット一覧のみ）。LTR は左上、RTL は右上（`[dir="rtl"] .number { right: 0.25rem }`）。
     if let Some(number) = options.number {
-        let number_color = theme.text_primary;
         let (pos, align) = if rtl {
             (Pos2::new(rect.right() - 4.4, rect.top() + 2.4), Align2::RIGHT_TOP)
         } else {
             (Pos2::new(rect.left() + 4.4, rect.top() + 2.4), Align2::LEFT_TOP)
         };
-        draw_text(painter, pos, align, &number.to_string(), 10.0, number_color, true);
+        draw_text(
+            painter,
+            pos,
+            align,
+            &number.to_string(),
+            10.0,
+            colors.number_color,
+            true,
+        );
     }
 
     // 削除ボタン（選択中だけ。padding box 基準で `top: -0.625rem (-10px)`、
@@ -234,5 +330,138 @@ pub(crate) fn draw_with_thumbnail_limit(
     ItemResponse {
         response,
         delete_clicked,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rw_theme::{Accent, Mode, Theme, blocks::BlockTheme};
+
+    #[test]
+    fn dark_and_light_selected_card_colors_match_turbowarp() {
+        for mode in [Mode::Light, Mode::Dark] {
+            for accent in [Accent::Red, Accent::Blue, Accent::Purple, Accent::Rainbow] {
+                let theme = Theme::new(mode, accent, BlockTheme::Three);
+                let sel = card_colors(true, false, None, &theme);
+
+                // `.sprite-selector-item.is-selected { background: $ui-white; }`
+                // Light: #FFFFFF, Dark: #111111 (`dark.js:14`).
+                assert_eq!(sel.fill, theme.ui_white);
+                let expected_bg = match mode {
+                    Mode::Light => Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                    Mode::Dark => Color32::from_rgb(0x11, 0x11, 0x11),
+                };
+                assert_eq!(sel.fill, expected_bg);
+
+                // `.is-selected .sprite-info { background: $looks-secondary; color: #ffffff; }`
+                // Footer label & detail text MUST always be white, never `theme.ui_white` (#111111).
+                assert_eq!(sel.info_bg, Some(theme.looks_secondary));
+                assert_eq!(sel.label_color, Color32::WHITE);
+                assert_eq!(sel.detail_color, Color32::WHITE);
+
+                // Selected border + outer 4px glow ring.
+                assert_eq!(sel.border, theme.looks_secondary);
+                assert_eq!(sel.glow, Some(theme.looks_transparent));
+
+                // `.is-selected .sprite-image { filter: drop-shadow(0 0 2px $ui-black-transparent); }`
+                let shadow = sel.thumbnail_shadow.expect("selected card has drop-shadow");
+                assert_eq!(shadow, theme.ui_black_transparent.gamma_multiply(0.5));
+                match mode {
+                    Mode::Light => assert_eq!(shadow, Color32::from_rgba_premultiplied(0, 0, 0, 19)),
+                    Mode::Dark => {
+                        assert_eq!(shadow, Color32::from_rgba_premultiplied(19, 19, 19, 19))
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unselected_and_hovered_card_colors_match_turbowarp() {
+        for mode in [Mode::Light, Mode::Dark] {
+            let theme = Theme::new(mode, Accent::Red, BlockTheme::Three);
+
+            // Unselected: transparent fill lets parent `$ui-secondary` / `$ui-tertiary` show through.
+            let idle = card_colors(false, false, None, &theme);
+            assert_eq!(idle.fill, Color32::TRANSPARENT);
+            assert_eq!(idle.border, theme.ui_black_transparent);
+            assert_eq!(idle.glow, None);
+            assert_eq!(idle.info_bg, None);
+            assert_eq!(idle.label_color, theme.text_primary);
+            assert_eq!(idle.detail_color, theme.text_primary);
+            assert_eq!(idle.thumbnail_shadow, None);
+
+            // Hovered: `$ui-white` fill (or custom `hover_fill`), `$looks-secondary` border + shadow.
+            let hov = card_colors(false, true, None, &theme);
+            assert_eq!(hov.fill, theme.ui_white);
+            assert_eq!(hov.border, theme.looks_secondary);
+            assert_eq!(hov.glow, None);
+            assert_eq!(hov.info_bg, None);
+            assert_eq!(hov.label_color, theme.text_primary);
+            assert!(hov.thumbnail_shadow.is_some());
+
+            let custom_fill = theme.ui_primary;
+            let hov_override = card_colors(false, true, Some(custom_fill), &theme);
+            assert_eq!(hov_override.fill, custom_fill);
+        }
+    }
+
+    #[test]
+    fn draw_selected_dark_card_paints_white_label_and_themed_card_fill() {
+        let ctx = egui::Context::default();
+        let theme = Theme::new(Mode::Dark, Accent::Red, BlockTheme::Three);
+        let card_rect = Rect::from_min_size(Pos2::new(16.0, 16.0), Vec2::new(70.0, 64.0));
+
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui.painter().clone();
+            let options = ItemOptions {
+                name: "Intro",
+                details: None,
+                number: None,
+                selected: true,
+                show_delete: true,
+                thumbnail: None,
+                placeholder: None,
+                background_tint: None,
+                collage: None,
+                hover_fill: None,
+            };
+            let _ = draw(
+                ui,
+                &painter,
+                card_rect,
+                egui::Id::unique("test_dark_sprite_card"),
+                &options,
+                &theme,
+            );
+        });
+        output.textures_delta.clear();
+
+        let mut saw_card_fill = false;
+        let mut saw_footer_fill = false;
+        let mut saw_white_label = false;
+        for clipped in &output.shapes {
+            if let egui::Shape::Rect(r) = &clipped.shape {
+                if r.fill == Color32::from_rgb(0x11, 0x11, 0x11) && r.rect == card_rect {
+                    saw_card_fill = true;
+                }
+                if r.fill == theme.looks_secondary && r.rect.bottom() > card_rect.center().y {
+                    saw_footer_fill = true;
+                }
+            } else if let egui::Shape::Text(t) = &clipped.shape
+                && t.galley.text() == "Intro"
+            {
+                assert_eq!(
+                    t.fallback_color,
+                    Color32::WHITE,
+                    "selected dark-mode sprite label must be white"
+                );
+                saw_white_label = true;
+            }
+        }
+        assert!(saw_card_fill, "expected #111111 ($ui-white) dark card fill");
+        assert!(saw_footer_fill, "expected $looks-secondary selected footer fill");
+        assert!(saw_white_label, "expected white \"Intro\" text shape");
     }
 }

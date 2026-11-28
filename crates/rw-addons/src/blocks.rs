@@ -2,7 +2,15 @@
 
 use std::collections::BTreeSet;
 
-use egui::{Color32, Context, Id, Key, Modifiers, Pos2, Rect, RichText, TextEdit, Ui, pos2, vec2};
+use egui::{
+    Color32, Context, CornerRadius, Id, Key, Modifiers, Pos2, Rect, RichText, Shadow, Stroke,
+    StrokeKind, TextEdit, Ui, pos2, vec2,
+};
+use rw_theme::{
+    Mode, TextInput, Theme,
+    blocks::BlockTheme,
+    text::{self, Overflow, TextStyle, Weight},
+};
 use serde_json::json;
 
 use crate::{Addons, SettingsStore};
@@ -28,17 +36,90 @@ pub enum FindKind {
     Sprite,
 }
 
+#[derive(Clone, Copy, Debug)]
+struct FindRowColors {
+    text: Color32,
+    hover_bg: Color32,
+    hover_text: Color32,
+}
+
 impl FindKind {
-    fn color(self) -> Color32 {
+    fn category_key(self) -> &'static str {
         match self {
-            Self::Event | Self::Broadcast => Color32::from_rgb(0xFF, 0xBF, 0x00),
-            Self::Define => Color32::from_rgb(0xFF, 0x66, 0x80),
-            Self::Variable => Color32::from_rgb(0xFF, 0x8C, 0x1A),
-            Self::List => Color32::from_rgb(0xFF, 0x66, 0x1A),
-            Self::Block => Color32::from_rgb(0x4C, 0x97, 0xFF),
-            Self::Costume => Color32::from_rgb(0x99, 0x66, 0xFF),
-            Self::Sound => Color32::from_rgb(0xCF, 0x63, 0xCF),
-            Self::Sprite => Color32::from_rgb(0x4D, 0x97, 0xFF),
+            Self::Event | Self::Broadcast => "events",
+            Self::Define => "more",
+            Self::Variable => "data",
+            Self::List => "data_lists",
+            Self::Block | Self::Sprite => "motion",
+            Self::Costume => "looks",
+            Self::Sound => "sounds",
+        }
+    }
+
+    fn row_colors(
+        self,
+        is_green_flag: bool,
+        settings: &SettingsStore,
+        theme: &Theme,
+    ) -> FindRowColors {
+        // `.sa-find-flag` from find-bar/userstyle.css
+        if is_green_flag {
+            let green = Color32::from_rgb(0x4C, 0xBF, 0x56);
+            return FindRowColors {
+                text: green,
+                hover_bg: green,
+                hover_text: Color32::WHITE,
+            };
+        }
+
+        let dark_gui = theme.color_scheme == Mode::Dark;
+        if let Some(bc) = settings.block_colors(self.category_key(), None) {
+            let mode = settings.string_setting("editor-theme3", "text");
+            return match mode {
+                "colorOnWhite" | "colorOnBlack" => FindRowColors {
+                    text: bc.tertiary,
+                    hover_bg: bc.tertiary,
+                    hover_text: Color32::WHITE,
+                },
+                "black" => FindRowColors {
+                    text: if dark_gui { bc.primary } else { bc.tertiary },
+                    hover_bg: bc.primary,
+                    hover_text: Color32::BLACK,
+                },
+                _ => FindRowColors {
+                    text: bc.primary,
+                    hover_bg: bc.primary,
+                    hover_text: Color32::WHITE,
+                },
+            };
+        }
+
+        let palette = theme.block_palette();
+        let cat = match self {
+            Self::Event | Self::Broadcast => palette.event,
+            Self::Define => palette.more,
+            Self::Variable => palette.data,
+            Self::List => palette.data_lists,
+            Self::Block | Self::Sprite => palette.motion,
+            Self::Costume => palette.looks,
+            Self::Sound => palette.sounds,
+        };
+        match theme.blocks {
+            BlockTheme::Dark => FindRowColors {
+                text: cat.tertiary,
+                hover_bg: cat.tertiary,
+                hover_text: Color32::WHITE,
+            },
+            BlockTheme::HighContrast => FindRowColors {
+                text: if dark_gui { cat.primary } else { cat.tertiary },
+                hover_bg: cat.primary,
+                hover_text: Color32::BLACK,
+            },
+            BlockTheme::Three | BlockTheme::Custom => FindRowColors {
+                text: cat.primary,
+                hover_bg: cat.primary,
+                hover_text: Color32::WHITE,
+            },
         }
     }
 }
@@ -79,6 +160,7 @@ pub struct InsertBlock {
 }
 
 struct FindCarousel {
+    kind: FindKind,
     label: String,
     instances: Vec<Location>,
     index: usize,
@@ -532,14 +614,50 @@ impl BlockAddons {
         items: &[FindItem],
         allow_shortcuts: bool,
     ) -> Option<Location> {
+        let fallback_theme = if ui.visuals().dark_mode {
+            Theme::new(Mode::Dark, rw_theme::Accent::Red, BlockTheme::Three)
+        } else {
+            Theme::default()
+        };
+        self.show_find_themed(ui, settings, &fallback_theme, items, allow_shortcuts)
+    }
+
+    pub fn show_find_themed(
+        &mut self,
+        ui: &mut Ui,
+        settings: &SettingsStore,
+        theme: &Theme,
+        items: &[FindItem],
+        allow_shortcuts: bool,
+    ) -> Option<Location> {
+        // Exact metrics from `find-bar/userstyle.css` + `components/forms/input.css`
+        // (`.tab-list` has `font-size: 0.80rem` = 12.8px, `1rem` = 16px).
+        const CARD_MAX_WIDTH: f32 = 204.8; // `16em`
+        const CARD_PAD: f32 = 4.0; // `padding: 4px`
+        const CARD_RADIUS: u8 = 4; // `border-radius: 4px`
+        const INPUT_HEIGHT: f32 = 24.0; // `height: 1.5rem`
+        const INPUT_RADIUS: u8 = 4; // `border-radius: 0.25rem`
+        const DROPDOWN_MARGIN_TOP: f32 = 6.0; // `margin-top: 6px`
+        const DROPDOWN_PAD_Y: f32 = 2.4; // `padding: 0.2em 0` at `0.75rem`
+        const ROW_HEIGHT: f32 = 24.0; // `line-height: 1` (12px) + `padding: 0.5em` (6px*2)
+        const ROW_PAD_X: f32 = 4.0; // `0.3em` at `0.75rem` (~3.6px)
+        const BULLET_RADIUS: f32 = 3.2; // `\25CF ` bullet at 12px
+        const BULLET_ADVANCE: f32 = 10.5;
+        const HIGHLIGHT_BG: Color32 = Color32::from_rgb(0xAA, 0xFF, 0xAA); // `#aaffaa`
+        const CAROUSEL_HOVER_COLOR: Color32 = Color32::from_rgb(0xFF, 0xFF, 0x80); // `#ffff80`
+
         if !settings.enabled("find-bar") {
             self.show_find_results = false;
             self.carousel = None;
             return None;
         }
+
         let id = ui.make_persistent_id("addon-find");
+        let rtl = rw_i18n::is_rtl();
+        let wrapper_rect = ui.max_rect();
+
         // egui's Context::begin_pass surrenders focus on Key::Escape before widgets run, so we
-        // track `find_was_focused` from the previous frame to handle two-stage Escape reliably!
+        // track `find_was_focused` from the previous frame to handle two-stage Escape reliably.
         let had_focus = ui.memory(|m| m.has_focus(id)) || self.find_was_focused;
         // Stage 1: non-empty query -> clear query, keep focus & dropdown open (shows full list).
         // Stage 2: empty query -> close dropdown & surrender focus.
@@ -565,7 +683,7 @@ impl BlockAddons {
             0
         };
 
-        // Ctrl/Cmd+F (strictly without Shift/Alt!) focuses find bar and selects all existing text.
+        // Ctrl/Cmd+F (strictly without Shift/Alt) focuses find bar and selects all existing text.
         // Ignored while a modal blocks editor input so Find Bar never steals focus over a modal.
         let shortcut_find = allow_shortcuts
             && (!ui.ctx().text_edit_focused() || had_focus)
@@ -592,15 +710,530 @@ impl BlockAddons {
         if shortcut_find {
             self.focus_find = true;
             self.select_all_find = true;
+            self.show_find_results = true;
         }
 
-        let search = ui.add(
-            TextEdit::singleline(&mut self.find_query)
-                .id(id)
-                .desired_width(160.0)
-                .return_key(None)
-                .hint_text("Find (Ctrl+F)"),
+        if rw_theme::popups_dismissed(ui.ctx()) {
+            self.show_find_results = false;
+            self.carousel = None;
+        }
+
+        let choices = if self.show_find_results {
+            matching_find(&self.find_query, items)
+        } else {
+            Vec::new()
+        };
+        if !choices.is_empty() {
+            self.selected_find = self.selected_find.min(choices.len() - 1);
+        } else {
+            self.selected_find = 0;
+        }
+
+        // Consume keyboard navigation BEFORE TextInput runs so TextEdit::singleline does not
+        // swallow Enter or move the caret while stepping through dropdown / carousel items.
+        let mut carousel_jump: Option<Location> = None;
+        let mut navigated_with_keys = false;
+        let mut enter_chosen: Option<usize> = None;
+        if self.show_find_results && had_focus && escape_stage != 2 {
+            if let Some(carousel) = &mut self.carousel
+                && !carousel.instances.is_empty()
+            {
+                let dir = ui.input_mut(|input| {
+                    if input.consume_key(Modifiers::NONE, Key::ArrowLeft) {
+                        Some(-1_isize)
+                    } else if input.consume_key(Modifiers::NONE, Key::ArrowRight) {
+                        Some(1_isize)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(delta) = dir {
+                    let len = carousel.instances.len() as isize;
+                    carousel.index = ((carousel.index as isize + delta).rem_euclid(len)) as usize;
+                    carousel_jump = Some(carousel.instances[carousel.index].clone());
+                }
+            }
+            if !choices.is_empty() {
+                ui.input_mut(|input| {
+                    if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
+                        self.selected_find = (self.selected_find + 1) % choices.len();
+                        navigated_with_keys = true;
+                    } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
+                        self.selected_find =
+                            (self.selected_find + choices.len() - 1) % choices.len();
+                        navigated_with_keys = true;
+                    }
+                    if input.consume_key(Modifiers::NONE, Key::Enter) {
+                        enter_chosen = Some(self.selected_find);
+                    }
+                });
+                if navigated_with_keys {
+                    self.carousel = None;
+                }
+            }
+        }
+
+        let placeholder = rw_i18n::addon_msg_or("find-bar/find-placeholder", "Find (Ctrl+F)");
+        let input_style = TextStyle::gui(12.0).bold();
+        let placeholder_style = TextStyle::gui(12.0);
+        let row_style = TextStyle::gui(12.0).bold();
+        let carousel_style = TextStyle::gui(12.0).weight(Weight::Regular);
+
+        let paint_find_input = |ui: &mut Ui,
+                                input_rect: Rect,
+                                query: &mut String,
+                                outer_focus_rect: Option<Rect>|
+         -> egui::Response {
+            if let Some(outer) = outer_focus_rect {
+                let outer_resp = ui.interact(outer, id.with("label"), egui::Sense::click());
+                if outer_resp.clicked() {
+                    ui.memory_mut(|m| m.request_focus(id));
+                }
+            }
+            let bg_slot = ui.painter().add(egui::Shape::Noop);
+            let text_rect = if rtl {
+                Rect::from_min_max(
+                    pos2(input_rect.left() + 8.0, input_rect.top() + 1.0),
+                    pos2(input_rect.right() - 6.0, input_rect.bottom() - 1.0),
+                )
+            } else {
+                Rect::from_min_max(
+                    pos2(input_rect.left() + 6.0, input_rect.top() + 1.0),
+                    pos2(input_rect.right() - 8.0, input_rect.bottom() - 1.0),
+                )
+            };
+            let search = ui
+                .add(
+                    TextInput::unframed(query, text_rect, input_style, theme.text_primary)
+                        .id(id)
+                        .width(text_rect.width().max(1.0))
+                        .right_aligned(rtl),
+                )
+                .on_hover_cursor(egui::CursorIcon::Text);
+
+            let input_hovered = search.hovered()
+                || ui
+                    .ctx()
+                    .pointer_hover_pos()
+                    .is_some_and(|p| input_rect.contains(p));
+            let focused = search.has_focus();
+            let border_color = if focused || input_hovered {
+                theme.looks_secondary
+            } else {
+                theme.ui_black_transparent
+            };
+            ui.painter().set(
+                bg_slot,
+                egui::Shape::Rect(egui::epaint::RectShape::new(
+                    input_rect,
+                    CornerRadius::same(INPUT_RADIUS),
+                    theme.input_background,
+                    Stroke::new(1.0, border_color),
+                    StrokeKind::Inside,
+                )),
+            );
+
+            if query.is_empty() {
+                let clip = ui.painter_at(text_rect);
+                let layout = text::layout(
+                    ui.ctx(),
+                    placeholder,
+                    placeholder_style,
+                    Overflow::Ellipsis(text_rect.width().max(0.0)),
+                );
+                let x = if rtl {
+                    text_rect.right() - layout.size.x
+                } else {
+                    text_rect.left()
+                };
+                let y = input_rect.center().y - layout.size.y * 0.5;
+                layout.paint(&clip, pos2(x, y), theme.text_primary.gamma_multiply(0.55));
+            }
+            search
+        };
+
+        if !self.show_find_results {
+            let input_rect = Rect::from_min_size(
+                pos2(
+                    wrapper_rect.left() + CARD_PAD,
+                    wrapper_rect.center().y - INPUT_HEIGHT * 0.5,
+                ),
+                vec2(
+                    (wrapper_rect.width() - CARD_PAD * 2.0).max(24.0),
+                    INPUT_HEIGHT,
+                ),
+            );
+            let search = paint_find_input(ui, input_rect, &mut self.find_query, Some(wrapper_rect));
+            let is_focused = search.has_focus() && escape_stage != 2;
+            self.find_was_focused = is_focused;
+            if (search.changed() || search.gained_focus()) && escape_stage != 2 {
+                self.show_find_results = true;
+                if search.changed() {
+                    self.selected_find = 0;
+                    self.carousel = None;
+                }
+                ui.ctx().request_repaint();
+            }
+            return None;
+        }
+
+        // Unified `.sa-find-dropdown-out.visible` floating card in Foreground order so the
+        // input + dropdown list render as a single cohesive TurboWarp card over the workspace.
+        let viewport = ui.ctx().content_rect();
+        let card_w = CARD_MAX_WIDTH.min((viewport.width() - 8.0).max(160.0));
+        let raw_card_x = if rtl {
+            wrapper_rect.right() - card_w
+        } else {
+            wrapper_rect.left()
+        };
+        let card_x = raw_card_x.clamp(
+            viewport.left() + 4.0,
+            (viewport.right() - card_w - 4.0).max(viewport.left() + 4.0),
         );
+        let card_y = wrapper_rect.center().y - INPUT_HEIGHT * 0.5 - CARD_PAD;
+        let card_pos = pos2(card_x, card_y);
+
+        let list_top =
+            card_y + CARD_PAD + INPUT_HEIGHT + DROPDOWN_MARGIN_TOP + DROPDOWN_PAD_Y;
+        let max_list_h = (viewport.height() * 0.65)
+            .min((viewport.bottom() - list_top - 8.0).max(ROW_HEIGHT))
+            .max(ROW_HEIGHT);
+        let list_h = if choices.is_empty() {
+            0.0
+        } else {
+            (choices.len() as f32 * ROW_HEIGHT).min(max_list_h)
+        };
+        let card_h = if choices.is_empty() {
+            CARD_PAD * 2.0 + INPUT_HEIGHT
+        } else {
+            CARD_PAD * 2.0
+                + INPUT_HEIGHT
+                + DROPDOWN_MARGIN_TOP
+                + DROPDOWN_PAD_Y * 2.0
+                + list_h
+        };
+        let card_rect = Rect::from_min_size(card_pos, vec2(card_w, card_h));
+
+        let mut chosen_index = enter_chosen;
+        let mut carousel_btn_dir: Option<(FindKind, String, isize)> = None;
+        let mut search_response: Option<egui::Response> = None;
+
+        let area_resp = egui::Area::new(id.with("results"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(card_pos)
+            .constrain(false)
+            .show(ui.ctx(), |ui| {
+                ui.set_min_size(card_rect.size());
+                ui.set_max_size(card_rect.size());
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+
+                // `.sa-find-dropdown-out.visible`: shadow + modal bg + 1px outline
+                let shadow = Shadow {
+                    offset: [0, 0],
+                    blur: 8,
+                    spread: 1,
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 77),
+                };
+                ui.painter()
+                    .add(shadow.as_shape(card_rect, CornerRadius::same(CARD_RADIUS)));
+                ui.painter().rect_filled(
+                    card_rect,
+                    CornerRadius::same(CARD_RADIUS),
+                    theme.ui_modal_background,
+                );
+                ui.painter().rect_stroke(
+                    card_rect,
+                    CornerRadius::same(CARD_RADIUS),
+                    Stroke::new(1.0, theme.ui_black_transparent),
+                    StrokeKind::Outside,
+                );
+
+                let inner_w = (card_w - CARD_PAD * 2.0).max(24.0);
+                let input_rect = Rect::from_min_size(
+                    pos2(card_rect.left() + CARD_PAD, card_rect.top() + CARD_PAD),
+                    vec2(inner_w, INPUT_HEIGHT),
+                );
+                let search = paint_find_input(ui, input_rect, &mut self.find_query, None);
+                search_response = Some(search);
+
+                if !choices.is_empty() {
+                    let list_rect = Rect::from_min_size(
+                        pos2(card_rect.left() + CARD_PAD, list_top),
+                        vec2(inner_w, list_h),
+                    );
+                    let mut list_ui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(list_rect)
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    list_ui.set_clip_rect(list_rect.intersect(list_ui.clip_rect()));
+                    list_ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+
+                    egui::ScrollArea::vertical()
+                        .id_salt(id.with("scroll"))
+                        .min_scrolled_height(list_h)
+                        .max_height(list_h)
+                        .auto_shrink([false, false])
+                        .show_rows(&mut list_ui, ROW_HEIGHT, choices.len(), |ui, row_range| {
+                            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                            if navigated_with_keys {
+                                let target_y =
+                                    ui.min_rect().top() + self.selected_find as f32 * ROW_HEIGHT;
+                                ui.scroll_to_rect(
+                                    Rect::from_min_size(
+                                        pos2(ui.min_rect().left(), target_y),
+                                        vec2(inner_w, ROW_HEIGHT),
+                                    ),
+                                    None,
+                                );
+                            }
+                            let row_w = ui.available_width().max(inner_w);
+                            for index in row_range {
+                                let candidate = &choices[index];
+                                let item = candidate.item;
+                                let is_selected = index == self.selected_find;
+                                let active_carousel = self.carousel.as_ref().filter(|c| {
+                                    c.kind == item.kind
+                                        && c.label == item.label
+                                        && c.instances.len() > 1
+                                });
+                                let (rect, row_resp) = ui.allocate_exact_size(
+                                    vec2(row_w, ROW_HEIGHT),
+                                    egui::Sense::click(),
+                                );
+                                let row_resp =
+                                    row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let colors = item.kind.row_colors(
+                                    candidate.is_green_flag,
+                                    settings,
+                                    theme,
+                                );
+                                let highlighted = is_selected || row_resp.hovered();
+                                let row_bg = if highlighted {
+                                    ui.painter().rect_filled(rect, 0.0, colors.hover_bg);
+                                    colors.hover_bg
+                                } else {
+                                    theme.ui_modal_background
+                                };
+                                let fg = if highlighted {
+                                    colors.hover_text
+                                } else {
+                                    colors.text
+                                };
+
+                                // Leading `● ` bullet + formatted label + `#aaffaa` query highlight
+                                let bullet_x = if rtl {
+                                    rect.right() - ROW_PAD_X - BULLET_RADIUS
+                                } else {
+                                    rect.left() + ROW_PAD_X + BULLET_RADIUS
+                                };
+                                ui.painter().circle_filled(
+                                    pos2(bullet_x, rect.center().y),
+                                    BULLET_RADIUS,
+                                    fg,
+                                );
+
+                                // Reserve space on the trailing edge only if the interactive
+                                // carousel is active on this row (matching `.sa-find-carousel`).
+                                let carousel_layout = active_carousel.map(|carousel| {
+                                    let count_text = format!(
+                                        "{} / {}",
+                                        carousel.index + 1,
+                                        carousel.instances.len()
+                                    );
+                                    let count_w =
+                                        text::measure_width(ui.ctx(), &count_text, carousel_style);
+                                    let arrow_w =
+                                        text::measure_width(ui.ctx(), "◀", carousel_style) + 12.0;
+                                    let total_w = arrow_w * 2.0 + count_w;
+                                    (count_text, count_w, arrow_w, total_w)
+                                });
+                                let carousel_w =
+                                    carousel_layout.as_ref().map_or(0.0, |(_, _, _, w)| *w + 2.0);
+
+                                let (text_clip_min, text_clip_max) = if rtl {
+                                    (
+                                        rect.left() + ROW_PAD_X + carousel_w,
+                                        rect.right() - ROW_PAD_X - BULLET_ADVANCE,
+                                    )
+                                } else {
+                                    (
+                                        rect.left() + ROW_PAD_X + BULLET_ADVANCE,
+                                        rect.right() - ROW_PAD_X - carousel_w,
+                                    )
+                                };
+                                let max_text_w = (text_clip_max - text_clip_min).max(0.0);
+                                let text_clip = Rect::from_min_max(
+                                    pos2(text_clip_min, rect.top()),
+                                    pos2(text_clip_min + max_text_w, rect.bottom()),
+                                );
+                                let clipped = ui.painter().with_clip_rect(text_clip);
+                                let layout = text::layout(
+                                    ui.ctx(),
+                                    &candidate.display,
+                                    row_style,
+                                    Overflow::Ellipsis(max_text_w),
+                                );
+                                let visible_text = layout
+                                    .lines
+                                    .first()
+                                    .map_or("", |line| line.text.as_str());
+                                let line_h = layout.line_height.max(12.0);
+                                let text_y = rect.center().y - line_h * 0.5;
+                                let text_x = if rtl {
+                                    text_clip_max - layout.size.x
+                                } else {
+                                    text_clip_min
+                                };
+
+                                if let Some((m_start, m_end)) =
+                                    find_highlight_range(visible_text, &self.find_query)
+                                {
+                                    let prefix = &visible_text[..m_start];
+                                    let matched = &visible_text[m_start..m_end];
+                                    let suffix = &visible_text[m_end..];
+                                    let prefix_w =
+                                        text::measure_width(ui.ctx(), prefix, row_style);
+                                    let matched_w =
+                                        text::measure_width(ui.ctx(), matched, row_style);
+                                    let baseline_y = text_y + layout.baseline;
+                                    if !prefix.is_empty() {
+                                        text::paint_baseline(
+                                            &clipped,
+                                            pos2(text_x, baseline_y),
+                                            prefix,
+                                            row_style,
+                                            fg,
+                                        );
+                                    }
+                                    clipped.rect_filled(
+                                        Rect::from_min_size(
+                                            pos2(text_x + prefix_w, text_y),
+                                            vec2(matched_w, line_h),
+                                        ),
+                                        0.0,
+                                        HIGHLIGHT_BG,
+                                    );
+                                    text::paint_baseline(
+                                        &clipped,
+                                        pos2(text_x + prefix_w, baseline_y),
+                                        matched,
+                                        row_style,
+                                        Color32::BLACK,
+                                    );
+                                    if !suffix.is_empty() {
+                                        text::paint_baseline(
+                                            &clipped,
+                                            pos2(text_x + prefix_w + matched_w, baseline_y),
+                                            suffix,
+                                            row_style,
+                                            fg,
+                                        );
+                                    }
+                                } else {
+                                    layout.paint(&clipped, pos2(text_x, text_y), fg);
+                                }
+
+                                // Interactive `.sa-find-carousel` (`◀ idx / total ▶`)
+                                let mut clicked_carousel_btn = false;
+                                if let Some((count_text, count_w, arrow_w, total_w)) =
+                                    carousel_layout
+                                {
+                                    let carousel_rect = if rtl {
+                                        Rect::from_min_size(
+                                            pos2(rect.left(), rect.top()),
+                                            vec2(total_w, rect.height()),
+                                        )
+                                    } else {
+                                        Rect::from_min_size(
+                                            pos2(rect.right() - total_w, rect.top()),
+                                            vec2(total_w, rect.height()),
+                                        )
+                                    };
+                                    ui.painter().rect_filled(carousel_rect, 0.0, row_bg);
+
+                                    let left_btn = Rect::from_min_size(
+                                        carousel_rect.min,
+                                        vec2(arrow_w, rect.height()),
+                                    );
+                                    let count_rect = Rect::from_min_size(
+                                        pos2(left_btn.right(), rect.top()),
+                                        vec2(count_w, rect.height()),
+                                    );
+                                    let right_btn = Rect::from_min_size(
+                                        pos2(count_rect.right(), rect.top()),
+                                        vec2(arrow_w, rect.height()),
+                                    );
+
+                                    let l_resp = ui
+                                        .interact(
+                                            left_btn,
+                                            id.with(("carousel-l", index)),
+                                            egui::Sense::click(),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    let r_resp = ui
+                                        .interact(
+                                            right_btn,
+                                            id.with(("carousel-r", index)),
+                                            egui::Sense::click(),
+                                        )
+                                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+
+                                    text::paint_aligned(
+                                        ui.painter(),
+                                        left_btn.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "◀",
+                                        carousel_style,
+                                        if l_resp.hovered() {
+                                            CAROUSEL_HOVER_COLOR
+                                        } else {
+                                            fg
+                                        },
+                                    );
+                                    text::paint_aligned(
+                                        ui.painter(),
+                                        count_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        &count_text,
+                                        carousel_style,
+                                        fg,
+                                    );
+                                    text::paint_aligned(
+                                        ui.painter(),
+                                        right_btn.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        "▶",
+                                        carousel_style,
+                                        if r_resp.hovered() {
+                                            CAROUSEL_HOVER_COLOR
+                                        } else {
+                                            fg
+                                        },
+                                    );
+
+                                    if l_resp.clicked() {
+                                        carousel_btn_dir =
+                                            Some((item.kind, item.label.clone(), -1));
+                                        clicked_carousel_btn = true;
+                                    } else if r_resp.clicked() {
+                                        carousel_btn_dir =
+                                            Some((item.kind, item.label.clone(), 1));
+                                        clicked_carousel_btn = true;
+                                    }
+                                }
+
+                                if row_resp.clicked() && !clicked_carousel_btn {
+                                    self.selected_find = index;
+                                    chosen_index = Some(index);
+                                }
+                            }
+                        });
+                }
+            });
+
+        let search = search_response.expect("find input rendered inside open card");
         if self.focus_find && escape_stage != 2 {
             search.request_focus();
             if self.select_all_find {
@@ -614,256 +1247,59 @@ impl BlockAddons {
                 self.select_all_find = false;
             }
             self.focus_find = false;
-            self.show_find_results = true;
+            ui.ctx().request_repaint();
+        }
+        if search.changed() {
+            self.selected_find = 0;
+            self.carousel = None;
             ui.ctx().request_repaint();
         }
         let is_focused = (search.has_focus() || escape_stage == 1) && escape_stage != 2;
         self.find_was_focused = is_focused;
-        if search.changed() {
-            self.show_find_results = true;
-            self.selected_find = 0;
-            self.carousel = None;
-            ui.ctx().request_repaint();
-        } else if search.gained_focus() && escape_stage != 2 {
-            self.show_find_results = true;
-            ui.ctx().request_repaint();
-        }
-        if rw_theme::popups_dismissed(ui.ctx()) {
-            self.show_find_results = false;
-            self.carousel = None;
-        }
-        if !self.show_find_results {
-            return None;
-        }
 
-        let choices = matching_find(&self.find_query, items);
-        if choices.is_empty() {
-            // Match upstream find-bar: when no items match on the active tab, all <li> are
-            // display:none so no empty popup box is drawn.
-            self.selected_find = 0;
-            if ui.input(|input| input.pointer.any_click()) && search.clicked_elsewhere() {
-                self.show_find_results = false;
-                self.carousel = None;
-            }
-            return None;
-        }
-        self.selected_find = self.selected_find.min(choices.len() - 1);
-
-        // If a multi-instance carousel is active, Left/Right arrows step through instances.
-        let mut carousel_jump: Option<Location> = None;
-        if let Some(carousel) = &mut self.carousel
-            && is_focused
-            && !carousel.instances.is_empty()
-        {
-            let dir = ui.input_mut(|input| {
-                if input.consume_key(Modifiers::NONE, Key::ArrowLeft) {
-                    Some(-1_isize)
-                } else if input.consume_key(Modifiers::NONE, Key::ArrowRight) {
-                    Some(1_isize)
-                } else {
-                    None
-                }
-            });
-            if let Some(delta) = dir {
-                let len = carousel.instances.len() as isize;
-                carousel.index = ((carousel.index as isize + delta).rem_euclid(len)) as usize;
-                carousel_jump = Some(carousel.instances[carousel.index].clone());
-            }
-        }
-
-        let mut chosen = choose_with_keys(
-            ui.ctx(),
-            &mut self.selected_find,
-            &choices,
-            is_focused,
-        );
-        let mut carousel_btn_dir: Option<(String, isize)> = None;
-        let result = egui::Area::new(id.with("results"))
-            .order(egui::Order::Foreground)
-            .fixed_pos(search.rect.left_bottom() + vec2(0.0, 2.0))
-            .constrain(true)
-            .show(ui.ctx(), |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    let drop_w = 280.0_f32;
-                    ui.set_min_width(drop_w);
-                    ui.set_max_width(420.0);
-                    ui.spacing_mut().item_spacing = vec2(0.0, 1.0);
-                    egui::ScrollArea::vertical()
-                        .max_height(280.0)
-                        .auto_shrink([false, true])
-                        .show(ui, |ui| {
-                            ui.set_min_width(drop_w);
-                            if choices.is_empty() {
-                                ui.add_space(6.0);
-                                ui.label(RichText::new("No results").weak().italics());
-                                ui.add_space(6.0);
-                                return;
-                            }
-                            for (index, item) in choices.iter().enumerate() {
-                                let row_w = ui.available_width().max(drop_w);
-                                let is_selected = index == self.selected_find;
-                                let active_carousel = self
-                                    .carousel
-                                    .as_ref()
-                                    .filter(|c| c.label == item.label && c.instances.len() > 1);
-                                let (rect, row_resp) = ui.allocate_exact_size(
-                                    vec2(row_w, 24.0),
-                                    egui::Sense::click(),
-                                );
-                                if is_selected || row_resp.hovered() {
-                                    let bg = if is_selected {
-                                        ui.visuals().selection.bg_fill.gamma_multiply(0.35)
-                                    } else {
-                                        Color32::from_black_alpha(18)
-                                    };
-                                    ui.painter().rect_filled(rect, 3.0, bg);
-                                }
-                                // Category color indicator bar
-                                let bar = Rect::from_min_size(
-                                    pos2(rect.left() + 2.0, rect.top() + 3.0),
-                                    vec2(4.0, rect.height() - 6.0),
-                                );
-                                ui.painter().rect_filled(bar, 2.0, item.kind.color());
-
-                                let mut right_edge = rect.right() - 6.0;
-                                if let Some(carousel) = active_carousel {
-                                    // Draw `◀ idx/N ▶` interactive carousel controls on the right
-                                    let count_text =
-                                        format!("{}/{}", carousel.index + 1, carousel.instances.len());
-                                    let right_btn = Rect::from_min_size(
-                                        pos2(right_edge - 18.0, rect.top() + 2.0),
-                                        vec2(18.0, rect.height() - 4.0),
-                                    );
-                                    let count_w = (count_text.len() as f32 * 6.5).max(24.0);
-                                    let count_rect = Rect::from_min_size(
-                                        pos2(right_btn.left() - count_w - 2.0, rect.top()),
-                                        vec2(count_w, rect.height()),
-                                    );
-                                    let left_btn = Rect::from_min_size(
-                                        pos2(count_rect.left() - 20.0, rect.top() + 2.0),
-                                        vec2(18.0, rect.height() - 4.0),
-                                    );
-                                    right_edge = left_btn.left() - 6.0;
-
-                                    let l_resp = ui.interact(
-                                        left_btn,
-                                        id.with(("carousel-l", index)),
-                                        egui::Sense::click(),
-                                    );
-                                    let r_resp = ui.interact(
-                                        right_btn,
-                                        id.with(("carousel-r", index)),
-                                        egui::Sense::click(),
-                                    );
-                                    let fg = ui.visuals().text_color();
-                                    ui.painter().text(
-                                        left_btn.center(),
-                                        egui::Align2::CENTER_CENTER,
-                                        "◀",
-                                        egui::FontId::proportional(11.0),
-                                        fg,
-                                    );
-                                    ui.painter().text(
-                                        count_rect.center(),
-                                        egui::Align2::CENTER_CENTER,
-                                        &count_text,
-                                        egui::FontId::proportional(11.0),
-                                        fg,
-                                    );
-                                    ui.painter().text(
-                                        right_btn.center(),
-                                        egui::Align2::CENTER_CENTER,
-                                        "▶",
-                                        egui::FontId::proportional(11.0),
-                                        fg,
-                                    );
-                                    if l_resp.clicked() {
-                                        carousel_btn_dir = Some((item.label.clone(), -1));
-                                    } else if r_resp.clicked() {
-                                        carousel_btn_dir = Some((item.label.clone(), 1));
-                                    }
-                                } else {
-                                    let badge = if item.instances.len() > 1 {
-                                        format!("{} ({})", item.detail, item.instances.len())
-                                    } else {
-                                        item.detail.clone()
-                                    };
-                                    if !badge.is_empty() {
-                                        let galley = ui.painter().layout_no_wrap(
-                                            badge,
-                                            egui::FontId::proportional(11.0),
-                                            ui.visuals().weak_text_color(),
-                                        );
-                                        let bw = galley.size().x;
-                                        ui.painter().galley(
-                                            pos2(
-                                                right_edge - bw,
-                                                rect.center().y - galley.size().y * 0.5,
-                                            ),
-                                            galley,
-                                            ui.visuals().weak_text_color(),
-                                        );
-                                        right_edge -= bw + 8.0;
-                                    }
-                                }
-
-                                let text_left = rect.left() + 12.0;
-                                let max_label_w = (right_edge - text_left).max(40.0);
-                                let clipped = ui.painter().with_clip_rect(Rect::from_min_max(
-                                    pos2(text_left, rect.top()),
-                                    pos2(text_left + max_label_w, rect.bottom()),
-                                ));
-                                let galley = clipped.layout_no_wrap(
-                                    item.label.clone(),
-                                    egui::FontId::proportional(12.5),
-                                    ui.visuals().text_color(),
-                                );
-                                clipped.galley(
-                                    pos2(text_left, rect.center().y - galley.size().y * 0.5),
-                                    galley,
-                                    ui.visuals().text_color(),
-                                );
-
-                                if row_resp.clicked() && carousel_btn_dir.is_none() {
-                                    self.selected_find = index;
-                                    chosen = Some(*item);
-                                }
-                            }
-                        });
-                });
-            });
-
-        if let Some((label, dir)) = carousel_btn_dir
+        if let Some((kind, label, dir)) = carousel_btn_dir
             && let Some(carousel) = &mut self.carousel
+            && carousel.kind == kind
             && carousel.label == label
             && !carousel.instances.is_empty()
         {
             let len = carousel.instances.len() as isize;
             carousel.index = ((carousel.index as isize + dir).rem_euclid(len)) as usize;
             let loc = carousel.instances[carousel.index].clone();
+            self.focus_find = true;
             self.visit(loc.clone());
+            rw_theme::register_foreground_popup(ui.ctx(), card_rect);
             return Some(loc);
         }
 
         if let Some(loc) = carousel_jump {
             self.visit(loc.clone());
+            rw_theme::register_foreground_popup(ui.ctx(), card_rect);
             return Some(loc);
         }
 
-        if ui.input(|input| input.pointer.any_click())
-            && search.clicked_elsewhere()
-            && result.response.clicked_elsewhere()
-            && chosen.is_none()
-        {
+        let clicked_outside = ui.input(|input| {
+            input.pointer.any_click()
+                && input
+                    .pointer
+                    .interact_pos()
+                    .is_some_and(|pos| !card_rect.contains(pos))
+        });
+        if clicked_outside && chosen_index.is_none() {
             self.show_find_results = false;
             self.carousel = None;
-        } else {
-            rw_theme::register_foreground_popup(ui.ctx(), result.response.rect);
+            self.find_was_focused = false;
+            search.surrender_focus();
+            return None;
         }
+        let _ = area_resp;
+        rw_theme::register_foreground_popup(ui.ctx(), card_rect);
 
-        let item = chosen?;
+        let item = chosen_index.and_then(|idx| choices.get(idx)).map(|c| c.item)?;
         if item.instances.len() > 1 {
+            self.focus_find = true;
             if let Some(carousel) = &mut self.carousel
+                && carousel.kind == item.kind
                 && carousel.label == item.label
             {
                 carousel.index = (carousel.index + 1) % carousel.instances.len();
@@ -873,6 +1309,7 @@ impl BlockAddons {
             }
             let loc = item.instances[0].clone();
             self.carousel = Some(FindCarousel {
+                kind: item.kind,
                 label: item.label.clone(),
                 instances: item.instances.clone(),
                 index: 0,
@@ -884,6 +1321,7 @@ impl BlockAddons {
         let location = item.location.clone();
         self.show_find_results = false;
         self.carousel = None;
+        self.find_was_focused = false;
         search.surrender_focus();
         self.visit(location.clone());
         Some(location)
@@ -1156,15 +1594,269 @@ pub fn unused_locals<'a>(
         .collect()
 }
 
-fn matching_find<'a>(query: &str, items: &'a [FindItem]) -> Vec<&'a FindItem> {
-    let mut ranked: Vec<_> = items
+struct FindCandidate<'a> {
+    item: &'a FindItem,
+    display: String,
+    is_green_flag: bool,
+}
+
+/// Format a Scratch procedure `proccode` into human-readable display text for Find Bar,
+/// replacing `%s` / `%n` slots with `(name)` / `()` and `%b` boolean slots with `<name>` / `<>`,
+/// while unescaping `%%`, `\%s`, `\%n`, `\%b`, and `\%`.
+pub fn format_proccode(proccode: &str, arg_names: &[&str]) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut arg_index = 0usize;
+    let bytes = proccode.as_bytes();
+    let mut i = 0usize;
+
+    let flush_current = |buf: &mut String, out: &mut Vec<String>| {
+        for word in buf.split_whitespace() {
+            out.push(word.to_owned());
+        }
+        buf.clear();
+    };
+
+    while i < bytes.len() {
+        // Scratch escapes literal `%s` / `%b` / `%n` with backslash (`\%s`), and generic `\%`.
+        if bytes[i] == b'\\' && i + 1 < bytes.len() && bytes[i + 1] == b'%' {
+            current.push('%');
+            i += 2;
+            continue;
+        }
+        if bytes[i] == b'%' && i + 1 < bytes.len() {
+            match bytes[i + 1] {
+                b'%' => {
+                    current.push('%');
+                    i += 2;
+                    continue;
+                }
+                b's' | b'n' => {
+                    flush_current(&mut current, &mut parts);
+                    let name = arg_names.get(arg_index).copied().unwrap_or("").trim();
+                    arg_index += 1;
+                    if name.is_empty() {
+                        parts.push("()".to_owned());
+                    } else {
+                        parts.push(format!("({name})"));
+                    }
+                    i += 2;
+                    continue;
+                }
+                b'b' => {
+                    flush_current(&mut current, &mut parts);
+                    let name = arg_names.get(arg_index).copied().unwrap_or("").trim();
+                    arg_index += 1;
+                    if name.is_empty() {
+                        parts.push("<>".to_owned());
+                    } else {
+                        parts.push(format!("<{name}>"));
+                    }
+                    i += 2;
+                    continue;
+                }
+                _ => {}
+            }
+        }
+        let ch = proccode[i..].chars().next().unwrap();
+        current.push(ch);
+        i += ch.len_utf8();
+    }
+    flush_current(&mut current, &mut parts);
+    parts.join(" ")
+}
+
+/// Format a custom block definition entry using the active locale's `PROCEDURES_DEFINITION`
+/// template (`"define %1"` in English, `"定義 %1"` in Japanese, suffix order where applicable).
+pub fn format_procedure_define_label(proccode: &str, arg_names: &[&str]) -> String {
+    let formatted = format_proccode(proccode, arg_names);
+    let template = rw_i18n::block_msg_or("PROCEDURES_DEFINITION", "define %1");
+    if template.contains("%1") {
+        template.replace("%1", &formatted).trim().to_owned()
+    } else if formatted.is_empty() {
+        template.trim().to_owned()
+    } else {
+        format!("{} {formatted}", template.trim())
+    }
+}
+
+/// Format any `FindItem` into the localized display label shown in the Find Bar dropdown.
+pub fn format_find_label(item: &FindItem) -> String {
+    match item.kind {
+        FindKind::Define => {
+            let raw = item
+                .label
+                .strip_prefix("define ")
+                .unwrap_or(&item.label);
+            format_procedure_define_label(raw, &[])
+        }
+        FindKind::Broadcast => {
+            let msg = rw_i18n::addon_msg_args("find-bar/event", &[("name", &item.label)]);
+            if msg.is_empty() {
+                format!("event {}", item.label)
+            } else {
+                msg
+            }
+        }
+        FindKind::Variable => {
+            let key = if item.detail == "VAR" {
+                "find-bar/var-global"
+            } else {
+                "find-bar/var-local"
+            };
+            let msg = rw_i18n::addon_msg_args(key, &[("name", &item.label)]);
+            if msg.is_empty() {
+                format!("{} {}", if item.detail == "VAR" { "VAR" } else { "var" }, item.label)
+            } else {
+                msg
+            }
+        }
+        FindKind::List => {
+            let key = if item.detail == "LIST" {
+                "find-bar/list-global"
+            } else {
+                "find-bar/list-local"
+            };
+            let msg = rw_i18n::addon_msg_args(key, &[("name", &item.label)]);
+            if msg.is_empty() {
+                format!("{} {}", if item.detail == "LIST" { "LIST" } else { "list" }, item.label)
+            } else {
+                msg
+            }
+        }
+        FindKind::Event
+        | FindKind::Block
+        | FindKind::Costume
+        | FindKind::Sound
+        | FindKind::Sprite => item.label.clone(),
+    }
+}
+
+fn is_green_flag_item(item: &FindItem) -> bool {
+    if item.kind != FindKind::Event {
+        return false;
+    }
+    let lower = item.label.to_lowercase();
+    if lower.contains("green flag") || lower.contains("⚑") {
+        return true;
+    }
+    let localized = rw_i18n::addon_msg("/_general/blocks/green-flag");
+    !localized.is_empty() && lower.contains(&localized.to_lowercase())
+}
+
+fn find_kind_order(item: &FindItem, is_green_flag: bool) -> u8 {
+    if is_green_flag {
+        return 0;
+    }
+    match item.kind {
+        FindKind::Broadcast => 1,
+        FindKind::Event => 2,
+        FindKind::Define => 3,
+        FindKind::Variable => {
+            if item.detail == "VAR" {
+                5
+            } else {
+                4
+            }
+        }
+        FindKind::List => {
+            if item.detail == "LIST" {
+                7
+            } else {
+                6
+            }
+        }
+        FindKind::Costume => 8,
+        FindKind::Sound => 9,
+        FindKind::Block => 10,
+        FindKind::Sprite => 11,
+    }
+}
+
+/// Find the UTF-8 byte range in `text` matching `query` case-insensitively without risking
+/// byte-offset mismatches on multi-byte Unicode case folding.
+fn find_case_insensitive_range(text: &str, needle: &str) -> Option<(usize, usize)> {
+    if needle.is_empty() || text.is_empty() {
+        return None;
+    }
+    if text.is_ascii() && needle.is_ascii() {
+        let hay = text.as_bytes();
+        let pat = needle.as_bytes();
+        if pat.len() > hay.len() {
+            return None;
+        }
+        return (0..=hay.len() - pat.len())
+            .find(|&start| hay[start..start + pat.len()].eq_ignore_ascii_case(pat))
+            .map(|start| (start, start + pat.len()));
+    }
+    let needle_lower: Vec<char> = needle.chars().flat_map(char::to_lowercase).collect();
+    if needle_lower.is_empty() {
+        return None;
+    }
+    let mut lowered_chars: Vec<char> = Vec::new();
+    let mut char_byte_starts: Vec<usize> = Vec::new();
+    let mut char_byte_ends: Vec<usize> = Vec::new();
+    for (byte_idx, ch) in text.char_indices() {
+        let byte_end = byte_idx + ch.len_utf8();
+        for lower_ch in ch.to_lowercase() {
+            lowered_chars.push(lower_ch);
+            char_byte_starts.push(byte_idx);
+            char_byte_ends.push(byte_end);
+        }
+    }
+    if needle_lower.len() > lowered_chars.len() {
+        return None;
+    }
+    (0..=lowered_chars.len() - needle_lower.len())
+        .find(|&i| lowered_chars[i..i + needle_lower.len()] == needle_lower[..])
+        .map(|i| (char_byte_starts[i], char_byte_ends[i + needle_lower.len() - 1]))
+}
+
+fn find_highlight_range(text: &str, query: &str) -> Option<(usize, usize)> {
+    let trimmed = query.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(range) = find_case_insensitive_range(text, trimmed) {
+        return Some(range);
+    }
+    trimmed
+        .split_whitespace()
+        .find_map(|term| find_case_insensitive_range(text, term))
+}
+
+fn matching_find<'a>(query: &str, items: &'a [FindItem]) -> Vec<FindCandidate<'a>> {
+    let trimmed = query.trim();
+    let mut candidates: Vec<(FindCandidate<'a>, u8, String)> = items
         .iter()
         .filter_map(|item| {
-            match_score(query, [&item.label[..], &item.detail[..]]).map(|score| (item, score))
+            let display = format_find_label(item);
+            let matched = trimmed.is_empty()
+                || find_case_insensitive_range(&display, trimmed).is_some()
+                || match_score(trimmed, [&display[..], &item.label[..], &item.detail[..]]).is_some();
+            if !matched {
+                return None;
+            }
+            let is_green_flag = is_green_flag_item(item);
+            let order = find_kind_order(item, is_green_flag);
+            let sort_key = if matches!(item.kind, FindKind::Costume | FindKind::Sound) {
+                String::new()
+            } else {
+                display.to_lowercase()
+            };
+            Some((
+                FindCandidate {
+                    item,
+                    display,
+                    is_green_flag,
+                },
+                order,
+                sort_key,
+            ))
         })
         .collect();
-    ranked.sort_by_key(|(_, score)| *score);
-    ranked.into_iter().take(50).map(|(item, _)| item).collect()
+    candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
+    candidates.into_iter().map(|(c, _, _)| c).collect()
 }
 
 fn match_score<'a>(query: &str, values: impl IntoIterator<Item = &'a str>) -> Option<usize> {
@@ -1411,27 +2103,6 @@ fn format_choice_preview(choice: &BlockChoice, args: &[(String, String)]) -> Str
         .join(" ")
 }
 
-fn choose_with_keys<'a, T>(
-    ctx: &Context,
-    selected: &mut usize,
-    choices: &[&'a T],
-    focused: bool,
-) -> Option<&'a T> {
-    if !focused || choices.is_empty() {
-        return None;
-    }
-    ctx.input_mut(|input| {
-        if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
-            *selected = (*selected + 1) % choices.len();
-        } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
-            *selected = (*selected + choices.len() - 1) % choices.len();
-        }
-        input
-            .consume_key(Modifiers::NONE, Key::Enter)
-            .then(|| choices[*selected % choices.len()])
-    })
-}
-
 pub struct ScriptBounds<'a> {
     pub id: &'a str,
     pub position: Pos2,
@@ -1553,5 +2224,211 @@ fn parse_hex_color(value: &str) -> Option<Color32> {
             rgb as u8,
         )),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    static LOCALE_LOCK: Mutex<()> = Mutex::new(());
+
+    fn with_locale(code: &str, f: impl FnOnce()) {
+        let _guard = LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let prev = rw_i18n::locale();
+        assert!(rw_i18n::set_locale_code(code));
+        f();
+        rw_i18n::set_locale(prev);
+    }
+
+    fn dummy_item(label: &str, detail: &str, kind: FindKind) -> FindItem {
+        let loc = Location::Block {
+            target: "t1".into(),
+            block: format!("b_{label}"),
+        };
+        FindItem {
+            label: label.into(),
+            detail: detail.into(),
+            kind,
+            location: loc.clone(),
+            instances: vec![loc],
+        }
+    }
+
+    #[test]
+    fn format_proccode_single_bool_with_and_without_arg_name() {
+        assert_eq!(format_proccode("!!! Shutter %b", &["a"]), "!!! Shutter <a>");
+        assert_eq!(format_proccode("!!! Shutter %b", &[]), "!!! Shutter <>");
+    }
+
+    #[test]
+    fn format_proccode_string_number_boolean_multi_arg() {
+        assert_eq!(
+            format_proccode(
+                "move %n steps to %s if %b",
+                &["steps", "target", "fast"]
+            ),
+            "move (steps) steps to (target) if <fast>"
+        );
+        assert_eq!(
+            format_proccode("move %n steps to %s if %b", &["steps"]),
+            "move (steps) steps to () if <>"
+        );
+        assert_eq!(
+            format_proccode("say %s for %n secs", &[]),
+            "say () for () secs"
+        );
+    }
+
+    #[test]
+    fn format_proccode_escaped_percents_and_unicode() {
+        assert_eq!(
+            format_proccode("100%% ready %s", &["go"]),
+            "100% ready (go)"
+        );
+        assert_eq!(
+            format_proccode("save 50\\%s and \\%b with %s", &["x"]),
+            "save 50%s and %b with (x)"
+        );
+        assert_eq!(
+            format_proccode("日本 %s テスト %b", &["名前", "フラグ"]),
+            "日本 (名前) テスト <フラグ>"
+        );
+        assert_eq!(format_proccode("plain block", &[]), "plain block");
+        assert_eq!(format_proccode("trailing %", &[]), "trailing %");
+        assert_eq!(
+            format_proccode("  spaced   %s   %b  ", &["a", "b"]),
+            "spaced (a) <b>"
+        );
+    }
+
+    #[test]
+    fn format_procedure_define_label_localized() {
+        with_locale("en", || {
+            assert_eq!(
+                format_procedure_define_label("!!! Shutter %b", &["a"]),
+                "define !!! Shutter <a>"
+            );
+            let item = dummy_item("define !!! Shutter %b", "define", FindKind::Define);
+            assert_eq!(format_find_label(&item), "define !!! Shutter <>");
+        });
+        with_locale("ja", || {
+            assert_eq!(
+                format_procedure_define_label("!!! Shutter %b", &["a"]),
+                "定義 !!! Shutter <a>"
+            );
+            let item = dummy_item("define !!! Shutter %b", "define", FindKind::Define);
+            assert_eq!(format_find_label(&item), "定義 !!! Shutter <>");
+        });
+    }
+
+    #[test]
+    fn find_highlight_range_handles_ascii_and_unicode() {
+        assert_eq!(
+            find_highlight_range("define !!! Shutter <>", "shutte"),
+            Some((11, 17))
+        );
+        let ja = "定義 シャッター <>";
+        let range = find_highlight_range(ja, "シャッター").expect("Japanese match");
+        assert_eq!(&ja[range.0..range.1], "シャッター");
+        // Multi-byte case-folding edge case (Turkish dotted İ -> i + combining dot).
+        let tr = "İSTANBUL shutter";
+        let range = find_highlight_range(tr, "shutter").expect("after Turkish İ");
+        assert_eq!(&tr[range.0..range.1], "shutter");
+    }
+
+    #[test]
+    fn matching_find_orders_define_before_generic_blocks() {
+        with_locale("en", || {
+            let items = vec![
+                dummy_item("!!! Shutter", "Intro", FindKind::Block),
+                dummy_item("define !!! Shutter %b", "define", FindKind::Define),
+                dummy_item("when green flag clicked", "event", FindKind::Event),
+            ];
+            let matches = matching_find("shutte", &items);
+            assert_eq!(matches.len(), 2);
+            assert_eq!(matches[0].item.kind, FindKind::Define);
+            assert_eq!(matches[0].display, "define !!! Shutter <>");
+            assert_eq!(matches[1].item.kind, FindKind::Block);
+            assert_eq!(matches[1].display, "!!! Shutter");
+        });
+    }
+
+    #[test]
+    fn dropdown_restores_full_height_after_narrow_query_and_escape() {
+        let ctx = egui::Context::default();
+        let theme = Theme::new(Mode::Dark, rw_theme::Accent::Red, BlockTheme::Three);
+        theme.install(&ctx);
+
+        let mut settings = SettingsStore::default();
+        settings.force_enabled("find-bar");
+
+        let items: Vec<FindItem> = (0..12)
+            .map(|i| dummy_item(&format!("block_{i}"), "Sprite1", FindKind::Block))
+            .collect();
+
+        let mut addons = BlockAddons {
+            show_find_results: true,
+            find_was_focused: true,
+            ..BlockAddons::default()
+        };
+
+        let run_frame = |addons: &mut BlockAddons, raw: egui::RawInput| -> Option<Rect> {
+            rw_theme::begin_frame_popups(&ctx, false);
+            ctx.run_ui(raw, |ui| {
+                let area = Rect::from_min_size(pos2(320.0, 54.0), vec2(204.8, 32.0));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                addons.show_find_themed(&mut child, &settings, &theme, &items, true);
+            })
+            .drop_without_applying_deltas();
+            rw_theme::foreground_popups(&ctx)
+                .into_iter()
+                .next()
+                .map(|[x, y, w, h]| Rect::from_min_size(pos2(x, y), vec2(w, h)))
+        };
+
+        let base_input = || egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0))),
+            ..Default::default()
+        };
+
+        // Frame 1: unfiltered 12 items -> full height (~330px).
+        let full_rect = run_frame(&mut addons, base_input()).expect("full dropdown rect");
+        assert!(
+            full_rect.height() >= 300.0,
+            "expected full dropdown height >= 300px, got {}",
+            full_rect.height()
+        );
+
+        // Frame 2: narrow query matching 1 item ("block_11") -> shrunk height (~66px).
+        addons.find_query = "block_11".into();
+        let narrow_rect = run_frame(&mut addons, base_input()).expect("narrow dropdown rect");
+        assert!(
+            narrow_rect.height() <= 90.0,
+            "expected narrow dropdown height <= 90px, got {}",
+            narrow_rect.height()
+        );
+
+        // Frame 3: 1st Escape clears query while keeping dropdown open -> MUST restore full height!
+        let mut esc_input = base_input();
+        esc_input.events.push(egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        let restored_rect = run_frame(&mut addons, esc_input).expect("restored dropdown rect");
+        assert!(addons.find_query.is_empty());
+        assert!(addons.show_find_results);
+        assert!(
+            (restored_rect.height() - full_rect.height()).abs() < 1.0,
+            "1st Escape left dropdown height clipped: {} vs full {}",
+            restored_rect.height(),
+            full_rect.height()
+        );
     }
 }

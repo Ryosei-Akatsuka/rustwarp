@@ -50,6 +50,7 @@ const flag = (name) => {
     const i = args.indexOf(name);
     return i === -1 ? undefined : args[i + 1];
 };
+const hasFlag = (name) => args.includes(name);
 
 function fail(message) {
     console.error(`gen.mjs: ${message}`);
@@ -243,8 +244,91 @@ function writeRustArray(name, values) {
 
 // ---------------------------------------------------------------------------
 
+/**
+ * TurboWarp's 4 custom-reporter block strings (`containers/blocks.jsx`):
+ * injected into `ScratchBlocks.Msg` from `tw-translations` at runtime.
+ */
+const TW_BLOCK_KEYS = [
+    ['PROCEDURES_RETURN', 'tw.blocks.PROCEDURES_RETURN', 'return %1', (v) => v.replaceAll('{v}', '%1')],
+    ['PROCEDURES_TO_REPORTER', 'tw.blocks.PROCEDURES_TO_REPORTER', 'Change To Reporter', (v) => v],
+    ['PROCEDURES_TO_STATEMENT', 'tw.blocks.PROCEDURES_TO_STATEMENT', 'Change To Statement', (v) => v],
+    ['PROCEDURES_DOCS', 'tw.blocks.PROCEDURES_DOCS', 'How to use return', (v) => v]
+];
+
+function buildBlockTables(locales, blockMessages, twTranslations) {
+    const blocksEn = new Map(Object.entries(blockMessages.en));
+    for (const [key, , enDefault] of TW_BLOCK_KEYS) {
+        blocksEn.set(key, enDefault);
+    }
+    const blocks = new Map();
+    for (const {code, file} of locales) {
+        const table = new Map(Object.entries(blockMessages[code] || {}));
+        const tw = code === 'es-419'
+            ? {...(twTranslations.es || {}), ...(twTranslations[file] || {})}
+            : (twTranslations[file] || twTranslations[code] || {});
+        for (const [key, twId, enDefault, transform] of TW_BLOCK_KEYS) {
+            if (code === 'en') {
+                table.set(key, enDefault);
+            } else if (typeof tw[twId] === 'string' && tw[twId].length > 0) {
+                table.set(key, transform(tw[twId]));
+            }
+        }
+        blocks.set(code, table);
+    }
+    return {blocksEn, blocks};
+}
+
 const reference = findReference();
 const guiSrc = path.join(reference, 'scratch-gui', 'src');
+const blockMessages = loadBlockMessages(path.join(reference, 'scratch-blocks', 'msg', 'scratch_msgs.js'));
+const twTranslations = readJson(path.join(guiSrc, 'lib', 'tw-translations', 'generated-translations.json'));
+
+if (hasFlag('--blocks-only')) {
+    const dataRsPath = path.join(SRC, 'data.rs');
+    const dataRs = fs.readFileSync(dataRsPath, 'utf8');
+    const locales = [...dataRs.matchAll(/LocaleMeta \{ code: "([^"]+)", name: "([^"]+)", rtl: (true|false) \}/g)]
+        .map((m) => ({code: m[1], file: m[1].toLowerCase(), name: m[2], rtl: m[3] === 'true'}));
+    if (locales.length === 0) fail('no locales found in src/data.rs');
+
+    const {blocksEn, blocks} = buildBlockTables(locales, blockMessages, twTranslations);
+    for (const locale of locales) {
+        if (locale.code === 'en') continue;
+        const table = blocks.get(locale.code);
+        for (const [id, value] of table) {
+            if (blocksEn.get(id) === value) table.delete(id);
+        }
+    }
+    const keySet = new Set(blocksEn.keys());
+    for (const messages of blocks.values()) for (const id of messages.keys()) keySet.add(id);
+    const blockKeys = [...keySet].sort();
+    const blockKeyIndex = new Map(blockKeys.map((key, i) => [key, i]));
+
+    fs.rmSync(path.join(DATA, 'blocks'), {recursive: true, force: true});
+    writeFile(path.join(DATA, 'blocks', 'keys.bin'), writeKeys(blockKeys));
+    writeFile(path.join(DATA, 'blocks', 'en.bin'), writeLocale(blocksEn, blockKeyIndex));
+
+    let blockBytes = 0;
+    for (const locale of locales) {
+        const b = writeLocale(blocks.get(locale.code), blockKeyIndex);
+        writeFile(path.join(DATA, 'blocks', `${locale.file}.bin`), b);
+        blockBytes += b.length;
+    }
+
+    const updatedDataRs = dataRs.replace(/\b\d+ block ids\b/, `${blockKeys.length} block ids`);
+    writeFile(dataRsPath, updatedDataRs);
+
+    const sourcesPath = path.join(DATA, 'sources.json');
+    if (exists(sourcesPath)) {
+        const sources = readJson(sourcesPath);
+        sources.blockIds = blockKeys.length;
+        sources.bytes.blocks = blockBytes;
+        sources.bytes.total = sources.bytes.gui + blockBytes + sources.bytes.addons +
+            sources.guiIds + blockKeys.length + sources.addonIds;
+        writeFile(sourcesPath, `${JSON.stringify(sources, null, 2)}\n`);
+    }
+    console.log(`blocks: ${blockKeys.length} ids across ${locales.length} locales, ${(blockBytes / 1024).toFixed(0)} KiB`);
+    process.exit(0);
+}
 
 const twDir = flag('--l10n') || process.env.SCRATCH_L10N_DIR ||
     npmPackage('@turbowarp/scratch-l10n', '3.1001.202405101234', 'turbowarp-scratch-l10n');
@@ -264,9 +348,7 @@ const locales = Object.keys(supported.locales).map((code) => ({
 const rtl = new Set(supported.rtlLocales);
 
 const packageMessages = loadDefaultExport(path.join(twDir, 'locales', 'editor-msgs.js'));
-const blockMessages = loadBlockMessages(path.join(reference, 'scratch-blocks', 'msg', 'scratch_msgs.js'));
 const addonDir = path.join(guiSrc, 'addons', 'addons-l10n');
-const twTranslations = readJson(path.join(guiSrc, 'lib', 'tw-translations', 'generated-translations.json'));
 const twUsedIds = readJson(path.join(twDir, 'scripts', 'tw-all-used-ids.json'));
 
 // The gui namespace: all ids scratch-gui's JSX can reference, plus everything
@@ -307,7 +389,7 @@ for (const {code, file} of locales) {
     for (const [id, value] of Object.entries(packageMessages[code] || {})) {
         if (usedIds.has(id)) messages.set(id, value);
     }
-    for (const [id, value] of Object.entries(twTranslations[code] || {})) {
+    for (const [id, value] of Object.entries(twTranslations[file] || twTranslations[code] || {})) {
         if (usedIds.has(id)) messages.set(id, value);
     }
     if (code === 'es-419') {
@@ -322,11 +404,7 @@ for (const {code, file} of locales) {
 // English is its own table for the gui namespace (block/addon lookups have no
 // call-site default). Non-English values identical to English are dropped and
 // resolved through the English table at runtime.
-const blocksEn = new Map(Object.entries(blockMessages.en));
-const blocks = new Map();
-for (const {code} of locales) {
-    blocks.set(code, new Map(Object.entries(blockMessages[code] || {})));
-}
+const {blocksEn, blocks} = buildBlockTables(locales, blockMessages, twTranslations);
 
 const addonEn = new Map(Object.entries(readJson(path.join(addonDir, 'en.json'))));
 const addonSettingsDir = path.join(guiSrc, 'addons', 'addons-l10n-settings');

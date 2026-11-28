@@ -369,11 +369,7 @@ pub fn show(
                         }
                     }
                     if drag.from_display == disp_idx {
-                        painter.rect_filled(
-                            rect,
-                            8.0,
-                            Color32::from_rgba_unmultiplied(0, 0, 0, 38),
-                        );
+                        painter.rect_filled(rect, 8.0, theme.ui_black_transparent);
                     }
                 }
             }
@@ -617,11 +613,7 @@ pub fn show(
                     }
                     // 元の場所は 15% の黒（`.placeholder > .sprite`）
                     if drag.from_display == disp_idx {
-                        painter.rect_filled(
-                            rect,
-                            8.0,
-                            Color32::from_rgba_unmultiplied(0, 0, 0, 38),
-                        );
+                        painter.rect_filled(rect, 8.0, theme.ui_black_transparent);
                     }
                 }
             }
@@ -664,7 +656,12 @@ pub fn show(
         } else {
             64
         };
-        painter.rect_filled(thumb, 3.0, Color32::from_black_alpha(thumb_alpha));
+        let thumb_color = if theme.mode == rw_theme::Mode::Dark {
+            Color32::from_white_alpha(thumb_alpha)
+        } else {
+            Color32::from_black_alpha(thumb_alpha)
+        };
+        painter.rect_filled(thumb, 3.0, thumb_color);
     }
 
     // トップレベル DragLayer へドラッグ中のサムネイルを共有する（ローカル領域でのクリップを回避）
@@ -751,6 +748,7 @@ fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, S
             Rect::from_min_max(field.right_top() - egui::vec2(20.0, 0.0), field.right_bottom());
         if ui
             .interact(clear, id.with("clear"), egui::Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
             query.clear();

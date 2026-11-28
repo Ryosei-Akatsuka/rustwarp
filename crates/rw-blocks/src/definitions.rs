@@ -66,7 +66,7 @@ impl Arg {
             .into_iter()
             .find(|(_, v)| v != CALLBACK_OPTION_VALUE)
             .map(|(_, v)| v)
-            .unwrap_or_else(|| self.variable.clone())
+            .unwrap_or_else(|| message(&self.variable).into_owned())
     }
 }
 
@@ -264,12 +264,27 @@ static MESSAGES: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../data/messages.json")).expect("valid block messages")
 });
 
+fn canonical_block_msg_key(id: &str) -> &str {
+    match id {
+        "COMMENT_TEXT" => "WORKSPACE_COMMENT_DEFAULT_TEXT",
+        "PROCEDURES_EDIT" => "EDIT_PROCEDURE",
+        _ => id,
+    }
+}
+
 pub(crate) fn block_msg_or<'a>(id: &str, fallback: &'a str) -> Cow<'a, str> {
     let translated = rw_i18n::block_msg(id);
     if !translated.is_empty() {
         return Cow::Borrowed(translated);
     }
-    if let Some(en) = MESSAGES.get(id)
+    let canonical = canonical_block_msg_key(id);
+    if canonical != id {
+        let translated = rw_i18n::block_msg(canonical);
+        if !translated.is_empty() {
+            return Cow::Borrowed(translated);
+        }
+    }
+    if let Some(en) = MESSAGES.get(id).or_else(|| MESSAGES.get(canonical))
         && !en.is_empty()
     {
         return Cow::Borrowed(en.as_str());
@@ -288,10 +303,20 @@ pub(crate) fn message(text: &str) -> Cow<'_, str> {
         let after = &rest[start + 6..];
         if let Some(end) = after.find('}') {
             let key = &after[..end];
-            let translated = rw_i18n::block_msg(key);
+            let canonical = canonical_block_msg_key(key);
+            let translated = {
+                let direct = rw_i18n::block_msg(key);
+                if !direct.is_empty() {
+                    direct
+                } else if canonical != key {
+                    rw_i18n::block_msg(canonical)
+                } else {
+                    ""
+                }
+            };
             if !translated.is_empty() {
                 out.push_str(translated);
-            } else if let Some(en) = MESSAGES.get(key) {
+            } else if let Some(en) = MESSAGES.get(key).or_else(|| MESSAGES.get(canonical)) {
                 out.push_str(en);
             } else {
                 out.push_str(&rest[start..start + 6 + end + 1]);

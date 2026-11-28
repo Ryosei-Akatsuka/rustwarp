@@ -69,6 +69,7 @@ pub(crate) struct PlacedBlock {
 pub(crate) struct Measure {
     pub outline: Outline,
     pub colors: [Color32; 3],
+    pub empty_color: Color32,
     pub decorations: Vec<Visual>,
     pub fields: Vec<FieldHit>,
     pub ports: Vec<Port>,
@@ -77,6 +78,23 @@ pub(crate) struct Measure {
     pub stack_height: f32,
     pub stack_width: f32,
     pub tail_has_next: bool,
+}
+
+/// Mirrors `Blockly.scratchBlocksUtils.isShadowArgumentReporter`: shadow argument reporters inside
+/// `procedures_prototype` render with their own primary fill and tertiary stroke rather than as
+/// shadowed blocks.
+fn is_shadow_argument_reporter(block: &Block) -> bool {
+    block.shadow
+        && matches!(
+            block.opcode.as_str(),
+            "argument_reporter_boolean" | "argument_reporter_string_number"
+        )
+}
+
+/// Mirrors `Blockly.BlockSvg.prototype.updateColour`'s `renderShadowed`, plus `scratch-vm`'s
+/// `serialization/sb3.js` invariant that `procedures_prototype` is always a shadow block.
+fn renders_as_shadow(block: &Block) -> bool {
+    (block.shadow || block.opcode == "procedures_prototype") && !is_shadow_argument_reporter(block)
 }
 
 /// Unified world-space solid geometry for the entire workspace (blocks, borders, sockets,
@@ -375,7 +393,7 @@ impl Layout {
                 };
                 let original = measure.colors[0];
                 let depth = surround.map_or(0, |(color, depth)| {
-                    if block.shadow {
+                    if block.shadow || block.opcode == "procedures_prototype" {
                         depth
                     } else if color == original {
                         depth + 1
@@ -388,6 +406,7 @@ impl Layout {
                     let visual = Arc::make_mut(&mut visual);
                     let shade = |color| settings.zebra_color(color, depth);
                     visual.colors = visual.colors.map(shade);
+                    visual.empty_color = shade(visual.empty_color);
                     for decoration in &mut visual.decorations {
                         match decoration {
                             Visual::Text { color, .. } | Visual::Separator { color, .. } => {
@@ -402,6 +421,16 @@ impl Layout {
                         }
                     }
                 }
+                let stroke = if block.opcode == "colour_picker" {
+                    palette.get("colourPickerStroke")
+                } else if renders_as_shadow(block) {
+                    parent_stroke.unwrap_or(visual.colors[2])
+                } else {
+                    visual.colors[2]
+                };
+                if visual.colors[2] != stroke {
+                    Arc::make_mut(&mut visual).colors[2] = stroke;
+                }
                 let item = PlacedBlock {
                     id: id.to_owned(),
                     at,
@@ -410,13 +439,6 @@ impl Layout {
                 };
                 script.bounds = script.bounds.union(item.bounds);
                 let visual = &item.measure;
-                let stroke = if block.opcode == "colour_picker" {
-                    palette.get("colourPickerStroke")
-                } else if block.shadow && !block.opcode.starts_with("argument_reporter_") {
-                    parent_stroke.unwrap_or(visual.colors[2])
-                } else {
-                    visual.colors[2]
-                };
                 let is_marker = marker.is_some_and(|(marker_id, _)| id == marker_id);
                 triangulate_outline(
                     &visual.outline,
@@ -439,7 +461,7 @@ impl Layout {
                     triangulate_outline(
                         empty,
                         at.to_vec2() + *offset,
-                        visual.colors[2],
+                        visual.empty_color,
                         Stroke::NONE,
                         &mut solid.vertices,
                         &mut solid.indices,
@@ -998,21 +1020,38 @@ impl Measure {
         } else {
             block.shape(definitions)
         };
-        let shadow_field = block.shadow && !block.opcode.starts_with("argument_reporter_");
-        let input_text =
-            block.opcode == "text" || block.opcode == "note" || block.opcode.starts_with("math_");
+        let shadow_field = renders_as_shadow(block);
+        let input_text = block.opcode == "text"
+            || block.opcode == "note"
+            || block.opcode.starts_with("math_")
+            || block.opcode.starts_with("argument_editor_")
+            || def.category == "textfield";
         let define_hat = block.opcode == "procedures_definition";
         let mut colors = palette.block(def);
         let block_colors = settings.and_then(|settings| {
             settings.block_colors(&def.category, def.extension.then_some(colors[0]))
         });
         let field_colors = settings.and_then(rw_addons::SettingsStore::field_colors);
+        let colored_text_mode = settings.is_some_and(|settings| {
+            settings.enabled("editor-theme3")
+                && matches!(
+                    settings.string_setting("editor-theme3", "text"),
+                    "colorOnWhite" | "colorOnBlack"
+                )
+        });
+        let mut empty_color = colors[2];
         if let Some(custom) = block_colors {
             colors = [custom.primary, custom.secondary, custom.tertiary];
+            empty_color = if colored_text_mode {
+                custom.quaternary
+            } else {
+                custom.tertiary
+            };
         }
         if input_text {
             colors
                 .fill(field_colors.map_or_else(|| palette.get("textField"), |custom| custom.input));
+            empty_color = colors[2];
         } else if block.opcode == "colour_picker" {
             colors[0] = block
                 .fields
@@ -1079,7 +1118,10 @@ impl Measure {
             let proto_w = child.map_or(STACK_WIDTH, |(_, m)| m.stack_width);
             let proto_h = child.map_or(STACK_HEIGHT, |(_, m)| m.outline.size.y);
             let body_h = (proto_h + 16.0).max(STACK_HEIGHT);
-            let cy = body_h * 0.5;
+            // Match `block_render_svg_vertical.js`: the prototype connects at `cursorY = 0`
+            // (directly below the 20px top hat arc, leaving 16px beneath `proto_h` for its
+            // 8px bottom notch + 8px padding) and labels sit at `MIN_STATEMENT_INPUT_HEIGHT` (24px).
+            let cy = MOUTH_HEIGHT;
             let mut x = PADDING;
             if !leading.is_empty() {
                 decorations.push(Visual::Text {
@@ -1090,9 +1132,8 @@ impl Measure {
                 });
                 x += cached_width(ctx, leading, text_style, width_cache) + PADDING;
             }
-            let proto_y = ((body_h - proto_h) * 0.5).max(4.0);
             if let Some((child_id, _)) = child {
-                children.push((child_id.clone(), vec2(x, proto_y)));
+                children.push((child_id.clone(), vec2(x, 0.0)));
             }
             ports.push(Port {
                 socket: Socket::Input(id.to_owned(), "custom_block".into()),
@@ -1532,6 +1573,7 @@ impl Measure {
         Self {
             outline,
             colors,
+            empty_color,
             decorations,
             fields,
             ports,
@@ -1590,4 +1632,267 @@ pub(crate) fn tessellate(
     stroke: Stroke,
 ) {
     geometry::triangulate_polygon_to_egui(mesh, path, offset, fill, stroke);
+}
+
+#[cfg(test)]
+mod tests {
+    use rw_theme::{Accent, Mode, Theme, blocks::BlockTheme};
+
+    use super::*;
+
+    fn build_layout(xml: &str, mode: Mode, blocks: BlockTheme) -> Layout {
+        let ws = Workspace::parse(xml).expect("valid test workspace XML");
+        let theme = Theme::new(mode, Accent::Red, blocks);
+        let ctx = Context::default();
+        theme.install(&ctx);
+        let mut out = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let palette = Palette::new(
+                &theme,
+                blocks == BlockTheme::Dark,
+                blocks == BlockTheme::HighContrast,
+            );
+            out = Some(Layout::build(
+                ui.ctx(),
+                &ws,
+                &Definitions::new(),
+                palette,
+                None,
+                |_, _| Vec::new(),
+            ));
+        })
+        .drop_without_applying_deltas();
+        out.expect("layout built")
+    }
+
+    #[test]
+    fn procedure_blocks_match_turbowarp_colors_across_all_block_themes() {
+        // Mirrors real Scratch/TurboWarp custom block structure:
+        // - `procedures_definition` wrapping `<shadow type="procedures_prototype">` with
+        //   shadow `argument_reporter_boolean` and `argument_reporter_string_number`
+        // - `<block type="procedures_prototype">` (non-shadow Spork/malformed variant, which
+        //   still must render as shadowed using `more.secondary` per scratch-vm sb3.js)
+        // - `procedures_call` with a shadow `text` input and an empty boolean socket
+        // - standalone non-shadow `argument_reporter_boolean` and `argument_reporter_string_number`
+        let xml = r#"<xml>
+            <block id="def" type="procedures_definition" x="40" y="40">
+                <statement name="custom_block">
+                    <shadow id="proto" type="procedures_prototype">
+                        <mutation proccode="!!! Shutter %b %s" argumentids='["b1","s1"]' argumentnames='["a","x"]' argumentdefaults='["false",""]' warp="false"/>
+                        <value name="b1">
+                            <shadow id="arg_b_shadow" type="argument_reporter_boolean">
+                                <field name="VALUE">a</field>
+                            </shadow>
+                        </value>
+                        <value name="s1">
+                            <shadow id="arg_s_shadow" type="argument_reporter_string_number">
+                                <field name="VALUE">x</field>
+                            </shadow>
+                        </value>
+                    </shadow>
+                </statement>
+                <next>
+                    <block id="call" type="procedures_call">
+                        <mutation proccode="!!! Shutter %b %s" argumentids='["b1","s1"]' warp="false"/>
+                        <value name="s1">
+                            <shadow id="call_text" type="text">
+                                <field name="TEXT">hi</field>
+                            </shadow>
+                        </value>
+                    </block>
+                </next>
+            </block>
+            <block id="def_nonshadow_proto" type="procedures_definition" x="40" y="240">
+                <statement name="custom_block">
+                    <block id="proto_nonshadow" type="procedures_prototype">
+                        <mutation proccode="spork" argumentids='[]' argumentnames='[]' argumentdefaults='[]' warp="false"/>
+                    </block>
+                </statement>
+            </block>
+            <block id="arg_b_free" type="argument_reporter_boolean" x="40" y="400">
+                <field name="VALUE">a</field>
+            </block>
+            <block id="arg_s_free" type="argument_reporter_string_number" x="40" y="480">
+                <field name="VALUE">x</field>
+            </block>
+            <block id="arg_ed_b" type="argument_editor_boolean" x="40" y="560">
+                <field name="TEXT">flag</field>
+            </block>
+            <block id="arg_ed_s" type="argument_editor_string_number" x="40" y="640">
+                <field name="TEXT">label</field>
+            </block>
+        </xml>"#;
+
+        struct Expected {
+            theme: BlockTheme,
+            mode: Mode,
+            primary: Color32,
+            secondary: Color32,
+            tertiary: Color32,
+            text: Color32,
+            text_field: Color32,
+            text_field_text: Color32,
+        }
+
+        let cases = [
+            Expected {
+                theme: BlockTheme::Three,
+                mode: Mode::Light,
+                primary: Color32::from_rgb(0xFF, 0x66, 0x80),
+                secondary: Color32::from_rgb(0xFF, 0x4D, 0x6A),
+                tertiary: Color32::from_rgb(0xFF, 0x33, 0x55),
+                text: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                text_field: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                text_field_text: Color32::from_rgb(0x57, 0x5E, 0x75),
+            },
+            Expected {
+                theme: BlockTheme::Three,
+                mode: Mode::Dark,
+                primary: Color32::from_rgb(0xFF, 0x66, 0x80),
+                secondary: Color32::from_rgb(0xFF, 0x4D, 0x6A),
+                tertiary: Color32::from_rgb(0xFF, 0x33, 0x55),
+                text: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                text_field: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                text_field_text: Color32::from_rgb(0x57, 0x5E, 0x75),
+            },
+            Expected {
+                theme: BlockTheme::Dark,
+                mode: Mode::Dark,
+                primary: Color32::from_rgb(0x33, 0x14, 0x19),
+                secondary: Color32::from_rgb(0x4C, 0x4C, 0x4C),
+                tertiary: Color32::from_rgb(0xFF, 0x66, 0x80),
+                text: Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0xB3),
+                text_field: Color32::from_rgb(0x4C, 0x4C, 0x4C),
+                text_field_text: Color32::from_rgb(0xE5, 0xE5, 0xE5),
+            },
+            Expected {
+                theme: BlockTheme::HighContrast,
+                mode: Mode::Light,
+                primary: Color32::from_rgb(0xFF, 0x99, 0xAA),
+                secondary: Color32::from_rgb(0xFF, 0xCC, 0xD5),
+                tertiary: Color32::from_rgb(0xFF, 0x33, 0x55),
+                text: Color32::from_rgb(0x00, 0x00, 0x00),
+                text_field: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+                text_field_text: Color32::from_rgb(0x00, 0x00, 0x00),
+            },
+        ];
+
+        for c in cases {
+            let layout = build_layout(xml, c.mode, c.theme);
+
+            // `procedures_definition`: fill = more.primary, border = more.tertiary
+            let def = layout.block("def").unwrap();
+            assert_eq!(def.measure.colors[0], c.primary, "{:?} def fill", c.theme);
+            assert_eq!(def.measure.colors[2], c.tertiary, "{:?} def border", c.theme);
+
+            // `procedures_prototype` (shadow): fill = more.secondary, border = more.tertiary
+            let proto = layout.block("proto").unwrap();
+            assert_eq!(proto.measure.colors[0], c.secondary, "{:?} proto fill", c.theme);
+            assert_eq!(proto.measure.colors[2], c.tertiary, "{:?} proto border", c.theme);
+
+            // `procedures_prototype` (even if non-shadow): fill = more.secondary, border = more.tertiary
+            let proto_ns = layout.block("proto_nonshadow").unwrap();
+            assert_eq!(
+                proto_ns.measure.colors[0], c.secondary,
+                "{:?} non-shadow proto fill",
+                c.theme
+            );
+            assert_eq!(
+                proto_ns.measure.colors[2], c.tertiary,
+                "{:?} non-shadow proto border",
+                c.theme
+            );
+
+            // `procedures_call`: fill = more.primary, border = more.tertiary
+            let call = layout.block("call").unwrap();
+            assert_eq!(call.measure.colors[0], c.primary, "{:?} call fill", c.theme);
+            assert_eq!(call.measure.colors[2], c.tertiary, "{:?} call border", c.theme);
+            assert_eq!(
+                call.measure.empty_color, c.tertiary,
+                "{:?} call empty boolean socket",
+                c.theme
+            );
+
+            // Shadow text input inside `procedures_call` inherits parent's tertiary border
+            let call_text = layout.block("call_text").unwrap();
+            assert_eq!(
+                call_text.measure.colors[0], c.text_field,
+                "{:?} call_text fill",
+                c.theme
+            );
+            assert_eq!(
+                call_text.measure.colors[2], c.tertiary,
+                "{:?} call_text border",
+                c.theme
+            );
+
+            // `argument_reporter_boolean` (shadow in prototype AND free): primary fill, tertiary border
+            for id in ["arg_b_shadow", "arg_b_free"] {
+                let b = layout.block(id).unwrap();
+                assert_eq!(b.measure.colors[0], c.primary, "{:?} {id} fill", c.theme);
+                assert_eq!(b.measure.colors[2], c.tertiary, "{:?} {id} border", c.theme);
+            }
+
+            // `argument_reporter_string_number` (shadow in prototype AND free): primary fill, tertiary border
+            for id in ["arg_s_shadow", "arg_s_free"] {
+                let s = layout.block(id).unwrap();
+                assert_eq!(s.measure.colors[0], c.primary, "{:?} {id} fill", c.theme);
+                assert_eq!(s.measure.colors[2], c.tertiary, "{:?} {id} border", c.theme);
+            }
+
+            // `argument_editor_*`: textField fill + textFieldText text color
+            for id in ["arg_ed_b", "arg_ed_s"] {
+                let ed = layout.block(id).unwrap();
+                assert_eq!(ed.measure.colors[0], c.text_field, "{:?} {id} fill", c.theme);
+                let text_dec = ed.measure.decorations.iter().find_map(|d| match d {
+                    Visual::Text { color, .. } => Some(*color),
+                    _ => None,
+                });
+                assert_eq!(
+                    text_dec,
+                    Some(c.text_field_text),
+                    "{:?} {id} text color",
+                    c.theme
+                );
+            }
+
+            // Verify GPU SolidBatch actually emitted primary, secondary, and tertiary vertices
+            let v_range = layout.solid.script_vertex_ranges[0].clone();
+            let script_verts = &layout.solid.vertices[v_range];
+            assert!(
+                script_verts.iter().any(|v| v.color == c.primary.to_array()),
+                "{:?} GPU batch missing primary fill vertices",
+                c.theme
+            );
+            assert!(
+                script_verts.iter().any(|v| v.color == c.secondary.to_array()),
+                "{:?} GPU batch missing secondary (prototype) fill vertices",
+                c.theme
+            );
+            assert!(
+                script_verts.iter().any(|v| v.color == c.tertiary.to_array()),
+                "{:?} GPU batch missing tertiary border vertices",
+                c.theme
+            );
+
+            // Verify procedure label text color in TextScene
+            let define_run = layout
+                .text
+                .runs
+                .iter()
+                .find(|r| layout.text.unique_strings[r.string_id as usize] == "define")
+                .expect("define text run");
+            assert_eq!(define_run.color, c.text, "{:?} define text color", c.theme);
+
+            // Verify prototype vertical alignment inside procedures_definition:
+            // prototype top aligns with `def.at.y`, leaving 8px clearance below its bottom notch.
+            assert_eq!(proto.at.y, def.at.y);
+            assert!(
+                proto.bounds.max.y + 8.0 <= def.at.y + def.measure.outline.size.y + 0.01,
+                "prototype bottom notch ({}) must not collide with definition bottom ({})",
+                proto.bounds.max.y,
+                def.at.y + def.measure.outline.size.y
+            );
+        }
+    }
 }

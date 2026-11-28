@@ -423,11 +423,51 @@ mod tests {
         with_locale("ja", || {
             assert_eq!(block_msg("MOTION_MOVESTEPS"), "%1 歩動かす");
             assert_eq!(block_msg("LOOKS_SAY"), "%1 と言う");
+            assert_eq!(block_msg("PROCEDURES_DEFINITION"), "定義 %1");
+            assert_eq!(block_msg("PROCEDURES_RETURN"), "%1を返す");
+            assert_eq!(block_msg("PROCEDURES_DOCS"), "～を返すの使い方");
+            assert_eq!(block_msg("PROCEDURES_TO_REPORTER"), "リポーターへ変更");
+            assert_eq!(block_msg("PROCEDURES_TO_STATEMENT"), "ステートメントへ変更");
+            assert_eq!(block_msg("DATA_ITEMOFLIST"), "%2 の %1 番目");
+            assert_eq!(block_msg("CATEGORY_MOTION"), "動き");
+            assert_eq!(block_msg("CATEGORY_LOOKS"), "見た目");
+            assert_eq!(block_msg("CATEGORY_VARIABLES"), "変数");
+            assert_eq!(block_msg("CATEGORY_MYBLOCKS"), "ブロック定義");
+            assert_eq!(block_msg("NEW_VARIABLE"), "変数を作る");
+            assert_eq!(block_msg("NEW_LIST"), "リストを作る");
+            assert_eq!(block_msg("NEW_PROCEDURE"), "ブロックを作る");
+            assert_eq!(block_msg("MOTION_GOTO_RANDOM"), "どこかの場所");
+            assert_eq!(block_msg("MOTION_GOTO_POINTER"), "マウスのポインター");
+            assert_eq!(block_msg("CONTROL_STOP_ALL"), "すべてを止める");
+            assert_eq!(block_msg("CONTROL_STOP_THIS"), "このスクリプトを止める");
+            assert_eq!(block_msg("EVENT_WHENKEYPRESSED_SPACE"), "スペース");
+            assert_eq!(block_msg("EVENT_WHENKEYPRESSED_UP"), "上向き矢印");
+            assert_eq!(block_msg("LOOKS_EFFECT_COLOR"), "色");
+            assert_eq!(block_msg("MOTION_STAGE_SELECTED"), "ステージに動きブロックはありません");
+            assert_eq!(block_msg("LOOKS_HELLO"), "こんにちは!");
             assert_eq!(block_msg("NOT_A_REAL_BLOCK"), "");
             assert_eq!(block_msg_or("NOT_A_REAL_BLOCK", "fallback"), "fallback");
         });
+        with_locale("ar", || {
+            assert_eq!(block_msg("MOTION_MOVESTEPS"), "تحرك %1 خطوة");
+            assert_eq!(block_msg("PROCEDURES_DEFINITION"), "عر\u{0651}\u{0650}ف %1");
+            assert_eq!(block_msg("CATEGORY_MOTION"), "الحركة");
+            assert_eq!(block_msg("NEW_VARIABLE"), "إنشاء متغير");
+            assert_eq!(block_msg("PROCEDURES_RETURN"), "return %1");
+        });
+        with_locale("es-419", || {
+            assert_eq!(block_msg("PROCEDURES_RETURN"), "devolver %1");
+            assert_eq!(block_msg("PROCEDURES_DOCS"), "Cómo usar devolver");
+        });
         with_locale("de", || {
             assert_eq!(block_msg("MOTION_MOVESTEPS"), "gehe %1 er Schritt");
+            assert_eq!(block_msg("PROCEDURES_RETURN"), "gebe %1 aus ");
+        });
+        with_locale("en", || {
+            assert_eq!(block_msg("PROCEDURES_RETURN"), "return %1");
+            assert_eq!(block_msg("PROCEDURES_DOCS"), "How to use return");
+            assert_eq!(block_msg("PROCEDURES_TO_REPORTER"), "Change To Reporter");
+            assert_eq!(block_msg("PROCEDURES_TO_STATEMENT"), "Change To Statement");
         });
     }
 

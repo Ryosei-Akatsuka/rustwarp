@@ -909,23 +909,25 @@ impl eframe::App for RustWarpApp {
                 // タブ（パネルの上に 1px 重なる）
                 let tabs_end = show_tabs(ui, state, &theme, layout.tab_list);
                 let (settings, tools) = self.addons.blocks();
-                if settings.enabled("find-bar") {
-                    let find_area = if rtl {
-                        (tabs_end - 160.0 > layout.tab_panel.left()).then(|| {
-                            Rect::from_min_size(pos2(tabs_end - 8.0 - 164.0, layout.tab_list.top() + 12.0), vec2(164.0, 26.0))
-                        })
+                if settings.enabled("find-bar")
+                    && matches!(
+                        state.tab,
+                        EditorTab::Code | EditorTab::Costumes | EditorTab::Sounds
+                    )
+                    && let Some(area) =
+                        find_bar_rect(tabs_end, layout.tab_list, layout.tab_panel, rtl)
+                {
+                    let allow_find = !state.modals.blocks_input();
+                    let items = if tools.find_is_open() {
+                        self.blocks.find_items(state)
                     } else {
-                        (tabs_end + 160.0 < layout.tab_panel.right()).then(|| {
-                            Rect::from_min_size(pos2(tabs_end + 8.0, layout.tab_list.top() + 12.0), vec2(164.0, 26.0))
-                        })
+                        Vec::new()
                     };
-                    if let Some(area) = find_area {
-                        let allow_find = !state.modals.blocks_input();
-                        let items = if tools.find_is_open() { self.blocks.find_items(state) } else { Vec::new() };
-                        let choice = component_ui(ui, area, |ui| tools.show_find_gated(ui, settings, &items, allow_find));
-                        if choice.is_some() {
-                            *location = choice;
-                        }
+                    let choice = component_ui(ui, area, |ui| {
+                        tools.show_find_themed(ui, settings, &theme, &items, allow_find)
+                    });
+                    if choice.is_some() {
+                        *location = choice;
                     }
                 }
 
@@ -2068,6 +2070,39 @@ fn draw_stage_frame(ui: &Ui, frame: Rect, theme: &Theme, radius: f32) {
     );
 }
 
+/// `.sa-find-bar` / `.sa-find-wrapper` placement next to the editor tabs.
+/// Matches `find-bar/userstyle.css` (`margin-left: 1em`, `height: 2rem`, `max-width: 16em`
+/// relative to `.tab-list`'s `font-size: 0.80rem` = 12.8px) while shrinking cleanly on
+/// narrow viewports (e.g. 4-tab `variable-manager` layouts at 1024px) so it never overlaps
+/// the stage column.
+fn find_bar_rect(tabs_end: f32, tab_list: Rect, tab_panel: Rect, rtl: bool) -> Option<Rect> {
+    const TAB_LIST_EM: f32 = 12.8; // 0.80rem in gui.css `.tab-list`
+    const MARGIN: f32 = TAB_LIST_EM; // `margin-left: 1em`
+    const EDGE_PAD: f32 = 4.0;
+    const MIN_WIDTH: f32 = 48.0;
+    const MAX_WIDTH: f32 = 16.0 * TAB_LIST_EM; // `max-width: 16em` = 204.8px
+    const WRAPPER_HEIGHT: f32 = 32.0; // `height: 2rem`
+
+    let top = tab_list.top() + ((tab_list.height() - WRAPPER_HEIGHT) * 0.5).floor();
+    if rtl {
+        let right = tabs_end - MARGIN;
+        let left_limit = tab_panel.left() + EDGE_PAD;
+        let available = right - left_limit;
+        (available >= MIN_WIDTH).then(|| {
+            let width = available.min(MAX_WIDTH);
+            Rect::from_min_size(pos2(right - width, top), vec2(width, WRAPPER_HEIGHT))
+        })
+    } else {
+        let left = tabs_end + MARGIN;
+        let right_limit = tab_panel.right() - EDGE_PAD;
+        let available = right_limit - left;
+        (available >= MIN_WIDTH).then(|| {
+            let width = available.min(MAX_WIDTH);
+            Rect::from_min_size(pos2(left, top), vec2(width, WRAPPER_HEIGHT))
+        })
+    }
+}
+
 /// Code / Costumes / Sounds のタブ。react-tabs + gui.css の見た目を再現する。
 fn show_tabs(ui: &mut Ui, state: &mut AppState, theme: &Theme, list: Rect) -> f32 {
     let target_is_stage = state
@@ -2356,6 +2391,51 @@ mod tests {
         assert_eq!(layout.stage_rect, Rect::from_min_size(pos2(9.0, 93.0), vec2(480.0, 360.0)));
         assert_eq!(layout.tab_panel, Rect::from_min_max(pos2(498.0, 92.0), pos2(1280.0, 720.0)));
         assert_eq!(layout.tab_list, Rect::from_min_max(pos2(1030.0, 48.0), pos2(1280.0, 92.0)));
+    }
+
+    #[test]
+    fn find_bar_rect_fits_standard_and_narrow_four_tab_viewports() {
+        // 1280x720 LTR (3 tabs ending at ~308px): full 16em (204.8px) width, vertically centered.
+        let layout = Layout::new(viewport(1280.0, 720.0), StageSize::default(), StageSizeMode::Full);
+        let rect = find_bar_rect(308.0, layout.tab_list, layout.tab_panel, false)
+            .expect("find bar should fit on 1280px LTR");
+        assert_close(rect.left(), 308.0 + 12.8);
+        assert_close(rect.width(), 204.8);
+        assert_close(rect.top(), 48.0 + 6.0);
+        assert_close(rect.height(), 32.0);
+        assert!(rect.right() < layout.tab_panel.right());
+
+        // 1280x720 RTL (3 tabs ending at ~972px): mirrored to the left of tabs_end.
+        let rtl_layout = Layout::new_with_rtl(
+            viewport(1280.0, 720.0),
+            StageSize::default(),
+            StageSizeMode::Full,
+            true,
+        );
+        let rtl_rect = find_bar_rect(972.0, rtl_layout.tab_list, rtl_layout.tab_panel, true)
+            .expect("find bar should fit on 1280px RTL");
+        assert_close(rtl_rect.right(), 972.0 - 12.8);
+        assert_close(rtl_rect.width(), 204.8);
+        assert!(rtl_rect.left() > rtl_layout.tab_panel.left());
+
+        // LV-12 narrow 1024px viewport with 4 tabs (e.g. variable-manager tab ending at ~420px,
+        // tab_panel.right() = 598px): shrinks cleanly within remaining width without overflowing
+        // into the stage column.
+        let narrow = Layout::new(viewport(1024.0, 640.0), StageSize::default(), StageSizeMode::Full);
+        let narrow_rect = find_bar_rect(420.0, narrow.tab_list, narrow.tab_panel, false)
+            .expect("find bar should still fit next to 4 tabs on 1024px viewport");
+        assert!(narrow_rect.left() >= 420.0 + 12.8 - 0.01);
+        assert!(narrow_rect.right() <= narrow.tab_panel.right() - 4.0 + 0.01);
+        assert!(narrow_rect.width() < 204.8 && narrow_rect.width() >= 48.0);
+
+        // Extremely narrow remaining space (< 48px) hides gracefully instead of clipping/overlapping.
+        let clipped = find_bar_rect(
+            narrow.tab_panel.right() - 30.0,
+            narrow.tab_list,
+            narrow.tab_panel,
+            false,
+        );
+        assert!(clipped.is_none());
     }
 }
 
