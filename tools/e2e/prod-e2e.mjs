@@ -890,11 +890,11 @@ function renderMarkdown(payload, failed) {
             lines.push('');
             lines.push(`### ${section}`);
             lines.push('');
-            lines.push('| Check | Result | Measured |');
-            lines.push('| --- | --- | --- |');
+            lines.push('| Check | Result | Expected | Key measured values |');
+            lines.push('| --- | --- | --- | --- |');
         }
         const measured = check.measured ?? {};
-        lines.push(`| \`${check.id}\` — ${escapeCell(check.title)} | ${check.status} | \`${escapeCell(compact(measured))}\` |`);
+        lines.push(`| \`${check.id}\` — ${escapeCell(check.title)} | ${check.status} | ${escapeCell(check.expected)} | \`${escapeCell(compact(measured, 320))}\` |`);
     }
     lines.push('');
     lines.push('### Failures');
@@ -905,6 +905,23 @@ function renderMarkdown(payload, failed) {
         for (const check of failed) {
             lines.push(`- \`${check.id}\` — expected: ${check.expected}. Failed: ${check.failures.join('; ')}`);
         }
+    }
+    lines.push('');
+    lines.push('### Measured values');
+    lines.push('');
+    for (const check of payload.checks) {
+        lines.push(`<details><summary><code>${check.id}</code> — ${check.status}, ${check.durationMs} ms</summary>`);
+        lines.push('');
+        lines.push('```json');
+        lines.push(JSON.stringify(check.measured ?? {}, null, 2));
+        lines.push('```');
+        if (check.failures.length > 0) {
+            lines.push('');
+            lines.push(`Failures: ${check.failures.join('; ')}`);
+        }
+        lines.push('');
+        lines.push('</details>');
+        lines.push('');
     }
     lines.push('');
     lines.push('### Method notes');

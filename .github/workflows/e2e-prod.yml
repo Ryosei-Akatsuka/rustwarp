@@ -5,9 +5,9 @@ name: Production E2E
 # - after a successful "Deploy Cloudflare Pages" run (the integration deploy)
 # - daily, so a broken production site is noticed without a deploy
 on:
-  # TEMPORARY: lets this branch exercise the workflow before it exists on the
-  # default branch (GitHub only registers workflow_dispatch/schedule/workflow_run
-  # for workflows present on the default branch). Removed before opening the PR.
+  # TEMPORARY verification trigger; removed in the final commit. GitHub only
+  # registers workflow_dispatch/schedule/workflow_run for workflows that exist
+  # on the default branch, so a branch cannot be dispatched before merging.
   push:
     branches: [ci/prod-e2e]
   workflow_dispatch:
