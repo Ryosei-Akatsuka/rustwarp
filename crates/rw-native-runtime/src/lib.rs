@@ -11,6 +11,8 @@ pub mod sb3;
 pub mod timers;
 
 #[cfg(not(target_arch = "wasm32"))]
+mod asset_bindings;
+#[cfg(not(target_arch = "wasm32"))]
 mod audio_bindings;
 #[cfg(not(target_arch = "wasm32"))]
 mod ext_bindings;
@@ -18,6 +20,8 @@ mod ext_bindings;
 mod isolate;
 #[cfg(not(target_arch = "wasm32"))]
 mod stage_bindings;
+#[cfg(not(target_arch = "wasm32"))]
+mod text_bubble;
 #[cfg(not(target_arch = "wasm32"))]
 mod v8_platform;
 

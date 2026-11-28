@@ -112,6 +112,7 @@ impl V8Host {
             let global_tmpl = v8::ObjectTemplate::new(scope);
             register_native_bindings(scope, global_tmpl);
             register_stage_bindings(scope, global_tmpl);
+            crate::asset_bindings::register(scope, global_tmpl);
             audio_bindings::register(scope, global_tmpl);
             ext_bindings::register(scope, global_tmpl);
 
@@ -527,7 +528,10 @@ fn call_host_method<'s>(
     }
 }
 
-fn format_try_catch(tc: &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>, where_: &str) -> NativeError {
+fn format_try_catch(
+    tc: &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleScope<'_>>>,
+    where_: &str,
+) -> NativeError {
     let msg = if let Some(stack) = tc.stack_trace() {
         stack.to_rust_string_lossy(tc)
     } else if let Some(exc) = tc.exception() {
@@ -578,6 +582,10 @@ fn host_state(scope: &v8::PinScope<'_, '_>) -> Rc<RefCell<HostState>> {
     )
 }
 
+pub(crate) fn emit_event(scope: &v8::PinScope<'_, '_>, event: Event) {
+    host_state(scope).borrow_mut().events.push(event);
+}
+
 fn cb_now_ms(
     scope: &mut v8::PinScope<'_, '_>,
     _args: v8::FunctionCallbackArguments,
@@ -610,7 +618,7 @@ fn cb_emit(
     let json = args.get(0).to_rust_string_lossy(scope);
     match serde_json::from_str::<Event>(&json) {
         Ok(event) => {
-            host_state(scope).borrow_mut().events.push(event);
+            emit_event(scope, event);
         }
         Err(err) => {
             log::warn!("[rw-native-runtime] Failed to deserialize Event JSON: {err} ({json})");

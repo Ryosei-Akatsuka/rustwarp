@@ -321,3 +321,38 @@ fn video_sensing_reads_native_frames_and_state() {
     assert_eq!(video.video_state(), VideoState::OnFlipped);
     assert_eq!(video.transparency(), 75.0);
 }
+
+#[test]
+fn missing_native_providers_return_without_leaving_waiting_scripts() {
+    let mut rt = NativeRuntime::new_headless(RATE).unwrap();
+    rt.load_project_sync(&project(
+        json!({}),
+        &["translate", "text2speech", "videoSensing"],
+        None,
+    ))
+    .unwrap();
+    rt.poll();
+    let result = rt.eval_json(r#"(() => {
+        const target = runtime.getTargetForStage();
+        const get = opcode => runtime.getOpcodeFunction(opcode);
+        get('text2speech_speakAndWait')({WORDS: 'Hello'}, {target});
+        const translate = get('translate_getTranslate');
+        const translated = translate({WORDS: 'Hello', LANGUAGE: 'fr'});
+        translate({WORDS: 'Again', LANGUAGE: 'fr'});
+        const motion = get('videoSensing_videoOn')({ATTRIBUTE: 'motion', SUBJECT: 'Stage'}, {target});
+        return [translated, motion, runtime.audioEngine.voices.size];
+    })()"#).unwrap();
+    assert_eq!(result, json!(["Hello", -1, 0]));
+    let warnings: Vec<_> = rt
+        .poll()
+        .into_iter()
+        .filter_map(|event| match event {
+            rw_core::Event::Error {
+                operation: Some(op),
+                message,
+            } if message.contains("unavailable") => Some(op),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(warnings, ["text2speech", "translate", "videoSensing"]);
+}

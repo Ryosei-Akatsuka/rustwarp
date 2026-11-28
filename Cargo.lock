@@ -3136,8 +3136,12 @@ name = "rw-native-runtime"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
+ "epaint_default_fonts",
  "flate2",
+ "fontdb",
+ "image",
  "log",
+ "resvg",
  "rw-bridge",
  "rw-core",
  "rw-native-audio",

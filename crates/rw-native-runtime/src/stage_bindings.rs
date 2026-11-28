@@ -4,11 +4,14 @@
 //! Licensed under GPL-3.0-only (RustWarp).
 
 use rw_stage_render::{
-    ID_NONE, NativeSvgRasterizer, PenAttributes, Rectangle, StageRenderer, order_float_to_i64,
+    ID_NONE, NativeSvgRasterizer, PenAttributes, Rectangle, StageRenderer, TextBubbleKind,
+    TextRasterizer, order_float_to_i64,
 };
 
+use crate::asset_bindings::straighten_alpha;
 use crate::ext_bindings::{ExtensionBindings, bindings};
 use crate::isolate::bind_fn;
+use crate::text_bubble::NativeTextRasterizer;
 
 /// Register all `__rw_stage_*` native callbacks on the V8 global template.
 pub fn register_stage_bindings(
@@ -21,7 +24,12 @@ pub fn register_stage_bindings(
         "__rw_stage_set_layer_group_ordering",
         cb_set_layer_group_ordering,
     );
-    bind_fn(scope, global, "__rw_stage_set_stage_size", cb_set_stage_size);
+    bind_fn(
+        scope,
+        global,
+        "__rw_stage_set_stage_size",
+        cb_set_stage_size,
+    );
     bind_fn(
         scope,
         global,
@@ -86,6 +94,7 @@ pub fn register_stage_bindings(
     );
 
     // Skins
+    bind_fn(scope, global, "__rw_stage_text_skin", cb_text_skin);
     bind_fn(
         scope,
         global,
@@ -244,7 +253,10 @@ fn make_pair<'s>(scope: &mut v8::PinScope<'s, '_>, a: f64, b: f64) -> v8::Local<
     arr
 }
 
-fn make_rect_obj<'s>(scope: &mut v8::PinScope<'s, '_>, rect: Rectangle) -> v8::Local<'s, v8::Object> {
+fn make_rect_obj<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    rect: Rectangle,
+) -> v8::Local<'s, v8::Object> {
     let obj = v8::Object::new(scope);
     let set_num = |scope: &mut v8::PinScope<'s, '_>, k: &str, v: f64| {
         let key = v8::String::new(scope, k).unwrap();
@@ -417,6 +429,51 @@ fn cb_mark_drawable_noninteractive(
 // -----------------------------------------------------------------------------
 // Skin callbacks
 // -----------------------------------------------------------------------------
+
+fn cb_text_skin(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let existing = args.get(0);
+    let kind = if args.get(1).to_rust_string_lossy(scope) == "say" {
+        TextBubbleKind::Say
+    } else {
+        TextBubbleKind::Think
+    };
+    let text = args.get(2).to_rust_string_lossy(scope);
+    let points_left = args.get(3).boolean_value(scope);
+    // Two texels per Scratch unit keep the text crisp at high DPI.
+    const DENSITY: u32 = 2;
+    let Ok(mut image) =
+        NativeTextRasterizer.rasterize_text_bubble(kind, &text, points_left, DENSITY as f32)
+    else {
+        rv.set_int32(ID_NONE);
+        return;
+    };
+    straighten_alpha(&mut image);
+    let id = if existing.is_null() {
+        stage_mut(scope).create_bitmap_skin(
+            image.width,
+            image.height,
+            image.rgba8,
+            Some(DENSITY),
+            Some([0.0, 0.0]),
+        )
+    } else {
+        let id = existing.int32_value(scope).unwrap_or(ID_NONE);
+        stage_mut(scope).update_bitmap_skin(
+            id,
+            image.width,
+            image.height,
+            image.rgba8,
+            Some(DENSITY),
+            Some([0.0, 0.0]),
+        );
+        id
+    };
+    rv.set_int32(id);
+}
 
 fn cb_create_bitmap_skin(
     scope: &mut v8::PinScope<'_, '_>,
