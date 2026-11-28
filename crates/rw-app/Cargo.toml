@@ -5,8 +5,9 @@ edition.workspace = true
 license.workspace = true
 
 [features]
-default = ["pixeltest"]
+default = ["pixeltest", "native-camera"]
 pixeltest = []
+native-camera = ["dep:nokhwa"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -36,15 +37,19 @@ egui-wgpu.workspace = true
 rfd = "0.17"
 base64 = "0.22"
 gif = "0.13"
+# Asset uploads decode and rescale bitmaps on every native target, so `image` is not optional.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
-rw-host-core = { path = "../rw-host-core" }
 rw-native-audio = { path = "../rw-native-audio" }
+rw-host-core = { path = "../rw-host-core" }
 rw-native-extensions = { path = "../rw-native-extensions" }
 rw-native-runtime = { path = "../rw-native-runtime" }
 rw-stage-render = { path = "../rw-stage-render" }
 serde.workspace = true
 ureq = "3.4"
 wgpu.workspace = true
+
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+nokhwa = { version = "0.10.11", default-features = false, features = ["input-native", "decoding"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys.workspace = true

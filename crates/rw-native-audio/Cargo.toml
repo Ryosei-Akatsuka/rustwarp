@@ -6,10 +6,11 @@ license.workspace = true
 description = "Pure-Rust real-time audio engine implementing Scratch/TurboWarp scratch-audio behavior for Native RustWarp"
 
 [features]
-default = ["hardware-output"]
+default = ["hardware-output", "hardware-input"]
 # Enables real-time hardware audio output via cpal on non-wasm32 targets.
 # Disable with `--no-default-features` on minimal Linux hosts without ALSA dev headers.
 hardware-output = ["dep:cpal"]
+hardware-input = ["dep:cpal"]
 
 [dependencies]
 log.workspace = true

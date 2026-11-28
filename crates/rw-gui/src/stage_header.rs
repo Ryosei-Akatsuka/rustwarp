@@ -536,7 +536,13 @@ fn show_editor_buttons(
             ToggleItem::HideStage => (stage_hidden, Icon::HideStage),
             ToggleItem::Size(mode, icon) => (!stage_hidden && state.stage_size == mode, icon),
         };
-        if response.is_pointer_button_down_on() {
+        // scratch-gui components/toggle-buttons/toggle-buttons.css:79-81 (:active).
+        let pressed = response.contains_pointer()
+            && ui.input(|input| {
+                input.pointer.primary_down()
+                    && input.pointer.press_origin().is_some_and(|pos| rect.contains(pos))
+            });
+        if pressed {
             // `.button:active { background-color: $looks-transparent }`
             ui.painter()
                 .rect_filled(rect, corners, theme.looks_transparent);
@@ -556,7 +562,7 @@ fn show_editor_buttons(
         let press_t = if anim_time > 0.0 {
             ui.ctx().animate_bool_with_time(
                 id.with("press"),
-                response.is_pointer_button_down_on(),
+                pressed,
                 TOGGLE_PRESS_ANIM_SECS,
             )
         } else {

@@ -165,14 +165,6 @@ export function createHost(editorCanvas) {
         job.resolvers = [];
         for (let i = 0; i < resolvers.length; i++) resolvers[i]();
     };
-    const scheduleDrainThumbs = () => {
-        if (thumbQueue.length === 0) return;
-        if (typeof requestAnimationFrame === 'function') {
-            requestAnimationFrame(drainThumbs);
-        } else {
-            setTimeout(drainThumbs, 0);
-        }
-    };
     const drainThumbs = () => {
         while (activeThumbs < 1 && thumbQueue.length > 0) {
             const job = thumbQueue.pop(); // LIFO: newest visible UI request first
@@ -199,7 +191,9 @@ export function createHost(editorCanvas) {
                 .finally(() => {
                     activeThumbs--;
                     resolveThumbJob(job);
-                    scheduleDrainThumbs();
+                    // Decode/encode already yields to the browser. A frame per thumbnail
+                    // starves visible tiles when the editor paints slowly.
+                    drainThumbs();
                 });
         }
     };

@@ -186,12 +186,10 @@ impl Default for TargetAudioState {
 }
 
 /// Loudness estimator matching Scratch's microphone RMS + decay smoothing + scaling.
-///
-/// Provided as a reusable DSP helper for future microphone input backends.
 // scratch-audio src/Loudness.js:55-74
 #[derive(Clone, Debug, Default)]
 pub struct LoudnessEstimator {
-    last_rms: f32,
+    last_rms: f64,
 }
 
 impl LoudnessEstimator {
@@ -214,7 +212,7 @@ impl LoudnessEstimator {
                 v * v
             })
             .sum();
-        let mut rms = (sum_sq / samples.len() as f64).sqrt() as f32;
+        let mut rms = (sum_sq / samples.len() as f64).sqrt();
         // Smooth descending values (scratch-audio src/Loudness.js:62-65)
         if self.last_rms > 0.0 {
             rms = rms.max(self.last_rms * 0.6);
@@ -225,6 +223,6 @@ impl LoudnessEstimator {
         rms *= 1.63;
         rms = rms.sqrt();
         rms = (rms * 100.0).round();
-        rms.clamp(0.0, 100.0)
+        rms.min(100.0) as f32
     }
 }
