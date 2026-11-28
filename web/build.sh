@@ -53,7 +53,8 @@ build() {
     profile=debug
     if [ "${1:-}" = --release ]; then
         profile=release
-        RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext" \
+        CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
+            RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext" \
             cargo build --locked --target wasm32-unknown-unknown -p rw-app --lib --release $feature_args || return $?
     else
         # Keep Cargo's debug dependencies, but remove DWARF from the final app
@@ -64,7 +65,7 @@ build() {
         node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).target_directory')
     "$bindgen" --target web --out-dir pkg "$target_dir/wasm32-unknown-unknown/$profile/rw_app.wasm"
     if [ "$profile" = release ] && [ -n "$wasm_opt" ] && [ -x "$wasm_opt" ]; then
-        "$wasm_opt" -Oz \
+        "$wasm_opt" -O3 \
             --enable-simd \
             --enable-bulk-memory \
             --enable-nontrapping-float-to-int \
