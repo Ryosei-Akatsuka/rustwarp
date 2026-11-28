@@ -32,6 +32,87 @@ const TEXT_SHADOW_OFFSET_WU: f32 = 1.0;
 
 /// Debounce window before re-rasterizing the GPU text atlas at a new settled zoom scale.
 #[cfg_attr(not(any(target_arch = "wasm32", test)), allow(dead_code))]
+/// First-paint timing for `?perf=1` browsers. The block renderer uploads its
+/// pipelines, solid geometry and text atlas inside egui's paint callback, which
+/// runs after the egui pass ends, so these spans are not part of the pass time.
+#[cfg(target_arch = "wasm32")]
+mod perf {
+    use std::cell::Cell;
+
+    use wasm_bindgen::JsCast as _;
+
+    thread_local! {
+        static PROFILING: Cell<Option<bool>> = const { Cell::new(None) };
+        static FIRST_PREPARE: Cell<bool> = const { Cell::new(true) };
+    }
+
+    fn profiling() -> bool {
+        PROFILING.with(|slot| {
+            if let Some(enabled) = slot.get() {
+                return enabled;
+            }
+            let enabled = js_sys::Reflect::get(
+                &js_sys::global(),
+                &wasm_bindgen::JsValue::from_str("__rustwarpPerfSpan"),
+            )
+            .ok()
+            .is_some_and(|hook| hook.is_function());
+            slot.set(Some(enabled));
+            enabled
+        })
+    }
+
+    /// `Some(start)` only for the first paint callback of a profiled page.
+    pub(super) fn first_prepare() -> Option<f64> {
+        if !FIRST_PREPARE.with(|pending| pending.replace(false)) || !profiling() {
+            return None;
+        }
+        Some(js_sys::Date::now())
+    }
+
+    pub(super) fn mark(start: Option<f64>) -> Option<f64> {
+        start.map(|_| js_sys::Date::now())
+    }
+
+    /// Emits a startup mark through the `?perf=1` hook, if present.
+    pub(super) fn mark_js(name: &str) {
+        if !profiling() {
+            return;
+        }
+        let global = js_sys::global();
+        let Some(callback) = js_sys::Reflect::get(
+            &global,
+            &wasm_bindgen::JsValue::from_str("__rustwarpStartupMark"),
+        )
+        .ok()
+        .and_then(|callback| callback.dyn_into::<js_sys::Function>().ok()) else {
+            return;
+        };
+        let _ = callback.call1(&global, &wasm_bindgen::JsValue::from_str(name));
+    }
+
+    pub(super) fn span(name: &str, start: Option<f64>) {
+        let Some(start) = start else {
+            return;
+        };
+        let global = js_sys::global();
+        let Some(callback) = js_sys::Reflect::get(
+            &global,
+            &wasm_bindgen::JsValue::from_str("__rustwarpPerfSpan"),
+        )
+        .ok()
+        .and_then(|callback| callback.dyn_into::<js_sys::Function>().ok()) else {
+            return;
+        };
+        let _ = callback.call3(
+            &global,
+            &wasm_bindgen::JsValue::from_str(name),
+            &wasm_bindgen::JsValue::from_f64(start),
+            &wasm_bindgen::JsValue::from_f64(js_sys::Date::now()),
+        );
+    }
+}
+
 const ATLAS_ZOOM_DEBOUNCE_SECS: f64 = 0.12;
 #[cfg(target_arch = "wasm32")]
 const ATLAS_ZOOM_REPAINT_MS: u64 = 135;
@@ -1072,6 +1153,9 @@ impl CallbackTrait for PaintWorkspace {
         #[cfg(not(target_arch = "wasm32"))]
         let _ = encoder;
 
+        #[cfg(target_arch = "wasm32")]
+        let perf_start = perf::first_prepare();
+
         if !resources.contains::<Gpu>() {
             resources.insert(Gpu::default());
         }
@@ -1093,10 +1177,14 @@ impl CallbackTrait for PaintWorkspace {
             });
         }
 
+        #[cfg(target_arch = "wasm32")]
+        let perf_pipelines = perf::mark(perf_start);
         let pipelines = gpu
             .pipelines
             .entry(self.format)
             .or_insert_with(|| create_pipelines(device, self.format));
+        #[cfg(target_arch = "wasm32")]
+        perf::span("first-paint-pipelines", perf_pipelines);
 
         // 1. Upload unified solid geometry ONCE per Layout, and apply surgical script
         // translations via partial `queue.write_buffer` when `Layout::translate_script` ran.
@@ -1186,6 +1274,8 @@ impl CallbackTrait for PaintWorkspace {
         }
 
         // 2. On wasm32, prepare/cache the per-slot world-space GPU Text Atlas & quad buffer!
+        #[cfg(target_arch = "wasm32")]
+        let perf_text = perf::mark(perf_start);
         let ppp = screen.pixels_per_point.max(0.001);
         #[cfg(target_arch = "wasm32")]
         let mut snap_text = false;
@@ -1318,6 +1408,9 @@ impl CallbackTrait for PaintWorkspace {
             }
         }
 
+        #[cfg(target_arch = "wasm32")]
+        perf::span("first-paint-text", perf_text);
+
         // 3. Write the view and grid uniform for this pan and zoom.
         let left = (self.rect.min.x * ppp).round().max(0.0);
         let top = (self.rect.min.y * ppp).round().max(0.0);
@@ -1394,6 +1487,14 @@ impl CallbackTrait for PaintWorkspace {
                 Uniforms { buffer, binding }
             });
         queue.write_buffer(&draw.buffer, 0, bytemuck::bytes_of(&uniform));
+
+        #[cfg(target_arch = "wasm32")]
+        {
+            perf::span("first-paint-prepare", perf_start);
+            if perf_start.is_some() {
+                perf::mark_js("first-paint-prepared");
+            }
+        }
 
         Vec::new()
     }

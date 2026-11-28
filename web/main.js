@@ -912,6 +912,9 @@ async function main() {
             if (name === 'first-egui-begin') {
                 measure('first-pass-delay', 'ui-start-return', 'first-egui-begin');
             }
+            if (name === 'first-paint-prepared') {
+                measure('first-paint-gpu', 'first-egui-pass', 'first-paint-prepared');
+            }
             if (name === 'first-egui-pass') {
                 // eframe paints synchronously after the egui pass. The next RAF samples
                 // the first frame after that render submission.
@@ -919,6 +922,9 @@ async function main() {
                     mark('first-egui-frame');
                     measure('ui-start-to-first-frame', 'ui-start', 'first-egui-frame');
                     measure('first-egui-frame', 'ui-start-return', 'first-egui-frame');
+                    if (performance.getEntriesByName('rustwarp:first-paint-prepared').length) {
+                        measure('first-paint-present', 'first-paint-prepared', 'first-egui-frame');
+                    }
                     delete window.__rustwarpStartupMark;
                 });
             }
