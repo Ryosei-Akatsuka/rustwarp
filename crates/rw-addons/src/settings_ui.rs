@@ -208,12 +208,13 @@ impl SettingsPage {
             })
         };
         if !self.first_frame {
-            self.autofocus_ring = true;
             self.search = state
                 .platform
                 .settings_search()
                 .map(|query| resolve_hash(query, &self.locale))
                 .unwrap_or_default();
+            // `addons/settings/settings.jsx:1057-1063` only focuses the search bar when it starts empty.
+            self.autofocus_ring = self.search.is_empty();
         } else if let Some(query) = state.platform.take_hash_search() {
             self.search = if query.is_empty() {
                 String::new()
@@ -427,7 +428,10 @@ impl SettingsPage {
         } else {
             (icon_tinted!("clear", colors.icon), 18.0) // icons/clear.svg is 18x18
         };
-        icon.paint_at(ui, Rect::from_center_size(button.center(), vec2(size, size)));
+        icon.paint_at(
+            ui,
+            Rect::from_center_size(button.center(), vec2(size, size)),
+        );
         if clear.clicked() {
             self.search.clear();
             platform.clear_search();
@@ -1107,16 +1111,12 @@ impl SettingsPage {
                 let button_width =
                     text::measure_width(ui.ctx(), &label, TextStyle::gui(14.0)) + 26.0;
                 let button = Rect::from_min_size(pos2(x, cy - 16.0), vec2(button_width, 32.0));
-                let pressed = css_button(
-                    ui,
-                    button,
-                    ui.id()
-                        .with(("preset", addon.id.as_str(), preset.id.as_str())),
-                    &label,
-                    colors,
-                )
-                .on_hover_text(tip)
-                .clicked();
+                let id = ui
+                    .id()
+                    .with(("preset", addon.id.as_str(), preset.id.as_str()));
+                let pressed = css_button(ui, button, id, &label, colors)
+                    .on_hover_text(tip)
+                    .clicked();
                 if pressed {
                     let _ = store.apply_preset(&addon.id, &preset.id);
                     self.drafts.clear();
@@ -1340,10 +1340,11 @@ impl SettingsPage {
                     }
                 }
                 // settings.css:460-475 (`border-left-width: 0`, right radius 4px, 30px high)
+                let reset_id = ui.scope_id().with((key_id, "reset"));
                 if self.reset_control(
                     ui,
                     Rect::from_min_size(pos2(x + 100.0, cy - 15.0), vec2(44.0, 30.0)),
-                    ui.scope_id().with((key_id, "reset")),
+                    reset_id,
                     colors,
                     4,
                 ) {
@@ -1414,10 +1415,11 @@ impl SettingsPage {
                 if !response.has_focus() {
                     self.drafts.remove(&id);
                 }
+                let reset_id = ui.scope_id().with((key_id, "reset"));
                 if self.reset_control(
                     ui,
                     Rect::from_min_size(pos2(x + 75.0, cy - 17.5), vec2(44.0, 35.0)),
-                    ui.scope_id().with((key_id, "reset")),
+                    reset_id,
                     colors,
                     20,
                 ) {
@@ -1488,14 +1490,8 @@ impl SettingsPage {
         {
             let width = width_of(ui, label, 14.0) + 26.0;
             let rect = Rect::from_min_size(pos2(x, top), vec2(width, 32.0));
-            clicked[index] = css_button(
-                ui,
-                rect,
-                ui.id().with(("footer", index, label)),
-                label,
-                colors,
-            )
-            .clicked();
+            let id = ui.id().with(("footer", index, label));
+            clicked[index] = css_button(ui, rect, id, label, colors).clicked();
             x += width + 10.0;
         }
         ui.advance_cursor_after_rect(Rect::from_min_size(
