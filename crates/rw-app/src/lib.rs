@@ -92,6 +92,7 @@ pub struct RustWarpApp {
     paint_eyedropper: bool,
     last_editor_drag_style: Option<bool>,
     last_in_editor: Option<bool>,
+    last_route_state: Option<(bool, bool)>,
     last_viewport_size: Option<egui::Vec2>,
     dismiss_popups: bool,
     #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
@@ -198,6 +199,7 @@ impl RustWarpApp {
             paint_eyedropper: false,
             last_editor_drag_style: None,
             last_in_editor: None,
+            last_route_state: Some((url_config.player_only, url_config.fullscreen)),
             last_viewport_size: None,
             dismiss_popups: false,
             #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
@@ -274,6 +276,15 @@ impl RustWarpApp {
             }
             if let rw_core::Event::WindowFullscreenChanged { fullscreen } = ev {
                 self.last_embedded_fullscreen = fullscreen;
+            }
+            if let rw_core::Event::RouteChanged {
+                player_only,
+                fullscreen,
+                ..
+            } = ev
+                && !self.state.embedded
+            {
+                self.last_route_state = Some((player_only, fullscreen));
             }
             self.state.apply(&ev);
             if matches!(ev, rw_core::Event::TargetsUpdate { .. }) {
@@ -1142,6 +1153,16 @@ impl eframe::App for RustWarpApp {
                 args_json: format!("[{in_editor}]"),
             });
         }
+        if !state.embedded && !state.pixel_test_mode {
+            let route_state = (state.player_only, state.fullscreen);
+            if self.last_route_state != Some(route_state) {
+                self.last_route_state = Some(route_state);
+                rt.send(rw_core::Command::Raw {
+                    method: "tw.syncRoute".into(),
+                    args_json: format!("[{},{}]", state.player_only, state.fullscreen),
+                });
+            }
+        }
         if self.last_editor_drag_style != Some(editor_drag_style) {
             self.last_editor_drag_style = Some(editor_drag_style);
             rt.send(rw_core::Command::Raw {
@@ -1465,7 +1486,11 @@ fn show_embed(
         }
         state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
 
-        draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
+        if state.modals.loader.visible {
+            paint_tw_loading_spinner(ui.painter(), frame.shrink(STAGE_BORDER), theme, stage_radius);
+        } else {
+            draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
+        }
     }
 
     if state.fullscreen && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1524,7 +1549,11 @@ fn show_player(
         );
         state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
 
-        draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
+        if state.modals.loader.visible {
+            paint_tw_loading_spinner(ui.painter(), frame.shrink(STAGE_BORDER), theme, stage_radius);
+        } else {
+            draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
+        }
     }
 
     let project_input = Rect::from_min_size(
@@ -1551,80 +1580,133 @@ fn show_player(
         true
     } else {
         let last_id_key = input_id.with("last_project_id");
+        let focus_orig_key = input_id.with("focus_orig");
+        let dirty_key = input_id.with("dirty");
+        let pending_select_key = input_id.with("pending_select_all");
+        let display_for_id = |pid: &Option<String>| {
+            let suffix = pid
+                .as_deref()
+                .filter(|id| !id.is_empty() && *id != "0")
+                .unwrap_or("");
+            format!("https://scratch.mit.edu/projects/{suffix}")
+        };
         let last_id = ui.ctx().data(|d| d.get_temp::<Option<String>>(last_id_key));
         let mut text_val = if last_id.as_ref() != Some(&state.project_id) {
             ui.ctx()
                 .data_mut(|d| d.insert_temp(last_id_key, state.project_id.clone()));
-            format!(
-                "https://scratch.mit.edu/projects/{}",
-                state.project_id.as_deref().unwrap_or("")
-            )
+            display_for_id(&state.project_id)
         } else {
             ui.ctx()
                 .data(|d| d.get_temp::<String>(input_id))
-                .unwrap_or_else(|| {
-                    format!(
-                        "https://scratch.mit.edu/projects/{}",
-                        state.project_id.as_deref().unwrap_or("")
-                    )
-                })
+                .unwrap_or_else(|| display_for_id(&state.project_id))
         };
-        let bg_resp = ui
-            .interact(
-                project_input,
-                ui.scope_id().with("tw_player_project_input_bg"),
-                Sense::click(),
-            )
-            .on_hover_cursor(egui::CursorIcon::Text);
-        if bg_resp.clicked() {
-            ui.memory_mut(|m| m.request_focus(input_id));
-        }
-        let focused = ui.memory(|m| m.has_focus(input_id));
-        if focused {
+        let focused_before = ui.memory(|m| m.has_focus(input_id));
+        if focused_before {
             ui.painter().rect_stroke(
                 project_input,
                 4,
                 Stroke::new(1.0, Color32::from_rgb(0, 95, 204)),
                 StrokeKind::Outside,
             );
-            let resp = ui.add(
-                TextInput::unframed(
-                    &mut text_val,
-                    project_input.shrink2(vec2(2.0, 1.0)),
-                    input_style,
-                    theme.text_primary,
-                )
-                .width(project_input.width() - 4.0)
-                .id(input_id),
-            );
-            let submitted =
-                resp.lost_focus() || ui.input(|i| i.key_pressed(egui::Key::Enter));
-            if submitted {
-                let trimmed = text_val.trim();
-                if let Some(id) = extract_scratch_id(trimmed) {
-                    if state.project_id.as_deref() != Some(id.as_str()) {
-                        rt.send(rw_core::Command::LoadProjectId { id });
-                    }
-                } else if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
-                    && !trimmed.starts_with("https://scratch.mit.edu/projects/")
-                {
-                    rt.send(rw_core::Command::LoadProjectUrl {
-                        url: trimmed.to_owned(),
-                    });
-                }
-            }
         } else {
-            text::paint_aligned(
-                &ui.painter().with_clip_rect(project_input),
-                pos2(project_input.left() + 2.0, project_input.center().y),
-                egui::Align2::LEFT_CENTER,
-                &text_val,
-                input_style,
-                theme.text_primary.gamma_multiply(0.5),
-            );
+            let bg_resp = ui
+                .interact(
+                    project_input,
+                    ui.scope_id().with("tw_player_project_input_bg"),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::Text);
+            if bg_resp.clicked() {
+                ui.memory_mut(|m| m.request_focus(input_id));
+                ui.ctx()
+                    .data_mut(|d| d.insert_temp(pending_select_key, true));
+            }
         }
+        let text_color = if focused_before {
+            theme.text_primary
+        } else {
+            theme.text_primary.gamma_multiply(0.5)
+        };
+        let resp = ui.add(
+            TextInput::unframed(
+                &mut text_val,
+                project_input.shrink2(vec2(2.0, 1.0)),
+                input_style,
+                text_color,
+            )
+            .width(project_input.width() - 4.0)
+            .id(input_id),
+        );
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
+        // WP-9.2: Select all on focus (scratch-gui components/tw-project-input/project-input.jsx:29-31)
+        // and track `dirty` so blurring unchanged text never reloads a custom project URL.
+        let pending_select = ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(pending_select_key))
+            .unwrap_or(false);
+        if resp.gained_focus() || (resp.has_focus() && pending_select) {
+            if resp.gained_focus() {
+                ui.ctx().data_mut(|d| {
+                    d.insert_temp(focus_orig_key, text_val.clone());
+                    d.insert_temp(dirty_key, false);
+                });
+            }
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(pending_select_key, false));
+            if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), input_id) {
+                let len = text_val.chars().count();
+                edit_state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(0),
+                        egui::text::CCursor::new(len),
+                    )));
+                egui::TextEdit::store_state(ui.ctx(), input_id, edit_state);
+            }
+            ui.ctx().request_repaint();
+        }
+        if resp.changed() {
+            ui.ctx().data_mut(|d| d.insert_temp(dirty_key, true));
+        }
+        let pressed_enter =
+            (resp.has_focus() || resp.lost_focus()) && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let dirty = ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(dirty_key))
+            .unwrap_or(false);
+        let focus_orig = ui.ctx().data(|d| d.get_temp::<String>(focus_orig_key));
+        let text_changed = dirty && focus_orig.as_deref() != Some(text_val.as_str());
+        if pressed_enter || (resp.lost_focus() && text_changed) {
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(dirty_key, false);
+                d.insert_temp(focus_orig_key, text_val.clone());
+            });
+            let trimmed = text_val.trim();
+            if let Some(id) = extract_scratch_id(trimmed) {
+                if state.project_id.as_deref() != Some(id.as_str()) {
+                    rt.send(rw_core::Command::LoadProjectId { id });
+                }
+            } else if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
+                && !trimmed.starts_with("https://scratch.mit.edu/projects/")
+            {
+                rt.send(rw_core::Command::LoadProjectUrl {
+                    url: trimmed.to_owned(),
+                });
+            }
+        }
+        if resp.lost_focus() {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(pending_select_key, false));
+        }
+        let focused = resp.has_focus();
         ui.ctx().data_mut(|d| d.insert_temp(input_id, text_val));
-        focused || state.project_id.is_none()
+        focused
+            || state
+                .project_id
+                .as_deref()
+                .is_none_or(|id| id.is_empty() || id == "0")
     };
 
     if show_tooltip {
@@ -1670,7 +1752,7 @@ fn show_player(
     let description = rw_i18n::t_args(
         "tw.home.description",
         "{APP_NAME} is a Scratch mod that compiles projects to JavaScript to make them run really fast. Try it out by inputting a project ID or URL above or choosing a featured project below.",
-        &[("APP_NAME", "TurboWarp")],
+        &[("APP_NAME", "RustWarp")],
     );
     let description_layout = text::layout(
         ui.ctx(),
@@ -1698,12 +1780,33 @@ fn show_player(
                         let col_w = width + 2.0;
                         let col_x = frame.left();
                         let top_y = ui.cursor().top();
+                        let mut y = top_y;
+
+                        // WP-4.5: TWCloudVariableBadge (scratch-gui playground/render-interface.jsx:268-272).
+                        let has_real_project_id = state
+                            .project_id
+                            .as_deref()
+                            .is_some_and(|id| !id.is_empty() && id != "0");
+                        if state.has_cloud_variables && has_real_project_id {
+                            y = paint_cloud_variable_badge(ui, state, col_x, y, col_w, theme);
+                        }
+
+                        // WP-4.5: Description (scratch-gui playground/render-interface.jsx:273-281).
+                        if !state.instructions.is_empty() || !state.credits.is_empty() {
+                            y = paint_player_description(ui, state, col_x, y, col_w, theme);
+                        }
+
                         description_layout.paint(
                             ui.painter(),
-                            pos2(col_x, top_y),
+                            pos2(col_x, y),
                             theme.page_foreground,
                         );
-                        let mut y = top_y + description_layout.size.y + 24.0;
+                        y += description_layout.size.y + 8.0;
+
+                        // WP-10: FeaturedProjects (scratch-gui playground/render-interface.jsx:295-297).
+                        y = paint_featured_projects(ui, state, rt, col_x, y, col_w, theme);
+
+                        y += 16.0;
                         y = paint_player_footer(ui, col_x, y, col_w, theme);
                         ui.allocate_exact_size(
                             vec2(viewport.width(), (y - top_y + 16.0).max(0.0)),
@@ -1714,6 +1817,909 @@ fn show_player(
         }
     }
     changed_theme
+}
+
+/// WP-9.1: Centered 64×64 dual-arc loading spinner inside Player / Embed stage
+/// (`reference/scratch-gui/src/components/tw-loading-spinner/spinner.css:10-25`).
+fn paint_tw_loading_spinner(painter: &egui::Painter, stage_rect: Rect, theme: &Theme, radius: f32) {
+    painter.rect_filled(
+        stage_rect,
+        CornerRadius::same(radius as u8),
+        theme.page_background,
+    );
+    let center = stage_rect.center();
+    // `width: 64px; height: 64px; border: 6px solid;` -> centerline radius = (64 - 6) / 2 = 29px
+    let r = 29.0_f32;
+    let stroke = Stroke::new(6.0, theme.looks_secondary);
+    let time = painter.ctx().input(|i| i.time);
+    // `animation: spinner 1.2s linear infinite` (`spinner.css:16`)
+    let base_angle = ((time / 1.2) as f32 * std::f32::consts::TAU).rem_euclid(std::f32::consts::TAU);
+    for half in 0..2 {
+        let start = base_angle + half as f32 * std::f32::consts::PI - std::f32::consts::FRAC_PI_4;
+        let pts: Vec<egui::Pos2> = (0..=16)
+            .map(|i| {
+                let a = start + std::f32::consts::FRAC_PI_2 * (i as f32 / 16.0);
+                center + egui::Vec2::angled(a) * r
+            })
+            .collect();
+        painter.add(egui::Shape::line(pts, stroke));
+    }
+    painter.ctx().request_repaint();
+}
+
+/// WP-4.5: `TWCloudVariableBadge` below the stage in Player Mode
+/// (`reference/scratch-gui/src/components/tw-cloud-variable-badge/cloud-variable-badge.{jsx,css}`).
+fn paint_cloud_variable_badge(
+    ui: &mut Ui,
+    state: &mut AppState,
+    col_x: f32,
+    mut y: f32,
+    col_w: f32,
+    theme: &Theme,
+) -> f32 {
+    // `.badge { margin: 5px 0 8px 0; padding: 0.5rem; gap: 0.5rem; border-radius: 0.5rem; }`
+    // (scratch-gui components/tw-cloud-variable-badge/cloud-variable-badge.css:4-13)
+    const PAD: f32 = 8.0;
+    const GAP: f32 = 8.0;
+    const ICON: f32 = 32.0; // cloud-variable-badge.jsx:25-26
+
+    y += 5.0;
+    let inner_w = (col_w - PAD * 2.0).max(40.0);
+    let title_style = TextStyle::gui(14.0).bold().line_height(20.0);
+    let body_style = TextStyle::gui(14.0).line_height(20.0);
+    let link_style = TextStyle::gui(14.0).bold().line_height(20.0);
+
+    let title_text = rw_i18n::t(
+        "tw.usesCloudVariables",
+        "This project uses cloud variables.",
+    );
+    let title_layout = text::layout(
+        ui.ctx(),
+        &title_text,
+        title_style,
+        text::Overflow::Wrap((inner_w - ICON - GAP).max(40.0)),
+    );
+    let row1_h = ICON.max(title_layout.size.y);
+
+    let change_label = rw_i18n::t("tw.usesCloudVariables2.change", "change their username");
+    let sentinel = "\u{E000}";
+    let body_template = rw_i18n::t_args(
+        "tw.usesCloudVariables2",
+        "{APP_NAME}'s cloud variables are not connected to Scratch's. Anyone can {changeTheirUsername} to anything, so beware of impersonation.",
+        &[("APP_NAME", "RustWarp"), ("changeTheirUsername", sentinel)],
+    );
+    let row2_runs: Vec<InlineRun> = if let Some((before, after)) = body_template.split_once(sentinel)
+    {
+        let mut runs = Vec::new();
+        if !before.is_empty() {
+            runs.push(InlineRun::Plain(before.to_owned()));
+        }
+        runs.push(InlineRun::Action {
+            text: change_label,
+            action: InlineAction::OpenUsernameModal,
+        });
+        if !after.is_empty() {
+            runs.push(InlineRun::Plain(after.to_owned()));
+        }
+        runs
+    } else {
+        vec![InlineRun::Plain(body_template)]
+    };
+
+    let custom_host = state
+        .cloud_host
+        .as_deref()
+        .filter(|h| !h.is_empty() && *h != "wss://clouddata.turbowarp.org");
+    let custom_layout = custom_host.map(|host| {
+        let msg = rw_i18n::t_args(
+            "tw.customCloudServer",
+            "Using a custom cloud variable server: {server}",
+            &[("server", host)],
+        );
+        text::layout(ui.ctx(), &msg, body_style, text::Overflow::Wrap(inner_w))
+    });
+
+    let more_label = rw_i18n::t("tw.moreCloud", "Learn more about cloud variables.");
+    let more_size = text::measure(ui.ctx(), &more_label, link_style);
+
+    let row2_h = measure_inline_runs(ui.ctx(), &row2_runs, inner_w, body_style, link_style, 20.0);
+    let mut content_h = row1_h + GAP + row2_h + GAP + more_size.y.max(20.0);
+    if let Some(cl) = &custom_layout {
+        content_h += GAP + cl.size.y;
+    }
+    let box_rect = Rect::from_min_size(pos2(col_x, y), vec2(col_w, content_h + PAD * 2.0));
+    ui.painter()
+        .rect_filled(box_rect, CornerRadius::same(8), theme.badge_background);
+    ui.painter().rect_stroke(
+        box_rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0, theme.badge_border),
+        StrokeKind::Inside,
+    );
+
+    let mut cy = box_rect.top() + PAD;
+    let icon_rect = Rect::from_min_size(
+        pos2(col_x + PAD, cy + (row1_h - ICON) * 0.5),
+        vec2(ICON, ICON),
+    );
+    let icon_tint = if theme.mode == rw_theme::Mode::Dark {
+        Color32::from_rgb(0xCC, 0xCC, 0xCC)
+    } else {
+        theme.text_primary
+    };
+    egui::Image::new(rw_theme::gui_asset!(
+        "components/tw-cloud-variable-badge/clouddata.svg"
+    ))
+    .tint(icon_tint)
+    .paint_at(ui, icon_rect);
+    title_layout.paint(
+        ui.painter(),
+        pos2(
+            col_x + PAD + ICON + GAP,
+            cy + (row1_h - title_layout.size.y) * 0.5,
+        ),
+        theme.page_foreground,
+    );
+    cy += row1_h + GAP;
+
+    let mut open_username = false;
+    cy = paint_inline_runs(
+        ui,
+        "tw_cloud_badge_row2",
+        &row2_runs,
+        col_x + PAD,
+        cy,
+        inner_w,
+        body_style,
+        link_style,
+        20.0,
+        theme.page_foreground,
+        theme.link_color,
+        &mut open_username,
+    );
+    if open_username {
+        let current = state.username.clone();
+        state.modals.show_username(&current, false);
+    }
+    cy += GAP;
+
+    if let Some(cl) = &custom_layout {
+        cl.paint(ui.painter(), pos2(col_x + PAD, cy), theme.page_foreground);
+        cy += cl.size.y + GAP;
+    }
+
+    let more_rect = Rect::from_min_size(
+        pos2(col_x + PAD, cy),
+        vec2(more_size.x.min(inner_w), more_size.y.max(20.0)),
+    );
+    let more_resp = ui
+        .interact(
+            more_rect,
+            ui.scope_id().with("tw_cloud_more_link"),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    text::paint_aligned(
+        ui.painter(),
+        pos2(more_rect.left(), more_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        &more_label,
+        link_style,
+        theme.link_color,
+    );
+    ui.painter().line_segment(
+        [
+            pos2(more_rect.left(), more_rect.bottom() - 2.0),
+            pos2(more_rect.right(), more_rect.bottom() - 2.0),
+        ],
+        Stroke::new(1.0, theme.link_color),
+    );
+    if more_resp.clicked() {
+        ui.ctx()
+            .open_url(egui::OpenUrl::new_tab("https://docs.turbowarp.org/cloud-variables"));
+    }
+
+    box_rect.bottom() + 8.0
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InlineAction {
+    OpenUrl(String),
+    OpenUsernameModal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum InlineRun {
+    Plain(String),
+    Action { text: String, action: InlineAction },
+}
+
+fn is_scratch_ident_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn is_url_trailing_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric()
+        || matches!(
+            b,
+            b':' | b'/' | b'#' | b'[' | b']' | b'@' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*'
+                | b'+' | b'=' | b'_'
+        )
+}
+
+/// Port of `decorate` in `reference/scratch-gui/src/components/tw-description/description.jsx:8-39`.
+/// Splits a single line of text into `Plain` and clickable `Link` runs for `@user`, `#tag`, and `https?://` URLs.
+fn tokenize_description_line(line: &str) -> Vec<InlineRun> {
+    let mut runs = Vec::new();
+    let bytes = line.as_bytes();
+    let len = bytes.len();
+    let mut i = 0;
+    let mut plain_start = 0;
+
+    let flush_plain = |runs: &mut Vec<InlineRun>, start: usize, end: usize| {
+        if start < end {
+            runs.push(InlineRun::Plain(line[start..end].to_owned()));
+        }
+    };
+
+    while i < len {
+        // 1. `http://` or `https://` URLs (description.jsx:21)
+        if (line[i..].starts_with("https://") || line[i..].starts_with("http://"))
+            && i + 8 <= len
+        {
+            let scheme_end = if line[i..].starts_with("https://") {
+                i + 8
+            } else {
+                i + 7
+            };
+            let mut end = scheme_end;
+            while end < len && !bytes[end].is_ascii_whitespace() {
+                end += 1;
+            }
+            while end > scheme_end && !is_url_trailing_char(bytes[end - 1]) {
+                end -= 1;
+            }
+            if end > scheme_end {
+                flush_plain(&mut runs, plain_start, i);
+                let url = line[i..end].to_owned();
+                runs.push(InlineRun::Action {
+                    text: url.clone(),
+                    action: InlineAction::OpenUrl(url),
+                });
+                i = end;
+                plain_start = i;
+                continue;
+            }
+        }
+        // 2. `@mentions` (description.jsx:12)
+        if bytes[i] == b'@' && i + 1 < len && is_scratch_ident_char(bytes[i + 1]) {
+            let mut end = i + 1;
+            while end < len && is_scratch_ident_char(bytes[end]) {
+                end += 1;
+            }
+            flush_plain(&mut runs, plain_start, i);
+            let name = &line[i + 1..end];
+            runs.push(InlineRun::Action {
+                text: line[i..end].to_owned(),
+                action: InlineAction::OpenUrl(format!("https://scratch.mit.edu/users/{name}/")),
+            });
+            i = end;
+            plain_start = i;
+            continue;
+        }
+        // 3. `#hashtags` (description.jsx:31)
+        if bytes[i] == b'#' && i + 1 < len && is_scratch_ident_char(bytes[i + 1]) {
+            let mut end = i + 1;
+            while end < len && is_scratch_ident_char(bytes[end]) {
+                end += 1;
+            }
+            flush_plain(&mut runs, plain_start, i);
+            let tag = &line[i + 1..end];
+            runs.push(InlineRun::Action {
+                text: line[i..end].to_owned(),
+                action: InlineAction::OpenUrl(format!(
+                    "https://scratch.mit.edu/search/projects?q={tag}"
+                )),
+            });
+            i = end;
+            plain_start = i;
+            continue;
+        }
+        i += 1;
+    }
+    flush_plain(&mut runs, plain_start, len);
+    runs
+}
+
+/// Split plain text into word-and-whitespace pieces while keeping clickable links intact as single tokens.
+fn layout_inline_tokens(
+    ctx: &egui::Context,
+    runs: &[InlineRun],
+    max_w: f32,
+    plain_style: TextStyle,
+    link_style: TextStyle,
+    line_h: f32,
+) -> (Vec<(f32, f32, f32, String, Option<InlineAction>)>, f32) {
+    let mut out = Vec::new();
+    let mut x = 0.0_f32;
+    let mut y = 0.0_f32;
+
+    for run in runs {
+        match run {
+            InlineRun::Plain(text_str) => {
+                // Split into segments keeping spaces attached so wrapping matches CSS.
+                let mut seg_start = 0;
+                let mut in_space = false;
+                for (idx, ch) in text_str.char_indices() {
+                    let is_ws = ch.is_whitespace();
+                    if idx > seg_start && is_ws != in_space {
+                        let seg = &text_str[seg_start..idx];
+                        let w = text::measure(ctx, seg, plain_style).x;
+                        if !in_space && x > 0.0 && x + w > max_w {
+                            x = 0.0;
+                            y += line_h;
+                        }
+                        if !(in_space && x == 0.0) {
+                            out.push((x, y, w, seg.to_owned(), None));
+                            x += w;
+                        }
+                        seg_start = idx;
+                    }
+                    in_space = is_ws;
+                }
+                if seg_start < text_str.len() {
+                    let seg = &text_str[seg_start..];
+                    let w = text::measure(ctx, seg, plain_style).x;
+                    if !in_space && x > 0.0 && x + w > max_w {
+                        x = 0.0;
+                        y += line_h;
+                    }
+                    if !(in_space && x == 0.0) {
+                        out.push((x, y, w, seg.to_owned(), None));
+                        x += w;
+                    }
+                }
+            }
+            InlineRun::Action { text: label, action } => {
+                let w = text::measure(ctx, label, link_style).x;
+                if x > 0.0 && x + w > max_w {
+                    x = 0.0;
+                    y += line_h;
+                }
+                out.push((x, y, w, label.clone(), Some(action.clone())));
+                x += w;
+            }
+        }
+    }
+    (out, y + line_h)
+}
+
+fn measure_inline_runs(
+    ctx: &egui::Context,
+    runs: &[InlineRun],
+    max_w: f32,
+    plain_style: TextStyle,
+    link_style: TextStyle,
+    line_h: f32,
+) -> f32 {
+    layout_inline_tokens(ctx, runs, max_w, plain_style, link_style, line_h).1
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_inline_runs(
+    ui: &mut Ui,
+    id_salt: &str,
+    runs: &[InlineRun],
+    origin_x: f32,
+    origin_y: f32,
+    max_w: f32,
+    plain_style: TextStyle,
+    link_style: TextStyle,
+    line_h: f32,
+    plain_color: Color32,
+    link_color: Color32,
+    open_username: &mut bool,
+) -> f32 {
+    let (placed, total_h) =
+        layout_inline_tokens(ui.ctx(), runs, max_w, plain_style, link_style, line_h);
+    for (idx, (dx, dy, w, text_str, action)) in placed.into_iter().enumerate() {
+        let pos = pos2(origin_x + dx, origin_y + dy + line_h * 0.5);
+        if let Some(action) = action {
+            let rect = Rect::from_min_size(pos2(origin_x + dx, origin_y + dy), vec2(w, line_h));
+            let resp = ui
+                .interact(
+                    rect,
+                    ui.scope_id().with((id_salt, idx)),
+                    Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            text::paint_aligned(
+                ui.painter(),
+                pos,
+                egui::Align2::LEFT_CENTER,
+                &text_str,
+                link_style,
+                link_color,
+            );
+            if resp.hovered() {
+                ui.painter().line_segment(
+                    [
+                        pos2(rect.left(), rect.bottom() - 2.0),
+                        pos2(rect.right(), rect.bottom() - 2.0),
+                    ],
+                    Stroke::new(1.0, link_color),
+                );
+            }
+            if resp.clicked() {
+                match action {
+                    InlineAction::OpenUrl(url) => {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    }
+                    InlineAction::OpenUsernameModal => {
+                        *open_username = true;
+                    }
+                }
+            }
+        } else {
+            text::paint_aligned(
+                ui.painter(),
+                pos,
+                egui::Align2::LEFT_CENTER,
+                &text_str,
+                plain_style,
+                plain_color,
+            );
+        }
+    }
+    origin_y + total_h
+}
+
+/// WP-4.5: `Description` (Instructions + Notes & Credits) below the stage in Player Mode
+/// (`reference/scratch-gui/src/components/tw-description/description.{jsx,css}`).
+fn paint_player_description(
+    ui: &mut Ui,
+    state: &AppState,
+    col_x: f32,
+    mut y: f32,
+    col_w: f32,
+    theme: &Theme,
+) -> f32 {
+    // `.description { max-height: 250px; padding: 0.5rem; margin: 5px 0 8px 0; border-radius: 0.5rem; line-height: 1.5em; }`
+    // (scratch-gui components/tw-description/description.css:3-14)
+    const PAD: f32 = 8.0;
+    const MAX_H: f32 = 250.0;
+    const LINE_H: f32 = 21.0; // 1.5em at 14px
+    const DIVIDER_GAP: f32 = 8.0; // description.css:29
+
+    y += 5.0;
+    let inner_w = (col_w - PAD * 2.0).max(40.0);
+    let plain_style = TextStyle::gui(14.0).line_height(LINE_H);
+    let bold_style = TextStyle::gui(14.0).bold().line_height(LINE_H);
+
+    let project_id = state
+        .project_id
+        .as_deref()
+        .filter(|id| !id.is_empty() && *id != "0");
+    let view_on_scratch = rw_i18n::t("tw.viewOnScratch", "View project on Scratch");
+    let instructions_heading = rw_i18n::t("tw.home.instructions", "Instructions");
+    let credits_heading = rw_i18n::t("tw.home.credit", "Notes and Credits");
+
+    let instr_lines: Vec<Vec<InlineRun>> = if state.instructions.is_empty() {
+        Vec::new()
+    } else {
+        state
+            .instructions
+            .lines()
+            .map(tokenize_description_line)
+            .collect()
+    };
+    let credit_lines: Vec<Vec<InlineRun>> = if state.credits.is_empty() {
+        Vec::new()
+    } else {
+        state.credits.lines().map(tokenize_description_line).collect()
+    };
+
+    let mut content_h = 0.0_f32;
+    if project_id.is_some() {
+        content_h += LINE_H + 2.0; // `.project-link { margin-bottom: 2px }` (description.css:33)
+    }
+    if !instr_lines.is_empty() {
+        content_h += LINE_H;
+        for runs in &instr_lines {
+            content_h += measure_inline_runs(ui.ctx(), runs, inner_w, plain_style, bold_style, LINE_H);
+        }
+    }
+    if !instr_lines.is_empty() && !credit_lines.is_empty() {
+        content_h += DIVIDER_GAP;
+    }
+    if !credit_lines.is_empty() {
+        content_h += LINE_H;
+        for runs in &credit_lines {
+            content_h += measure_inline_runs(ui.ctx(), runs, inner_w, plain_style, bold_style, LINE_H);
+        }
+    }
+
+    let box_h = (content_h + PAD * 2.0).min(MAX_H);
+    let box_rect = Rect::from_min_size(pos2(col_x, y), vec2(col_w, box_h));
+    ui.painter()
+        .rect_filled(box_rect, CornerRadius::same(8), theme.badge_background);
+    ui.painter().rect_stroke(
+        box_rect,
+        CornerRadius::same(8),
+        Stroke::new(1.0, theme.badge_border),
+        StrokeKind::Inside,
+    );
+
+    let scroll_rect = box_rect.shrink(PAD);
+    component_ui(ui, scroll_rect, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("tw_player_desc_scroll")
+            .max_height((MAX_H - PAD * 2.0).max(20.0))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                let top = ui.cursor().top();
+                let left = ui.cursor().left();
+                let mut cy = top;
+                let mut dummy_user = false;
+
+                if let Some(pid) = project_id {
+                    let link_w = text::measure(ui.ctx(), &view_on_scratch, bold_style).x;
+                    let link_rect =
+                        Rect::from_min_size(pos2(left, cy), vec2(link_w.min(inner_w), LINE_H));
+                    let resp = ui
+                        .interact(
+                            link_rect,
+                            ui.scope_id().with("tw_desc_view_on_scratch"),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    text::paint_aligned(
+                        ui.painter(),
+                        pos2(link_rect.left(), link_rect.center().y),
+                        egui::Align2::LEFT_CENTER,
+                        &view_on_scratch,
+                        bold_style,
+                        theme.link_color,
+                    );
+                    if resp.hovered() {
+                        ui.painter().line_segment(
+                            [
+                                pos2(link_rect.left(), link_rect.bottom() - 2.0),
+                                pos2(link_rect.right(), link_rect.bottom() - 2.0),
+                            ],
+                            Stroke::new(1.0, theme.link_color),
+                        );
+                    }
+                    if resp.clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
+                            "https://scratch.mit.edu/projects/{pid}/"
+                        )));
+                    }
+                    cy += LINE_H + 2.0;
+                }
+
+                if !instr_lines.is_empty() {
+                    text::paint_aligned(
+                        ui.painter(),
+                        pos2(left, cy + LINE_H * 0.5),
+                        egui::Align2::LEFT_CENTER,
+                        &instructions_heading,
+                        bold_style,
+                        theme.page_foreground,
+                    );
+                    cy += LINE_H;
+                    for (li, runs) in instr_lines.iter().enumerate() {
+                        cy = paint_inline_runs(
+                            ui,
+                            &format!("tw_desc_instr_{li}"),
+                            runs,
+                            left,
+                            cy,
+                            inner_w,
+                            plain_style,
+                            bold_style,
+                            LINE_H,
+                            theme.page_foreground,
+                            theme.link_color,
+                            &mut dummy_user,
+                        );
+                    }
+                }
+
+                if !instr_lines.is_empty() && !credit_lines.is_empty() {
+                    cy += DIVIDER_GAP;
+                }
+
+                if !credit_lines.is_empty() {
+                    text::paint_aligned(
+                        ui.painter(),
+                        pos2(left, cy + LINE_H * 0.5),
+                        egui::Align2::LEFT_CENTER,
+                        &credits_heading,
+                        bold_style,
+                        theme.page_foreground,
+                    );
+                    cy += LINE_H;
+                    for (li, runs) in credit_lines.iter().enumerate() {
+                        cy = paint_inline_runs(
+                            ui,
+                            &format!("tw_desc_credit_{li}"),
+                            runs,
+                            left,
+                            cy,
+                            inner_w,
+                            plain_style,
+                            bold_style,
+                            LINE_H,
+                            theme.page_foreground,
+                            theme.link_color,
+                            &mut dummy_user,
+                        );
+                    }
+                }
+
+                ui.allocate_exact_size(vec2(inner_w, (cy - top).max(1.0)), Sense::hover());
+            });
+    });
+
+    box_rect.bottom() + 8.0
+}
+
+/// WP-10: `tw-featured-projects` & `tw-studioview` (Studio `27205657`)
+/// (`reference/scratch-gui/src/components/tw-featured-projects/featured-projects.{jsx,css}`,
+/// `components/tw-studioview/studioview.css`).
+fn paint_featured_projects(
+    ui: &mut Ui,
+    state: &AppState,
+    rt: &mut dyn Runtime,
+    col_x: f32,
+    y: f32,
+    col_w: f32,
+    theme: &Theme,
+) -> f32 {
+    const STUDIO_ID: &str = "27205657";
+    // featured-projects.css:34,40
+    const COLLAPSED_H: f32 = 155.0;
+    const EXPANDED_H: f32 = 310.0;
+    // studioview.css:27-30,73-74,98-104
+    const CARD_W: f32 = 144.0;
+    const THUMB_H: f32 = 108.0;
+    const CARD_PAD: f32 = 3.0;
+    const CARD_OUTER_W: f32 = CARD_W + CARD_PAD * 2.0 + 1.0;
+    const CARD_OUTER_H: f32 = THUMB_H + 2.0 + 20.0 + 18.0 + CARD_PAD * 2.0 + 1.0;
+
+    let open_key = egui::Id::unique("tw_featured_projects_opened");
+    let req_key = egui::Id::unique("tw_featured_projects_requested");
+    let mut opened = ui.ctx().data(|d| d.get_temp::<bool>(open_key)).unwrap_or(false);
+    let mut requested = ui.ctx().data(|d| d.get_temp::<bool>(req_key)).unwrap_or(false);
+
+    if state.project_id.as_deref() == Some("0") && !opened {
+        opened = true;
+    }
+
+    let box_h = if opened { EXPANDED_H } else { COLLAPSED_H };
+    let box_rect = Rect::from_min_size(pos2(col_x, y), vec2(col_w, box_h));
+    let cols = ((col_w / CARD_OUTER_W).floor() as usize).max(1);
+
+    if !opened {
+        let placeholder_fill = theme.page_foreground.gamma_multiply(0.1);
+        for c in 0..cols {
+            let cx = box_rect.left() + c as f32 * CARD_OUTER_W + CARD_PAD;
+            let cy = box_rect.top() + CARD_PAD;
+            ui.painter().rect_filled(
+                Rect::from_min_size(pos2(cx, cy), vec2(CARD_W, THUMB_H)),
+                0.0,
+                placeholder_fill,
+            );
+            ui.painter().rect_filled(
+                Rect::from_min_size(pos2(cx, cy + THUMB_H + 2.0), vec2(CARD_W, 16.0)),
+                2.0,
+                placeholder_fill,
+            );
+            ui.painter().rect_filled(
+                Rect::from_min_size(pos2(cx, cy + THUMB_H + 22.0), vec2(CARD_W * 0.5, 14.0)),
+                2.0,
+                placeholder_fill,
+            );
+        }
+        let opener_resp = ui
+            .interact(
+                box_rect,
+                ui.scope_id().with("tw_featured_projects_opener"),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let opener_label = rw_i18n::t("tw.viewFeaturedProjects", "Click to view featured projects.");
+        let opener_style = TextStyle::gui(14.0);
+        let opener_size = text::measure(ui.ctx(), &opener_label, opener_style) + vec2(12.0, 10.0);
+        let opener_rect = Rect::from_center_size(box_rect.center(), opener_size);
+        // `.opener-content { background: $ui-modal-background; padding: 4px; border: 1px solid $ui-black-transparent; box-shadow: 0 0 8px 0 $shadow; }`
+        // (featured-projects.css:25-30)
+        ui.painter().add(
+            egui::epaint::Shadow {
+                offset: [0, 0],
+                blur: 8,
+                spread: 0,
+                color: theme.shadow,
+            }
+            .as_shape(opener_rect, 2),
+        );
+        let opacity = if opener_resp.hovered() { 1.0 } else { 0.85 };
+        ui.painter().rect_filled(
+            opener_rect,
+            2.0,
+            theme.ui_modal_background.gamma_multiply(opacity),
+        );
+        ui.painter().rect_stroke(
+            opener_rect,
+            2.0,
+            Stroke::new(1.0, theme.ui_black_transparent),
+            StrokeKind::Inside,
+        );
+        text::paint_aligned(
+            ui.painter(),
+            opener_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            &opener_label,
+            opener_style,
+            theme.text_primary,
+        );
+        if opener_resp.clicked() {
+            opened = true;
+        }
+    } else {
+        if !requested {
+            requested = true;
+            rt.send(rw_core::Command::Raw {
+                method: "tw.fetchFeaturedProjects".into(),
+                args_json: serde_json::json!([STUDIO_ID, 0]).to_string(),
+            });
+        }
+        component_ui(ui, box_rect, |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("tw_featured_projects_scroll")
+                .max_height(EXPANDED_H)
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    let top = ui.cursor().top();
+                    let left = ui.cursor().left();
+                    let count = state.featured_projects.len();
+                    if count == 0 {
+                        let placeholder_fill = theme.page_foreground.gamma_multiply(0.1);
+                        let rows = 2;
+                        for r in 0..rows {
+                            for c in 0..cols {
+                                let cx = left + c as f32 * CARD_OUTER_W + CARD_PAD;
+                                let cy = top + r as f32 * CARD_OUTER_H + CARD_PAD;
+                                ui.painter().rect_filled(
+                                    Rect::from_min_size(pos2(cx, cy), vec2(CARD_W, THUMB_H)),
+                                    0.0,
+                                    placeholder_fill,
+                                );
+                            }
+                        }
+                        ui.allocate_exact_size(
+                            vec2(col_w, rows as f32 * CARD_OUTER_H),
+                            Sense::hover(),
+                        );
+                    } else {
+                        let title_style = TextStyle::gui(12.8).bold();
+                        let author_style = TextStyle::gui(12.0);
+                        let rows = count.div_ceil(cols);
+                        for (idx, proj) in state.featured_projects.iter().enumerate() {
+                            let r = idx / cols;
+                            let c = idx % cols;
+                            let card_rect = Rect::from_min_size(
+                                pos2(left + c as f32 * CARD_OUTER_W, top + r as f32 * CARD_OUTER_H),
+                                vec2(CARD_W + CARD_PAD * 2.0, CARD_OUTER_H - 1.0),
+                            );
+                            let resp = ui
+                                .interact(
+                                    card_rect,
+                                    ui.scope_id().with(("tw_featured_card", idx)),
+                                    Sense::click(),
+                                )
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if resp.hovered() {
+                                ui.painter().rect_filled(
+                                    card_rect,
+                                    2.0,
+                                    theme.page_foreground.gamma_multiply(0.1),
+                                );
+                            }
+                            let thumb_rect = Rect::from_min_size(
+                                card_rect.min + vec2(CARD_PAD, CARD_PAD),
+                                vec2(CARD_W, THUMB_H),
+                            );
+                            ui.painter().rect_filled(
+                                thumb_rect,
+                                0.0,
+                                theme.page_foreground.gamma_multiply(0.1),
+                            );
+                            if !proj.thumbnail.is_empty() {
+                                egui::Image::new(proj.thumbnail.clone()).paint_at(ui, thumb_rect);
+                            }
+                            let t_layout = text::layout(
+                                ui.ctx(),
+                                &proj.title,
+                                title_style,
+                                text::Overflow::Ellipsis(CARD_W),
+                            );
+                            t_layout.paint(
+                                ui.painter(),
+                                pos2(thumb_rect.left(), thumb_rect.bottom() + 2.0),
+                                theme.page_foreground,
+                            );
+                            let a_layout = text::layout(
+                                ui.ctx(),
+                                &proj.author,
+                                author_style,
+                                text::Overflow::Ellipsis(CARD_W),
+                            );
+                            a_layout.paint(
+                                ui.painter(),
+                                pos2(thumb_rect.left(), thumb_rect.bottom() + 22.0),
+                                theme.page_foreground.gamma_multiply(0.8),
+                            );
+                            if resp.clicked() {
+                                rt.send(rw_core::Command::LoadProjectId {
+                                    id: proj.id.clone(),
+                                });
+                            }
+                        }
+                        ui.allocate_exact_size(
+                            vec2(col_w, rows as f32 * CARD_OUTER_H),
+                            Sense::hover(),
+                        );
+                    }
+                });
+        });
+    }
+
+    ui.ctx().data_mut(|d| {
+        d.insert_temp(open_key, opened);
+        d.insert_temp(req_key, requested);
+    });
+
+    // Studio footer link (`featured-projects.jsx:73-85`)
+    let footer_label = rw_i18n::t("tw.featuredProjectsStudio", "View studio on Scratch.");
+    let footer_style = TextStyle::gui(14.0).line_height(20.0);
+    let footer_w = text::measure(ui.ctx(), &footer_label, footer_style).x;
+    let footer_rect = Rect::from_min_size(
+        pos2(col_x, box_rect.bottom() + 4.0),
+        vec2(footer_w.min(col_w), 20.0),
+    );
+    let footer_resp = ui
+        .interact(
+            footer_rect,
+            ui.scope_id().with("tw_featured_studio_link"),
+            Sense::click(),
+        )
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    text::paint_aligned(
+        ui.painter(),
+        pos2(footer_rect.left(), footer_rect.center().y),
+        egui::Align2::LEFT_CENTER,
+        &footer_label,
+        footer_style,
+        theme.link_color,
+    );
+    if footer_resp.hovered() {
+        ui.painter().line_segment(
+            [
+                pos2(footer_rect.left(), footer_rect.bottom() - 2.0),
+                pos2(footer_rect.right(), footer_rect.bottom() - 2.0),
+            ],
+            Stroke::new(1.0, theme.link_color),
+        );
+    }
+    if footer_resp.clicked() {
+        ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
+            "https://scratch.mit.edu/studios/{STUDIO_ID}/"
+        )));
+    }
+
+    footer_rect.bottom() + 8.0
 }
 
 fn paint_player_footer(ui: &mut Ui, col_x: f32, mut y: f32, col_w: f32, theme: &Theme) -> f32 {
@@ -1730,7 +2736,7 @@ fn paint_player_footer(ui: &mut Ui, col_x: f32, mut y: f32, col_w: f32, theme: &
     let disclaimer = rw_i18n::t_args(
         "tw.footer.disclaimer",
         "{APP_NAME} is not affiliated with Scratch, the Scratch Team, or the Scratch Foundation.",
-        &[("APP_NAME", "TurboWarp")],
+        &[("APP_NAME", "RustWarp")],
     );
     let d1 = text::layout(ui.ctx(), &disclaimer, body_style, text::Overflow::Wrap(col_w));
     d1.paint(ui.painter(), pos2(col_x, y), muted);
@@ -1774,11 +2780,11 @@ fn paint_player_footer(ui: &mut Ui, col_x: f32, mut y: f32, col_w: f32, theme: &
         vec![
             (
                 rw_i18n::t("tw.feedback", "Feedback & Bugs"),
-                "https://scratch.mit.edu/users/GarboMuffin/#comments",
+                "https://github.com/rbstxt/rustwarp/issues",
             ),
             (
                 rw_i18n::t("tw.code", "Source Code"),
-                "https://github.com/TurboWarp/",
+                "https://github.com/rbstxt/rustwarp",
             ),
             (
                 rw_i18n::t("tw.privacy", "Privacy Policy"),
@@ -1826,7 +2832,21 @@ fn paint_player_footer(ui: &mut Ui, col_x: f32, mut y: f32, col_w: f32, theme: &
 }
 
 fn extract_scratch_id(input: &str) -> Option<String> {
-    let digits: String = input
+    let trimmed = input.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    // Bare numeric ID or `#123456`
+    let bare = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if !bare.is_empty() && bare.bytes().all(|b| b.is_ascii_digit()) {
+        return Some(bare.to_owned());
+    }
+    // Known Scratch / TurboWarp / RustWarp project URLs only — never steal digits from arbitrary `.sb3` URLs!
+    let lower = trimmed.to_ascii_lowercase();
+    let after_host = ["scratch.mit.edu/projects/", "turbowarp.org/", "rustwarp.1zworks.com/"]
+        .iter()
+        .find_map(|prefix| lower.find(prefix).map(|idx| &trimmed[idx + prefix.len()..]))?;
+    let digits: String = after_host
         .split(|c: char| !c.is_ascii_digit())
         .find(|s| !s.is_empty())?
         .to_owned();
@@ -2558,6 +3578,55 @@ mod tests {
         );
         assert!(clipped.is_none());
     }
+
+    #[test]
+    fn extract_scratch_id_handles_scratch_urls_and_rejects_arbitrary_sb3_urls() {
+        assert_eq!(extract_scratch_id("123456789").as_deref(), Some("123456789"));
+        assert_eq!(extract_scratch_id("#123456789").as_deref(), Some("123456789"));
+        assert_eq!(
+            extract_scratch_id("https://scratch.mit.edu/projects/60917032/").as_deref(),
+            Some("60917032")
+        );
+        assert_eq!(
+            extract_scratch_id("https://turbowarp.org/60917032/editor").as_deref(),
+            Some("60917032")
+        );
+        assert_eq!(
+            extract_scratch_id("https://rustwarp.1zworks.com/#60917032").as_deref(),
+            Some("60917032")
+        );
+        assert_eq!(
+            extract_scratch_id("https://example.com/w4-12345.sb3"),
+            None,
+            "arbitrary custom project_url must NOT be misparsed as a Scratch ID"
+        );
+        assert_eq!(
+            extract_scratch_id("https://scratch.mit.edu/projects/"),
+            None
+        );
+    }
+
+    #[test]
+    fn tokenize_description_line_linkifies_mentions_hashtags_and_urls() {
+        let runs = tokenize_description_line(
+            "Press green flag! Credit @griffpatch see https://turbowarp.org #games",
+        );
+        assert!(runs.iter().any(|r| matches!(
+            r,
+            InlineRun::Action { text, action: InlineAction::OpenUrl(url) }
+                if text == "@griffpatch" && url == "https://scratch.mit.edu/users/griffpatch/"
+        )));
+        assert!(runs.iter().any(|r| matches!(
+            r,
+            InlineRun::Action { text, action: InlineAction::OpenUrl(url) }
+                if text == "https://turbowarp.org" && url == "https://turbowarp.org"
+        )));
+        assert!(runs.iter().any(|r| matches!(
+            r,
+            InlineRun::Action { text, action: InlineAction::OpenUrl(url) }
+                if text == "#games" && url == "https://scratch.mit.edu/search/projects?q=games"
+        )));
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2570,14 +3639,15 @@ thread_local! {
 
 #[cfg(target_arch = "wasm32")]
 fn sync_document_title(state: &AppState) {
+    // scratch-gui playground/render-interface.jsx:190-198 (product name: RustWarp)
     let Some(document) = web_sys::window().and_then(|w| w.document()) else {
         return;
     };
     let title = if state.is_default_title || state.project_title.trim().is_empty() {
         let default_desc = rw_i18n::t("tw.guiDefaultTitle", "Run Scratch projects faster");
-        format!("TurboWarp - {default_desc}")
+        format!("RustWarp - {default_desc}")
     } else {
-        format!("{} - TurboWarp", state.project_title)
+        format!("{} - RustWarp", state.project_title)
     };
     document.set_title(&title);
 }
@@ -2712,7 +3782,7 @@ impl AddonsPageApp {
             let title = rw_i18n::t_args(
                 "tw.addons.settingsTitle",
                 "Addon Settings - {APP_NAME}",
-                &[("APP_NAME", "TurboWarp")],
+                &[("APP_NAME", "RustWarp")],
             );
             document.set_title(&title);
         }
