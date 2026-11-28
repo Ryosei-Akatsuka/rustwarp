@@ -123,6 +123,22 @@ async function captureFixturesInPage({ bytes, sizes, steps }) {
     await document.fonts.ready;
     const renderer = vm.runtime.renderer;
     if (!renderer) throw new Error('Reference renderer not attached');
+    // Vector costumes decode through an <img> load that finishes after loadProject resolves, and
+    // SVGSkin.isMetricsReady() cannot be used to wait for it (Skin.js:129-131 returns whatever
+    // getTexture() has, including the 1x1 empty fallback). Wait for SVGSkin's own loaded flag.
+    const deadline = performance.now() + 20000;
+    const allReady = () => vm.runtime.targets.every(target => {
+        const skinId = target.currentCostume >= 0 &&
+            target.sprite?.costumes?.[target.currentCostume]?.skinId;
+        if (skinId === undefined || skinId === null) return true;
+        const skin = renderer._allSkins?.[skinId];
+        if (!skin) return true;
+        if ('_svgImageLoaded' in skin) return skin._svgImageLoaded === true;
+        return true;
+    });
+    while (!allReady() && performance.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 50));
+    }
     vm.greenFlag();
     for (let i = 0; i < steps; i++) vm.runtime._step();
     const results = [];
