@@ -34,19 +34,24 @@ impl Theme {
     /// Apply a palette after changing theme preferences.
     pub fn apply(&self, ctx: &Context) {
         let mut style = Style::default();
-        style
-            .text_styles
-            .insert(TextStyle::Small, Font::Gui.egui_id(10.0, Weight::Regular));
+        style.text_styles.insert(
+            TextStyle::Small,
+            // scratch-gui components/forms/input.css:9 (0.625rem = 10px)
+            Font::Gui.egui_id(10.0, Weight::Regular),
+        );
         style.text_styles.insert(
             TextStyle::Body,
+            // scratch-gui css/units.css:25 ($menu-bar-standard-font-size: 0.75rem = 12px)
             Font::Gui.egui_id(metrics::MENU_BAR_STANDARD_FONT_SIZE, Weight::Regular),
         );
         style.text_styles.insert(
             TextStyle::Button,
+            // scratch-gui css/units.css:25 ($menu-bar-standard-font-size: 0.75rem = 12px)
             Font::Gui.egui_id(metrics::MENU_BAR_STANDARD_FONT_SIZE, Weight::Bold),
         );
         style.text_styles.insert(
             TextStyle::Heading,
+            // scratch-gui css/typography.css:6-7 (h2: 1.5rem = 24px, bold)
             Font::Gui.egui_id(typography::H2_FONT_SIZE, Weight::Bold),
         );
 
@@ -84,16 +89,17 @@ impl Theme {
         visuals.error_fg_color = self.red_primary;
         visuals.window_corner_radius = CornerRadius::ZERO;
         visuals.window_shadow = Shadow::NONE;
-        visuals.window_fill = self.popover_background;
-        visuals.window_stroke = Stroke::new(1.0, self.ui_black_transparent);
+        visuals.window_fill = self.popover_background; // scratch-gui lib/themes/global-styles.css:17
+        visuals.window_stroke = Stroke::new(1.0, self.ui_black_transparent); // scratch-gui lib/themes/global-styles.css:18 (1px solid $ui-black-transparent)
         visuals.window_highlight_topmost = false;
-        visuals.menu_corner_radius = CornerRadius::same(4);
-        visuals.panel_fill = self.ui_primary;
+        visuals.menu_corner_radius = CornerRadius::same(metrics::FORM_RADIUS as u8); // scratch-gui css/units.css:19 ($form-radius: 4px)
+        visuals.panel_fill = self.ui_primary; // scratch-gui components/gui/gui.css:13 ($ui-primary)
+        // Native browser-tooltip-style popup shadow for egui tooltips (tested in style::tests).
         visuals.popup_shadow = Shadow {
             offset: [0, 2],
             blur: 6,
             spread: 0,
-            color: self.shadow,
+            color: self.shadow, // scratch-gui lib/themes/gui/light.js:68
         };
         visuals.resize_corner_size = 0.0;
         visuals.text_cursor.stroke = Stroke::new(1.0, self.text_primary);
@@ -103,8 +109,9 @@ impl Theme {
         visuals.collapsing_header_frame = false;
         visuals.indent_has_left_vline = false;
 
-        style.spacing.menu_margin = egui::Margin::symmetric(8, 4);
-        style.interaction.tooltip_delay = 0.4;
+        // scratch-gui css/units.css:4,19 ($space: 8px, $form-radius: 4px)
+        style.spacing.menu_margin = egui::Margin::symmetric(metrics::SPACE as i8, metrics::FORM_RADIUS as i8);
+        style.interaction.tooltip_delay = 0.4; // Standard browser title tooltip hover delay (400ms)
         style.visuals = visuals;
         let egui_mode = if dark {
             egui::Theme::Dark

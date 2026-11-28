@@ -32,12 +32,13 @@ pub enum Weight {
 }
 
 impl Weight {
+    /// Numeric CSS `font-weight` value (CSS Fonts 4).
     pub const fn css(self) -> u16 {
         match self {
-            Self::Regular => 400,
-            Self::Medium => 500,
-            Self::SemiBold => 600,
-            Self::Bold => 700,
+            Self::Regular => 400,  // CSS normal
+            Self::Medium => 500,   // scratch-gui components/gui/gui.css:67, components/prompt/prompt.css:19
+            Self::SemiBold => 600, // scratch-gui components/prompt/prompt.css:64
+            Self::Bold => 700,     // scratch-gui css/typography.css:7
         }
     }
 }
