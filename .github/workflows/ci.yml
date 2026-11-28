@@ -96,12 +96,15 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
       - name: Host smoke test
-        # Not a gate yet: hosted runners have no GPU and scratch-render's shaders fail to compile
-        # on the current software GL flags. Tracked on the ci/smoke branch.
-        continue-on-error: true
         env:
           SMOKE_TIMEOUT_MS: "120000"
           SMOKE_LOG_CONSOLE: "1"
+          # Hosted runners have no GPU. Without --use-angle=swiftshader, scratch-render's shaders fail
+          # to compile; these flags passed on ci/smoke alongside headed xvfb and Mesa variants.
+          SMOKE_GPU_ARGS: >-
+            --use-angle=swiftshader --enable-unsafe-swiftshader --enable-unsafe-webgpu
+            --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
+            --ignore-gpu-blocklist
         run: |
           # Same headers as the webpack dev server (web/webpack.config.cjs).
           cat > "$RUNNER_TEMP/serve.py" <<'EOF'
