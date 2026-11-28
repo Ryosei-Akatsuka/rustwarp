@@ -28,7 +28,7 @@ Every sub-assertion in `scratch/w3-verify-suite/verify_batches.mjs:5157-5335` MU
 | Sub-Check | Exact Assertion in `verify_batches.mjs` | Fixing Section in Blueprint |
 |---|---|---|
 | `blue.exactBlue` | With `tw:theme = {"gui":"light","accent":"blue"}`, pixel `(1250, 24)` == `rgb(76, 151, 255)` (`#4C97FF`) | §2.1 (`rw-theme/src/theme.rs:469-484`) |
-| `darkSpriteText.darkSelectedSpriteTextIsWhite` | With `tw:theme = {"gui":"dark"}`, selected `Sprite1` red footer label has `whiteLabelPx >= 25` (`r,g,b > 210`) and `darkLabelPx < 15` | §4.1 (`P0-08`, `selector_item.rs:130,150`) |
+| `darkSpriteText.darkSelectedSpriteTextIsWhite` | With `tw:theme = {"gui":"dark"}`, the selected `Sprite1` accent footer band (`.sprite-info`, located from the accent bbox bottom by `helpers.mjs:measureSelectedTileLabel`) has `lightPx >= 40` (all channels `>= 150`) and `darkPx < 15` | §4.1 (`P0-08`, `selector_item.rs` `label_background`) |
 | `darkMonitorMenu.monitorMenuIsDark` | In Dark mode, right-clicking a stage `.monitor` opens `.monitor-menu` with `getComputedStyle(menu).backgroundColor` having `r,g,b < 90` | §2.2 (`P0-18`) + §3.1 (`P0-19`) |
 | `cursors.tabCursor` | Hovering Costumes tab `(125, 72)` -> `getComputedStyle(#rustwarp-canvas).cursor === 'pointer'` | §8.1 (`P1-18`, `rw-app/src/lib.rs:1423-1427`) |
 | `cursors.categoryCursor` | Hovering Looks toolbox category `(30, 160)` -> `cursor === 'pointer'` | §6.2 (`rw-blocks/src/widgets.rs:570`) |

@@ -482,6 +482,73 @@ export function scanRegion(png, rect, predicate) {
     };
 }
 
+// `.sprite-selector-item` footer (`.sprite-info`) of the selected sprite tile.
+//
+// `scanRegion` over the tile returns a bbox that still carries the tile's 2px accent border
+// (`sprite-selector-item.css:14-16,25-29` `border: 2px solid $looks-secondary`), so its height is
+// the footer plus whatever part of the tall accent side borders the scan window covers. The
+// footer itself is the run of rows at the bbox bottom that is *mostly* accent: `.sprite-info`
+// fills the card width (`padding: 0.25rem`, `font-size: 0.625rem`
+// reference/scratch-gui/src/components/sprite-selector-item/sprite-selector-item.css:64-72), while
+// the rows above it only carry the two 2px border columns (< 10% accent).
+//
+// Returns null when no accent band can be found (e.g. the scan window missed the tile).
+export function selectedTileFooterRect(png, bbox, isAccent) {
+    if (!bbox) return null;
+    const x0 = Math.max(0, Math.floor(bbox.x));
+    const x1 = Math.min(png.width, Math.floor(bbox.x + bbox.w));
+    const width = x1 - x0;
+    if (width < 10) return null;
+    const yLimit = Math.max(0, Math.floor(bbox.y));
+    const bottom = Math.min(png.height - 1, Math.floor(bbox.y + bbox.h) - 1);
+    const rowAccent = y => {
+        let n = 0;
+        for (let x = x0; x < x1; x++) {
+            const idx = (y * png.width + x) * 4;
+            if (isAccent(png.data[idx], png.data[idx + 1], png.data[idx + 2])) n++;
+        }
+        return n;
+    };
+    let top = null;
+    for (let y = bottom; y >= yLimit; y--) {
+        // The label glyphs punch holes in the accent fill, so only ~60% of a text row stays
+        // accent; the border-only rows stay under 10%.
+        if (rowAccent(y) < width * 0.5) break;
+        top = y;
+    }
+    if (top === null) return null;
+    return { x: x0, y: top, w: width, h: bottom - top + 1 };
+}
+
+// Label pixels inside the selected tile footer: white text (`#ffffff`,
+// `sprite-selector-item.css:90-93`) versus a dark label, which is what a regression to the footer's
+// inherited `$text-primary` / `$ui-white` card fill (`#111111` in dark mode) would look like.
+//
+// "light" needs all three channels well above the accent fill's own channel (`#FF4C4C` -> `g = b =
+// 76`), which covers white glyph cores and their LCD fringes on every accent (red, blue, purple);
+// "dark" is everything at or below the dark theme card fill `#111111` + AA, which the accent fill
+// never produces. Measured on real TurboWarp (dark, 1280x720): 90 light / 0 dark pixels.
+export const SELECTED_TILE_LABEL_LIGHT = (r, g, b) => r >= 150 && g >= 150 && b >= 150;
+export const SELECTED_TILE_LABEL_DARK = (r, g, b) => r <= 80 && g <= 80 && b <= 80;
+
+export function measureSelectedTileLabel(png, accentBbox, isAccent) {
+    const footer = selectedTileFooterRect(png, accentBbox, isAccent);
+    if (!footer) return { footer: null, labelRect: null, lightPx: 0, darkPx: 0 };
+    // Inset 6px so the rounded footer corners and the 2px border never count as glyph pixels.
+    const labelRect = {
+        x: footer.x + 6,
+        y: footer.y,
+        w: Math.max(10, footer.w - 12),
+        h: footer.h,
+    };
+    return {
+        footer,
+        labelRect,
+        lightPx: scanRegion(png, labelRect, SELECTED_TILE_LABEL_LIGHT).matches,
+        darkPx: scanRegion(png, labelRect, SELECTED_TILE_LABEL_DARK).matches,
+    };
+}
+
 export function diffRegion(pngA, pngB, rect, threshold = 18) {
     const x0 = Math.max(0, Math.floor(rect.x));
     const y0 = Math.max(0, Math.floor(rect.y));

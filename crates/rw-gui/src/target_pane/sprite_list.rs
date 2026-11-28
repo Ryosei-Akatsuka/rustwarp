@@ -257,13 +257,22 @@ pub fn show(
     let painter = ui.painter().with_clip_rect(list_rect);
     // WP-3B: `.scroll-wrapper-dragging { background-color: $drop-highlight }`
     // (scratch-gui components/sprite-selector/sprite-selector.css:58-60).
-    if state.dragging_block && drag_pointer.is_some_and(|p| list_rect.contains(p)) {
+    let block_drop_tint =
+        state.dragging_block && drag_pointer.is_some_and(|p| list_rect.contains(p));
+    let asset_drop_tint = (dragging_asset.is_some() || dragging_backpack)
+        && drag_pointer.is_some_and(|p| list_rect.contains(p));
+    if block_drop_tint {
         painter.rect_filled(list_rect, 0.0, theme.drop_highlight);
-    } else if (dragging_asset.is_some() || dragging_backpack)
-        && drag_pointer.is_some_and(|p| list_rect.contains(p))
-    {
+    } else if asset_drop_tint {
         painter.rect_filled(list_rect, 0.0, theme.drop_highlight.gamma_multiply(0.18));
     }
+    // The tiles are transparent cards over the pane's `$ui-secondary`
+    // (`sprite-selector.css:10`), which is what an idle tile label is painted on. A drop tint
+    // repaints the pane, so the label falls back to the grayscale painter while it is shown.
+    let pane_background = (!block_drop_tint
+        && !asset_drop_tint
+        && !crate::drop_zones::DropZones::file_drag_hovering(ui.ctx(), list_rect))
+    .then_some(theme.ui_secondary);
     let mut drag = ui
         .data(|d| d.get_temp::<DragState>(drag_id))
         .unwrap_or_default();
@@ -315,6 +324,7 @@ pub fn show(
                     background_tint: Some(folders::folder_color(name)),
                     collage,
                     hover_fill: None,
+                    pane_background,
                 };
                 let item = selector_item::draw(ui, &painter, rect, item_id, &options, theme);
 
@@ -445,6 +455,7 @@ pub fn show(
                     },
                     collage: None,
                     hover_fill: is_raised.then_some(theme.drop_highlight),
+                    pane_background,
                 };
                 let item = selector_item::draw(ui, &painter, draw_rect, item_id, &options, theme);
 

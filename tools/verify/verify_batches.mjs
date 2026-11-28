@@ -21,6 +21,7 @@ import {
     launchChromium,
     luminance,
     measureActiveFps,
+    measureSelectedTileLabel,
     scanRegion,
     scanSmallSpriteInfoRow,
     waitForAddonsCanvasReady,
@@ -5296,32 +5297,32 @@ async function runBatch12(baseUrl, browser) {
             await waitForEditorReady(page);
 
             // (B1) Selected Sprite1 tile text in Dark mode:
-            // From b12_dark_mode.png, Sprite1 tile red footer label bar ("Sprite1") sits at x=800..868, y=614..636!
-            // White text (#ffffff) has bright pixels (r>210, g>210, b>210), whereas #111111 text has dark pixels (r<60, g<60, b<60)!
+            // The selected tile draws `.sprite-info` as an accent (`$looks-secondary`) footer and
+            // `.is-selected .sprite-info { color: #ffffff }` makes the `Sprite1` label white
+            // (reference/scratch-gui/src/components/sprite-selector-item/sprite-selector-item.css:90-93).
+            // Measure the footer band itself (21 rows = 19px `$sprite-info` + the 2px bottom border,
+            // css:14-16,64-72) instead of a hard-coded offset, so the probe cannot drift into the
+            // `#111111` card fill above it when the footer height changes.
             const darkPng = await capturePng(page, shot('b12_dark_mode'));
             const selectedRedBar = scanRegion(
                 darkPng,
                 { x: 792, y: 606, w: 92, h: 38 },
                 (r, g, b) => r > 190 && g < 110 && b < 110
             );
-            let whiteLabelPx = 0;
-            let darkLabelPx = 0;
-            if (selectedRedBar.bbox) {
-                // Scan the bottom label strip of the selected Sprite1 tile (last 22px of the red bar!)
-                const labelRect = {
-                    x: selectedRedBar.bbox.x + 6,
-                    y: selectedRedBar.bbox.y + Math.max(0, selectedRedBar.bbox.h - 22),
-                    w: Math.max(10, selectedRedBar.bbox.w - 12),
-                    h: Math.min(20, selectedRedBar.bbox.h),
-                };
-                whiteLabelPx = scanRegion(darkPng, labelRect, (r, g, b) => r > 210 && g > 210 && b > 210).matches;
-                darkLabelPx = scanRegion(darkPng, labelRect, (r, g, b) => r < 60 && g < 60 && b < 60).matches;
-            }
-            const darkSelectedSpriteTextIsWhite = whiteLabelPx >= 25 && darkLabelPx < 15;
+            const label = measureSelectedTileLabel(
+                darkPng,
+                selectedRedBar.bbox,
+                (r, g, b) => r > 190 && g < 110 && b < 110
+            );
+            // White text over the accent fill: >= 40 near-white pixels (reference TurboWarp measures
+            // 90) and no near-black glyph pixels (reference measures 0).
+            const darkSelectedSpriteTextIsWhite = label.lightPx >= 40 && label.darkPx < 15;
             darkSpriteTextResult = {
                 selectedRedBarBbox: selectedRedBar.bbox,
-                whiteLabelPx,
-                darkLabelPx,
+                footerRect: label.footer,
+                labelRect: label.labelRect,
+                whiteLabelPx: label.lightPx,
+                darkLabelPx: label.darkPx,
                 darkSelectedSpriteTextIsWhite,
             };
 
