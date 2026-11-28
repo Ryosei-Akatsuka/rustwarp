@@ -69,6 +69,8 @@ pub struct CostumeFont {
 pub struct Sound {
     pub name: String,
     pub asset_id: String,
+    #[serde(default)]
+    pub sound_id: String,
     pub data_format: String,
     pub rate: u32,
     pub sample_count: u32,

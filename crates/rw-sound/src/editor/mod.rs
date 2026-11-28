@@ -297,6 +297,7 @@ struct SoundInfo {
     index: usize,
     name: String,
     asset_id: String,
+    sound_id: String,
     demo: bool,
 }
 
@@ -366,6 +367,7 @@ pub struct Editor {
     editing_target: Option<TargetId>,
     sound_count: usize,
     asset_id: Option<String>,
+    sound_id: Option<String>,
     pending_edits: VecDeque<(usize, u32)>,
     /// 直前に表示していた (target, sound index)。切り替えで undo 等をリセットする。
     last_key: Option<(TargetId, usize)>,
@@ -398,6 +400,7 @@ impl Default for Editor {
             editing_target: None,
             sound_count: 0,
             asset_id: None,
+            sound_id: None,
             pending_edits: VecDeque::new(),
             last_key: None,
             requested: None,
@@ -527,7 +530,6 @@ impl Editor {
                 if &self.editing_target != editing_target {
                     self.selected = 0;
                     self.last_key = None;
-                    self.copy_buffer = None;
                     self.reset_for_sound_change(false);
                     self.editing_target.clone_from(editing_target);
                 }
@@ -553,7 +555,11 @@ impl Editor {
                     return;
                 }
                 // The host emits TargetsUpdate when it applies each edit in queue order.
+                let id_changed = !sound.sound_id.is_empty()
+                    && self.sound_id.as_deref() != Some(sound.sound_id.as_str());
+                let asset_changed = self.asset_id.as_ref() != Some(&sound.asset_id);
                 let acknowledged = !count_changed
+                    && !id_changed
                     && self.pending_edits.front()
                         == Some(&(sound.sample_count as usize, sound.rate))
                     && self
@@ -562,9 +568,11 @@ impl Editor {
                         .is_some_and(|loaded| loaded.name == sound.name);
                 if acknowledged {
                     self.pending_edits.pop_front();
-                } else if self.asset_id.as_ref() != Some(&sound.asset_id) {
+                } else if id_changed || asset_changed {
                     self.reset_for_sound_change(false);
+                    self.last_key = None;
                 }
+                self.sound_id = (!sound.sound_id.is_empty()).then(|| sound.sound_id.clone());
                 self.asset_id = Some(sound.asset_id.clone());
                 if let Some(loaded) = &mut self.loaded {
                     loaded.name.clone_from(&sound.name);
@@ -661,14 +669,18 @@ impl Editor {
         } else {
             sound.name.as_str()
         };
-        if self.last_key.as_ref() != Some(&key) {
-            let keep_loaded = self
-                .loaded
-                .as_ref()
-                .is_some_and(|l| l.target == key.0 && l.index == key.1);
+        let id_changed = !sound.sound_id.is_empty()
+            && self.sound_id.as_deref() != Some(sound.sound_id.as_str());
+        if self.last_key.as_ref() != Some(&key) || id_changed {
+            let keep_loaded = !id_changed
+                && self
+                    .loaded
+                    .as_ref()
+                    .is_some_and(|l| l.target == key.0 && l.index == key.1);
             self.reset_for_sound_change(keep_loaded);
             self.last_key = Some(key.clone());
             self.asset_id = Some(sound.asset_id.clone());
+            self.sound_id = (!sound.sound_id.is_empty()).then(|| sound.sound_id.clone());
             self.name_buffer = display_name.to_owned();
         }
 
@@ -862,6 +874,7 @@ impl Editor {
                 index,
                 name: sound.name.clone(),
                 asset_id: sound.asset_id.clone(),
+                sound_id: sound.sound_id.clone(),
                 demo: false,
             });
         }
@@ -872,6 +885,7 @@ impl Editor {
                 index: 0,
                 name: demo.sounds[0].name.clone(),
                 asset_id: String::new(),
+                sound_id: String::new(),
                 demo: true,
             });
         }
@@ -888,6 +902,7 @@ impl Editor {
         if !keep_loaded {
             self.loaded = None;
             self.asset_id = None;
+            self.sound_id = None;
             self.pending_edits.clear();
         }
         self.name_input_active = false;
@@ -2111,6 +2126,7 @@ mod tests {
             sounds: vec![Sound {
                 name: "tone".into(),
                 asset_id: "asset".into(),
+                sound_id: "s1".into(),
                 data_format: "wav".into(),
                 rate: 6,
                 sample_count: 6,
@@ -2128,6 +2144,7 @@ mod tests {
             requested: Some(("t1".into(), 0)),
             editing_target: Some("t1".into()),
             asset_id: Some("asset".into()),
+            sound_id: Some("s1".into()),
             sound_count: 1,
             ..Default::default()
         };
@@ -2316,6 +2333,7 @@ mod tests {
             sounds: vec![Sound {
                 name: "tone".into(),
                 asset_id: "asset".into(),
+                sound_id: "s1".into(),
                 data_format: "wav".into(),
                 rate: 44_100,
                 sample_count: 44_100,
@@ -2488,6 +2506,7 @@ mod tests {
             sounds: vec![Sound {
                 name: "tone".into(),
                 asset_id: "asset".into(),
+                sound_id: "s1".into(),
                 data_format: "wav".into(),
                 rate: 44_100,
                 sample_count: 44_100,
@@ -2517,5 +2536,86 @@ mod tests {
         });
         output.textures_delta.clear();
         assert!(rt.commands.is_empty());
+    }
+
+    #[test]
+    fn copy_buffer_persists_across_sprite_switch_but_clears_on_hide_and_project_load() {
+        let (mut editor, mut state, mut rt) = setup();
+        editor.set_trim(0.5, 1.0);
+        editor.copy();
+        assert_eq!(
+            editor.copy_buffer.as_ref().unwrap().samples,
+            vec![4.0, 5.0, 6.0]
+        );
+
+        let sprite2 = Target {
+            id: "t2".into(),
+            name: "Sprite2".into(),
+            sounds: vec![Sound {
+                name: "tone2".into(),
+                asset_id: "asset2".into(),
+                sound_id: "s2".into(),
+                data_format: "wav".into(),
+                rate: 6,
+                sample_count: 3,
+            }],
+            ..Default::default()
+        };
+        state.targets.push(sprite2);
+        editor.on_event(&Event::TargetsUpdate {
+            targets: state.targets.clone(),
+            editing_target: Some("t2".into()),
+        });
+        assert!(editor.copy_buffer.is_some());
+
+        // Load sprite2's buffer and paste from sprite1's clipboard.
+        editor.requested = Some(("t2".into(), 0));
+        editor.on_event(&Event::SoundData {
+            target: "t2".into(),
+            index: 0,
+            name: "tone2".into(),
+            samples: vec![7.0, 8.0, 9.0],
+            rate: 6,
+            channels: 1,
+            size: 50,
+        });
+        editor.paste(&mut rt);
+        assert_eq!(samples(&editor), vec![7.0, 8.0, 9.0, 4.0, 5.0, 6.0]);
+
+        editor.last_key = Some(("t2".into(), 0));
+        editor.hide();
+        assert!(editor.copy_buffer.is_none());
+
+        editor.copy_buffer = Some(AudioBuffer::new(vec![1.0], 6));
+        editor.on_event(&Event::ProjectLoaded);
+        assert!(editor.copy_buffer.is_none());
+    }
+
+    #[test]
+    fn deleting_duplicate_asset_id_sound_resets_via_sound_id() {
+        let (mut editor, mut state, mut rt) = setup();
+        // Two sounds with the exact same asset_id but distinct sound_id.
+        let mut dup = state.targets[0].sounds[0].clone();
+        dup.sound_id = "s2".into();
+        state.targets[0].sounds.push(dup);
+        editor.sound_count = 2;
+
+        // Start playback and push an undo entry on sound 0 ("s1").
+        editor.set_trim(0.0, 0.5);
+        editor.delete_selection(false, &mut rt);
+        editor.play();
+        assert!(editor.player.is_playing());
+        assert_eq!(editor.undo_stack.len(), 1);
+
+        // Delete sound 0 -> sound "s2" (same asset_id!) shifts into index 0.
+        state.targets[0].sounds.remove(0);
+        editor.on_event(&Event::TargetsUpdate {
+            targets: state.targets,
+            editing_target: state.editing_target,
+        });
+        assert!(!editor.player.is_playing());
+        assert!(editor.undo_stack.is_empty());
+        assert!(editor.loaded.is_none());
+        assert_eq!(editor.sound_id.as_deref(), Some("s2"));
     }
 }

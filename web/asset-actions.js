@@ -5,14 +5,19 @@ import backdrops from '../crates/rw-gui/src/modals/data/backdrops.json';
 import sounds from '../crates/rw-gui/src/modals/data/sounds.json';
 import {getAsset, getTarget} from './assets.js';
 import {download, withExtension} from './download.js';
+import {getEditorAudioContext} from './editor-audio.js';
+
+const MP3_TYPES = new Set(['audio/mp3', 'audio/mpeg']);
+const WAV_TYPES = new Set(['audio/wav', 'audio/wave', 'audio/x-wav', 'audio/x-pn-wav']);
 
 const random = list => list[Math.floor(Math.random() * list.length)];
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2" viewBox="0 0 2 2"></svg>';
 
 function splitFilename(filename) {
-    const dot = filename.lastIndexOf('.');
-    const name = dot > 0 ? filename.slice(0, dot) : filename;
-    const format = dot > 0 ? filename.slice(dot + 1).toLowerCase() : '';
+    const firstDot = filename.indexOf('.');
+    const lastDot = filename.lastIndexOf('.');
+    const name = firstDot > 0 ? filename.slice(0, firstDot) : filename;
+    const format = lastDot > 0 ? filename.slice(lastDot + 1).toLowerCase() : '';
     return {name, format};
 }
 
@@ -187,18 +192,25 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
     }
 
     async function importSoundFile(file, name, format, target) {
-        const arrayBuffer = await file.arrayBuffer();
-        const audioContext = vm.runtime.audioEngine?.audioContext;
-        if ((format === 'mp3' || format === 'wav') && audioContext) {
-            // Verify the audio decodes cleanly, then pass raw bytes through without re-encoding.
-            await audioContext.decodeAudioData(arrayBuffer.slice(0));
-            await assets.addSound({name, dataFormat: format, bytes: new Uint8Array(arrayBuffer)}, target);
+        const buffer = await file.arrayBuffer();
+        const mime = (file.type || '').toLowerCase();
+        const genericMime = !mime || mime === 'application/octet-stream';
+        let rawFormat = null;
+        if (MP3_TYPES.has(mime) || (genericMime && format === 'mp3')) {
+            rawFormat = 'mp3';
+        } else if (WAV_TYPES.has(mime) || (genericMime && format === 'wav')) {
+            rawFormat = 'wav';
+        }
+        if (rawFormat) {
+            await assets.addSound({name, dataFormat: rawFormat, bytes: new Uint8Array(buffer)}, target);
             return;
         }
-        const buffer = await audioContext.decodeAudioData(arrayBuffer);
-        const channels = Array.from({length: buffer.numberOfChannels}, (_, channel) =>
-            Array.from(buffer.getChannelData(channel)));
-        await assets.addSound({name, sampleRate: buffer.sampleRate, channels}, target);
+        const audio = getEditorAudioContext();
+        if (!audio) throw new Error('AudioContext is not supported');
+        const decoded = await audio.decodeAudioData(buffer.slice(0));
+        const channels = Array.from({length: decoded.numberOfChannels}, (_, channel) =>
+            decoded.getChannelData(channel));
+        await assets.addSound({name, sampleRate: decoded.sampleRate, channels}, target);
     }
 
     function picker(kind, accept, handler) {
@@ -314,7 +326,7 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
             vm.addSprite(await file.arrayBuffer())),
         uploadCostume: () => picker('Costume', 'image/*', (...args) => loadImage('Costume', ...args)),
         uploadBackdrop: () => picker('Backdrop', 'image/*', (...args) => loadImage('Backdrop', ...args)),
-        uploadSound: () => picker('Sound', 'audio/*', importSoundFile),
+        uploadSound: () => picker('Sound', '.wav, .mp3, .ogg, .flac, .aac, .m4a', importSoundFile),
         surpriseSprite: () => addSprite(random(sprites)),
         surpriseCostume: () => {
             const item = random(costumes);
