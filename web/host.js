@@ -378,6 +378,8 @@ export function createHost(editorCanvas) {
         truthyParam('player')
     );
     const isFullscreenInit = isFullscreenRoute;
+    const forcedWarpTimer = !isPixelTest && (urlParams.has('stuck') || urlParams.has('warp_timer'));
+    let awaitingFullscreenExit = isFullscreenInit;
     let playerOnly = isPlayerOnly;
     let inEditor = !isPlayerOnly;
     const RTL_LOCALES = new Set(['ar', 'ckb', 'fa', 'he', 'ug', 'ur']);
@@ -773,10 +775,16 @@ export function createHost(editorCanvas) {
         'tw.reload': () => window.location.reload(),
         'tw.setInEditor': next => {
             const ed = Boolean(next);
+            if (ed && awaitingFullscreenExit) {
+                // `?fullscreen` starts outside the editor; Rust's initial frame sends
+                // `tw.setInEditor(true)` while fullscreen is still active, so keep
+                // `warpTimer` disabled until fullscreen is exited into the editor.
+                return;
+            }
             inEditor = ed;
             playerOnly = !ed;
             vm.setInEditor(ed);
-            vm.setCompilerOptions({warpTimer: ed || Boolean(urlParams.has('stuck'))});
+            vm.setCompilerOptions({warpTimer: ed || forcedWarpTimer});
             window.rustwarpHost?.addons?.setEditorMode?.(ed);
             if (ed) {
                 editor.markEnteredEditor();
@@ -809,7 +817,17 @@ export function createHost(editorCanvas) {
         setStageSize: (width, height) => vm.setStageSize(width, height),
         'renderer.setUseHighQualityRender': enabled => renderer.setUseHighQualityRender(enabled),
         setEditorDragStyle: enabled => {
-            stage.setEditorDragStyle(Boolean(enabled));
+            const dragStyle = Boolean(enabled);
+            stage.setEditorDragStyle(dragStyle);
+            if (dragStyle && awaitingFullscreenExit) {
+                awaitingFullscreenExit = false;
+                inEditor = true;
+                playerOnly = false;
+                vm.setInEditor(true);
+                vm.setCompilerOptions({warpTimer: true});
+                window.rustwarpHost?.addons?.setEditorMode?.(true);
+                editor.markEnteredEditor();
+            }
         },
         highlightTarget: id => stage.highlightTarget(id),
         'peripheral.scan': extId => vm.scanForPeripheral(extId),
