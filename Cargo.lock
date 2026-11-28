@@ -3140,6 +3140,8 @@ dependencies = [
  "log",
  "rw-bridge",
  "rw-core",
+ "rw-native-audio",
+ "rw-native-extensions",
  "rw-stage-render",
  "serde",
  "serde_json",

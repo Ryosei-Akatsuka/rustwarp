@@ -9,14 +9,18 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use flate2::read::GzDecoder;
 use rw_core::Event;
+use rw_native_audio::{AudioBackend, NativeAudioEngine};
 use rw_stage_render::StageRenderer;
 
+use crate::audio_bindings;
+use crate::ext_bindings::{self, ExtensionBindings};
 use crate::stage_bindings::register_stage_bindings;
 use crate::timers::TimerQueue;
 use crate::v8_platform::ensure_v8_initialized;
 
 const SHIMS_JS: &str = include_str!("../js/shims.js");
 const HOST_JS: &str = include_str!("../js/host.js");
+const EXTENSIONS_JS: &str = include_str!("../js/extensions.js");
 const SCRATCH_VM_BUNDLE_GZ: &[u8] = include_bytes!("../js/scratch-vm.bundle.js.gz");
 
 #[derive(Debug)]
@@ -86,17 +90,20 @@ pub struct V8Host {
     isolate: v8::OwnedIsolate,
     context: v8::Global<v8::Context>,
     state: Rc<RefCell<HostState>>,
+    headless_audio_tick: Option<Instant>,
 }
 
 impl V8Host {
-    pub fn new() -> Result<Self, NativeError> {
+    pub fn new(audio: NativeAudioEngine, realtime: bool) -> Result<Self, NativeError> {
         ensure_v8_initialized();
 
+        let headless_audio_tick = (realtime && !audio.is_hardware_active()).then(Instant::now);
         let state = Rc::new(RefCell::new(HostState::new()));
         let mut isolate = v8::Isolate::new(v8::CreateParams::default());
         isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
         isolate.set_slot(Rc::clone(&state));
-        isolate.set_slot(StageRenderer::default());
+        isolate.set_slot(audio);
+        isolate.set_slot(ExtensionBindings::default());
 
         let context_global = {
             let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
@@ -105,6 +112,8 @@ impl V8Host {
             let global_tmpl = v8::ObjectTemplate::new(scope);
             register_native_bindings(scope, global_tmpl);
             register_stage_bindings(scope, global_tmpl);
+            audio_bindings::register(scope, global_tmpl);
+            ext_bindings::register(scope, global_tmpl);
 
             let context = v8::Context::new(
                 scope,
@@ -118,6 +127,7 @@ impl V8Host {
             run_script(scope, "rw-native:shims.js", SHIMS_JS)?;
             let bundle_js = decompress_bundle()?;
             run_script(scope, "rw-native:scratch-vm.bundle.js", &bundle_js)?;
+            run_script(scope, "rw-native:extensions.js", EXTENSIONS_JS)?;
             run_script(scope, "rw-native:host.js", HOST_JS)?;
 
             v8::Global::new(scope, context)
@@ -129,6 +139,7 @@ impl V8Host {
             isolate,
             context: context_global,
             state,
+            headless_audio_tick,
         })
     }
 
@@ -140,6 +151,8 @@ impl V8Host {
     pub fn pump(&mut self) -> Result<(), NativeError> {
         const MAX_PUMP_ROUNDS: usize = 512;
 
+        self.advance_headless_audio();
+        self.audio_engine_mut().drain_completed_voices();
         for _ in 0..MAX_PUMP_ROUNDS {
             self.isolate.perform_microtask_checkpoint();
             let due_ids = {
@@ -156,6 +169,24 @@ impl V8Host {
         }
         self.isolate.perform_microtask_checkpoint();
         Ok(())
+    }
+
+    fn advance_headless_audio(&mut self) {
+        let Some(last_tick) = self.headless_audio_tick else {
+            return;
+        };
+        let now = Instant::now();
+        let audio = self.audio_engine_mut();
+        let sample_rate = f64::from(audio.sample_rate());
+        let mut frames = (now.duration_since(last_tick).as_secs_f64() * sample_rate) as usize;
+        let elapsed = Duration::from_secs_f64(frames as f64 / sample_rate);
+        let mut stereo = [0.0; 4096];
+        while frames > 0 {
+            let count = frames.min(stereo.len() / 2);
+            audio.render_frames(&mut stereo[..count * 2]);
+            frames -= count;
+        }
+        self.headless_audio_tick = Some(last_tick + elapsed);
     }
 
     /// Send a serialized `rw_core::Command` JSON payload into the JS host.
@@ -220,6 +251,7 @@ impl V8Host {
 
     /// Execute one `vm.runtime._step()` tick and return active thread count.
     pub fn step(&mut self) -> Result<usize, NativeError> {
+        self.advance_headless_audio();
         let threads = {
             let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
             let scope = &mut scope.init();
@@ -235,6 +267,7 @@ impl V8Host {
 
     /// Execute `count` ticks inside a single V8 call to minimize FFI boundary overhead.
     pub fn step_n(&mut self, count: u32) -> Result<usize, NativeError> {
+        self.advance_headless_audio();
         let threads = {
             let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
             let scope = &mut scope.init();
@@ -338,18 +371,38 @@ impl V8Host {
 
     /// Shared immutable reference to the Rust [`StageRenderer`] bound to this V8 isolate.
     pub fn stage_renderer(&self) -> &StageRenderer {
-        self.isolate
-            .get_slot::<StageRenderer>()
-            .expect("StageRenderer slot must be installed")
+        &self.extension_bindings().renderer
     }
 
     /// Mutable reference to the Rust [`StageRenderer`] bound to this V8 isolate.
     /// Automatically flushes any queued JS renderer commands first.
     pub fn stage_renderer_mut(&mut self) -> &mut StageRenderer {
         let _ = self.flush_stage_commands();
+        &mut self.extension_bindings_mut().renderer
+    }
+
+    pub fn audio_engine(&self) -> &NativeAudioEngine {
         self.isolate
-            .get_slot_mut::<StageRenderer>()
-            .expect("StageRenderer slot must be installed")
+            .get_slot::<NativeAudioEngine>()
+            .expect("NativeAudioEngine slot must be installed")
+    }
+
+    pub fn audio_engine_mut(&mut self) -> &mut NativeAudioEngine {
+        self.isolate
+            .get_slot_mut::<NativeAudioEngine>()
+            .expect("NativeAudioEngine slot must be installed")
+    }
+
+    pub fn extension_bindings(&self) -> &ExtensionBindings {
+        self.isolate
+            .get_slot::<ExtensionBindings>()
+            .expect("ExtensionBindings slot must be installed")
+    }
+
+    pub fn extension_bindings_mut(&mut self) -> &mut ExtensionBindings {
+        self.isolate
+            .get_slot_mut::<ExtensionBindings>()
+            .expect("ExtensionBindings slot must be installed")
     }
 
     /// Flush pending renderer commands and render the current stage at native dimensions into RGBA8.
@@ -489,15 +542,16 @@ fn format_try_catch(tc: &mut v8::PinnedRef<'_, v8::TryCatch<'_, '_, v8::HandleSc
 // Native Rust callbacks exposed on V8 globalThis
 // -----------------------------------------------------------------------------
 
-fn bind_fn(
+pub(crate) fn bind_fn(
     scope: &mut v8::PinScope<'_, '_, ()>,
     global: v8::Local<v8::ObjectTemplate>,
     name: &str,
     cb: impl v8::MapFnTo<v8::FunctionCallback>,
 ) {
-    let key = v8::String::new(scope, name).unwrap();
-    let tmpl = v8::FunctionTemplate::new(scope, cb);
-    global.set(key.into(), tmpl.into());
+    if let Some(key) = v8::String::new(scope, name) {
+        let tmpl = v8::FunctionTemplate::new(scope, cb);
+        global.set(key.into(), tmpl.into());
+    }
 }
 
 fn register_native_bindings(

@@ -7,16 +7,8 @@ use rw_stage_render::{
     ID_NONE, NativeSvgRasterizer, PenAttributes, Rectangle, StageRenderer, order_float_to_i64,
 };
 
-fn bind_fn(
-    scope: &mut v8::PinScope<'_, '_, ()>,
-    global: v8::Local<v8::ObjectTemplate>,
-    name: &str,
-    cb: impl v8::MapFnTo<v8::FunctionCallback>,
-) {
-    let key = v8::String::new(scope, name).unwrap();
-    let tmpl = v8::FunctionTemplate::new(scope, cb);
-    global.set(key.into(), tmpl.into());
-}
+use crate::ext_bindings::{ExtensionBindings, bindings};
+use crate::isolate::bind_fn;
 
 /// Register all `__rw_stage_*` native callbacks on the V8 global template.
 pub fn register_stage_bindings(
@@ -191,16 +183,15 @@ pub fn register_stage_bindings(
 
 #[inline]
 fn stage_mut<'a>(scope: &'a mut v8::PinScope<'_, '_>) -> &'a mut StageRenderer {
-    scope
-        .get_slot_mut::<StageRenderer>()
-        .expect("StageRenderer slot must be installed")
+    &mut bindings(scope).renderer
 }
 
 #[inline]
 fn stage_ref<'a>(scope: &'a v8::PinScope<'_, '_>) -> &'a StageRenderer {
-    scope
-        .get_slot::<StageRenderer>()
-        .expect("StageRenderer slot must be installed")
+    &scope
+        .get_slot::<ExtensionBindings>()
+        .expect("ExtensionBindings slot must be installed")
+        .renderer
 }
 
 fn read_bytes(val: v8::Local<v8::Value>) -> Vec<u8> {

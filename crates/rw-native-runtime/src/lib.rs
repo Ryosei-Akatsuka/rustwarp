@@ -3,13 +3,17 @@
 //! Stage 1 of the RustWarp Pure Native Edition:
 //! - Embeds V8 with full JIT (Sparkplug / Maglev / TurboFan) enabled.
 //! - Loads TurboWarp's `scratch-vm` (including the TurboWarp JS compiler) with minimal
-//!   browser-shim globals and headless Renderer / AudioEngine stubs.
+//!   browser shims and Rust renderer, audio, and extension bindings.
 //! - Implements [`rw_bridge::Runtime`] so the Rust UI / tests can drive `scratch-vm`
 //!   via [`rw_core::Command`] and receive [`rw_core::Event`] snapshots directly.
 
 pub mod sb3;
 pub mod timers;
 
+#[cfg(not(target_arch = "wasm32"))]
+mod audio_bindings;
+#[cfg(not(target_arch = "wasm32"))]
+mod ext_bindings;
 #[cfg(not(target_arch = "wasm32"))]
 mod isolate;
 #[cfg(not(target_arch = "wasm32"))]
@@ -26,6 +30,10 @@ mod runtime_impl {
 
     use rw_bridge::Runtime;
     use rw_core::{Command, Event, Target};
+    use rw_native_audio::NativeAudioEngine;
+    use rw_native_extensions::{
+        NativeExtensions, SpeechProvider, TranslateProvider, VideoFrameProvider,
+    };
     use serde_json::Value;
 
     use crate::isolate::{NativeError, V8Host};
@@ -40,8 +48,18 @@ mod runtime_impl {
     impl NativeRuntime {
         /// Create a new V8 isolate with browser shims and TurboWarp `scratch-vm` loaded.
         pub fn new() -> Result<Self, NativeError> {
+            Self::with_audio(NativeAudioEngine::new(), true)
+        }
+
+        /// Create a VM with deterministic audio and no OS audio stream.
+        /// Call `audio_engine_mut().render_frames(...)` to advance playback.
+        pub fn new_headless(sample_rate: u32) -> Result<Self, NativeError> {
+            Self::with_audio(NativeAudioEngine::new_headless(sample_rate), false)
+        }
+
+        fn with_audio(audio: NativeAudioEngine, realtime: bool) -> Result<Self, NativeError> {
             Ok(Self {
-                host: V8Host::new()?,
+                host: V8Host::new(audio, realtime)?,
                 stage_rect: None,
                 last_error: None,
             })
@@ -142,6 +160,49 @@ mod runtime_impl {
         /// Render the current stage frame to an RGBA8 pixel buffer (`native_width * native_height * 4`).
         pub fn render_stage_rgba(&mut self) -> Vec<u8> {
             self.host.render_stage_rgba()
+        }
+
+        /// Audio engine playing this VM's sounds.
+        pub fn audio_engine(&self) -> &NativeAudioEngine {
+            self.host.audio_engine()
+        }
+
+        /// Mutable access to configure audio or render a headless mix.
+        pub fn audio_engine_mut(&mut self) -> &mut NativeAudioEngine {
+            self.host.audio_engine_mut()
+        }
+
+        /// Built-in extension state for this VM.
+        pub fn extensions(&self) -> &NativeExtensions {
+            &self.host.extension_bindings().extensions
+        }
+
+        /// Mutable access to the built-in extension state for this VM.
+        pub fn extensions_mut(&mut self) -> &mut NativeExtensions {
+            &mut self.host.extension_bindings_mut().extensions
+        }
+
+        /// Install the host's translation provider, or use the original text without one.
+        pub fn set_translate_provider(&mut self, provider: Option<Box<dyn TranslateProvider>>) {
+            let bindings = self.host.extension_bindings_mut();
+            bindings.extensions.translate.clear_cache();
+            bindings.translate_provider = provider;
+        }
+
+        /// Install the host's speech provider. It may also return encoded audio for playback.
+        pub fn set_speech_provider(&mut self, provider: Option<Box<dyn SpeechProvider>>) {
+            let bindings = self.host.extension_bindings_mut();
+            if let Some(previous) = &mut bindings.speech_provider {
+                previous.stop_all();
+            }
+            bindings.speech_provider = provider;
+        }
+
+        /// Install a camera frame provider used by the Video Sensing blocks.
+        pub fn set_video_frame_provider(&mut self, provider: Option<Box<dyn VideoFrameProvider>>) {
+            self.host
+                .extension_bindings_mut()
+                .set_video_provider(provider);
         }
     }
 
