@@ -1183,27 +1183,30 @@ impl DesktopRuntimeState {
         }
         let mut still_pending = Vec::with_capacity(self.library_pending.len());
         for pending in std::mem::take(&mut self.library_pending) {
-            let missing: Vec<&String> = pending
+            let missing: Vec<String> = pending
                 .assets
                 .iter()
                 .filter(|asset| self.library_assets.get(asset).is_none())
+                .cloned()
                 .collect();
             if missing.is_empty() {
                 self.vm.send(Command::Raw {
                     method: pending.method,
                     args_json: pending.args_json,
                 });
-            } else if failed.iter().any(|asset| pending.assets.contains(asset)) {
+                continue;
+            }
+            let failed_asset = missing
+                .iter()
+                .find(|asset| failed.iter().any(|failed| **failed == **asset));
+            let mut pending = pending;
+            if let Some(asset) = failed_asset {
                 self.pending_events.push(Event::Error {
-                    message: format!(
-                        "Could not download library asset {}",
-                        missing.first().map_or("", |asset| asset)
-                    ),
+                    message: format!("Could not download library asset {asset}"),
                     operation: Some(pending.method),
                 });
             } else {
                 // Give up after ~15 s of frames so a stalled download cannot wedge the UI.
-                let mut pending = pending;
                 pending.frames_waited = pending.frames_waited.saturating_add(1);
                 if pending.frames_waited > 900 {
                     self.pending_events.push(Event::Error {
@@ -1407,16 +1410,20 @@ impl DesktopRuntimeState {
             }
             UploadKind::Costume | UploadKind::Backdrop => {
                 let costumes = assets::prepare_image_costumes(stem, bytes, format, hd_fitting)?;
+                // `web/asset-actions.js` `dropFiles('costume')` switches to backdrop when the
+                // editing target is the stage; `uploadBackdrop` always targets the stage.
                 let is_stage = kind == UploadKind::Backdrop
-                    || target.is_none()
-                    || self
-                        .vm
-                        .eval_json(&format!(
-                            "vm.runtime.getTargetById({})?.isStage ?? false",
-                            serde_json::to_string(target.unwrap_or_default()).unwrap_or_default()
-                        ))
-                        .ok()
-                        .and_then(|value| value.as_bool())
+                    || target
+                        .map(|target| {
+                            self.vm
+                                .eval_json(&format!(
+                                    "vm.runtime.getTargetById({})?.isStage ?? false",
+                                    serde_json::to_string(target).unwrap_or_default()
+                                ))
+                                .ok()
+                                .and_then(|value| value.as_bool())
+                                .unwrap_or(false)
+                        })
                         .unwrap_or(false);
                 for costume in &costumes {
                     let args = json!({
@@ -1436,10 +1443,6 @@ impl DesktopRuntimeState {
                 }
             }
         }
-        self.vm.send(Command::Raw {
-            method: "refreshWorkspace".into(),
-            args_json: "[]".into(),
-        });
         Ok(())
     }
 
