@@ -10,7 +10,12 @@
             const mode = perf ? params.get('wasm') : null;
             if ((mode === null || mode === 'raw-early') &&
                 typeof WebAssembly !== 'undefined' && typeof WebAssembly.instantiateStreaming === 'function') {
-                const source = fetch(<%= JSON.stringify(wasmUrl) %>);
+                // The 5.6 MB Wasm is the last thing the first frame needs, while the
+                // deferred bundles are requested right after this inline script. Without
+                // an explicit priority Chromium schedules the fetch behind them and the
+                // response headers can arrive ~400 ms late (docs/perf.md §9). Ask for the
+                // high-priority queue so the Wasm and the bundles download together.
+                const source = fetch(<%= JSON.stringify(wasmUrl) %>, {priority: 'high'});
                 source.catch(() => {}); // main.js surfaces a failed startup.
                 window.__rustwarpWasmSource = {source};
             }
