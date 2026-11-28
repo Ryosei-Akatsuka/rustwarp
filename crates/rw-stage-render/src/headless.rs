@@ -14,7 +14,7 @@ use crate::renderer::{GpuStageRenderer, StageRenderer};
 
 /// Minimal executor: every wgpu native future resolves on the first poll or on a blocking
 /// device wait, so a no-op waker plus spin is sufficient and avoids a runtime dependency.
-fn block_on<F: Future>(mut future: F) -> F::Output {
+fn block_on<F: Future>(future: F) -> F::Output {
     struct ThreadWaker;
     impl Wake for ThreadWaker {
         fn wake(self: Arc<Self>) {}
@@ -46,14 +46,15 @@ impl HeadlessGpu {
     /// lavapipe). `RUSTWARP_PARITY_ADAPTER` selects an adapter by case-insensitive name substring.
     pub fn new() -> Result<Self, String> {
         let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-        descriptor.backends = wgpu::Backends::from_env().unwrap_or_else(wgpu::Backends::all);
+        let backends = wgpu::Backends::from_env().unwrap_or_else(wgpu::Backends::all);
+        descriptor.backends = backends;
         let instance = wgpu::Instance::new(descriptor);
         let wanted = std::env::var("RUSTWARP_PARITY_ADAPTER")
             .ok()
             .map(|name| name.to_ascii_lowercase());
 
         let mut errors = Vec::new();
-        let adapters = block_on(instance.enumerate_adapters(descriptor.backends));
+        let adapters = block_on(instance.enumerate_adapters(backends));
         for adapter in adapters {
             let info = adapter.get_info();
             if let Some(wanted) = &wanted
