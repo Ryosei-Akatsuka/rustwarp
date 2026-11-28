@@ -143,6 +143,7 @@ for (const mode of ['light', 'dark']) {
     }
 }
 context.defaultBlockColors = palette('blocks/three');
+context.LazyScratchBlocks = {get: () => Blockly, isLoaded: () => true};
 const toolbox = read('scratch-gui/src/lib/make-toolbox-xml.js')
     .replace(/^import .*;$/gm, '').replace('export default makeToolboxXML;', '');
 execute(toolbox, 'scratch-gui/src/lib/make-toolbox-xml.js');
