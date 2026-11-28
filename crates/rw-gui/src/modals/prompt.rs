@@ -26,6 +26,57 @@ const SECTION_MARGIN_BOTTOM: f32 = 24.0; // scratch-gui components/prompt/prompt
 const BUTTON_FONT_SIZE: f32 = 13.6; // scratch-gui components/prompt/prompt.css:65 (font-size: 0.85rem = 13.6px)
 const BUTTON_RADIUS: u8 = 4; // scratch-gui components/prompt/prompt.css:60 (border-radius: 0.25rem = 4px)
 const BUTTON_GAP: f32 = 8.0; // scratch-gui components/prompt/prompt.css:75,79 (margin-left/right: 0.5rem = 8px)
+/// `<input type="radio">` is 13px wide with `margin: 3px` on each side (scratch-gui
+/// components/prompt/prompt.css:15-17), and the text is painted 20px into the label box
+/// (see the `+ 20.0` text offsets below, which leave 1px of slack after the control).
+const SCOPE_TEXT_INSET: f32 = 20.0;
+
+/// `.options-row { display: flex; justify-content: space-between; margin-bottom: 1.5rem }`
+/// (scratch-gui components/prompt/prompt.css:44-49) with two `<label>` children that each hold a
+/// radio input and its text (scratch-gui components/prompt/prompt.jsx:88-107).
+///
+/// Returns the two label columns (height 0; the caller sets the row height) and the width each
+/// label's text may occupy. Flex items keep their content width and the row's free space lands
+/// between them; only when the two labels cannot fit side by side do they shrink and wrap.
+fn scope_option_columns(
+    ctx: &egui::Context,
+    content: Rect,
+    global_label: &str,
+    local_label: &str,
+    style: TextStyle,
+    rtl: bool,
+) -> (Rect, Rect, f32) {
+    let global_text = text::measure_width(ctx, global_label, style);
+    let local_text = text::measure_width(ctx, local_label, style);
+    let global_w = SCOPE_TEXT_INSET + global_text;
+    let local_w = SCOPE_TEXT_INSET + local_text;
+    if global_w + local_w <= content.width() + 0.5 {
+        let (gx, lx) = if rtl {
+            (content.right() - global_w, content.left())
+        } else {
+            (content.left(), content.right() - local_w)
+        };
+        (
+            Rect::from_min_size(pos2(gx, content.top()), vec2(global_w, 0.0)),
+            Rect::from_min_size(pos2(lx, content.top()), vec2(local_w, 0.0)),
+            global_text.max(local_text) + 0.5,
+        )
+    } else {
+        // Column split used when a translation is too long for one line.
+        let col_gap = 12.0;
+        let half_w = ((content.width() - col_gap) / 2.0).max(40.0);
+        let (gx, lx) = if rtl {
+            (content.right() - half_w, content.left())
+        } else {
+            (content.left(), content.left() + half_w + col_gap)
+        };
+        (
+            Rect::from_min_size(pos2(gx, content.top()), vec2(half_w, 0.0)),
+            Rect::from_min_size(pos2(lx, content.top()), vec2(half_w, 0.0)),
+            (half_w - 22.0).max(30.0),
+        )
+    }
+}
 
 /// プロンプトを 1 フレーム描く。
 pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
@@ -132,9 +183,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 };
                                 y += info_message(ui, content, y, &message, &pal);
                             } else {
-                                let col_gap = 12.0;
-                                let half_w = ((content.width() - col_gap) / 2.0).max(40.0);
-                                let text_w = (half_w - 22.0).max(30.0);
                                 let global_label = rw_i18n::t(
                                     "gui.gui.variableScopeOptionAllSprites",
                                     "For all sprites",
@@ -143,30 +191,30 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     "gui.gui.variableScopeOptionSpriteOnly",
                                     "For this sprite only",
                                 );
+                                let scope_style = TextStyle::gui(16.0);
+                                let (global_col, local_col, text_w) = scope_option_columns(
+                                    ui.ctx(),
+                                    Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), 0.0)),
+                                    &global_label,
+                                    &local_label,
+                                    scope_style,
+                                    rtl,
+                                );
                                 let global_galley = text::layout(
                                     ui.ctx(),
                                     &global_label,
-                                    TextStyle::gui(16.0),
+                                    scope_style,
                                     Overflow::Wrap(text_w),
                                 );
                                 let local_galley = text::layout(
                                     ui.ctx(),
                                     &local_label,
-                                    TextStyle::gui(16.0),
+                                    scope_style,
                                     Overflow::Wrap(text_w),
                                 );
                                 let row_h = global_galley.size.y.max(local_galley.size.y).max(19.0);
-                                let (global_col, local_col) = if rtl {
-                                    (
-                                        Rect::from_min_size(pos2(content.right() - half_w, y), vec2(half_w, row_h)),
-                                        Rect::from_min_size(pos2(content.left(), y), vec2(half_w, row_h)),
-                                    )
-                                } else {
-                                    (
-                                        Rect::from_min_size(pos2(content.left(), y), vec2(half_w, row_h)),
-                                        Rect::from_min_size(pos2(content.left() + half_w + col_gap, y), vec2(half_w, row_h)),
-                                    )
-                                };
+                                let global_col = Rect::from_min_size(global_col.min, vec2(global_col.width(), row_h));
+                                let local_col = Rect::from_min_size(local_col.min, vec2(local_col.width(), row_h));
 
                                 let global_resp = ui
                                     .interact(
@@ -580,5 +628,89 @@ mod tests {
             "cloud section must be omitted when cloud variables are disabled \
              (on={on_dashes}, off={disabled_dashes})"
         );
+    }
+
+    /// Runs one egui frame (text measurement needs a live font atlas) and lets `f` inspect the
+    /// rendered context.
+    fn run_frame(ctx: &egui::Context, f: impl FnOnce(&egui::Context)) {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
+        let mut f = Some(f);
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                if let Some(f) = f.take() {
+                    f(ui.ctx());
+                }
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn scope_options_keep_both_labels_on_one_line() {
+        let _locale = crate::target_pane::locale_test_guard();
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        // .body padding 1.5rem 2.25rem inside the 360px prompt (prompt.css:5,10) minus borders.
+        let content = Rect::from_min_size(pos2(496.0, 300.0), vec2(WIDTH - 2.0 * 36.0, 0.0));
+        let style = TextStyle::gui(16.0);
+        let global = "For all sprites";
+        let local = "For this sprite only";
+
+        run_frame(&ctx, |ctx| {
+            let (global_col, local_col, wrap) =
+                scope_option_columns(ctx, content, global, local, style, false);
+            assert_eq!(
+                global_col.left(),
+                content.left(),
+                "first label starts at the row's left edge"
+            );
+            assert!(
+                (local_col.right() - content.right()).abs() <= 0.5,
+                "second label is right-aligned by justify-content: space-between, got {local_col:?}"
+            );
+            let lines = |value: &str, wrap: f32| {
+                text::layout(ctx, value, style, Overflow::Wrap(wrap)).lines.len()
+            };
+            assert_eq!(lines(global, wrap), 1, "For all sprites must stay on one line");
+            assert_eq!(
+                lines(local, wrap),
+                1,
+                "For this sprite only must stay on one line (wrap width {wrap})"
+            );
+            // Sanity: the same text still wraps when the available width is small, so the
+            // single-line result above is not an artifact of layout never wrapping.
+            assert!(lines(local, 60.0) > 1);
+        });
+    }
+
+    #[test]
+    fn scope_options_fall_back_to_wrapped_half_columns_when_too_long() {
+        let _locale = crate::target_pane::locale_test_guard();
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let content = Rect::from_min_size(pos2(496.0, 300.0), vec2(WIDTH - 2.0 * 36.0, 0.0));
+        let style = TextStyle::gui(16.0);
+        run_frame(&ctx, |ctx| {
+            let (global_col, local_col, wrap) = scope_option_columns(
+                ctx,
+                content,
+                "For all sprites in this project",
+                "For this sprite only in this project",
+                style,
+                false,
+            );
+            assert_eq!(global_col.left(), content.left());
+            assert!(
+                (global_col.right() - local_col.left()).abs() <= 12.5,
+                "half columns keep the 12px gap"
+            );
+            assert!(wrap < content.width() / 2.0, "wrapped columns get half the row width");
+        });
     }
 }

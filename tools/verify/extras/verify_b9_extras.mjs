@@ -1925,14 +1925,25 @@ async function checkG4RestorePointsGuardAndDropdownEscape(baseUrl, browser) {
             await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
-            // Open File menu (140, 24) -> click "Restore points" (5th item ~ y=200)
+            // Open File menu (140, 24) -> click its last row, "Restore points".
+            // The File menu has six rows when window.showSaveFilePicker exists (New, Load from
+            // your computer, Save as..., Save to separate file..., Package project, Restore points,
+            // matching TurboWarp's menu-bar.jsx) and five without it, so locate the last row from
+            // the menu's red background instead of assuming a fixed y.
             await clearTelemetry(page);
             await page.mouse.click(140, 24);
             await waitForFrames(page, 6);
             await page.waitForTimeout(150);
+            const fileMenuPng = await capturePng(page, 'g4_rp_file_menu');
+            let fileMenuBottom = 0;
+            for (let y = 50; y < 320; y++) {
+                const [r, g, b] = getPixel(fileMenuPng, 140, y);
+                if (r > 180 && g < 130 && b < 130) fileMenuBottom = y;
+            }
+            const restoreRowY = Math.max(56, fileMenuBottom - 18);
 
             let rpModalOpened = false;
-            for (const tryY of [200, 192, 212, 182]) {
+            for (const tryY of [restoreRowY, restoreRowY - 6, restoreRowY + 6]) {
                 await page.mouse.click(140, tryY);
                 await waitForFrames(page, 8);
                 await page.waitForTimeout(200);
