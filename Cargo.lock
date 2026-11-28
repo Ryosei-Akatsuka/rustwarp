@@ -3354,6 +3354,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui_extras",
+ "gif",
  "image",
  "js-sys",
  "log",
