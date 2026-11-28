@@ -644,8 +644,10 @@ impl DesktopRuntimeState {
             .unwrap_or([0.0, 0.0]);
         // Dragging brings the target to the front (`containers/stage.jsx:390`)
         // and stops blocks from moving it while the pointer owns its position.
-        self.vm.send_raw("goToFront", json!([picked.target]));
-        self.vm.send_raw("startDrag", json!([picked.target]));
+        self.vm
+            .send_raw("goToFront", json!([picked.target.as_str()]));
+        self.vm
+            .send_raw("startDrag", json!([picked.target.as_str()]));
         let _ = inside;
         let _ = editor_drag_style;
         self.stage_drag.start(picked, sprite, scratch, false);
@@ -674,7 +676,8 @@ impl DesktopRuntimeState {
                 self.vm
                     .send_raw("postSpriteInfo", json!([{"visible": true}]));
             }
-            self.vm.send_raw("stopDrag", json!([drag.target]));
+            self.vm
+                .send_raw("stopDrag", json!([drag.target.as_str()]));
         } else {
             // The VM keeps `_dragTarget` when a sprite is deleted mid-drag (`web/stage.js`).
             self.vm.send_raw("clearDragTarget", json!([]));
