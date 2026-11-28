@@ -50,7 +50,35 @@ impl Icon {
         self.paint_ex(ui, rect, accent, alpha, false);
     }
 
+    fn paint_themed(self, ui: &Ui, rect: Rect, accent: Option<Color32>, alpha: u8, theme: &Theme) {
+        self.paint_ex_themed(ui, rect, accent, alpha, false, theme);
+    }
+
     fn paint_ex(self, ui: &Ui, rect: Rect, accent: Option<Color32>, alpha: u8, flip_x: bool) {
+        self.paint_with_dark(ui, rect, accent, alpha, flip_x, None);
+    }
+
+    fn paint_ex_themed(
+        self,
+        ui: &Ui,
+        rect: Rect,
+        accent: Option<Color32>,
+        alpha: u8,
+        flip_x: bool,
+        theme: &Theme,
+    ) {
+        self.paint_with_dark(ui, rect, accent, alpha, flip_x, Some(theme));
+    }
+
+    fn paint_with_dark(
+        self,
+        ui: &Ui,
+        rect: Rect,
+        accent: Option<Color32>,
+        alpha: u8,
+        flip_x: bool,
+        theme: Option<&Theme>,
+    ) {
         let source = if let Some(accent) = accent {
             let replaced = if accent == Color32::WHITE {
                 self.svg
@@ -68,6 +96,18 @@ impl Icon {
                     color_hex(accent).trim_start_matches('#'),
                     self.name
                 ),
+                replaced.into_bytes(),
+            )
+        } else if let Some(theme) = theme.filter(|t| t.mode == rw_theme::Mode::Dark) {
+            let dark_gray = color_hex(
+                theme.apply_paint_filter_icon_gray(Color32::from_rgb(0x57, 0x5E, 0x75)),
+            );
+            let replaced = self
+                .svg
+                .replace("#575E75", &dark_gray)
+                .replace("#575e75", &dark_gray);
+            egui::Image::from_bytes(
+                format!("bytes://rw-paint/dark/{}", self.name),
                 replaced.into_bytes(),
             )
         } else {
@@ -415,12 +455,13 @@ fn group(
             }
         }
         let icon_left = rect.left() + if is_first { 6.59375 } else { 5.59375 };
-        spec.icon.paint_ex(
+        spec.icon.paint_ex_themed(
             ui,
             Rect::from_min_size(pos2(icon_left, rect.center().y - 10.0), Vec2::splat(20.0)),
             recolor.then_some(theme.looks_secondary),
             if spec.enabled { 255 } else { 128 },
             spec.flip_x,
+            theme,
         );
         if response.clicked() && spec.enabled {
             clicked = Some(index);
@@ -473,12 +514,13 @@ fn labeled_fitted(
             }
         }
         let icon_y = if layout.lines.len() > 1 { 13.0 } else { 16.0 };
-        spec.icon.paint_ex(
+        spec.icon.paint_ex_themed(
             ui,
             Rect::from_center_size(pos2(rect.center().x, rect.top() + icon_y), Vec2::splat(22.0)),
             recolor.then_some(theme.looks_secondary),
             alpha,
             spec.flip_x,
+            theme,
         );
         let painter = ui.painter().with_clip_rect(rect);
         let mut line_y = if layout.lines.len() > 1 {
@@ -498,12 +540,13 @@ fn labeled_fitted(
             line_y += line.height;
         }
     } else {
-        spec.icon.paint_ex(
+        spec.icon.paint_ex_themed(
             ui,
             Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0), Vec2::splat(24.0)),
             recolor.then_some(theme.looks_secondary),
             alpha,
             spec.flip_x,
+            theme,
         );
         text::paint_aligned(
             ui.painter(),
@@ -919,11 +962,12 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
             let eraser = editor.mode == Mode::Eraser;
             let icon = tool_icon(editor.mode, bitmap);
             let icon_x = cur.take(32.0);
-            icon.paint(
+            icon.paint_themed(
                 ui,
                 Rect::from_min_size(pos2(icon_x, center - 1.5), Vec2::splat(32.0)),
                 None,
                 255,
+                theme,
             );
             cur.skip(8.0);
             let num_x = cur.take(64.0);
@@ -1170,11 +1214,12 @@ fn modes(editor: &mut Editor, ui: &Ui, start: Pos2, theme: &Theme, wide: bool, r
         if selected {
             ui.painter().rect_filled(rect, 4.0, theme.looks_secondary);
         }
-        icon.paint(
+        icon.paint_themed(
             ui,
             rect.shrink(4.0),
             selected.then_some(Color32::WHITE),
             255,
+            theme,
         );
     }
 }
@@ -1416,7 +1461,7 @@ fn color_indicator(
             Rect::from_center_size(swatch.center(), Vec2::splat(14.0)),
             0.0,
             theme.ui_white,
-            Stroke::new(1.0, Color32::from_black_alpha(64)),
+            Stroke::new(1.0, theme.ui_black_transparent),
             StrokeKind::Inside,
         );
     }
@@ -1565,16 +1610,16 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
     let top = ui.cursor().min.y + 8.0;
     ui.set_width(166.0);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
-    let border_color = composite_over(theme.ui_black_transparent, theme.ui_white);
+    let border_color = composite_over(theme.ui_black_transparent, theme.paint_popover_background);
     let tip = pos2(left + 75.0, top - 13.0);
-    // Overlap the popover top border by 1px with white fill so there is no seam at the base.
+    // Overlap the popover top border by 1px with popover fill so there is no seam at the base.
     ui.painter().add(egui::Shape::convex_polygon(
         vec![
             tip - vec2(7.0, -1.0),
             tip - vec2(0.0, 7.0),
             tip + vec2(7.0, 1.0),
         ],
-        theme.ui_white,
+        theme.paint_popover_background,
         Stroke::NONE,
     ));
     ui.painter().line_segment(
@@ -1684,7 +1729,11 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                 if paint.colors[i].is_none() {
                     TRANSPARENT.paint(ui, rect.shrink(2.0), None, 255);
                 }
-                if ui.interact(rect, id.with(i), Sense::click()).clicked() {
+                if ui
+                    .interact(rect, id.with(i), Sense::click())
+                    .on_hover_cursor(CursorIcon::PointingHand)
+                    .clicked()
+                {
                     stop = i;
                 }
             }
@@ -1872,7 +1921,11 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
             ),
             StrokeKind::Inside,
         );
-        icon.paint(ui, rect.shrink(1.0), None, 255);
+        if i == 0 {
+            icon.paint(ui, rect.shrink(1.0), None, 255);
+        } else {
+            icon.paint_themed(ui, rect.shrink(1.0), None, 255, theme);
+        }
         if button(ui, rect, &ButtonSpec::new(icon, title), theme)
             .on_hover_text(title)
             .clicked()
@@ -1907,7 +1960,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         chip_swatch,
         0.0,
         chip_color,
-        Stroke::new(1.0, Color32::from_gray(119)),
+        Stroke::new(1.0, theme.ui_black_transparent),
         StrokeKind::Inside,
     );
     let mut opaque = chip_color;
@@ -2290,7 +2343,7 @@ fn number(
         ui.painter().rect(
             rect,
             16.0,
-            theme.ui_white,
+            theme.paint_input_background,
             Stroke::new(1.0, theme.ui_black_transparent.gamma_multiply(0.3)),
             StrokeKind::Inside,
         );
@@ -2559,17 +2612,17 @@ fn triangle(ui: &Ui, pos: Pos2, color: Color32) {
 }
 
 fn popup<'a>(response: &Response, theme: &Theme, keep_open: bool) -> egui::Popup<'a> {
-    let border = composite_over(theme.ui_black_transparent, theme.ui_white);
+    let border = composite_over(theme.ui_black_transparent, theme.paint_popover_background);
     let frame = egui::Frame::new()
         .inner_margin(4)
         .corner_radius(CornerRadius::same(4))
-        .fill(theme.ui_white)
+        .fill(theme.paint_popover_background)
         .stroke(Stroke::new(1.0, border))
         .shadow(egui::Shadow {
             offset: [0, 0],
             blur: 8,
             spread: 1,
-            color: theme.ui_black_transparent,
+            color: theme.shadow,
         });
     egui::Popup::menu(response)
         .frame(frame)
@@ -2591,7 +2644,7 @@ fn menu_row_sized(
     width: f32,
     rtl: bool,
 ) -> bool {
-    let (rect, response) = ui.allocate_exact_size(
+    let (rect, mut response) = ui.allocate_exact_size(
         vec2(width, 36.0),
         if enabled {
             Sense::click()
@@ -2599,6 +2652,9 @@ fn menu_row_sized(
             Sense::hover()
         },
     );
+    if enabled {
+        response = response.on_hover_cursor(CursorIcon::PointingHand);
+    }
     if response.hovered() && enabled {
         ui.painter().rect_filled(rect, 0.0, theme.looks_transparent);
     }

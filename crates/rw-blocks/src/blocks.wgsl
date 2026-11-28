@@ -14,7 +14,7 @@ struct View {
 @group(0) @binding(0) var<uniform> view: View;
 
 fn to_target_color(c: vec4<f32>) -> vec4<f32> {
-    if view.srgb == 0u {
+    if (view.srgb & 1u) == 0u {
         return c;
     }
     let rgb = c.rgb / max(c.a, 0.0001);
@@ -42,8 +42,15 @@ struct VertexOutput {
     @location(3) color: vec4<f32>,
 ) -> VertexOutput {
     let px_per_wu = max(view.zoom * view.ppp, 0.001);
-    let world_half = max(0.5, 0.5 / px_per_wu);
-    let world_aa = 0.75 / px_per_wu;
+    let hairline = (view.srgb & 2u) != 0u;
+    // In dark blocks, match scratch-blocks' crisp 1wu (0.675px at default zoom) hairline outline
+    // via exact integrated optical coverage: (2 * world_half + world_aa) * px_per_wu == px_per_wu.
+    let world_half = select(
+        max(0.5, 0.5 / px_per_wu),
+        max(0.05, 0.5 - 0.25 / px_per_wu),
+        hairline
+    );
+    let world_aa = select(0.75 / px_per_wu, 0.5 / px_per_wu, hairline);
     let world_pos = position + normal * (extrude.x * world_half + extrude.y * world_aa);
     let xy = (world_pos * view.zoom + view.pan) / view.size;
     return VertexOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), color);
