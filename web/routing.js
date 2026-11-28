@@ -133,11 +133,12 @@ const truthyParam = (params, name) => params.has(name) &&
  * entry point, which is how this project has always accepted the legacy
  * `?embed` / `?player` / `?fullscreen` forms.
  *
- * `home` (bare `/`) currently boots the editor because RustWarp has no
- * homepage interface yet; the wildcard number routes below already match
- * turbowarp.org (`/<id>` is the player page). The homepage itself is the
- * separate project-page task. Every other bare path (`/foo`, `/104/foo`)
- * resolves to the player page, which is what upstream's
+ * The bare `/` entry point is the homepage: `isPlayerOnly` with the default
+ * project, `ProjectInput` / description / featured / footer, exactly like
+ * turbowarp.org (`render-interface.jsx` `isHomepage = isPlayerOnly &&
+ * !isFullScreen`). `/editor` is the default-project editor and `generateURL`
+ * pushes `/` when the homepage is restored. Every other bare path (`/foo`,
+ * `/104/foo`) resolves to the player page as well, which is what upstream's
  * `parsePageType` falls through to.
  */
 export function resolveRoute({
@@ -145,7 +146,7 @@ export function resolveRoute({
     search = '',
     hash = '',
     protocol = 'http:',
-    homeMode = MODE.editor,
+    homeMode = MODE.player,
 } = {}) {
     const params = new URLSearchParams(search);
     const hashRoute = readHashRoute(hash);

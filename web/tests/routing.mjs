@@ -273,17 +273,33 @@ function expect(label, condition, extra = '') {
     if (!condition) throw new Error(`${label}${extra ? ` (${extra})` : ''}`);
 }
 
-const measure = page => page.evaluate(() => ({
-    pathname: location.pathname,
-    search: location.search,
-    hash: location.hash,
-    title: document.title,
-    playerOnly: window.rustwarpHost?.playerOnly ?? null,
-    projectId: window.vm?.runtime?.targets ? true : null,
-    targeting: window.vm?.editingTarget?.getName?.() ?? null,
-    stageVisible: Boolean(document.getElementById('stage')?.offsetWidth),
-    canvas: Boolean(document.getElementById('rustwarp-canvas')?.width > 0),
-}));
+const measure = page => page.evaluate(() => {
+    const runtime = window.vm?.runtime;
+    const maxClones = runtime?.runtimeOptions?.maxClones;
+    return {
+        pathname: location.pathname,
+        search: location.search,
+        hash: location.hash,
+        title: document.title,
+        playerOnly: window.rustwarpHost?.playerOnly ?? null,
+        projectId: runtime?.targets ? true : null,
+        targeting: window.vm?.editingTarget?.getName?.() ?? null,
+        stageVisible: Boolean(document.getElementById('stage')?.offsetWidth),
+        canvas: Boolean(document.getElementById('rustwarp-canvas')?.width > 0),
+        runtime: runtime ? {
+            fps: runtime.frameLoop?.framerate ?? null,
+            turbo: Boolean(runtime.turboMode),
+            interpolation: Boolean(runtime.interpolationEnabled),
+            stageWidth: runtime.stageWidth ?? null,
+            stageHeight: runtime.stageHeight ?? null,
+            maxClones: maxClones === Infinity ? 'Infinity' : (maxClones ?? null),
+            fencing: runtime.runtimeOptions?.fencing ?? null,
+            miscLimits: runtime.runtimeOptions?.miscLimits ?? null,
+            warpTimer: Boolean(runtime.compilerOptions?.warpTimer),
+            username: runtime.ioDevices?.userData?._username ?? null,
+        } : null,
+    };
+});
 
 async function waitForEditor(page) {
     await page.waitForFunction(() => {
@@ -399,7 +415,7 @@ async function driveRoute(page, command, accept, timeout = 20_000) {
 }
 
 const ROUTES = [
-    {path: '/', mode: 'editor'},
+    {path: '/', mode: 'player'},
     {path: '/editor', mode: 'editor'},
     {path: '/fullscreen', mode: 'fullscreen'},
     {path: '/embed', mode: 'embed'},
@@ -479,10 +495,13 @@ async function main() {
                 expect(`${pathname} not editor`, route.mode !== 'editor', route.mode);
                 resolved.push({pathname, mode: route.mode});
             }
-            // The bare `/` entry point keeps the RustWarp editor default.
+            // The bare `/` entry point is the TurboWarp homepage (player-only).
             const home = resolveRoute({pathname: '/'});
-            expect('bare / editor default', home.mode === 'editor', home.mode);
-            expect('bare / not player', home.playerOnly === false, String(home.playerOnly));
+            expect('bare / homepage', home.playerOnly === true, String(home.playerOnly));
+            expect('bare / default project', home.projectId === null, String(home.projectId));
+            // `/editor` stays the editor.
+            const editor = resolveRoute({pathname: '/editor'});
+            expect('/editor not player', editor.playerOnly === false, String(editor.playerOnly));
             return {resolved, home: home.mode};
         });
 
@@ -646,6 +665,26 @@ async function main() {
             viewport: {width: 1280, height: 720},
             locale: 'en-US',
         });
+        // `?autoplay` (embed only) is observable through the VM call the host makes
+        // (`playground/embed.jsx` `onProjectLoaded`: `vm.start(); vm.greenFlag();`).
+        await context.addInitScript(() => {
+            let vmValue;
+            Object.defineProperty(window, 'vm', {
+                configurable: true,
+                get: () => vmValue,
+                set: value => {
+                    vmValue = value;
+                    if (value && typeof value.greenFlag === 'function' && !value.__routingGreenFlagSpy) {
+                        value.__routingGreenFlagSpy = true;
+                        const original = value.greenFlag.bind(value);
+                        value.greenFlag = (...args) => {
+                            window.__routingGreenFlags = (window.__routingGreenFlags || 0) + 1;
+                            return original(...args);
+                        };
+                    }
+                },
+            });
+        });
         const projectBytes = await readFile(join(ROOT, 'web/default-project/project.json'));
         const svg = await readFile(join(ROOT, 'web/default-project/dango-cat.svg'));
         await context.route('https://projects.scratch.mit.edu/**', route => route.fulfill({
@@ -708,6 +747,266 @@ async function main() {
                     }
                 });
         }
+
+        // ---- Homepage ------------------------------------------------------
+        await add('Homepage', 'root_is_homepage',
+            '`/` is the player-only homepage with the default project', async () => {
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                try {
+                    await page.goto(`${site.origin}/`, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+                    await waitForEditor(page);
+                    await page.waitForFunction(() => {
+                        const probe = window.__rustwarpProjectPage?.();
+                        if (!probe) return false;
+                        const data = JSON.parse(probe);
+                        return Boolean(data.projectInput && data.featured && data.footerTop);
+                    }, null, {timeout: TIMEOUT});
+                    await page.waitForFunction(
+                        () => document.title === 'RustWarp - Run Scratch projects faster',
+                        null, {timeout: 30_000});
+                    const state = await measure(page);
+                    // `render-interface.jsx`: isHomepage = isPlayerOnly && !isFullScreen.
+                    expect('homepage (player) mode', state.playerOnly === true, String(state.playerOnly));
+                    expect('pathname /', state.pathname === '/', state.pathname);
+                    expect('default title', state.title === 'RustWarp - Run Scratch projects faster', state.title);
+                    expect('default fps', state.runtime.fps === 30, String(state.runtime.fps));
+                    expect('turbo off', state.runtime.turbo === false, String(state.runtime.turbo));
+                    const probe = await page.evaluate(() => JSON.parse(window.__rustwarpProjectPage()));
+                    expect('project input drawn', Array.isArray(probe.projectInput));
+                    expect('featured projects drawn', Array.isArray(probe.featured));
+                    return {title: state.title, runtime: state.runtime};
+                } finally {
+                    await page.close();
+                }
+            });
+
+        // ---- Navigation: homepage <-> editor, pushState/popstate -----------
+        await add('Navigation', 'home_editor_roundtrip',
+            '`/` → editor pushes `/editor`, back pops `/` and forward returns', async () => {
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                try {
+                    await page.goto(`${site.origin}/`, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+                    await waitForEditor(page);
+                    const home = await measure(page);
+                    expect('starts on the homepage', home.playerOnly === true, String(home.playerOnly));
+
+                    const editor = await driveRoute(page,
+                        {type: 'raw', method: 'tw.setInEditor', args_json: '[true]'},
+                        state => state.pathname === '/editor');
+                    expect('editor path', editor.playerOnly === false, JSON.stringify(editor));
+
+                    const backToHome = await driveRoute(page,
+                        {type: 'raw', method: 'tw.setInEditor', args_json: '[false]'},
+                        state => state.pathname === '/');
+                    expect('homepage restored', backToHome.playerOnly === true, JSON.stringify(backToHome));
+
+                    await page.goBack({waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+                    await page.waitForFunction(() => location.pathname === '/editor', null, {timeout: TIMEOUT});
+                    const back = await measure(page);
+                    expect('back to editor', back.playerOnly === false, String(back.playerOnly));
+
+                    await page.goForward({waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+                    await page.waitForFunction(() => location.pathname === '/', null, {timeout: TIMEOUT});
+                    const forward = await measure(page);
+                    expect('forward to homepage', forward.playerOnly === true, String(forward.playerOnly));
+                    return {home: home.pathname, editor: editor.pathname, back: back.pathname, forward: forward.pathname};
+                } finally {
+                    await page.close();
+                }
+            });
+
+        // ---- URL parameters applied at startup -----------------------------
+        await add('Params', 'runtime_parameters',
+            'fps, turbo, interpolate, clones, offscreen, limitless, size, username, stuck', async () => {
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                try {
+                    const search = '?fps=60&turbo&interpolate&clones=5&offscreen&limitless'
+                        + '&size=640x480&username=RoutingUser&stuck';
+                    await page.goto(`${site.origin}/editor${search}`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    await waitForEditor(page);
+                    const state = await measure(page);
+                    expect('fps 60', state.runtime.fps === 60, String(state.runtime.fps));
+                    expect('turbo on', state.runtime.turbo === true);
+                    expect('interpolation on', state.runtime.interpolation === true);
+                    expect('clones 5', state.runtime.maxClones === 5, String(state.runtime.maxClones));
+                    expect('offscreen disables fencing', state.runtime.fencing === false,
+                        String(state.runtime.fencing));
+                    expect('limitless disables misc limits', state.runtime.miscLimits === false,
+                        String(state.runtime.miscLimits));
+                    expect('size 640x480',
+                        state.runtime.stageWidth === 640 && state.runtime.stageHeight === 480,
+                        `${state.runtime.stageWidth}x${state.runtime.stageHeight}`);
+                    expect('username from URL', state.runtime.username === 'RoutingUser',
+                        String(state.runtime.username));
+                    expect('stuck keeps the warp timer', state.runtime.warpTimer === true);
+                    return {runtime: state.runtime};
+                } finally {
+                    await page.close();
+                }
+            });
+
+        await add('Params', 'project_title_parameter',
+            '`?project_title=` replaces the default document title', async () => {
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                try {
+                    await page.goto(`${site.origin}/editor?project_title=URL%20Title`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    await waitForEditor(page);
+                    await page.waitForFunction(() => document.title === 'URL Title - RustWarp',
+                        null, {timeout: 30_000});
+                    return {title: await page.title()};
+                } finally {
+                    await page.close();
+                }
+            });
+
+        await add('Params', 'token_hash_and_search',
+            '`#<id>?token=` and `/<id>?token=` reach projects.scratch.mit.edu', async () => {
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                const requested = [];
+                await page.route('https://projects.scratch.mit.edu/**', route => {
+                    requested.push(route.request().url());
+                    return route.fulfill({
+                        status: 200, contentType: 'application/json', body: projectBytes,
+                        headers: {'access-control-allow-origin': '*'},
+                    });
+                });
+                try {
+                    await page.goto(`${site.origin}/#104?token=hash-token`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    await waitForEditor(page);
+                    await page.waitForFunction(() => location.hash === '' && location.pathname === '/104',
+                        null, {timeout: 30_000});
+                    const hashState = await measure(page);
+                    expect('hash project path', hashState.pathname === '/104', hashState.pathname);
+                    expect('hash token fetched', requested.some(url => url.includes('token=hash-token')),
+                        JSON.stringify(requested));
+                    expect('hash project page mode', hashState.playerOnly === true);
+
+                    await page.goto(`${site.origin}/104?token=search-token`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    await waitForEditor(page);
+                    expect('search token fetched', requested.some(url => url.includes('token=search-token')),
+                        JSON.stringify(requested));
+                    return {requested};
+                } finally {
+                    await page.close();
+                }
+            });
+
+        await add('Params', 'autoplay_embed',
+            '`?autoplay` fires the green flag in the embed; without it it does not', async () => {
+                const playing = await context.newPage();
+                playing.setDefaultTimeout(TIMEOUT);
+                try {
+                    await playing.goto(`${site.origin}/104/embed?autoplay`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    await waitForEditor(playing);
+                    await playing.waitForFunction(() => (window.__routingGreenFlags ?? 0) > 0,
+                        null, {timeout: 30_000});
+                } finally {
+                    await playing.close();
+                }
+                const idle = await context.newPage();
+                idle.setDefaultTimeout(TIMEOUT);
+                try {
+                    await idle.goto(`${site.origin}/104/embed`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    await waitForEditor(idle);
+                    await idle.waitForTimeout(750);
+                    const flags = await idle.evaluate(() => window.__routingGreenFlags ?? 0);
+                    expect('no green flag without ?autoplay', flags === 0, String(flags));
+                    return {idleFlags: flags};
+                } finally {
+                    await idle.close();
+                }
+            });
+
+        await add('Params', 'embed_display_parameters',
+            '`?settings-button=0`, `?fullscreen-background=` and `?addons` boot the embed', async () => {
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                const errors = [];
+                page.on('pageerror', error => errors.push(String(error)));
+                try {
+                    await page.goto(`${site.origin}/104/embed?settings-button=0&fullscreen-background=%23ff0000&addons`, {
+                        waitUntil: 'domcontentloaded', timeout: TIMEOUT,
+                    });
+                    await waitForEditor(page);
+                    const state = await measure(page);
+                    // `embed.jsx` does not rewrite the URL (routingStyle="none").
+                    expect('embed path kept', state.pathname === '/104/embed', state.pathname);
+                    expect('embedded mode', await page.evaluate(() =>
+                        document.body.style.background === 'transparent'));
+                    expect('no page errors', errors.length === 0, errors.join('\n'));
+                    return {errors};
+                } finally {
+                    await page.close();
+                }
+            });
+
+        // ---- Project metadata / title / robots -----------------------------
+        await add('Meta', 'project_title_and_indexable',
+            'project metadata sets `<title>` and removes `robots=noindex`', async () => {
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                await page.route('https://trampoline.turbowarp.org/api/projects/**', route => route.fulfill({
+                    status: 200,
+                    contentType: 'application/json',
+                    body: JSON.stringify({
+                        id: 104,
+                        title: 'Routing Meta',
+                        project_token: 'meta-token',
+                        author: {id: 139, username: 'andresmh'},
+                    }),
+                    headers: {'access-control-allow-origin': '*'},
+                }));
+                try {
+                    await page.goto(`${site.origin}/104`, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+                    await waitForEditor(page);
+                    await page.waitForFunction(() => document.title === 'Routing Meta - RustWarp',
+                        null, {timeout: 30_000});
+                    const noindex = await page.evaluate(() =>
+                        Boolean(document.querySelector('meta[name="robots"][content="noindex"]')));
+                    expect('no noindex after a successful lookup', noindex === false);
+                    return {title: await page.title()};
+                } finally {
+                    await page.close();
+                }
+            });
+
+        await add('Meta', 'unshared_adds_noindex',
+            'a failed project metadata lookup adds `robots=noindex`', async () => {
+                const page = await context.newPage();
+                page.setDefaultTimeout(TIMEOUT);
+                await page.route('https://trampoline.turbowarp.org/api/projects/**', route => route.fulfill({
+                    status: 404,
+                    contentType: 'application/json',
+                    body: '{}',
+                    headers: {'access-control-allow-origin': '*'},
+                }));
+                try {
+                    await page.goto(`${site.origin}/104`, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+                    await page.waitForFunction(() =>
+                        Boolean(document.querySelector('meta[name="robots"][content="noindex"]')),
+                    null, {timeout: 30_000});
+                    return {noindex: true};
+                } finally {
+                    await page.close();
+                }
+            });
 
         // ---- Absolute asset URLs, whatever the depth ----------------------
         await add('Assets', 'asset_urls_rooted', 'nested routes request assets from the origin root', async () => {

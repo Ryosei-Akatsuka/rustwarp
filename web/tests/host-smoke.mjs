@@ -124,7 +124,9 @@ try {
             Object.defineProperty(window, 'rustwarpHost', {value: host});
         }});
     });
-    await page.goto(site);
+    // The bare `/` document is the homepage (player-only); the host smoke drives
+    // the editor UI, so it opens `/editor`.
+    await page.goto(`${site.replace(/\/$/, '')}/editor`);
     await page.waitForFunction(() => window.vm?.editingTarget && window.testEvents.some(e => e.type === 'projectLoaded'));
     await page.waitForFunction(() => document.querySelector('#stage').offsetWidth > 0);
     await page.mouse.click(765, 62);

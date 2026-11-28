@@ -87,7 +87,11 @@ impl UrlConfig {
             wildcard_segment,
             "" | "editor" | "player" | "fullscreen" | "embed" | "addons"
         );
+        // The bare `/` document is the homepage (player-only, default project), like
+        // turbowarp.org's player document; `/editor` is the editor.
+        let root_home = path_lower.trim_matches('/').is_empty();
         let player_path = player_path
+            || root_home
             || hash_has_bare_id
             || (wildcard_id && wildcard_segment.is_empty())
             || wildcard_segment == "player"
@@ -640,6 +644,16 @@ mod tests {
         assert!(cfg.fullscreen);
         let cfg = UrlConfig::parse("/embed", "", "");
         assert!(cfg.embedded);
+    }
+
+    /// The bare `/` document is the homepage (player-only), like turbowarp.org.
+    #[test]
+    fn root_is_the_homepage() {
+        let cfg = UrlConfig::parse("/", "", "");
+        assert!(cfg.player_only);
+        assert!(!cfg.embedded);
+        assert!(!cfg.fullscreen);
+        assert!(!UrlConfig::parse("/editor", "", "").player_only);
     }
 
     /// `WildcardRouter.parsePageType`'s final `else` is the player page.
