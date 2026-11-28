@@ -601,16 +601,18 @@ const SCENARIOS = {
 
             const nudge = boxDelta(before.bbox, afterNudge.bbox);
             const shiftNudge = boxDelta(afterNudge.bbox, afterShiftNudge.bbox);
-            // Handles are r=5.5 shadows around the 1px box (bounding-box-tool.js:249-267) and the
-            // rotation arrow sits at bottom + 15..21 (bounding-box-tool.js:277-292).
+            // Handle shadows are 5.5 screen px (bounding-box-tool.js:249-267) and the rotation arrow
+            // spans 15..21 screen px below the box (bounding-box-tool.js:277-292); convert to project
+            // units with this app's zoom.
             const expectedOverlay = {
-                x0: SEED_RECT.x0 - 6,
-                y0: SEED_RECT.y0 - 6,
-                x1: SEED_RECT.x1 + 6,
-                y1: SEED_RECT.y1 + 27,
+                x0: SEED_RECT.x0 - 6 / cal.zoom,
+                y0: SEED_RECT.y0 - 6 / cal.zoom,
+                x1: SEED_RECT.x1 + 6 / cal.zoom,
+                y1: SEED_RECT.y1 + 27 / cal.zoom,
             };
             expect(overlay.count > 100, 'selection box/handles not drawn');
-            expect(overlayProject && boxesClose(overlayProject, expectedOverlay, 9),
+            expect(overlayProject && boxesClose(overlayProject, expectedOverlay,
+                Math.max(6, 8 / cal.zoom)),
                 `selection box ${JSON.stringify(overlayProject)} does not match ${JSON.stringify(expectedOverlay)}`);
             expect(nudge && Math.abs(nudge.x0) > 0.1 && Math.abs(nudge.y0) < 1.0,
                 `ArrowRight did not nudge horizontally (${JSON.stringify(nudge)})`);
@@ -752,7 +754,8 @@ const SCENARIOS = {
             const delta = boxDelta(before.bbox, after.bbox);
 
             expect(anchors.count > 20, 'reshape did not draw anchor points for the selected path');
-            expect(anchorsProject && boxesClose(anchorsProject, SEED_RECT, 10),
+            // Anchor handles are r=4 with a 1px stroke (reshape-tool.js:48,92) in screen px.
+            expect(anchorsProject && boxesClose(anchorsProject, SEED_RECT, Math.max(8, 11 / cal.zoom)),
                 `reshape handles ${JSON.stringify(anchorsProject)} do not cover the path bounds ${JSON.stringify(SEED_RECT)}`);
             expect(delta && Math.abs(delta.x0 - 120) < 8 && Math.abs(delta.y0 - 120) < 8,
                 `dragging the corner anchor did not move the corner by (120,120) (${JSON.stringify(delta)})`);
@@ -919,6 +922,9 @@ const SCENARIOS = {
         title: 'Zoom reset/out and wheel pan',
         async run(ctx) {
             const { page, expect } = ctx;
+            // Leave fill mode first: its hover preview recolours the artwork while the pointer sits
+            // on the canvas (helper/tools/fill-tool.js:120-140).
+            await pressTool(page, 's');
             const basePng = ctx.basePng;
             const baseBox = redBbox(basePng);
             expect(baseBox, 'seeded rectangle not visible before zooming');
