@@ -11,6 +11,7 @@ import init, {
 import wasmGzUrl from './pkg/rw_app_bg.wasm.gz';
 import wasmUrl from './pkg/rw_app_bg.wasm';
 import {createHost} from './host.js';
+import Renderer from 'scratch-render';
 import {
     checkInvalidEmbed,
     probeEnvironment,
@@ -26,6 +27,7 @@ const startupParams = new URLSearchParams(location.search);
 const profileStartup = startupParams.get('perf') === '1';
 const wasmMode = profileStartup ? startupParams.get('wasm') : null;
 const splitWasmPhases = profileStartup && startupParams.get('split') === '1';
+const overlapStartup = profileStartup && startupParams.get('overlap') === '1';
 const mark = name => {
     if (profileStartup) performance.mark(`rustwarp:${name}`);
 };
@@ -38,6 +40,9 @@ const measure = (name, start, end) => {
 };
 mark('bundle-ready');
 measure('navigation-to-bundle', 0, 'bundle-ready');
+if (profileStartup && performance.getEntriesByName('rustwarp:bundle-start').length) {
+    measure('bundle-evaluation', 'bundle-start', 'bundle-ready');
+}
 
 async function gzipWasmResponse() {
     const response = await fetch(wasmGzUrl);
@@ -74,10 +79,13 @@ async function initializeWasm(responsePromise, url) {
     if (splitWasmPhases) {
         measure('wasm-instantiate-and-bindgen', 'wasm-instantiate-start', 'wasm-pipeline-end');
     }
-    if (profileStartup) {
-        const resource = performance.getEntriesByName(new URL(url, location.href).href, 'resource').at(-1);
-        if (resource) measure('wasm-fetch', resource.startTime, resource.responseEnd);
-    }
+    measureWasmFetch(url);
+}
+
+function measureWasmFetch(url) {
+    if (!profileStartup) return;
+    const resource = performance.getEntriesByName(new URL(url, location.href).href, 'resource').at(-1);
+    if (resource) measure('wasm-fetch', resource.startTime, resource.responseEnd);
 }
 
 async function loadWasmStreaming() {
@@ -92,7 +100,22 @@ async function loadWasmStreaming() {
     // when the browser lacks instantiateStreaming or the host has the wrong MIME type.
     const response = window.__rustwarpWasmResponse;
     delete window.__rustwarpWasmResponse;
-    await initializeWasm(response || fetch(wasmUrl), wasmUrl);
+    if (response && wasmMode === 'compile-early' && typeof WebAssembly.compileStreaming === 'function') {
+        try {
+            const compiled = await response;
+            measure('wasm-compile-stream', 'wasm-headers', 'wasm-compile-end');
+            mark('wasm-instantiate-start');
+            await init({module_or_path: compiled});
+            mark('wasm-pipeline-end');
+            measure('wasm-instantiate-and-bindgen', 'wasm-instantiate-start', 'wasm-pipeline-end');
+            measure('wasm-compile-and-instantiate', 'wasm-headers', 'wasm-pipeline-end');
+            measureWasmFetch(wasmUrl);
+            return;
+        } catch (error) {
+            console.warn('[RustWarp] Early .wasm compile failed; trying standard initialization', error);
+        }
+    }
+    await initializeWasm(wasmMode === 'compile-early' ? fetch(wasmUrl) : response || fetch(wasmUrl), wasmUrl);
 }
 
 function observeEditorReady() {
@@ -803,7 +826,12 @@ async function main() {
     if (!isAddonsPage && checkInvalidEmbed()) {
         return;
     }
-    const envProbe = probeEnvironment({requireRenderer: !isAddonsPage});
+    const envProbe = probeEnvironment({requireRenderer: !overlapStartup && !isAddonsPage});
+    if (overlapStartup && !isAddonsPage) {
+        // Scratch's probe and renderer request the same context attributes.
+        envProbe.rendererOk = Renderer.isSupported(document.getElementById('stage-canvas'));
+        envProbe.ok &&= envProbe.rendererOk;
+    }
     if (!envProbe.ok) {
         showBrowserModal(envProbe);
         return;
@@ -883,6 +911,13 @@ async function main() {
     mark('vm-init-end');
     measure('vm-init', 'vm-init-start', 'vm-init-end');
 
+    const loadInitialProject = async () => {
+        mark('initial-project-start');
+        await host.start();
+        mark('initial-project-end');
+        measure('initial-project-load', 'initial-project-start', 'initial-project-end');
+    };
+    const projectReady = overlapStartup ? loadInitialProject() : null;
     await wasmReady;
     mark('locale-install-start');
     await window.rustwarpExternalAssets?.ensureInitialLocaleLoaded?.(wasmAssetsApi);
@@ -894,10 +929,7 @@ async function main() {
     measure('wasm-start', 'ui-start', 'ui-start-return');
     mark('paint-fonts-start');
     const paintFonts = window.rustwarpExternalAssets?.preloadPaintFonts?.(wasmAssetsApi);
-    mark('initial-project-start');
-    await host.start();
-    mark('initial-project-end');
-    measure('initial-project-load', 'initial-project-start', 'initial-project-end');
+    await (projectReady || loadInitialProject());
     if (profileStartup) {
         await Promise.all([
             editorReady,

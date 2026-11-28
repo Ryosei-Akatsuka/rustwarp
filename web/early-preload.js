@@ -15,12 +15,24 @@ import wasmUrl from './pkg/rw_app_bg.wasm';
     if (typeof window === 'undefined' || typeof location === 'undefined') return;
     const searchParams = new URLSearchParams(location.search);
     const perf = searchParams.get('perf') === '1';
+    const wasmMode = perf ? searchParams.get('wasm') : null;
     if (typeof WebAssembly !== 'undefined' && typeof WebAssembly.instantiateStreaming === 'function' &&
-        !(perf && ['gzip', 'raw-late'].includes(searchParams.get('wasm')))) {
+        wasmMode !== 'gzip' && wasmMode !== 'raw-late') {
         // Keep the original response so Chromium can associate compiled code with its URL.
         const response = fetch(wasmUrl);
-        response.catch(() => {}); // main.js handles a failed fetch when it consumes the promise.
-        window.__rustwarpWasmResponse = response;
+        let startupWasm = response;
+        if (wasmMode === 'compile-early' && typeof WebAssembly.compileStreaming === 'function') {
+            const timedResponse = response.then(raw => {
+                performance.mark('rustwarp:wasm-headers');
+                return raw;
+            });
+            startupWasm = WebAssembly.compileStreaming(timedResponse).then(module => {
+                performance.mark('rustwarp:wasm-compile-end');
+                return module;
+            });
+        }
+        startupWasm.catch(() => {}); // main.js handles a failed fetch when it consumes the promise.
+        window.__rustwarpWasmResponse = startupWasm;
     }
     if (location.pathname.endsWith('/addons.html')) return;
 
@@ -399,12 +411,21 @@ import wasmUrl from './pkg/rw_app_bg.wasm';
         };
     }
 
+    const preloadedAssets = (projectFetchPromise || Promise.resolve(null)).then(() => assetsReadyPromise);
+    if (perf && projectFetchPromise) {
+        performance.mark('rustwarp:project-preload-start', {startTime: stats.startedAt});
+        preloadedAssets.then(() => {
+            performance.mark('rustwarp:project-preload-end');
+            performance.measure('rustwarp:project-preload', 'rustwarp:project-preload-start', 'rustwarp:project-preload-end');
+        });
+    }
+
     window.__rustwarpPreload = {
         cacheName: CACHE_NAME,
         route,
         deferAudioDecode: true,
         stats,
-        promise: (projectFetchPromise || Promise.resolve(null)).then(() => assetsReadyPromise),
+        promise: preloadedAssets,
         getAsset,
         putAsset,
         async getProjectJson() {
