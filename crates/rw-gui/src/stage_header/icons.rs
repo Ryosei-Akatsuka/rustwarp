@@ -123,9 +123,16 @@ fn map_hex_colors(svg: &str, mut map: impl FnMut(u8, u8, u8) -> Option<(u8, u8, 
     out
 }
 
+/// Default looks-secondary hex color replaced by `tw-recolor` (`#855cd6`).
+// scratch-gui lib/themes/gui/light.js:28 (looks-secondary: hsla(260, 60%, 60%, 1) = #855CD6)
+const RECOLOR_SOURCE_RGB: (u8, u8, u8) = (0x85, 0x5c, 0xd6);
+/// Dark-mode brightness boost for `$filter-icon-gray` (`grayscale(100%) brightness(1.7)`).
+// scratch-gui lib/themes/gui/dark.js:43
+const DARK_ICON_GRAY_BRIGHTNESS: f32 = 1.7;
+
 fn recolor_accent(r: u8, g: u8, b: u8, accent: Color32) -> Color32 {
-    // src/lib/tw-recolor replaces looks-secondary (#855cd6) with the active accent.
-    if (r, g, b) == (0x85, 0x5c, 0xd6) {
+    // scratch-gui lib/tw-recolor replaces looks-secondary (#855cd6) with the active accent.
+    if (r, g, b) == RECOLOR_SOURCE_RGB {
         accent
     } else {
         Color32::from_rgb(r, g, b)
@@ -137,7 +144,7 @@ fn transform(icon: Icon, filter: Filter, accent: Color32) -> String {
     match filter {
         Filter::None => svg.to_owned(),
         Filter::Accent => map_hex_colors(svg, |r, g, b| {
-            if (r, g, b) == (0x85, 0x5c, 0xd6) {
+            if (r, g, b) == RECOLOR_SOURCE_RGB {
                 Some((accent.r(), accent.g(), accent.b()))
             } else {
                 None
@@ -145,18 +152,21 @@ fn transform(icon: Icon, filter: Filter, accent: Color32) -> String {
         }),
         Filter::Gray => map_hex_colors(svg, |r, g, b| {
             let base = recolor_accent(r, g, b, accent);
+            // scratch-gui components/gui/gui.css:139 (filter: grayscale(100%))
             let gray = rw_theme::Theme::css_grayscale(base);
             Some((gray.r(), gray.g(), gray.b()))
         }),
         Filter::IconGray { dark } => map_hex_colors(svg, |r, g, b| {
             let base = recolor_accent(r, g, b, accent);
             let gray = if dark {
+                // scratch-gui lib/themes/gui/dark.js:43 (grayscale(100%) brightness(1.7))
                 let [br, bg, bb, _] = base.to_srgba_unmultiplied();
                 let l = (0.2126 * f32::from(br) + 0.7152 * f32::from(bg) + 0.0722 * f32::from(bb))
-                    * 1.7;
+                    * DARK_ICON_GRAY_BRIGHTNESS;
                 let v = l.round().clamp(0.0, 255.0) as u8;
                 Color32::from_rgb(v, v, v)
             } else {
+                // scratch-gui lib/themes/gui/light.js:85 (grayscale(100%))
                 rw_theme::Theme::css_grayscale(base)
             };
             Some((gray.r(), gray.g(), gray.b()))
