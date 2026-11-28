@@ -825,8 +825,8 @@ fn show_mode(
         };
         let anchor = bar_items
             .iter()
-            .find(|(kind, _)| kind.menu() == Some(top))
-            .map(|(_, rect)| *rect)
+            .find(|(kind, ..)| kind.menu() == Some(top))
+            .map(|(_, rect, ..)| *rect)
             .unwrap_or(bar_rect);
         let pos = Pos2::new(if rtl { anchor.right() } else { anchor.left() }, bar_rect.bottom());
         let layout = dropdown::layout_aligned(&ctx, pos, &entries, style, max_height, rtl);
