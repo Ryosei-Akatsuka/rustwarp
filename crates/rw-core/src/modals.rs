@@ -49,6 +49,8 @@ pub enum ModalKind {
     InvalidProject,
     /// About / Credits。
     About,
+    /// Custom font manager (`tw-fonts-modal`).
+    Fonts,
 }
 
 /// 変数のスコープ。scratch-vm の `addVariable` と同じ。
@@ -759,6 +761,31 @@ impl Default for SoundRecorderState {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontsModalScreen {
+    #[default]
+    Main,
+    System,
+    Custom,
+}
+
+#[derive(Clone, Debug)]
+pub struct FontsModalState {
+    pub screen: FontsModalScreen,
+    pub name: String,
+    pub fallback: String,
+}
+
+impl Default for FontsModalState {
+    fn default() -> Self {
+        Self {
+            screen: FontsModalScreen::Main,
+            name: String::new(),
+            fallback: "sans-serif".into(),
+        }
+    }
+}
+
 /// すべてのオーバーレイの状態。`AppState::modals` に入る。
 #[derive(Clone, Debug, Default)]
 pub struct Modals {
@@ -784,6 +811,7 @@ pub struct Modals {
     pub invalid_project: Option<String>,
     pub restore_points: RestorePointState,
     pub recorder: SoundRecorderState,
+    pub fonts: FontsModalState,
 }
 
 impl Modals {
@@ -832,6 +860,7 @@ impl Modals {
             ModalKind::Prompt => self.prompt = None,
             ModalKind::Confirm => self.confirm = None,
             ModalKind::InvalidProject => self.invalid_project = None,
+            ModalKind::Fonts => self.fonts = FontsModalState::default(),
             _ => {}
         }
     }

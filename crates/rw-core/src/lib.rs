@@ -63,6 +63,10 @@ pub struct CostumeFont {
     pub name: String,
     pub family: String,
     pub data: Option<String>,
+    #[serde(default)]
+    pub system: bool,
+    #[serde(default)]
+    pub fallback: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -337,6 +341,8 @@ pub struct AppState {
     /// プロジェクト読込ごとに増加する世代（`thumbnails.rs` のキャッシュ全破棄トリガー）。
     pub thumbnail_project_gen: u64,
     pub next_thumbnail_gen: u64,
+    /// Project fonts managed by TurboWarp's fontManager (synced via `Event::CostumeFontsChanged`).
+    pub costume_fonts: Vec<CostumeFont>,
     /// 新規追加されたサウンド（ライブラリ/サプライズ/アップロード/録音）を次の TargetsUpdate で自動選択する。
     pub select_last_sound_on_next_update: bool,
     /// モーダル・ライブラリ・ローダー・アラートの状態。描画は `rw_gui::modals`。
@@ -383,6 +389,7 @@ impl Default for AppState {
             costume_thumbnail_gen: std::collections::HashMap::new(),
             thumbnail_project_gen: 0,
             next_thumbnail_gen: 0,
+            costume_fonts: Vec::new(),
             select_last_sound_on_next_update: false,
             modals: Modals::default(),
             dragging_block: false,
@@ -427,6 +434,9 @@ impl AppState {
                         self.project_load_error = Some((*kind, more_url.clone()));
                     }
                 }
+            }
+            Event::CostumeFontsChanged { fonts } => {
+                self.costume_fonts.clone_from(fonts);
             }
             Event::ProjectChanged => self.project_changed = true,
             Event::ProjectSaved { .. } => {

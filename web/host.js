@@ -250,8 +250,12 @@ export function createHost(editorCanvas) {
     }
     for (const font of ['Helvetica Neue', 'Helvetica', 'Arial']) vm.runtime.fontManager.restrictFont(font);
     vm.runtime.fontManager.on('change', () => {
-        const fonts = vm.runtime.fontManager.getFonts().map(({name, family, data}) => ({
-            name, family, data: data ? Buffer.from(data).toString('base64') : null
+        const fonts = vm.runtime.fontManager.getFonts().map(({name, family, system, fallback, data}) => ({
+            name,
+            family,
+            system: Boolean(system),
+            fallback: fallback ?? '',
+            data: data ? Buffer.from(data).toString('base64') : null
         }));
         emit('costumeFontsChanged', {fonts});
     });
@@ -680,6 +684,41 @@ export function createHost(editorCanvas) {
                 vm.runtime.emitProjectChanged();
             }
         },
+        setPaintEyedropper: enabled => stage.setPaintEyedropper(Boolean(enabled)),
+        addSystemFont: (name, fallback) => vm.runtime.fontManager.addSystemFont(name, fallback || 'sans-serif'),
+        addCustomFont: (name, fallback, format, bytes) => {
+            const storage = vm.runtime.storage;
+            const asset = storage.createAsset(
+                storage.AssetType.Font,
+                format || 'ttf',
+                Uint8Array.from(bytes),
+                null,
+                true,
+            );
+            return vm.runtime.fontManager.addCustomFont(name, fallback || 'sans-serif', asset);
+        },
+        deleteFont: index => vm.runtime.fontManager.deleteFont(index),
+        pickCustomFontFile: () => {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.accept = '.ttf,.otf,.woff,.woff2';
+            input.addEventListener('change', async () => {
+                const selected = input.files?.[0];
+                if (!selected) return;
+                try {
+                    const data = new Uint8Array(await selected.arrayBuffer());
+                    const ext = (selected.name.split('.').pop() || 'ttf').toLowerCase();
+                    const format = ['ttf', 'otf', 'woff', 'woff2'].includes(ext) ? ext : 'ttf';
+                    const name = selected.name.replace(/\.[^.]+$/, '') || 'Custom Font';
+                    const storage = vm.runtime.storage;
+                    const asset = storage.createAsset(storage.AssetType.Font, format, data, null, true);
+                    vm.runtime.fontManager.addCustomFont(name, 'sans-serif', asset);
+                } catch (error) {
+                    reportError(error, 'pickCustomFontFile');
+                }
+            });
+            input.click();
+        },
     };
 
     const rawObjects = {
@@ -699,6 +738,7 @@ export function createHost(editorCanvas) {
     const immediate = new Set([
         'loadProjectFile', 'openURL', 'tw.openPackager', 'tw.openProjectPage',
         'uploadSprite', 'uploadCostume', 'uploadBackdrop', 'uploadSound', 'playSoundPreview', 'stopSoundPreview',
+        'pickCustomFontFile', 'setPaintEyedropper',
     ]);
 
     const commands = {

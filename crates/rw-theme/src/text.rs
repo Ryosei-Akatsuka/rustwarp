@@ -67,6 +67,10 @@ impl TextStyle {
         Self::new(Font::Gui, size)
     }
 
+    pub fn custom_family(family: &str, size: f32) -> Self {
+        Self::new(Font::custom(family), size)
+    }
+
     pub const fn weight(mut self, weight: Weight) -> Self {
         self.weight = weight;
         self
@@ -97,10 +101,16 @@ impl TextStyle {
         let family = self.font.css_family();
         let weight = self.weight.css();
         let size = self.size;
-        if matches!(self.font, Font::Costume(_)) {
-            format!("{weight} {size}px \"{family}\", sans-serif")
-        } else {
-            format!("{weight} {size}px {family}")
+        match self.font {
+            Font::Costume(_) => format!("{weight} {size}px \"{family}\", sans-serif"),
+            Font::Custom(_) => {
+                if family.contains(',') || family.contains('"') || family.contains('\'') {
+                    format!("{weight} {size}px {family}")
+                } else {
+                    format!("{weight} {size}px \"{family}\", sans-serif")
+                }
+            }
+            _ => format!("{weight} {size}px {family}"),
         }
     }
 }

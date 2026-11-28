@@ -89,6 +89,7 @@ pub struct RustWarpApp {
     fullscreen_exit: u32,
     browser_fullscreen: bool,
     last_embedded_fullscreen: bool,
+    paint_eyedropper: bool,
     last_editor_drag_style: Option<bool>,
     last_in_editor: Option<bool>,
     last_viewport_size: Option<egui::Vec2>,
@@ -177,6 +178,7 @@ impl RustWarpApp {
             fullscreen_exit: 0,
             browser_fullscreen: false,
             last_embedded_fullscreen: url_config.fullscreen,
+            paint_eyedropper: false,
             last_editor_drag_style: None,
             last_in_editor: None,
             last_viewport_size: None,
@@ -675,6 +677,9 @@ impl eframe::App for RustWarpApp {
         if state.tab != EditorTab::Sounds || state.fullscreen {
             self.sound.hide();
         }
+        if state.tab != EditorTab::Costumes || state.fullscreen || state.player_only || state.embedded {
+            self.paint.hide(rt);
+        }
 
         // `StageHeader.checkInvalidStageSizeMode`: large が選べない環境では full にする。
         if state.stage_size == StageSizeMode::Large
@@ -824,9 +829,14 @@ impl eframe::App for RustWarpApp {
                         }
                         asset_list::draw_detail_border(ui.painter(), detail, &theme);
                         match kind {
-                            AssetKind::Costumes => component_ui(ui, detail, |ui| {
-                                self.paint.show_with_addons(ui, state, rt, &theme, selected, Some(&mut self.addons));
-                            }),
+                            AssetKind::Costumes => {
+                                component_ui(ui, detail, |ui| {
+                                    self.paint.show_with_addons(ui, state, rt, &theme, selected, Some(&mut self.addons));
+                                });
+                                if self.paint.take_open_fonts_modal() {
+                                    state.modals.open(rw_core::ModalKind::Fonts);
+                                }
+                            }
                             AssetKind::Sounds => {
                                 if let Some(index) = selected {
                                     self.sound.set_selected_index(index);
@@ -1001,6 +1011,14 @@ impl eframe::App for RustWarpApp {
             rw_addons::Addons::open_settings(&ctx, addon);
         }
         rt.set_stage_rect(state.stage_rect);
+        let paint_eyedropper = self.paint.is_eyedropper_active();
+        if paint_eyedropper != self.paint_eyedropper {
+            self.paint_eyedropper = paint_eyedropper;
+            rt.send(rw_core::Command::Raw {
+                method: "setPaintEyedropper".into(),
+                args_json: format!("[{paint_eyedropper}]"),
+            });
+        }
         let overlay_blocking = state.modals.any_modal_open()
             || state.modals.loader.visible
             || self.addons.settings_visible(&ctx)
