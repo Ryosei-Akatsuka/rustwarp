@@ -93,9 +93,26 @@ def check_load(report: dict) -> list[str]:
         not blank,
         f"{len(blank)} costumes rasterized to nothing (invisible sprites): {blank[:5]}",
     )
+    thumbnails = renderer.get("costume_thumbnails", 0)
+    expected_thumbnails = renderer.get("expected_thumbnails", 0)
+    sound_buffers = renderer.get("sound_buffers", 0)
+    expected_sounds = renderer.get("expected_sounds", 0)
     lines.append(
-        f"assets: {renderer.get('costume_thumbnails')} costume thumbnails, "
-        f"{renderer.get('sound_buffers')} sound buffers, 0 blank costumes"
+        f"assets: {thumbnails}/{expected_thumbnails} costume thumbnails, "
+        f"{sound_buffers}/{expected_sounds} sound buffers, 0 blank costumes"
+    )
+    require(
+        expected_thumbnails > 600,
+        f"only {expected_thumbnails} costumes have drawable source content; the download looks "
+        "incomplete",
+    )
+    require(
+        thumbnails >= expected_thumbnails,
+        f"{expected_thumbnails - thumbnails} costumes with drawable content produced no thumbnail",
+    )
+    require(
+        sound_buffers >= expected_sounds,
+        f"{expected_sounds - sound_buffers} targets produced no decoded sound buffer",
     )
     drawables = renderer.get("drawables", 0)
     skins = renderer.get("skins", 0)

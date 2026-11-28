@@ -40,6 +40,14 @@ const FONT_FILES: [&[u8]; 7] = [
     include_bytes!("../assets/fonts/ScratchSavers_b2.ttf"),
 ];
 
+/// The Scratch font set, built once per process.
+#[cfg(not(target_arch = "wasm32"))]
+struct ScratchFonts {
+    database: std::sync::Arc<resvg::usvg::fontdb::Database>,
+    /// Face for each entry of [`SCRATCH_FAMILIES`], in the same order.
+    ids: [Option<resvg::usvg::fontdb::ID>; SCRATCH_FAMILIES.len()],
+}
+
 /// Built `usvg` options for SVG costume rasterization.
 ///
 /// The seven Scratch family names do not exist inside the font files themselves — a browser gets
@@ -50,15 +58,9 @@ const FONT_FILES: [&[u8]; 7] = [
 #[cfg(not(target_arch = "wasm32"))]
 pub fn svg_options() -> resvg::usvg::Options<'static> {
     use resvg::usvg;
-    use std::sync::{Arc, OnceLock};
+    use std::sync::Arc;
 
-    struct Fonts {
-        database: Arc<usvg::fontdb::Database>,
-        /// Face for each entry of [`SCRATCH_FAMILIES`], in the same order.
-        ids: [Option<usvg::fontdb::ID>; 7],
-    }
-
-    static FONTS: OnceLock<Fonts> = OnceLock::new();
+    static FONTS: std::sync::OnceLock<ScratchFonts> = std::sync::OnceLock::new();
     let fonts = FONTS.get_or_init(|| {
         let mut database = usvg::fontdb::Database::new();
         let ids = FONT_FILES.map(|bytes| {
@@ -67,11 +69,20 @@ pub fn svg_options() -> resvg::usvg::Options<'static> {
                 .first()
                 .copied()
         });
-        // The generic `sans-serif`/`serif` families resolve to the Scratch equivalents, matching
-        // the browser fallback in `TextBubbleSkin.js:135`.
-        database.set_sans_serif_family(SCRATCH_FAMILIES[0]);
-        database.set_serif_family(SCRATCH_FAMILIES[1]);
-        Fonts {
+        // Point the generic `sans-serif`/`serif` keywords at the Scratch equivalents, using the
+        // family name the font file actually declares (the Scratch names only exist as CSS
+        // `@font-face` rules). `TextBubbleSkin.js:135` falls back to `sans-serif` the same way.
+        let family_of = |slot: usize| -> Option<String> {
+            let face = database.face(ids[slot]?)?;
+            face.families.first().map(|(name, _)| name.clone())
+        };
+        if let Some(name) = family_of(0) {
+            database.set_sans_serif_family(name);
+        }
+        if let Some(name) = family_of(1) {
+            database.set_serif_family(name);
+        }
+        ScratchFonts {
             database: Arc::new(database),
             ids,
         }

@@ -177,6 +177,32 @@ mod desktop {
         }
     }
 
+    /// Whether an asset's bytes contain anything that should produce visible pixels.
+    ///
+    /// Scratch projects routinely ship fully transparent placeholder bitmaps and empty SVGs, so a
+    /// blank silhouette is only suspicious when the source itself draws something.
+    fn asset_draws_something(name: &str, bytes: &[u8]) -> bool {
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".svg") {
+            let text = String::from_utf8_lossy(bytes).to_ascii_lowercase();
+            // Elements that draw. `<g>`/`<svg>` alone do not, and an empty SVG has none of these.
+            const DRAWING: [&str; 12] = [
+                "<image", "<text", "<path", "<rect", "<circle", "<ellipse", "<polygon",
+                "<polyline", "<line", "<use", "<pattern", "<foreignobject",
+            ];
+            return DRAWING.iter().any(|element| text.contains(element));
+        }
+        // Bitmap costumes: a fully transparent image draws nothing.
+        match image::load_from_memory(bytes) {
+            Ok(image) => {
+                let rgba = image.to_rgba8();
+                rgba.pixels().any(|pixel| pixel[3] != 0)
+            }
+            // An undecodable bitmap is a real problem, but the thumbnail probe reports it.
+            Err(_) => true,
+        }
+    }
+
     /// Write one RGBA stage frame as PNG and return its statistics plus the JSON record.
     fn dump_frame(
         name: &str,
@@ -371,37 +397,54 @@ mod desktop {
             "compiler_enabled": compiler_enabled,
         });
 
-        // Verify the assets really reached the renderer: ask V8 to rasterize a thumbnail for
-        // every costume and decode the first sound of every target. Missing assets surface as
-        // `Event::Error` from the native asset bindings.
+        // Verify the assets really reached the renderer.
+        //
+        // Paper Minecraft is full of intentionally blank costumes (2x2 fully transparent PNGs and
+        // an empty SVG used as placeholders), so "the silhouette is empty" alone is not a defect.
+        // A costume is only a defect when its *source* actually draws something and the rasterizer
+        // still produces nothing — which is exactly what happened before `resvg` gained its
+        // `raster-images` and `text` features.
+        let project = rw_host_core::Sb3Project::from_zip_bytes(&project_bytes)
+            .map_err(|err| format!("could not re-read the downloaded .sb3: {err}"))?;
+        let source_content: std::collections::HashMap<String, bool> = project
+            .assets
+            .iter()
+            .map(|(name, bytes)| (name.clone(), asset_draws_something(name, bytes)))
+            .collect();
+        let draws = |asset_id: &str, format: &str| -> bool {
+            let key = format!("{asset_id}.{format}");
+            source_content.get(&key).copied().unwrap_or(true)
+        };
+
         let mut missing: Vec<String> = Vec::new();
         let mut thumbnails = 0usize;
+        let mut expected_thumbnails = 0usize;
         let mut sound_buffers = 0usize;
+        let mut expected_sounds = 0usize;
+        // Every costume whose asset draws something must rasterize a thumbnail.
         for target in targets.iter().filter(|t| !t.is_stage) {
-            for index in 0..target.costumes.len() {
+            let wants: Vec<usize> = target
+                .costumes
+                .iter()
+                .enumerate()
+                .filter(|(_, costume)| draws(&costume.asset_id, &costume.data_format))
+                .map(|(index, _)| index)
+                .collect();
+            expected_thumbnails += wants.len();
+            for &index in &wants {
                 rt.send(Command::GetCostumeThumbnail {
                     target: target.id.clone(),
                     index,
                 });
             }
-            if !target.sounds.is_empty() {
-                rt.send(Command::GetSoundSamples {
-                    target: target.id.clone(),
-                    index: 0,
-                });
-            }
+            let mut produced: std::collections::HashSet<usize> = std::collections::HashSet::new();
             for event in rt.poll() {
                 match event {
-                    Event::CostumeThumbnail { png, .. } => {
+                    Event::CostumeThumbnail { index, png, .. } => {
                         thumbnails += 1;
+                        produced.insert(index);
                         if png.is_empty() {
-                            missing.push(format!("empty thumbnail for {}", target.name));
-                        }
-                    }
-                    Event::SoundData { samples, .. } => {
-                        sound_buffers += 1;
-                        if samples.is_empty() {
-                            missing.push(format!("empty sound buffer for {}", target.name));
+                            missing.push(format!("{} costume #{index}: empty PNG", target.name));
                         }
                     }
                     Event::Error { message, .. } => {
@@ -410,14 +453,45 @@ mod desktop {
                     _ => {}
                 }
             }
+            for index in wants {
+                if !produced.contains(&index) {
+                    let costume = &target.costumes[index];
+                    missing.push(format!(
+                        "{} / {} ({}): no thumbnail",
+                        target.name, costume.name, costume.data_format
+                    ));
+                }
+            }
+            if !target.sounds.is_empty() {
+                expected_sounds += 1;
+                rt.send(Command::GetSoundSamples {
+                    target: target.id.clone(),
+                    index: 0,
+                });
+                for event in rt.poll() {
+                    match event {
+                        Event::SoundSamples { channels, .. } => {
+                            sound_buffers += 1;
+                            if channels.iter().all(|channel| channel.is_empty()) {
+                                missing.push(format!("{}: empty sound buffer", target.name));
+                            }
+                        }
+                        Event::Error { message, .. } => {
+                            missing.push(format!("{}: {message}", target.name))
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
+
         let (drawables, skins) = rt.renderer_counts();
-        // Every costume must rasterize to visible pixels. A costume that is completely blank is a
-        // real defect (`<image>` bitmaps resvg cannot decode, `<text>` with a missing font, a
-        // corrupt asset) that otherwise only shows up as an invisible sprite on the stage.
         let mut blank_costumes: Vec<String> = Vec::new();
         for target in targets.iter().filter(|t| !t.is_stage) {
             for (index, costume) in target.costumes.iter().enumerate() {
+                if !draws(&costume.asset_id, &costume.data_format) {
+                    continue;
+                }
                 let probe = eval_json(
                     &mut rt,
                     &format!(
@@ -432,7 +506,10 @@ mod desktop {
                     ),
                 );
                 if probe["blank"].as_bool() == Some(true) {
-                    blank_costumes.push(format!("{} / {}", target.name, costume.name));
+                    blank_costumes.push(format!(
+                        "{} / {} ({})",
+                        target.name, costume.name, costume.data_format
+                    ));
                 }
             }
         }
@@ -440,34 +517,25 @@ mod desktop {
             "drawables": drawables,
             "skins": skins,
             "costume_thumbnails": thumbnails,
+            "expected_thumbnails": expected_thumbnails,
             "sound_buffers": sound_buffers,
+            "expected_sounds": expected_sounds,
             "blank_costumes": blank_costumes,
             "missing_assets": missing,
         });
-        if !blank_costumes.is_empty() {
-            let preview = blank_costumes.iter().take(10).cloned().collect::<Vec<_>>().join("; ");
-            report["diagnostics"] = json!(blank_costumes);
+        if !blank_costumes.is_empty() || !missing.is_empty() {
+            let mut problems = blank_costumes.clone();
+            problems.extend(missing.iter().cloned());
+            let preview = problems.iter().take(10).cloned().collect::<Vec<_>>().join("; ");
+            report["diagnostics"] = json!(problems);
             let report_path = args.out_dir.join("report.json");
             let _ = std::fs::write(
                 &report_path,
                 serde_json::to_vec_pretty(&report).unwrap_or_default(),
             );
             return Err(format!(
-                "{} costumes rasterized to nothing: {preview}",
-                blank_costumes.len()
-            ));
-        }
-        if !missing.is_empty() {
-            let preview = missing.iter().take(10).cloned().collect::<Vec<_>>().join("; ");
-            report["diagnostics"] = json!(missing);
-            let report_path = args.out_dir.join("report.json");
-            let _ = std::fs::write(
-                &report_path,
-                serde_json::to_vec_pretty(&report).unwrap_or_default(),
-            );
-            return Err(format!(
-                "{} assets failed to render: {preview}",
-                missing.len()
+                "{} assets did not render: {preview}",
+                problems.len()
             ));
         }
 
