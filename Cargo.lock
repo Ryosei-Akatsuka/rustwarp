@@ -3349,7 +3349,7 @@ dependencies = [
 name = "rw-app"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "eframe",
  "egui",
  "egui-wgpu",
@@ -3360,6 +3360,7 @@ dependencies = [
  "log",
  "nokhwa",
  "rfd",
+ "rustls",
  "rw-addons",
  "rw-blocks",
  "rw-bridge",
@@ -3380,6 +3381,7 @@ dependencies = [
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
+ "webpki-roots",
  "wgpu",
 ]
 
@@ -3422,6 +3424,7 @@ name = "rw-core"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
 ]
 
 [[package]]

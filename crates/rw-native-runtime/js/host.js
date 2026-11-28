@@ -127,6 +127,9 @@
     });
 
     vm.on('PROJECT_CHANGED', () => emit('projectChanged'));
+    runtime.on('HAS_CLOUD_DATA_UPDATE', has => emit('hasCloudVariablesChanged', {
+        has_cloud_variables: Boolean(has),
+    }));
     vm.on('PROJECT_RUN_START', () => emit('runningChanged', {running: true}));
     vm.on('PROJECT_RUN_STOP', () => {
         vm.emitTargetsUpdate(false);
@@ -271,6 +274,25 @@
     // -------------------------------------------------------------------------
     // Command dispatch (matches rw_core::Command serde tags)
     // -------------------------------------------------------------------------
+    // The native shell owns the real WebSocket connection (Rust worker thread). The VM only
+    // needs the CloudProvider interface; every request becomes a `cloudSend` event handled by
+    // rw-app, and server messages arrive back through the `postIOData` raw command.
+    class NativeCloudProvider {
+        createVariable(name, value) {
+            emit('cloudSend', {method: 'create', name, value});
+        }
+        updateVariable(name, value) {
+            emit('cloudSend', {method: 'set', name, value});
+        }
+        renameVariable(oldName, newName) {
+            emit('cloudSend', {method: 'rename', name: oldName, newName});
+        }
+        deleteVariable(name) {
+            emit('cloudSend', {method: 'delete', name});
+        }
+        requestCloseConnection() { /* Rust closes the socket. */ }
+    }
+
     const rawHandlers = {
         getSoundBuffer(index, target) {
             if (typeof index === 'object' && index !== null) {
@@ -406,6 +428,9 @@
                 renderer.canvas.clientHeight = data.canvasHeight;
             }
             vm.postIOData(device, data);
+        },
+        setCloudProvider(enabled) {
+            vm.setCloudProvider(enabled ? new NativeCloudProvider() : null);
         },
         setCompilerOptions(options) {
             vm.setCompilerOptions(options);

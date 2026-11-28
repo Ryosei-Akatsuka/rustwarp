@@ -9,7 +9,7 @@ The `rustwarp` desktop binary runs TurboWarp's `scratch-vm` in an embedded V8 is
 | 1. Embedded VM | Loads, runs and saves local `.sb3` projects. Executes TurboWarp-compiled scripts in V8. |
 | 2. Stage renderer | Paints the live stage at the editor's stage rectangle, including the pen layer, bitmap and SVG costumes, and say/think bubbles. Native and Web pixel parity still needs verification. |
 | 3A. Audio | Scratch sound blocks and Music use the same native mixer and open the default OS output via CPAL. With no usable device, the mixer advances silently on the wall clock so scripts waiting for sounds can finish. |
-| 3B. Host | Open and Save As use native file pickers. Smart Save overwrites the associated local file after a successful open or save. Manual restore points are in memory. |
+| 3B. Host | Open and Save As use native file pickers. Smart Save overwrites the associated local file after a successful open or save. Restore points are automatic, persistent and stored in the OS application-data directory. |
 | 4. Extensions | Pen, Music and Makey Makey run locally. Video Sensing uses the system camera. Translate and Text to Speech use the same HTTPS endpoints as the pinned TurboWarp VM. |
 | 5. Releases | [Native Release](../.github/workflows/native-release.yml) builds and packages macOS arm64, Linux x86_64 and Windows x86_64. Version tags publish archives and SHA-256 checksums. |
 | 6. Desktop editor | Green flag, Stop, stage keyboard and pointer input, and stage monitor controls use the embedded VM. The costume and sound editors write edited assets back to the project. The sound editor records, trims and previews microphone input, then adds the selection as a new WAV sound. |
@@ -61,6 +61,49 @@ gzip -9 -c crates/rw-native-runtime/js/scratch-vm.bundle.js \
   > crates/rw-native-runtime/js/scratch-vm.bundle.js.gz
 ```
 
+## Restore points, remote projects and cloud variables
+
+Restore points are stored under the OS application-data directory that eframe uses (Linux
+`~/.local/share/rustwarp` or `$XDG_DATA_HOME/rustwarp`, macOS `~/Library/Application Support/RustWarp`,
+Windows `%APPDATA%\RustWarp\data`), in a `restore-points/` subdirectory:
+
+```
+restore-points/metadata.json
+restore-points/archives/<id>.sb3
+restore-points/thumbnails/<id>.png
+```
+
+`metadata.json` is the `rw-host-core` `RestorePointManager` state, so the same retention algorithm as
+`tw-restore-point-api.js` applies: automatic points are capped at 24 total, 12 per project title and four per
+hourly subgroup, while manual points are never deleted automatically. The default interval is five minutes;
+choosing another interval (or "never") is persisted in `settings.json`. `RUSTWARP_APP_DATA_DIR` overrides the
+application-data directory for portable installs and tests.
+
+The command line accepts a local `.sb3` path, a Scratch project id/`#id` (with optional `?token=…`) or a project
+URL:
+
+```sh
+cargo run --locked -p rw-app -- 12345
+cargo run --locked -p rw-app -- https://turbowarp.org/12345
+cargo run --locked -p rw-app -- '#12345?token=abcdef'
+```
+
+Project metadata (title, author, instructions, credits, `project_token`) is fetched from the TurboWarp
+trampoline hosts, the project from `projects.scratch.mit.edu/<id>` and every referenced costume/sound from
+`assets.scratch.mit.edu/internalapi/asset/<md5ext>/get/`; a bare `project.json` response is packed into an
+in-memory `.sb3` before loading. Unshared (HTTP 400/404) and legal (HTTP 451) responses use the existing
+`ProjectLoadErrorKind::Unshared` / `Legal` dialogs and messages from
+`tw-project-meta-fetcher-hoc.jsx`.
+
+Cloud variables use TurboWarp's cloud data protocol over native WebSocket/TLS (`wss://clouddata.turbowarp.org`
+for projects loaded by id). The embedded VM's cloud provider forwards `create`/`set`/`rename`/`delete` requests
+through `Event::CloudSend`; the Rust worker keeps a single connection, throttles sends to one every 50 ms,
+reconnects with `(2^min(attempts,5)-1)` seconds of jittered backoff and forwards server `set` messages through
+`postIOData('cloud', …)`. Close code 4002 disconnects and opens the must-change username modal; 4003/4004 stop
+without reconnecting. Usernames are limited to 20 characters of `[A-Za-z0-9_-]`, `player####` names are
+anonymized to `player`, and the choice is persisted in `settings.json`. `tw.toggleCloudVariables`,
+`tw.setUsername`, `tw.resetUsername` and `tw.changeUsername` are handled natively.
+
 ## Remaining native checklist
 
 - [x] Add desktop providers for camera frames, translation and speech synthesis, and microphone input for the loudness reporter.
@@ -69,4 +112,7 @@ gzip -9 -c crates/rw-native-runtime/js/scratch-vm.bundle.js \
 - [x] Record, trim, audition and add sounds to the project.
 - [x] Add asset imports (file pickers and OS drops), costume/sound/sprite/backdrop library actions with a disk cache and sound hover preview, monitor list import and export, and sprite dragging on the stage.
 - [ ] Validate the GPU stage and bubble typography against TurboWarp across stage sizes, themes and locales. Bubble fonts depend on the fonts available on the system.
-- [ ] Add persistent and automatic restore points, remote project loading and cloud variables.
+- [x] Add persistent and automatic restore points, remote project loading and cloud variables.
+  - Restore points use TurboWarp's 5 minute default (configurable, 0 disables), automatic-only retention (24 total, 12 per project title, four per hourly subgroup) and manual points that are never deleted automatically. Metadata, `.sb3` archives and PNG thumbnails live in the OS application-data directory; List, Load, Delete, Delete All, Export and thumbnails work in the existing dialog.
+  - Remote loading accepts `#123`, `123`, `#123?token=…`, `scratch.mit.edu/projects/123`, `turbowarp.org/123` and direct `.sb3`/`project.json` URLs on the command line (`rustwarp <id or URL>`). Metadata comes from the TurboWarp trampoline, the project from `projects.scratch.mit.edu` and assets from `assets.scratch.mit.edu`. TurboWarp Desktop has no "Load from URL" menu item, so the native File menu keeps `Load from your computer`; `Command::LoadProjectUrl`/`LoadProjectId` and the `tw.loadProjectURL`/`tw.loadProjectId` raw methods are wired for future UI.
+  - Cloud variables connect to `wss://clouddata.turbowarp.org` when a project with an id contains cloud data and cloud variables are enabled. The username rules, 50 ms send throttle, exponential reconnect jitter, close-code handling (4002 opens the change-username modal) and `set` message forwarding match `web/cloud-provider.js`. Local projects have no server project id, so they do not connect, matching the web build; the desktop app also does not implement TurboWarp Desktop's cross-window `BroadcastChannel` mode. A custom server can be set with `cloudHost` in `<app data>/settings.json`.
