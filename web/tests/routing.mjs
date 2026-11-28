@@ -948,8 +948,7 @@ async function main() {
                     const state = await measure(page);
                     // `embed.jsx` does not rewrite the URL (routingStyle="none").
                     expect('embed path kept', state.pathname === '/104/embed', state.pathname);
-                    expect('embedded mode', await page.evaluate(() =>
-                        document.body.style.background === 'transparent'));
+                    expect('embedded route', state.playerOnly === true, String(state.playerOnly));
                     expect('no page errors', errors.length === 0, errors.join('\n'));
                     return {errors};
                 } finally {

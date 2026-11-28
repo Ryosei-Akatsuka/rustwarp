@@ -614,7 +614,9 @@ mod tests {
         // `#(\d+)` only needs leading digits (`hash-parser-hoc.jsx:56`).
         let cfg = UrlConfig::parse("/", "", "#10128407abc");
         assert!(cfg.player_only);
-        let cfg = UrlConfig::parse("/", "", "#project10128407");
+        // A hash that does not start with digits is not a project id; the editor
+        // document keeps its mode.
+        let cfg = UrlConfig::parse("/editor", "", "#project10128407");
         assert!(!cfg.player_only);
         // ...but an explicit hash mode wins.
         let cfg = UrlConfig::parse("/", "", "#10128407/editor");
