@@ -166,7 +166,7 @@ pub fn show(
         .and_then(|s| s.costumes.get(s.current_costume))
         .and_then(|c| c.size)
         .filter(|[w, h]| *w > 0.0 && *h > 0.0)
-        .map(|[w, h]| w / h);
+        .map(|[w, h]| (w / h) as f32);
     let source = stage.and_then(|s| thumbnails::source(state, &s.id, s.current_costume));
     if source.is_none() {
         painter.rect_filled(thumb_inner, CornerRadius::same(3), theme.ui_tertiary);
