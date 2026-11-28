@@ -1466,11 +1466,13 @@ mod tests {
         let mut presenter = DesktopStagePresenter::new(None);
         let stage_rect =
             egui::Rect::from_min_size(egui::pos2(800.0, 90.0), egui::vec2(240.0, 180.0));
-        let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let mut stage_texture = None;
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             let texture = presenter
                 .prepare_stage_texture(ui.ctx(), &handle, stage_rect)
                 .unwrap();
             assert!(matches!(texture, egui::TextureId::Managed(_)));
+            stage_texture = Some(texture);
             let shapes = handle.monitor_shapes(ui.painter(), stage_rect);
             assert!(!shapes.is_empty());
             let egui::Shape::Rect(monitor) = &shapes[0] else {
@@ -1478,7 +1480,11 @@ mod tests {
             };
             assert_eq!(monitor.rect.min, egui::pos2(802.5, 92.5));
         });
-        assert!(!output.textures_delta.set.is_empty());
+        let uploaded_stage =
+            stage_texture.is_some_and(|id| output.textures_delta.set.contains_key(&id));
+        // There is no graphics backend to consume the uploads in this headless test.
+        output.textures_delta.clear();
+        assert!(uploaded_stage);
     }
 
     #[test]
