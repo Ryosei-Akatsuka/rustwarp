@@ -298,12 +298,6 @@ async function openReference(browser, baseUrl) {
     return { context, page, diag };
 }
 
-async function openCostumesTab(page) {
-    await page.mouse.click(COSTUMES_TAB.x, COSTUMES_TAB.y);
-    await page.waitForTimeout(450);
-    await waitFrames(page, 8);
-}
-
 /** Load an SVG into costume 0 through the Code tab so the editor re-imports the document. */
 async function seedCostume(page, svg) {
     await page.mouse.click(CODE_TAB.x, CODE_TAB.y);
@@ -487,7 +481,6 @@ async function runScenario(app, scenario, shotPath) {
         if (!condition) failures.push(message);
     };
 
-    await openCostumesTab(page);
     await seedCostume(page, SEED_SVG);
     await resetZoom(page);
     await waitFrames(page, 4);
@@ -1004,48 +997,58 @@ async function main() {
             }
 
             async function runAll(rwUrlInner, refUrlInner) {
-                for (const [id, scenario] of Object.entries(SCENARIOS)) {
-                    if (!shouldRun(id)) continue;
-                    const t0 = Date.now();
-                    let rustWarp = null;
-                    let reference = null;
-                    let result;
-                    try {
-                        rustWarp = await openRustWarp(browser, rwUrlInner);
-                        const rwRecord = await runScenario(rustWarp, scenario, shotFor('rustwarp'));
-
-                        if (refUrlInner) {
-                            reference = await openReference(browser, refUrlInner);
-                            const refRecord = await runScenario(reference, scenario, shotFor('reference'));
-                            result = compareRecords(id, scenario, refRecord, rwRecord, rustWarp.diag);
-                        } else {
-                            result = checkResult(
-                                id,
-                                scenario.title,
-                                rwRecord.failures.length === 0,
-                                {
-                                    rustWarp: { failures: rwRecord.failures, ...rwRecord.details },
-                                    calibration: rwRecord.cal,
-                                    skippedReference: true,
-                                },
-                                rwRecord.failures.join('; ') || 'reference build unavailable: self-checks only'
-                            );
-                            if (rwRecord.failures.length === 0) {
-                                result.reason = 'reference build unavailable (set TURBOWARP_BUILD_DIR to compare)';
-                                result.details.note = 'RustWarp self-checks passed; cross-app comparison skipped';
+                let rustWarp = null;
+                let reference = null;
+                try {
+                    rustWarp = await openRustWarp(browser, rwUrlInner);
+                    if (refUrlInner) reference = await openReference(browser, refUrlInner);
+                } catch (err) {
+                    checks.push(checkResult('paint_app_boot', 'Editor boots', false, {}, `boot failed: ${err?.message || err}`));
+                    return;
+                }
+                try {
+                    for (const [id, scenario] of Object.entries(SCENARIOS)) {
+                        if (!shouldRun(id)) continue;
+                        const t0 = Date.now();
+                        // Only report page errors raised by this scenario, not earlier ones.
+                        const errorMark = rustWarp.diag.pageErrors.length;
+                        let result;
+                        try {
+                            const rwRecord = await runScenario(rustWarp, scenario, shotFor('rustwarp'));
+                            if (reference) {
+                                const refRecord = await runScenario(reference, scenario, shotFor('reference'));
+                                result = compareRecords(id, scenario, refRecord, rwRecord, {
+                                    pageErrors: rustWarp.diag.pageErrors.slice(errorMark),
+                                });
+                            } else {
+                                result = checkResult(
+                                    id,
+                                    scenario.title,
+                                    rwRecord.failures.length === 0,
+                                    {
+                                        rustWarp: { failures: rwRecord.failures, ...rwRecord.details },
+                                        calibration: rwRecord.cal,
+                                        skippedReference: true,
+                                    },
+                                    rwRecord.failures.join('; ') || 'RustWarp self-checks only'
+                                );
+                                if (rwRecord.failures.length === 0) {
+                                    result.reason = 'reference build unavailable (set TURBOWARP_BUILD_DIR to compare)';
+                                    result.details.note = 'RustWarp self-checks passed; cross-app comparison skipped';
+                                }
                             }
+                        } catch (err) {
+                            result = checkResult(id, scenario.title, false, {}, `threw: ${err?.message || err}`);
                         }
-                    } catch (err) {
-                        result = checkResult(id, scenario.title, false, {}, `threw: ${err?.message || err}`);
-                    } finally {
-                        for (const app of [rustWarp, reference]) {
-                            if (app?.context) await app.context.close().catch(() => {});
-                        }
+                        result.ms = Date.now() - t0;
+                        checks.push(result);
+                        console.log(`[${result.pass ? 'PASS' : 'FAIL'}] ${id} (${result.ms}ms)` +
+                            (result.pass ? '' : ` - ${result.reason}`));
                     }
-                    result.ms = Date.now() - t0;
-                    checks.push(result);
-                    console.log(`[${result.pass ? 'PASS' : 'FAIL'}] ${id} (${result.ms}ms)` +
-                        (result.pass ? '' : ` - ${result.reason}`));
+                } finally {
+                    for (const app of [rustWarp, reference]) {
+                        if (app?.context) await app.context.close().catch(() => {});
+                    }
                 }
             }
         });
