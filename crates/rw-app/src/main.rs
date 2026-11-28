@@ -8,6 +8,8 @@
 #[cfg(not(target_arch = "wasm32"))]
 mod native_host;
 #[cfg(not(target_arch = "wasm32"))]
+mod native_media;
+#[cfg(not(target_arch = "wasm32"))]
 mod native_monitors;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_smoke_fixture;

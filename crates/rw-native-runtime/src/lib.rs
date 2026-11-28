@@ -17,6 +17,8 @@ mod audio_bindings;
 #[cfg(not(target_arch = "wasm32"))]
 mod ext_bindings;
 #[cfg(not(target_arch = "wasm32"))]
+mod network_media;
+#[cfg(not(target_arch = "wasm32"))]
 mod isolate;
 #[cfg(not(target_arch = "wasm32"))]
 mod stage_bindings;
@@ -189,6 +191,19 @@ mod runtime_impl {
             self.host.audio_engine_mut().stop_voice(voice);
         }
 
+        /// Add an encoded WAV recording to its original VM target.
+        pub fn add_recorded_sound(
+            &mut self,
+            target: &str,
+            name: &str,
+            sample_rate: u32,
+            sample_count: usize,
+            wav: Vec<u8>,
+        ) -> Result<(), NativeError> {
+            self.host.add_recorded_sound(target, name, sample_rate, sample_count, wav)?;
+            self.host.pump()
+        }
+
         /// Built-in extension state for this VM.
         pub fn extensions(&self) -> &NativeExtensions {
             &self.host.extension_bindings().extensions
@@ -220,6 +235,11 @@ mod runtime_impl {
             self.host
                 .extension_bindings_mut()
                 .set_video_provider(provider);
+        }
+
+        /// Connect the desktop built-ins to their fixed HTTPS services.
+        pub fn enable_builtin_network_media(&mut self) {
+            self.host.extension_bindings_mut().network = Some(Default::default());
         }
     }
 

@@ -21,5 +21,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 resvg = { version = "0.45.1", default-features = false, features = ["text"] }
 rw-native-audio = { path = "../rw-native-audio" }
 rw-native-extensions = { path = "../rw-native-extensions" }
+rw-host-core = { path = "../rw-host-core" }
 rw-stage-render = { path = "../rw-stage-render" }
+ureq = "3.4"
 v8 = "152.2.0"

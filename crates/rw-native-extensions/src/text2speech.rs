@@ -218,7 +218,8 @@ pub fn kittenize_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut in_word = false;
     for ch in text.chars() {
-        if ch.is_whitespace() {
+        // ECMAScript's \s includes BOM and excludes NEXT LINE.
+        if (ch.is_whitespace() && ch != '\u{85}') || ch == '\u{feff}' {
             in_word = false;
             out.push(ch);
         } else if !in_word {
@@ -229,10 +230,14 @@ pub fn kittenize_text(text: &str) -> String {
     out
 }
 
-/// Truncate spoken text to at most `MAX_TEXT_LENGTH` (128) characters
+/// Truncate spoken text to at most `MAX_TEXT_LENGTH` (128) UTF-16 code units
 /// (`scratch3_text2speech/index.js:722`: `words.substring(0, 128)`).
 pub fn truncate_tts_text(text: &str) -> String {
-    text.chars().take(MAX_TEXT_LENGTH).collect()
+    let mut units = 0;
+    text.chars().take_while(|ch| {
+        units += ch.len_utf16();
+        units <= MAX_TEXT_LENGTH
+    }).collect()
 }
 
 /// Synthesized speech request sent to a [`SpeechProvider`]

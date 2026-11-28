@@ -9,6 +9,16 @@
         return Number.isNaN(number) ? 0 : number;
     };
 
+    const mediaResponse = id => new Promise(resolve => {
+        if (id == null) return resolve(null);
+        const timer = setInterval(() => {
+            const value = g.__rw_ext_network_poll(id);
+            if (value === undefined) return;
+            clearInterval(timer);
+            resolve(value);
+        }, 16);
+    });
+
     g.__rw_install_extensions = function (vm) {
         const {runtime, extensionManager: manager} = vm;
         const adaptBuiltin = (id, adapt) => {
@@ -17,6 +27,13 @@
         };
 
         runtime.on('PROJECT_STOP_ALL', () => g.__rw_ext_stop_all());
+        runtime.on('RUNTIME_DISPOSED', () => {
+            g.__rw_ext_network_reset();
+            g.__rw_ext_video_state('off');
+        });
+        const pollVideo = () => g.__rw_ext_video_poll(performance.now(),
+            runtime.privacyRestrictionsActive, runtime.ioDevices.video._forceTransparentPreview);
+        runtime.on('BEFORE_EXECUTE', pollVideo);
         runtime.on('targetWasCreated', (target, source) => {
             if (source) g.__rw_ext_clone_target(source.id, target.id);
         });
@@ -111,7 +128,7 @@
             }
             videoOn({ATTRIBUTE, SUBJECT}, {target}) {
                 const restricted = Boolean(this.runtime.privacyRestrictionsActive);
-                if (!restricted) g.__rw_ext_video_poll(performance.now());
+                pollVideo();
                 if (SUBJECT === 'this sprite') {
                     this.runtime.renderer.flushBatch();
                     return g.__rw_ext_video_analyze(String(ATTRIBUTE), restricted, target.id, target.drawableID);
@@ -119,8 +136,8 @@
                 return g.__rw_ext_video_analyze(String(ATTRIBUTE), restricted);
             }
             whenMotionGreaterThan({REFERENCE}, util) {
-                return !this.runtime.privacyRestrictionsActive &&
-                    this.videoOn({ATTRIBUTE: 'motion', SUBJECT: 'this sprite'}, util) > Number(REFERENCE);
+                const motion = this.videoOn({ATTRIBUTE: 'motion', SUBJECT: 'this sprite'}, util);
+                return motion >= 0 && motion > Number(REFERENCE);
             }
         });
 
@@ -143,6 +160,10 @@
             }
             speakAndWait({WORDS}, {target}) {
                 g.__rw_ext_tts_language(this.getCurrentLanguage());
+                if (g.__rw_ext_network_enabled()) {
+                    const id = g.__rw_ext_network_speak(target.id, String(WORDS));
+                    return mediaResponse(id).then(voice => this.runtime.audioEngine.waitForVoice(voice));
+                }
                 const voice = g.__rw_ext_tts_speak(target.id, String(WORDS));
                 return this.runtime.audioEngine.waitForVoice(voice);
             }
@@ -150,6 +171,21 @@
 
         adaptBuiltin('translate', Upstream => class NativeTranslate extends Upstream {
             getTranslate({WORDS, LANGUAGE}) {
+                if (g.__rw_ext_network_enabled()) {
+                    // scratch3_translate/index.js:249-283 caches only the last successful pair.
+                    if (/^\d+$/.test(WORDS)) return Promise.resolve(WORDS);
+                    if (this._lastTextTranslated === WORDS && this._lastLangTranslated === LANGUAGE) {
+                        return this._translateResult;
+                    }
+                    const id = g.__rw_ext_network_translate(String(WORDS), this.getLanguageCodeFromArg(LANGUAGE));
+                    return mediaResponse(id).then(result => {
+                        if (result === null) return WORDS;
+                        this._lastTextTranslated = WORDS;
+                        this._lastLangTranslated = LANGUAGE;
+                        this._translateResult = result;
+                        return result;
+                    });
+                }
                 return g.__rw_ext_translate(String(WORDS), String(LANGUAGE));
             }
             getViewerLanguage() {

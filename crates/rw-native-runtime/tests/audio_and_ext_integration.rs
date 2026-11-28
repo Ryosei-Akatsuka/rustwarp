@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use rw_bridge::Runtime;
-use rw_core::Command;
+use rw_core::{Command, Event};
 use rw_native_audio::{AudioBackend, LoudnessSource, VoiceId};
 use rw_native_extensions::{
     MockTranslateProvider, MockVideoFrameProvider, SpeechProvider, SpeechRequest, SpeechResult,
@@ -320,6 +320,54 @@ fn video_sensing_reads_native_frames_and_state() {
     assert_eq!(video.detector().frame_number(), 2);
     assert_eq!(video.video_state(), VideoState::OnFlipped);
     assert_eq!(video.transparency(), 75.0);
+}
+
+#[test]
+fn camera_preview_mirrors_and_uses_the_stage_ghost_setting() {
+    let mut rt = NativeRuntime::new_headless(RATE).unwrap();
+    rt.load_project_sync(&project(json!({}), &["videoSensing"], None)).unwrap();
+    let pixel = |rt: &mut NativeRuntime| {
+        let rgba = rt.render_stage_rgba();
+        let offset = (180 * 480 + 120) * 4;
+        [rgba[offset], rgba[offset + 1], rgba[offset + 2], rgba[offset + 3]]
+    };
+    let backdrop = pixel(&mut rt);
+    // Fake frames use the same 480×360 dimensions as the desktop provider.
+    let stripe = [255, 0, 0, 255].repeat(240).into_iter()
+        .chain([0, 0, 255, 255].repeat(240)).collect::<Vec<_>>();
+    let frame = VideoFrame::new(480, 360, stripe.repeat(360)).unwrap();
+    rt.set_video_frame_provider(Some(Box::new(MockVideoFrameProvider::new(vec![
+        frame.clone(), frame,
+    ]))));
+
+    rt.eval_json("(__rw_ext_video_state('on'), __rw_ext_video_transparency(0), __rw_ext_video_poll(0))").unwrap();
+    assert_eq!(pixel(&mut rt), [0, 0, 255, 255]);
+    rt.eval_json("(__rw_ext_video_state('on-flipped'), __rw_ext_video_poll(34))").unwrap();
+    assert_eq!(pixel(&mut rt), [255, 0, 0, 255]);
+    rt.eval_json("__rw_ext_video_transparency(100)").unwrap();
+    assert_eq!(pixel(&mut rt), backdrop);
+    rt.eval_json("__rw_ext_video_state('off')").unwrap();
+    assert_eq!(pixel(&mut rt), backdrop);
+}
+
+#[test]
+fn a_recorded_wav_is_added_to_the_target_and_round_trips_in_the_project() {
+    let mut rt = NativeRuntime::new_headless(RATE).unwrap();
+    rt.load_project_sync(&project(json!({}), &[], None)).unwrap();
+    let target = rt.eval_json("runtime.getTargetForStage().id").unwrap();
+    let wav = test_wav(32);
+    rt.add_recorded_sound(target.as_str().unwrap(), "recording1", RATE, 32, wav.clone()).unwrap();
+    assert!(rt.poll().iter().any(|event| matches!(event,
+        Event::SoundRecorderEncoded { name, wav: bytes } if name == "recording1" && bytes == &wav
+    )));
+    rt.send(Command::SaveProject);
+    let archive = rt.poll().into_iter().find_map(|event| match event {
+        Event::ProjectSaved { bytes } => Some(bytes),
+        _ => None,
+    }).expect("saved .sb3");
+    rt.load_project_sync(&archive).unwrap();
+    assert_eq!(rt.eval_json("runtime.getTargetForStage().getSounds().map(sound => [sound.name, sound.sampleCount])").unwrap(),
+        json!([["recording1", 32]]));
 }
 
 #[test]
