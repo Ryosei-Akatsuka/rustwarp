@@ -1629,21 +1629,51 @@ async function runBatch3(baseUrl, browser) {
             // (repainted `quaternary`, `reference/scratch-blocks/core/field_dropdown.js:250-258`),
             // and the popup begins `PADDING_Y = 20` below the field plus the 8px arrow tip
             // (`core/dropdowndiv.js:70,89`). See `findSearchBand`.
+            //
+            // Measure the glyph *extent*, not the raw dark-pixel count: the blinking text caret is a
+            // 2px `#404040` bar (egui `text_selection::visuals::paint_text_cursor`) whose blink phase
+            // differs between the two captures, so a count difference alone can be as small as the
+            // caret and would make this flaky. Real text "arrow" at 13px spans ~30px across many
+            // columns, which the caret never does.
             let typedDarkPixels = 0;
+            let typedTextSpanPx = 0;
+            let typedTextColumns = 0;
             let searchBoxWhitePixels = 0;
             let searchBand = null;
             if (keyDdDiff.bbox) {
                 searchBand = findSearchBand(pngKeyDdTyped, keyDdDiff.bbox);
                 if (searchBand) {
                     searchBoxWhitePixels = scanRegion(pngKeyDdTyped, searchBand, (r, g, b) => luminance(r, g, b) > 220).matches;
-                    // Count NEW dark pixels that appeared after typing "arrow" so the caret,
-                    // placeholder or border can never satisfy the check.
-                    const darkBefore = scanRegion(pngKeyDdEmpty, searchBand, (r, g, b) => luminance(r, g, b) < 120).matches;
-                    const darkAfter = scanRegion(pngKeyDdTyped, searchBand, (r, g, b) => luminance(r, g, b) < 120).matches;
-                    typedDarkPixels = Math.max(0, darkAfter - darkBefore);
+                    const darkRuns = png => {
+                        const xs = [];
+                        for (let y = searchBand.y; y < searchBand.y + searchBand.h; y++) {
+                            for (let x = searchBand.x; x < searchBand.x + searchBand.w; x++) {
+                                const idx = (y * png.width + x) * 4;
+                                if (luminance(png.data[idx], png.data[idx + 1], png.data[idx + 2]) < 120) {
+                                    xs.push(x);
+                                }
+                            }
+                        }
+                        return xs;
+                    };
+                    // The empty, focused input contains only the blinking caret (a 2px vertical bar).
+                    // Exclude that column so neither caret blink phase can decide the result.
+                    const beforeXs = darkRuns(pngKeyDdEmpty);
+                    const caret =
+                        beforeXs.length > 0 && beforeXs.length <= 8
+                            ? [Math.min(...beforeXs), Math.max(...beforeXs)]
+                            : null;
+                    const afterXs = darkRuns(pngKeyDdTyped).filter(
+                        x => !caret || x < caret[0] || x > caret[1]
+                    );
+                    typedDarkPixels = afterXs.length;
+                    typedTextSpanPx = afterXs.length > 0 ? Math.max(...afterXs) - Math.min(...afterXs) + 1 : 0;
+                    typedTextColumns = new Set(afterXs).size;
                 }
             }
-            const typedTextVisible = searchBoxWhitePixels >= 100 && typedDarkPixels >= 20;
+            // "arrow" at 13px bold spans well over 20px across many columns; a caret never does.
+            const typedTextVisible =
+                searchBoxWhitePixels >= 100 && typedTextSpanPx >= 20 && typedTextColumns >= 10;
 
             // Press ArrowDown + Enter to select an option from filtered results ("up arrow" / "down arrow" / "right arrow" / "left arrow")
             await page.keyboard.press('ArrowDown');
@@ -1706,7 +1736,7 @@ async function runBatch3(baseUrl, browser) {
 
             const pass = typedTextVisible && arrowEnterSelected && varDropdownIsOrange && diag.pageErrors.length === 0;
             const reasons = [];
-            if (!typedTextVisible) reasons.push(`searchable dropdown typed text not visible (searchBand=${JSON.stringify(searchBand)}, whiteBgPx=${searchBoxWhitePixels}, newDarkPx=${typedDarkPixels})`);
+            if (!typedTextVisible) reasons.push(`searchable dropdown typed text not visible (searchBand=${JSON.stringify(searchBand)}, whiteBgPx=${searchBoxWhitePixels}, darkPx=${typedDarkPixels}, spanPx=${typedTextSpanPx}, cols=${typedTextColumns})`);
             if (!arrowEnterSelected) reasons.push(`ArrowDown+Enter did not select option (KEY_OPTION remained ${JSON.stringify(keyFieldAfter)})`);
             if (!varDropdownIsOrange) reasons.push(`non-shadow variable dropdown not orange (orangePx=${orangePx}, yellowPx=${yellowPx}, avgRgb=${JSON.stringify(ddAvgRgb)})`);
 
@@ -1721,6 +1751,8 @@ async function runBatch3(baseUrl, browser) {
                         searchBand,
                         searchBoxWhitePixels,
                         typedDarkPixels,
+                        typedTextSpanPx,
+                        typedTextColumns,
                         typedTextVisible,
                         keyFieldAfter,
                         arrowEnterSelected,
