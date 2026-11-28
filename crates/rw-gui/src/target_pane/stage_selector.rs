@@ -38,6 +38,30 @@ pub fn show(
             .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
             .is_some_and(|p| rect.contains(p));
 
+    let stage = stage_index.and_then(|idx| state.targets.get(idx));
+    let stage_id = stage.map(|s| s.id.clone());
+    let is_raised = state.dragging_block && !selected;
+    let raised_hovered = is_raised
+        && ui
+            .ctx()
+            .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
+            .is_some_and(|p| rect.contains(p));
+    let radius: f32 = if selected { 10.0 } else { 8.0 };
+    let top_corners = CornerRadius {
+        nw: radius as u8,
+        ne: radius as u8,
+        sw: 0,
+        se: 0,
+    };
+
+    // WP-3B: `.receivedBlocks` 250ms `0 0 10px #7fff1e` glow
+    // (scratch-gui components/stage-selector/stage-selector.css:111-119).
+    if let Some(sid) = stage_id.as_deref()
+        && let Some(alpha) = widgets::received_blocks_glow_alpha(ui.ctx(), sid)
+    {
+        widgets::paint_received_blocks_glow(ui.painter(), rect, top_corners, alpha);
+    }
+
     // 選択リング（box-shadow 0 0 0 4px）
     if selected {
         ui.painter().rect_filled(
@@ -52,22 +76,23 @@ pub fn show(
         );
     }
 
-    let border = if selected || hovered || asset_drop_hover {
+    let border = if selected || hovered || asset_drop_hover || raised_hovered {
         theme.looks_secondary
     } else {
         theme.ui_black_transparent
     };
-    let radius: f32 = if selected { 10.0 } else { 8.0 };
+    let card_bg = if is_raised {
+        // `.raised, .raised .header { background-color: $drop-highlight }`
+        // (scratch-gui components/stage-selector/stage-selector.css:102-105).
+        theme.drop_highlight
+    } else {
+        theme.ui_white
+    };
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect(
         rect,
-        CornerRadius {
-            nw: radius as u8,
-            ne: radius as u8,
-            sw: 0,
-            se: 0,
-        },
-        theme.ui_white,
+        top_corners,
+        card_bg,
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
@@ -80,6 +105,8 @@ pub fn show(
     );
     let header_bg = if selected {
         theme.looks_secondary
+    } else if is_raised {
+        theme.drop_highlight
     } else {
         theme.ui_white
     };
@@ -118,8 +145,6 @@ pub fn show(
     let mut y = header.bottom() + 4.0;
     let thumb_box =
         Rect::from_min_size(Pos2::new(rect.center().x - 32.0, y), Vec2::new(64.0, 48.0));
-    let stage = stage_index.and_then(|idx| state.targets.get(idx));
-    let stage_id = stage.map(|s| s.id.clone());
     let count = stage.map(|s| s.costumes.len()).unwrap_or(0);
     let source = stage.and_then(|s| thumbnails::source(state, &s.id, s.current_costume));
     if let Some(source) = source {
@@ -276,6 +301,7 @@ pub fn show(
                     method,
                     serde_json::json!([asset.index, stage_id]).to_string(),
                 ));
+                widgets::trigger_received_blocks_glow(ui.ctx(), stage_id);
                 DragAndDrop::clear_payload(ui.ctx());
                 widgets::clear_drag_preview(ui.ctx());
                 ui.ctx().request_repaint();

@@ -12,7 +12,18 @@ import {download, withExtension} from './download.js';
 import {connectEvents} from './events.js';
 import {extractProjectJson, tryFastLoadSb3} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
-import {createStorage, defaultProject, extractProjectIdFromLocation, initialProject, loadProjectId, loadProjectUrl, ProjectUnavailableLegalReasons, ProjectUnsharedError} from './projects.js';
+import {
+    createStorage,
+    defaultProject,
+    extractProjectIdFromLocation,
+    fetchFeaturedProjects,
+    initialProject,
+    loadProjectId,
+    loadProjectUrl,
+    parseRouteFromLocation,
+    ProjectUnavailableLegalReasons,
+    ProjectUnsharedError,
+} from './projects.js';
 import {installSecurityManager} from './security-manager.js';
 import {connectStage} from './stage.js';
 import {VideoProvider} from './video-provider.js';
@@ -89,7 +100,40 @@ export function createHost(editorCanvas) {
     let operations = Promise.resolve();
     let title = 'Project';
     let projectId = null;
+    let projectMeta = null;
     let projectGen = 0;
+
+    function normalizeProjectMeta(rawMeta) {
+        if (!rawMeta || typeof rawMeta !== 'object') return null;
+        const authorUsername = typeof rawMeta.author?.username === 'string' && rawMeta.author.username
+            ? rawMeta.author.username
+            : null;
+        const authorId = rawMeta.author?.id != null ? String(rawMeta.author.id) : null;
+        const authorThumbnail = authorId ? `https://trampoline.turbowarp.org/avatars/${authorId}` : null;
+        return {
+            title: typeof rawMeta.title === 'string' && rawMeta.title ? rawMeta.title : null,
+            authorUsername,
+            authorId,
+            authorThumbnail,
+            instructions: typeof rawMeta.instructions === 'string' ? rawMeta.instructions : '',
+            credits: typeof rawMeta.description === 'string' ? rawMeta.description : '',
+        };
+    }
+
+    function emitProjectMetadata(isDefault) {
+        const hasScratchId = Boolean(projectId && projectId !== '0');
+        const payload = {
+            title,
+            project_id: projectId,
+            author_username: hasScratchId ? (projectMeta?.authorUsername ?? null) : null,
+            author_id: hasScratchId ? (projectMeta?.authorId ?? null) : null,
+            author_thumbnail: hasScratchId ? (projectMeta?.authorThumbnail ?? null) : null,
+            instructions: hasScratchId ? (projectMeta?.instructions ?? '') : '',
+            credits: hasScratchId ? (projectMeta?.credits ?? '') : '',
+        };
+        if (typeof isDefault === 'boolean') payload.is_default = isDefault;
+        emit('projectMetadata', payload);
+    }
 
     function emit(type, data) {
         const wasEmpty = events.length === 0 && binaryEvents.length === 0;
@@ -204,6 +248,13 @@ export function createHost(editorCanvas) {
     vm.setCompatibilityMode(true);
     vm.runtime.cloudOptions.limit = Infinity;
     vm.attachStorage(createStorage());
+    // WP-11: Expose Scratch.gui stub for unsandboxed extensions (scratch-gui lib/tw-extension-gui-api.js:8-39).
+    vm.on('CREATE_UNSANDBOXED_EXTENSION_API', Scratch => {
+        Scratch.gui = {
+            getBlockly: () => Promise.reject(new Error('RustWarp does not use DOM ScratchBlocks')),
+            getBlocklyEagerly: () => Promise.reject(new Error('RustWarp does not use DOM ScratchBlocks')),
+        };
+    });
 
     const canvas = document.getElementById('stage-canvas');
     let renderer = new Renderer(canvas, -240, 240, -180, 180);
@@ -378,10 +429,61 @@ export function createHost(editorCanvas) {
         truthyParam('player')
     );
     const isFullscreenInit = isFullscreenRoute;
+    const urlProjectTitle = !isPixelTest && urlParams.get('project_title') ? urlParams.get('project_title') : null;
     const forcedWarpTimer = !isPixelTest && (urlParams.has('stuck') || urlParams.has('warp_timer'));
     let awaitingFullscreenExit = isFullscreenInit;
     let playerOnly = isPlayerOnly;
     let inEditor = !isPlayerOnly;
+    let isFullscreenState = isFullscreenInit;
+    let applyingPopstate = false;
+    let lastRoutedHash = location.hash;
+
+    const buildRouteUrl = ({pid, isPlayer, isFullscreen}) => {
+        const cleanId = pid && pid !== '0' ? pid : null;
+        const hashQueryIndex = location.hash.indexOf('?');
+        const hashQuery = hashQueryIndex >= 0 ? location.hash.slice(hashQueryIndex) : '';
+        const hasPlayerQuery = truthyParam('player');
+        let nextHash = '';
+        if (isFullscreen) {
+            nextHash = cleanId ? `#${cleanId}/fullscreen` : '#fullscreen';
+        } else if (isPlayer) {
+            if (cleanId) {
+                nextHash = hasPlayerQuery ? `#${cleanId}` : `#player/${cleanId}`;
+            } else {
+                nextHash = hasPlayerQuery ? '' : '#player';
+            }
+        } else if (cleanId) {
+            nextHash = hasPlayerQuery ? `#${cleanId}/editor` : `#${cleanId}`;
+        } else {
+            nextHash = hasPlayerQuery ? '#editor' : '';
+        }
+        if (hashQuery) {
+            nextHash = `${nextHash || '#'}${hashQuery}`;
+        }
+        return `${location.pathname}${location.search}${nextHash}`;
+    };
+
+    const syncHistoryUrl = () => {
+        if (isEmbedded || isPixelTest || applyingPopstate || typeof history?.pushState !== 'function') return;
+        const nextUrl = buildRouteUrl({
+            pid: projectId,
+            isPlayer: playerOnly,
+            isFullscreen: isFullscreenState,
+        });
+        const currentUrl = `${location.pathname}${location.search}${location.hash}`;
+        if (nextUrl !== currentUrl) {
+            try {
+                history.pushState(
+                    {playerOnly, fullscreen: isFullscreenState, projectId},
+                    '',
+                    nextUrl,
+                );
+                lastRoutedHash = location.hash;
+            } catch {
+                // Ignore history restrictions in opaque/sandboxed origins.
+            }
+        }
+    };
     const RTL_LOCALES = new Set(['ar', 'ckb', 'fa', 'he', 'ug', 'ur']);
     const syncDocumentDir = locale => {
         const base = String(locale || 'en').split('-')[0].toLowerCase();
@@ -572,15 +674,16 @@ export function createHost(editorCanvas) {
             if (fastStatus !== 'loaded') {
                 await vm.loadProject(data);
             }
-            title = nextTitle;
+            const normalizedMeta = nextId && nextId !== '0' ? normalizeProjectMeta(opts.meta) : null;
+            projectMeta = normalizedMeta;
+            const resolvedTitle = (!opts.explicitTitle && !urlProjectTitle && normalizedMeta?.title)
+                ? normalizedMeta.title
+                : (urlProjectTitle && !opts.explicitTitle && nextTitle === 'Project' ? urlProjectTitle : nextTitle);
+            title = resolvedTitle;
             projectId = nextId;
             projectChanged = false;
             editor.projectLoaded();
-            emit('projectMetadata', {
-                title,
-                project_id: projectId,
-                is_default: !opts.explicitTitle && nextTitle === 'Project',
-            });
+            emitProjectMetadata(!opts.explicitTitle && resolvedTitle === 'Project' && !normalizedMeta?.title);
             renderer.draw();
             await renderer._rwWaitHydratingSkins?.();
             renderer.draw();
@@ -618,8 +721,9 @@ export function createHost(editorCanvas) {
                 } catch {}
                 title = 'Project';
                 projectId = null;
+                projectMeta = null;
                 projectChanged = false;
-                emit('projectMetadata', {title, project_id: projectId, is_default: true});
+                emitProjectMetadata(true);
             }
             emit('projectLoadError', {message: String(error?.message || error)});
         } finally {
@@ -692,7 +796,7 @@ export function createHost(editorCanvas) {
         const nextTitle = handle.name?.replace(/\.sb3$/i, '') || title;
         if (nextTitle && nextTitle !== title) {
             title = nextTitle;
-            emit('projectMetadata', {title, project_id: projectId, is_default: false});
+            emitProjectMetadata(false);
         }
         emitFsAccess();
     }
@@ -781,6 +885,7 @@ export function createHost(editorCanvas) {
                 // `warpTimer` disabled until fullscreen is exited into the editor.
                 return;
             }
+            const changedMode = inEditor !== ed;
             inEditor = ed;
             playerOnly = !ed;
             vm.setInEditor(ed);
@@ -788,6 +893,37 @@ export function createHost(editorCanvas) {
             window.rustwarpHost?.addons?.setEditorMode?.(ed);
             if (ed) {
                 editor.markEnteredEditor();
+            }
+            if (changedMode) {
+                syncHistoryUrl();
+            }
+        },
+        'tw.syncRoute': (nextPlayerOnly, nextFullscreen) => {
+            const nextPlayer = Boolean(nextPlayerOnly);
+            const nextFs = Boolean(nextFullscreen);
+            const changed = nextPlayer !== playerOnly || nextFs !== isFullscreenState;
+            playerOnly = nextPlayer;
+            inEditor = !nextPlayer;
+            isFullscreenState = nextFs;
+            if (changed) {
+                syncHistoryUrl();
+            }
+        },
+        'tw.fetchFeaturedProjects': async (studioId = '27205657', offset = 0) => {
+            const safeOffset = Math.max(0, Math.floor(Number(offset) || 0));
+            try {
+                const projects = await fetchFeaturedProjects(studioId, safeOffset);
+                emit('featuredProjectsLoaded', {
+                    projects,
+                    offset: safeOffset,
+                    done: projects.length < 40,
+                });
+            } catch {
+                emit('featuredProjectsLoaded', {
+                    projects: [],
+                    offset: safeOffset,
+                    done: true,
+                });
             }
         },
         'tw.securityManagerResponse': (id, allowed, unsandboxed) =>
@@ -1109,8 +1245,25 @@ export function createHost(editorCanvas) {
         },
         loadProjectId: async ({id}) => {
             clearFileHandle();
+            const normalizedId = scratchId(id);
+            let fetchedMeta = null;
+            let loadFinished = false;
+            const onMeta = rawMeta => {
+                fetchedMeta = rawMeta;
+                if (loadFinished && normalizedId && projectId === normalizedId) {
+                    const nextMeta = normalizeProjectMeta(rawMeta);
+                    projectMeta = nextMeta;
+                    if (!urlProjectTitle && nextMeta?.title) {
+                        title = nextMeta.title;
+                    }
+                    emitProjectMetadata(false);
+                }
+            };
             try {
-                return await loadProject(await loadProjectId(id), 'Project', scratchId(id));
+                const data = await loadProjectId(id, onMeta);
+                await loadProject(data, 'Project', normalizedId, {meta: fetchedMeta});
+                loadFinished = true;
+                syncHistoryUrl();
             } catch (error) {
                 if (handleStructuredProjectError(error)) return;
                 throw error;
@@ -1221,7 +1374,8 @@ export function createHost(editorCanvas) {
             onEvents?.();
         },
         resyncState() {
-            emit('projectMetadata', {title, project_id: projectId});
+            emitProjectMetadata();
+            emit('hasCloudVariablesChanged', {has_cloud_variables: Boolean(vm.runtime.hasCloudData?.())});
             vm.emitTargetsUpdate?.(false);
             vm.emitWorkspaceUpdate?.();
             emit('framerateChanged', {fps: vm.runtime.frameLoop?.framerate ?? 30});
@@ -1278,10 +1432,45 @@ export function createHost(editorCanvas) {
     return {
         vm,
         start() {
+            const loadByIdWithMeta = async (rawInput, nextId, {updateHistory = false} = {}) => {
+                let fetchedMeta = null;
+                let loadFinished = false;
+                const onMeta = rawMeta => {
+                    fetchedMeta = rawMeta;
+                    if (loadFinished && nextId && projectId === nextId) {
+                        const nextMeta = normalizeProjectMeta(rawMeta);
+                        projectMeta = nextMeta;
+                        if (!urlProjectTitle && nextMeta?.title) {
+                            title = nextMeta.title;
+                        }
+                        emitProjectMetadata(false);
+                    }
+                };
+                const data = await loadProjectId(rawInput, onMeta);
+                await loadProject(data, 'Project', nextId, {meta: fetchedMeta});
+                loadFinished = true;
+                if (updateHistory) syncHistoryUrl();
+            };
+
             const initial = enqueue(async () => {
+                const initialId = urlParams.has('project_url') ? null : extractProjectIdFromLocation();
+                let fetchedMeta = null;
+                let loadFinished = false;
+                const onMeta = rawMeta => {
+                    fetchedMeta = rawMeta;
+                    if (loadFinished && initialId && projectId === initialId) {
+                        const nextMeta = normalizeProjectMeta(rawMeta);
+                        projectMeta = nextMeta;
+                        if (!urlProjectTitle && nextMeta?.title) {
+                            title = nextMeta.title;
+                        }
+                        emitProjectMetadata(false);
+                    }
+                };
                 try {
-                    await loadProject(await initialProject(), 'Project',
-                        urlParams.has('project_url') ? null : extractProjectIdFromLocation());
+                    const data = await initialProject(onMeta);
+                    await loadProject(data, 'Project', initialId, {meta: fetchedMeta});
+                    loadFinished = true;
                     if (isEmbedded && truthyParam('autoplay')) {
                         vm.greenFlag();
                     }
@@ -1293,18 +1482,45 @@ export function createHost(editorCanvas) {
                     throw error;
                 }
             }, 'Load initial project');
-            window.addEventListener('hashchange', () => {
-                const nextId = extractProjectIdFromLocation();
-                if (nextId && /^#\d+(?:\?|\/|$)/.test(location.hash)) {
+
+            const applyBrowserRoute = () => {
+                if (isEmbedded || isPixelTest) return;
+                lastRoutedHash = location.hash;
+                const route = parseRouteFromLocation();
+                applyingPopstate = true;
+                try {
+                    playerOnly = route.playerOnly;
+                    inEditor = !route.playerOnly;
+                    isFullscreenState = route.fullscreen;
+                    vm.setInEditor(inEditor);
+                    vm.setCompilerOptions({warpTimer: inEditor || forcedWarpTimer});
+                    window.rustwarpHost?.addons?.setEditorMode?.(inEditor);
+                    if (inEditor) editor.markEnteredEditor();
+                    emit('routeChanged', {
+                        player_only: route.playerOnly,
+                        fullscreen: route.fullscreen,
+                        project_id: route.projectId,
+                    });
+                } finally {
+                    applyingPopstate = false;
+                }
+                if (route.projectId && route.projectId !== projectId) {
+                    const hashQuery = location.hash.includes('?') ? location.hash.slice(location.hash.indexOf('?')) : '';
                     enqueue(async () => {
                         try {
-                            await loadProject(await loadProjectId(location.hash), 'Project', nextId);
+                            await loadByIdWithMeta(`${route.projectId}${hashQuery}`, route.projectId);
                         } catch (error) {
                             if (handleStructuredProjectError(error)) return;
                             throw error;
                         }
                     }, 'Load project ID');
                 }
+            };
+
+            window.addEventListener('popstate', applyBrowserRoute);
+            window.addEventListener('hashchange', () => {
+                if (location.hash === lastRoutedHash) return;
+                applyBrowserRoute();
             });
             return initial;
         },
