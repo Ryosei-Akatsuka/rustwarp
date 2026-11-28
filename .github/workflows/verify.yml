@@ -14,6 +14,11 @@ on:
         type: boolean
         required: false
         default: true
+      save_screenshots:
+        description: "Save batch verify screenshots as artifacts (debugging)"
+        type: boolean
+        required: false
+        default: false
 
 concurrency:
   group: verify-${{ github.event_name }}-${{ github.ref }}
@@ -158,11 +163,15 @@ jobs:
               continue
             fi
             echo "::group::verify_batches --suite=$s"
+            SHOT_FLAG="--no-screenshots"
+            if [ "${{ inputs.save_screenshots }}" = "true" ]; then
+              SHOT_FLAG=""
+            fi
             node tools/verify/verify_batches.mjs \
               --suite="$s" \
               --build="${RUSTWARP_BUILD_DIR}" \
               --out="tools/verify/out/batches/${s}.json" \
-              --no-screenshots || FAILED=1
+              $SHOT_FLAG || FAILED=1
             echo "::endgroup::"
           done
           exit "$FAILED"
