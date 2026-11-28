@@ -1,4 +1,13 @@
-import init, {restart_addons, restart_ui, start, start_addons} from './pkg/rw_app.js';
+import init, {
+    has_locale_pack,
+    install_locale_pack,
+    install_paint_font,
+    restart_addons,
+    restart_ui,
+    start,
+    start_addons,
+    vm_locale_messages_json,
+} from './pkg/rw_app.js';
 import wasmGzUrl from './pkg/rw_app_bg.wasm.gz';
 import wasmUrl from './pkg/rw_app_bg.wasm';
 import {createHost} from './host.js';
@@ -760,9 +769,16 @@ async function main() {
             restartingUi = false;
         }
     }, false);
+    const wasmAssetsApi = {
+        install_locale_pack,
+        has_locale_pack,
+        install_paint_font,
+        vm_locale_messages_json,
+    };
     if (isAddonsPage) {
         document.title = 'Addon Settings - RustWarp';
         await wasmReady;
+        await window.rustwarpExternalAssets?.ensureInitialLocaleLoaded?.(wasmAssetsApi);
         await start_addons(canvas.id);
         return;
     }
@@ -777,7 +793,9 @@ async function main() {
     addons.installAddons?.(host.vm, window.rustwarpHost);
 
     await wasmReady;
+    await window.rustwarpExternalAssets?.ensureInitialLocaleLoaded?.(wasmAssetsApi);
     await start(canvas.id);
+    window.rustwarpExternalAssets?.preloadPaintFonts?.(wasmAssetsApi);
     await host.start();
 }
 

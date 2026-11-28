@@ -287,9 +287,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     "tw.customExtensionModal.unsandboxedWarning1",
                                     "Loading extensions without the sandbox is dangerous and should not be enabled if you don't know what you're doing.",
                                 ),
-                                rw_i18n::t(
+                                rw_i18n::t_args(
                                     "tw.customExtensionModal.unsandboxedWarning2",
-                                    "Unsandboxed extensions can corrupt your project, delete your settings, phish for passwords, and other bad things. The TurboWarp developers are not responsible for any resulting issues.",
+                                    "Unsandboxed extensions can corrupt your project, delete your settings, phish for passwords, and other bad things. The {APP_NAME} developers are not responsible for any resulting issues.",
+                                    &[("APP_NAME", "RustWarp")],
                                 )
                             );
                             y += warning_box(ui, content, y, &text, &pal, true);
@@ -328,9 +329,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     "tw.customExtensionModal.unsandboxedWarning1",
                                     "Loading extensions without the sandbox is dangerous and should not be enabled if you don't know what you're doing.",
                                 ),
-                                rw_i18n::t(
+                                rw_i18n::t_args(
                                     "tw.customExtensionModal.unsandboxedWarning2",
-                                    "Unsandboxed extensions can corrupt your project, delete your settings, phish for passwords, and other bad things. The TurboWarp developers are not responsible for any resulting issues.",
+                                    "Unsandboxed extensions can corrupt your project, delete your settings, phish for passwords, and other bad things. The {APP_NAME} developers are not responsible for any resulting issues.",
+                                    &[("APP_NAME", "RustWarp")],
                                 )
                             );
                             y += warning_box(ui, content, y, &text, &pal, true);

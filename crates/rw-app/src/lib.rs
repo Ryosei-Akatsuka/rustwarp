@@ -31,6 +31,8 @@ use rw_theme::{
 #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
 mod pixel_test;
 mod url_params;
+#[cfg(target_arch = "wasm32")]
+mod web_assets;
 
 use rw_gui::asset_list::{self, AssetKind};
 use rw_gui::backpack::{self, Backpack, Kind as BackpackKind};
@@ -110,6 +112,8 @@ pub struct RustWarpApp {
 impl RustWarpApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        #[cfg(target_arch = "wasm32")]
+        web_assets::register_repaint_ctx(cc.egui_ctx.clone());
         let locale = rw_i18n::detect_locale();
         rw_i18n::init_locale(locale);
         rw_theme::text::set_rtl(rw_i18n::is_rtl());
@@ -725,6 +729,10 @@ impl eframe::App for RustWarpApp {
             self.apply_theme(&ctx, prefs);
         }
         self.apply_appearance(&ctx);
+        #[cfg(target_arch = "wasm32")]
+        if web_assets::take_locale_installed() && self.state.is_default_title {
+            self.state.project_title = rw_i18n::t("tw.gui.defaultProjectTitle", "Project");
+        }
         #[cfg(target_arch = "wasm32")]
         if !self.state.embedded {
             let title_key = (
@@ -3771,6 +3779,7 @@ struct AddonsPageApp {
 impl AddonsPageApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
+        web_assets::register_repaint_ctx(cc.egui_ctx.clone());
         let locale = rw_i18n::detect_locale();
         rw_i18n::init_locale(locale);
         rw_theme::text::set_rtl(rw_i18n::is_rtl());

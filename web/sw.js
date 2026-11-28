@@ -9,7 +9,7 @@ const SHELL_CACHE = 'rustwarp-shell-v1';
 const MD5_ASSET_CACHE = 'rustwarp-md5-assets-v1';
 const KEEP_CACHES = new Set([STATIC_CACHE, SHELL_CACHE, MD5_ASSET_CACHE]);
 
-const HASHED_ASSET_RE = /\/(?:(?:main|early-preload|rw_app_bg)\.[0-9a-f]{8,}\.(?:js|css|wasm\.gz|wasm)|[0-9a-f]{16,}\.(?:wasm|png|svg|gif|mp3|wav|woff2?))$/i;
+const HASHED_ASSET_RE = /\/(?:(?:main|early-preload|external-assets|rw_app_bg)\.[0-9a-f]{8,}\.(?:js|css|wasm\.gz|wasm)|[0-9a-f]{16,}\.(?:wasm|png|svg|gif|mp3|wav|woff2?))$/i;
 const SHELL_PATH_RE = /^\/(?:|index\.html|addons\.html|embed\.html|editor\.html|fullscreen\.html|favicon\.ico|og-card\.png)$/i;
 const SCRATCH_MD5_ASSET_RE = /^https:\/\/assets\.scratch\.mit\.edu\/internalapi\/asset\/[0-9a-f]{32}\.[a-z0-9]+\/get\/$/i;
 

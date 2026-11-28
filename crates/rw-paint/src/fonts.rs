@@ -1,6 +1,7 @@
 use std::{
+    collections::HashMap,
     io::{Cursor, Read},
-    sync::{Arc, OnceLock},
+    sync::{Arc, OnceLock, RwLock},
 };
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -54,6 +55,17 @@ pub(crate) fn primary_family_name(family: &str) -> &str {
         .trim_matches(|ch| ch == '"' || ch == '\'')
 }
 
+const BUILTIN_FONT_FILENAMES: [&str; 7] = [
+    "NotoSans-Medium.ttf",
+    "SourceSerifPro-Regular.ttf",
+    "handlee-regular.ttf",
+    "Knewave.ttf",
+    "Griffy-Regular.ttf",
+    "Grand9K-Pixel.ttf",
+    "ScratchSavers_b2.ttf",
+];
+
+#[cfg(not(target_arch = "wasm32"))]
 const FONT_FILES: [&[u8]; 7] = [
     include_bytes!("../assets/fonts/NotoSans-Medium.ttf"),
     include_bytes!("../assets/fonts/SourceSerifPro-Regular.ttf"),
@@ -63,6 +75,102 @@ const FONT_FILES: [&[u8]; 7] = [
     include_bytes!("../assets/fonts/Grand9K-Pixel.ttf"),
     include_bytes!("../assets/fonts/ScratchSavers_b2.ttf"),
 ];
+
+fn builtin_font_index(name: &str) -> Option<usize> {
+    let trimmed = name.trim();
+    FAMILIES
+        .iter()
+        .position(|f| f.eq_ignore_ascii_case(trimmed))
+        .or_else(|| {
+            BUILTIN_FONT_FILENAMES.iter().position(|file| {
+                file.eq_ignore_ascii_case(trimmed)
+                    || file
+                        .strip_suffix(".ttf")
+                        .is_some_and(|stem| stem.eq_ignore_ascii_case(trimmed))
+            })
+        })
+}
+
+struct RuntimeFontStore {
+    builtins: [Option<Arc<Vec<u8>>>; 7],
+    extras: HashMap<String, Arc<Vec<u8>>>,
+    generation: u64,
+    #[cfg(target_arch = "wasm32")]
+    cached_fonts: Option<(u64, Arc<Fonts>)>,
+}
+
+impl Default for RuntimeFontStore {
+    fn default() -> Self {
+        Self {
+            builtins: Default::default(),
+            extras: HashMap::new(),
+            generation: 0,
+            #[cfg(target_arch = "wasm32")]
+            cached_fonts: None,
+        }
+    }
+}
+
+fn runtime_fonts() -> &'static RwLock<RuntimeFontStore> {
+    static STORE: OnceLock<RwLock<RuntimeFontStore>> = OnceLock::new();
+    STORE.get_or_init(|| RwLock::new(RuntimeFontStore::default()))
+}
+
+/// Registers font bytes at runtime (used on `wasm32` where the 7 built-in costume
+/// `.ttf` fonts are externalized out of `.wasm` and fetched in the background).
+/// `name` may be a Scratch family name (`"Sans Serif"`), filename (`"NotoSans-Medium.ttf"`),
+/// stem (`"NotoSans-Medium"`), or a custom font key.
+pub fn install_paint_font(name: &str, bytes: Vec<u8>) {
+    if bytes.is_empty() {
+        return;
+    }
+    let idx = builtin_font_index(name);
+    #[cfg(target_arch = "wasm32")]
+    if let Some(i) = idx {
+        crate::text_raster::register_web_font(FAMILIES[i], &bytes);
+    }
+    let data = Arc::new(bytes);
+    let mut store = runtime_fonts()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(i) = idx {
+        store.builtins[i] = Some(data);
+    } else {
+        let key = name.trim().to_ascii_lowercase();
+        if !key.is_empty() {
+            store.extras.insert(key, data);
+        }
+    }
+    store.generation = store.generation.wrapping_add(1);
+    #[cfg(target_arch = "wasm32")]
+    {
+        store.cached_fonts = None;
+    }
+}
+
+/// Returns registered bytes for `name` (or the embedded built-in bytes on native).
+pub fn paint_font_bytes(name: &str) -> Option<Vec<u8>> {
+    let idx = builtin_font_index(name);
+    {
+        let store = runtime_fonts()
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(i) = idx
+            && let Some(data) = &store.builtins[i]
+        {
+            return Some((**data).clone());
+        }
+        let key = name.trim().to_ascii_lowercase();
+        if let Some(data) = store.extras.get(&key) {
+            return Some((**data).clone());
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(i) = idx {
+        return Some(FONT_FILES[i].to_vec());
+    }
+    None
+}
 
 /// Decompress WOFF2 (`wOF2`) or WOFF1 (`wOFF`) font data into raw SFNT (TTF/OTF) bytes for `usvg::fontdb`.
 /// Returns raw TTF/OTF/TTC bytes unchanged.
@@ -180,7 +288,9 @@ fn decode_woff1(bytes: &[u8]) -> Option<Vec<u8>> {
 
 struct Fonts {
     database: Arc<usvg::fontdb::Database>,
-    ids: [usvg::fontdb::ID; 7],
+    ids: [Option<usvg::fontdb::ID>; 7],
+    #[cfg(target_arch = "wasm32")]
+    generation: u64,
 }
 
 #[derive(Default)]
@@ -189,11 +299,20 @@ pub(crate) struct ProjectFonts {
     system_families: Vec<String>,
     data: Vec<(String, usvg::fontdb::ID)>,
     database: Option<Arc<usvg::fontdb::Database>>,
+    #[cfg(target_arch = "wasm32")]
+    custom_sfnt: Vec<(String, Option<String>, Arc<dyn AsRef<[u8]> + Send + Sync>)>,
+    #[cfg(target_arch = "wasm32")]
+    builtin_generation: u64,
 }
 
 impl ProjectFonts {
     pub fn new(fonts: &[CostumeFont]) -> Self {
         let mut result = Self::default();
+        let builtin_fonts = builtin();
+        #[cfg(target_arch = "wasm32")]
+        {
+            result.builtin_generation = builtin_fonts.generation;
+        }
         for font in fonts {
             result
                 .options
@@ -213,19 +332,29 @@ impl ProjectFonts {
                     }
                 }
                 if let Some(sfnt) = decode_font_bytes(&raw_bytes) {
+                    let sfnt: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(sfnt);
                     let database = result
                         .database
-                        .get_or_insert_with(|| builtin().database.clone());
+                        .get_or_insert_with(|| builtin_fonts.database.clone());
                     if let Some(id) = Arc::make_mut(database)
-                        .load_font_source(usvg::fontdb::Source::Binary(Arc::new(sfnt)))
+                        .load_font_source(usvg::fontdb::Source::Binary(Arc::clone(&sfnt)))
                         .first()
                         .copied()
                     {
                         result.data.push((font.name.clone(), id));
                         let primary = primary_family_name(&font.family);
-                        if !primary.is_empty() && !primary.eq_ignore_ascii_case(&font.name) {
+                        let primary_opt = if !primary.is_empty()
+                            && !primary.eq_ignore_ascii_case(&font.name)
+                        {
                             result.data.push((primary.to_owned(), id));
-                        }
+                            Some(primary.to_owned())
+                        } else {
+                            None
+                        };
+                        #[cfg(target_arch = "wasm32")]
+                        result.custom_sfnt.push((font.name.clone(), primary_opt, sfnt));
+                        #[cfg(not(target_arch = "wasm32"))]
+                        let _ = primary_opt;
                     }
                 }
             } else {
@@ -254,25 +383,75 @@ impl ProjectFonts {
     }
 }
 
-fn builtin() -> &'static Fonts {
-    static FONTS: OnceLock<Fonts> = OnceLock::new();
-    FONTS.get_or_init(|| {
-        use usvg::fontdb::{Database, ID, Source};
+#[cfg(any(target_arch = "wasm32", test))]
+fn build_fonts_from_slots(
+    slots: &[Option<Arc<Vec<u8>>>; 7],
+    #[cfg(target_arch = "wasm32")] generation: u64,
+) -> Fonts {
+    use usvg::fontdb::{Database, Source};
+    let mut database = Database::new();
+    let ids = std::array::from_fn(|i| {
+        let bytes = slots[i].as_ref()?;
+        let sfnt = decode_font_bytes(bytes)?;
+        database
+            .load_font_source(Source::Binary(Arc::new(sfnt)))
+            .first()
+            .copied()
+    });
+    database.set_sans_serif_family("Noto Sans");
+    database.set_serif_family("Source Serif Pro");
+    Fonts {
+        database: Arc::new(database),
+        ids,
+        #[cfg(target_arch = "wasm32")]
+        generation,
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn builtin() -> Arc<Fonts> {
+    static FONTS: OnceLock<Arc<Fonts>> = OnceLock::new();
+    Arc::clone(FONTS.get_or_init(|| {
+        use usvg::fontdb::{Database, Source};
         let mut database = Database::new();
         let ids = FONT_FILES.map(|bytes| {
             database
                 .load_font_source(Source::Binary(Arc::new(bytes)))
                 .first()
                 .copied()
-                .unwrap_or_else(ID::dummy)
         });
         database.set_sans_serif_family("Noto Sans");
         database.set_serif_family("Source Serif Pro");
-        Fonts {
+        Arc::new(Fonts {
             database: Arc::new(database),
             ids,
+        })
+    }))
+}
+
+#[cfg(target_arch = "wasm32")]
+fn builtin() -> Arc<Fonts> {
+    {
+        let store = runtime_fonts()
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some((cached_gen, ref cached)) = store.cached_fonts
+            && cached_gen == store.generation
+        {
+            return Arc::clone(cached);
         }
-    })
+    }
+    let mut store = runtime_fonts()
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((cached_gen, ref cached)) = store.cached_fonts
+        && cached_gen == store.generation
+    {
+        return Arc::clone(cached);
+    }
+    let built = Arc::new(build_fonts_from_slots(&store.builtins, store.generation));
+    store.cached_fonts = Some((store.generation, Arc::clone(&built)));
+    built
 }
 
 #[allow(dead_code)]
@@ -285,13 +464,46 @@ pub(crate) fn svg_options_with_crisp(
     crisp: bool,
 ) -> usvg::Options<'static> {
     let fonts = builtin();
-    let custom_ids = project.data.clone();
-    let mut options = usvg::Options {
-        font_family: FAMILIES[0].into(),
-        fontdb: project
+    #[cfg(target_arch = "wasm32")]
+    let (fontdb, custom_ids) = if !project.custom_sfnt.is_empty()
+        && project.builtin_generation != fonts.generation
+    {
+        let mut db = (*fonts.database).clone();
+        let mut ids = Vec::with_capacity(project.data.len());
+        for (name, primary, sfnt) in &project.custom_sfnt {
+            if let Some(id) = db
+                .load_font_source(usvg::fontdb::Source::Binary(Arc::clone(sfnt)))
+                .first()
+                .copied()
+            {
+                ids.push((name.clone(), id));
+                if let Some(p) = primary {
+                    ids.push((p.clone(), id));
+                }
+            }
+        }
+        (Arc::new(db), ids)
+    } else {
+        (
+            project
+                .database
+                .clone()
+                .unwrap_or_else(|| fonts.database.clone()),
+            project.data.clone(),
+        )
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let (fontdb, custom_ids) = (
+        project
             .database
             .clone()
             .unwrap_or_else(|| fonts.database.clone()),
+        project.data.clone(),
+    );
+    let builtin_ids = fonts.ids;
+    let mut options = usvg::Options {
+        font_family: FAMILIES[0].into(),
+        fontdb,
         font_resolver: usvg::FontResolver {
             select_font: Box::new(move |font, database| {
                 for family in font.families() {
@@ -312,11 +524,15 @@ pub(crate) fn svg_options_with_crisp(
                         usvg::FontFamily::Serif => Some(1),
                         _ => None,
                     };
-                    if let Some(index) = index {
-                        return Some(fonts.ids[index]);
+                    if let Some(index) = index
+                        && let Some(id) = builtin_ids[index]
+                    {
+                        return Some(id);
                     }
                 }
-                usvg::FontResolver::default_font_selector()(font, database).or(Some(fonts.ids[0]))
+                usvg::FontResolver::default_font_selector()(font, database)
+                    .or(builtin_ids[0])
+                    .or_else(|| builtin_ids.iter().flatten().next().copied())
             }),
             ..Default::default()
         },
@@ -380,5 +596,33 @@ mod tests {
         let mut db = usvg::fontdb::Database::new();
         let ids = db.load_font_source(usvg::fontdb::Source::Binary(Arc::new(ttf)));
         assert!(!ids.is_empty());
+    }
+
+    #[test]
+    fn runtime_paint_font_registration_and_slots_fallback() {
+        // Custom font name registers and retrieves cleanly.
+        let dummy_custom = b"custom-test-font-bytes".to_vec();
+        install_paint_font("TestCustomFont", dummy_custom.clone());
+        assert_eq!(paint_font_bytes("TestCustomFont"), Some(dummy_custom.clone()));
+        assert_eq!(paint_font_bytes("testcustomfont"), Some(dummy_custom));
+        assert_eq!(paint_font_bytes("DefinitelyMissingFont"), None);
+
+        // Built-in lookup accepts family name, filename, and stem.
+        assert_eq!(builtin_font_index("Sans Serif"), Some(0));
+        assert_eq!(builtin_font_index("NotoSans-Medium.ttf"), Some(0));
+        assert_eq!(builtin_font_index("NotoSans-Medium"), Some(0));
+        assert_eq!(builtin_font_index("Grand9K-Pixel.ttf"), Some(5));
+        assert_eq!(builtin_font_index("Scratch"), Some(6));
+
+        // Empty runtime slots build gracefully (no panics) and loaded slot populates its ID.
+        let mut slots: [Option<Arc<Vec<u8>>>; 7] = Default::default();
+        let empty = build_fonts_from_slots(&slots);
+        assert!(empty.ids.iter().all(Option::is_none));
+
+        let pixel_bytes = paint_font_bytes("Pixel").expect("native Pixel font bytes");
+        slots[5] = Some(Arc::new(pixel_bytes));
+        let partial = build_fonts_from_slots(&slots);
+        assert!(partial.ids[5].is_some());
+        assert!(partial.ids[0].is_none());
     }
 }

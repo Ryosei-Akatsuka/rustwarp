@@ -13,6 +13,20 @@ const STATIC_ASSETS = [
     ['og-card.png', path.join(__dirname, 'og-card.png')],
 ];
 
+const I18N_DATA_DIR = path.resolve(__dirname, '..', 'crates', 'rw-i18n', 'data');
+const PAINT_FONTS_DIR = path.resolve(__dirname, '..', 'crates', 'rw-paint', 'assets', 'fonts');
+
+function packLocaleBundle(slug) {
+    const gui = fs.readFileSync(path.join(I18N_DATA_DIR, 'gui', `${slug}.bin`));
+    const blocks = fs.readFileSync(path.join(I18N_DATA_DIR, 'blocks', `${slug}.bin`));
+    const addons = fs.readFileSync(path.join(I18N_DATA_DIR, 'addons', `${slug}.bin`));
+    const header = Buffer.alloc(12);
+    header.writeUInt32LE(gui.length, 0);
+    header.writeUInt32LE(blocks.length, 4);
+    header.writeUInt32LE(addons.length, 8);
+    return Buffer.concat([header, gui, blocks, addons]);
+}
+
 class EmitStaticAssetsPlugin {
     apply(compiler) {
         compiler.hooks.thisCompilation.tap('EmitStaticAssetsPlugin', compilation => {
@@ -22,6 +36,26 @@ class EmitStaticAssetsPlugin {
                     for (const [assetName, filePath] of STATIC_ASSETS) {
                         if (fs.existsSync(filePath)) {
                             compilation.emitAsset(assetName, new RawSource(fs.readFileSync(filePath)));
+                        }
+                    }
+                    const guiDir = path.join(I18N_DATA_DIR, 'gui');
+                    if (fs.existsSync(guiDir)) {
+                        for (const entry of fs.readdirSync(guiDir)) {
+                            if (!entry.endsWith('.bin') || entry === 'keys.bin' || entry === 'en.bin') continue;
+                            const slug = entry.slice(0, -4);
+                            compilation.emitAsset(
+                                `static/i18n/${slug}.rwi18n`,
+                                new RawSource(packLocaleBundle(slug)),
+                            );
+                        }
+                    }
+                    if (fs.existsSync(PAINT_FONTS_DIR)) {
+                        for (const entry of fs.readdirSync(PAINT_FONTS_DIR)) {
+                            if (!entry.endsWith('.ttf')) continue;
+                            compilation.emitAsset(
+                                `static/fonts/${entry}`,
+                                new RawSource(fs.readFileSync(path.join(PAINT_FONTS_DIR, entry))),
+                            );
                         }
                     }
                 },
@@ -41,6 +75,7 @@ const htmlPages = [
 module.exports = (_env, argv = {}) => ({
     entry: {
         'early-preload': './early-preload.js',
+        'external-assets': './external-assets.js',
         main: './main.js',
     },
     output: {
@@ -72,7 +107,7 @@ module.exports = (_env, argv = {}) => ({
         ...htmlPages.map(filename => new HtmlWebpackPlugin({
             template: 'index.html',
             filename,
-            chunks: ['early-preload', 'main'],
+            chunks: ['early-preload', 'external-assets', 'main'],
             chunksSortMode: 'manual',
         })),
         new EmitStaticAssetsPlugin(),
