@@ -3353,6 +3353,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui_extras",
+ "image",
  "js-sys",
  "log",
  "nokhwa",

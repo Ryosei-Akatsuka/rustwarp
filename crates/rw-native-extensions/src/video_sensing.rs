@@ -175,7 +175,13 @@ pub trait VideoFrameProvider {
     fn set_transparency(&mut self, transparency: f64);
 
     /// Fetch the most recent frame at the requested dimensions.
+    /// Return unmirrored pixels. The detector and preview apply the orientation.
     fn get_frame(&mut self, width: u32, height: u32, mirror: bool) -> Option<VideoFrame>;
+
+    /// Device failure, if capture could not start or the stream stopped.
+    fn failure(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// Deterministic queue-backed [`VideoFrameProvider`] for tests and headless verification.
@@ -678,20 +684,30 @@ impl VideoSensingExtension {
         now_ms: u64,
         provider: &mut dyn VideoFrameProvider,
     ) -> bool {
+        self.capture_frame(now_ms, provider).is_some()
+    }
+
+    /// Sample once for both motion analysis and the preview layer.
+    pub fn capture_frame(
+        &mut self,
+        now_ms: u64,
+        provider: &mut dyn VideoFrameProvider,
+    ) -> Option<VideoFrame> {
         if !self.video_state.is_enabled() {
-            return false;
+            return None;
         }
         if let Some(last) = self.last_update_ms
             && now_ms.saturating_sub(last) <= ANALYSIS_INTERVAL_MS
         {
-            return false;
+            return None;
         }
         let mirror = self.video_state.is_mirrored();
-        if let Some(frame) = provider.get_frame(ANALYSIS_WIDTH, ANALYSIS_HEIGHT, mirror) {
+        let frame = provider.get_frame(ANALYSIS_WIDTH, ANALYSIS_HEIGHT, mirror)?;
+        if self.detector.add_frame(&frame, mirror) {
             self.last_update_ms = Some(now_ms);
-            return self.detector.add_frame(&frame, mirror);
+            return Some(frame);
         }
-        false
+        None
     }
 
     /// Query `video [ATTRIBUTE] on Stage` (`scratch3_video_sensing/index.js:533-549`).

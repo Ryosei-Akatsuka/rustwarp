@@ -3,15 +3,17 @@
 use std::collections::HashSet;
 
 use rw_core::Event;
-use rw_native_audio::{AudioBackend, DecodedSound, decode_audio};
+use rw_native_audio::AudioBackend;
 use rw_native_extensions::{
     NativeExtensions, PenColorParam, SensingAttribute, SpeechProvider, StereoPcmBuffer,
     TranslateProvider, VideoFrameProvider, VideoState, makey_key_to_scratch_key, synthesize_note,
 };
-use rw_stage_render::StageRenderer;
+use rw_native_extensions::video_sensing::VideoFrame;
+use rw_stage_render::{DrawableId, GraphicEffect, SkinId, StageRenderer};
 
 use crate::audio_bindings::{engine, engine_mut, play_generated, return_voice};
 use crate::isolate::{bind_fn, emit_event};
+use crate::network_media::{NetworkMedia, Poll, Request, Response, decode_speech};
 
 #[derive(Default)]
 pub(crate) struct ExtensionBindings {
@@ -19,7 +21,10 @@ pub(crate) struct ExtensionBindings {
     pub(crate) extensions: NativeExtensions,
     pub(crate) translate_provider: Option<Box<dyn TranslateProvider>>,
     pub(crate) speech_provider: Option<Box<dyn SpeechProvider>>,
+    pub(crate) network: Option<NetworkMedia>,
     video_provider: Option<Box<dyn VideoFrameProvider>>,
+    video_preview: Option<(DrawableId, SkinId)>,
+    video_hidden: bool,
     reported_unavailable: HashSet<&'static str>,
 }
 
@@ -28,12 +33,48 @@ impl ExtensionBindings {
         if let Some(previous) = &mut self.video_provider {
             previous.disable_video();
         }
+        self.clear_video_preview();
         self.video_provider = provider;
         let video = &mut self.extensions.video_sensing;
         video.reset();
         if let Some(provider) = &mut self.video_provider {
             video.set_video_state(video.video_state(), Some(provider.as_mut()));
             video.set_video_transparency(video.transparency(), Some(provider.as_mut()));
+        }
+    }
+
+    fn clear_video_preview(&mut self) {
+        if let Some((drawable, skin)) = self.video_preview.take() {
+            self.renderer.destroy_drawable(drawable, "video");
+            self.renderer.destroy_skin(skin);
+        }
+    }
+
+    fn show_video_frame(&mut self, frame: VideoFrame) {
+        let VideoFrame { width, height, rgba } = frame;
+        let (drawable, _) = if let Some((drawable, skin)) = self.video_preview {
+            self.renderer.update_bitmap_skin(skin, width, height, rgba, Some(1), None);
+            (drawable, skin)
+        } else {
+            // scratch-vm/src/io/video.js::_setupPreview places the private,
+            // noninteractive bitmap between the backdrop and pen layers.
+            let Some(drawable) = self.renderer.create_drawable("video") else { return };
+            let skin = self.renderer.create_bitmap_skin(width, height, rgba, Some(1), None);
+            self.renderer.mark_skin_as_private(skin);
+            self.renderer.mark_drawable_as_noninteractive(drawable);
+            self.renderer.update_drawable_skin_id(drawable, skin);
+            self.video_preview = Some((drawable, skin));
+            (drawable, skin)
+        };
+        let x_scale = if self.extensions.video_sensing.video_state().is_mirrored() { -100.0 } else { 100.0 };
+        self.renderer.update_drawable_scale(drawable, [x_scale, 100.0]);
+        self.update_video_ghost();
+    }
+
+    fn update_video_ghost(&mut self) {
+        if let Some((drawable, _)) = self.video_preview {
+            let ghost = if self.video_hidden { 100.0 } else { self.extensions.video_sensing.transparency() };
+            self.renderer.update_drawable_effect(drawable, GraphicEffect::Ghost, ghost);
         }
     }
 }
@@ -63,6 +104,11 @@ pub(crate) fn register(
     bind_fn(scope, global, "__rw_ext_tts_voice", tts_voice);
     bind_fn(scope, global, "__rw_ext_tts_prepare", tts_prepare);
     bind_fn(scope, global, "__rw_ext_tts_speak", tts_speak);
+    bind_fn(scope, global, "__rw_ext_network_enabled", network_enabled);
+    bind_fn(scope, global, "__rw_ext_network_translate", network_translate);
+    bind_fn(scope, global, "__rw_ext_network_speak", network_speak);
+    bind_fn(scope, global, "__rw_ext_network_poll", network_poll);
+    bind_fn(scope, global, "__rw_ext_network_reset", network_reset);
     bind_fn(scope, global, "__rw_ext_translate", translate);
     bind_fn(
         scope,
@@ -121,6 +167,9 @@ fn stop_all(
     _rv: v8::ReturnValue,
 ) {
     let state = bindings(scope);
+    if let Some(network) = &mut state.network {
+        network.cancel_speech();
+    }
     state.extensions.on_project_stop_all(
         state
             .speech_provider
@@ -265,8 +314,9 @@ fn video_state(
     let requested = VideoState::from_scratch_str(&args.get(0).to_rust_string_lossy(scope));
     let state = bindings(scope);
     let video = &mut state.extensions.video_sensing;
+    let changed = requested.is_some_and(|requested| requested != video.video_state());
     if let Some(requested) = requested
-        && requested != video.video_state()
+        && changed
     {
         video.set_video_state(
             requested,
@@ -275,11 +325,12 @@ fn video_state(
                 .as_mut()
                 .map(|provider| provider.as_mut() as &mut dyn VideoFrameProvider),
         );
-        if requested == VideoState::Off {
-            video.reset();
-        }
+        video.reset();
     }
     let current = video.video_state().as_scratch_str();
+    if changed {
+        state.clear_video_preview();
+    }
     if let Some(value) = v8::String::new(scope, current) {
         rv.set(value.into());
     }
@@ -300,7 +351,9 @@ fn video_transparency(
             .as_mut()
             .map(|provider| provider.as_mut() as &mut dyn VideoFrameProvider),
     );
-    rv.set_double(video.transparency());
+    let transparency = video.transparency();
+    state.update_video_ghost();
+    rv.set_double(transparency);
 }
 
 fn video_poll(
@@ -309,12 +362,25 @@ fn video_poll(
     _rv: v8::ReturnValue,
 ) {
     let now = number(scope, args.get(0)) as u64;
+    let restricted = args.get(1).boolean_value(scope);
+    let hidden = args.get(2).boolean_value(scope);
     let state = bindings(scope);
+    if state.video_hidden != hidden {
+        state.video_hidden = hidden;
+        state.update_video_ghost();
+    }
+    if restricted {
+        return;
+    }
     if let Some(provider) = &mut state.video_provider {
-        state
-            .extensions
-            .video_sensing
-            .step_frame(now, provider.as_mut());
+        let video = &mut state.extensions.video_sensing;
+        if let Some(frame) = video.capture_frame(now, provider.as_mut()) {
+            state.show_video_frame(frame);
+        } else if let Some(message) = provider.failure().map(str::to_owned) {
+            video.reset();
+            state.clear_video_preview();
+            report_unavailable(scope, "videoSensing", &message);
+        }
     }
 }
 
@@ -433,19 +499,79 @@ fn tts_speak(
             .speak(&target, &words, provider.as_mut())
             .inspect_err(|err| log::warn!("Could not synthesize speech: {err}"))
             .ok()?;
-        if speech.audio_bytes.is_empty() {
-            return None;
-        }
-        let sound = decode_audio(&speech.audio_bytes, None)
-            .inspect_err(|err| log::warn!("Could not decode speech: {err}"))
-            .ok()?;
-        let sample_rate = (f64::from(sound.sample_rate) * speech.playback_rate).round() as u32;
-        let gain = (speech.volume_percent / 100.0) as f32;
-        let samples = sound.samples.iter().map(|sample| sample * gain).collect();
-        Some(DecodedSound::new(sample_rate, sound.channels, samples))
+        decode_speech(&speech.audio_bytes, speech.playback_rate, speech.volume_percent)
     });
     let voice = decoded.and_then(|sound| play_generated(engine_mut(scope), "\0speech", sound));
     return_voice(rv, voice);
+}
+
+fn network_enabled(
+    scope: &mut v8::PinScope<'_, '_>,
+    _args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    rv.set_bool(bindings(scope).network.is_some());
+}
+
+fn network_translate(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let text = args.get(0).to_rust_string_lossy(scope);
+    let language = args.get(1).to_rust_string_lossy(scope);
+    if let Some(id) = bindings(scope).network.as_mut()
+        .and_then(|network| network.start(Request::Translate { language, text }))
+    {
+        rv.set_double(f64::from(id));
+    }
+}
+
+fn network_speak(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let target = args.get(0).to_rust_string_lossy(scope);
+    let words = args.get(1).to_rust_string_lossy(scope);
+    let state = bindings(scope);
+    let request = state.extensions.text2speech.build_request(&target, &words);
+    if let Some(id) = state.network.as_mut().and_then(|network| network.start(Request::Speech(request))) {
+        rv.set_double(f64::from(id));
+    }
+}
+
+fn network_poll(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let id = args.get(0).uint32_value(scope).unwrap_or_default();
+    let result = bindings(scope).network.as_mut().map(|network| network.poll(id));
+    match result {
+        Some(Poll::Pending) => {}
+        Some(Poll::Done(Some(Response::Translation(text)))) => {
+            if let Some(text) = v8::String::new(scope, &text) {
+                rv.set(text.into());
+            } else {
+                rv.set_null();
+            }
+        }
+        Some(Poll::Done(Some(Response::Speech(sound)))) => {
+            return_voice(rv, play_generated(engine_mut(scope), "\0speech", sound));
+        }
+        _ => rv.set_null(),
+    }
+}
+
+fn network_reset(
+    scope: &mut v8::PinScope<'_, '_>,
+    _args: v8::FunctionCallbackArguments,
+    _rv: v8::ReturnValue,
+) {
+    if let Some(network) = &mut bindings(scope).network {
+        network.reset();
+    }
 }
 
 fn translate(

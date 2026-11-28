@@ -7,7 +7,7 @@ license.workspace = true
 [features]
 default = ["pixeltest", "native-camera"]
 pixeltest = []
-native-camera = ["dep:nokhwa"]
+native-camera = ["dep:nokhwa", "dep:image"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -44,6 +44,7 @@ serde.workspace = true
 wgpu.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+image = { version = "0.25", default-features = false, optional = true }
 nokhwa = { version = "0.10.11", default-features = false, features = ["input-native", "decoding"], optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
