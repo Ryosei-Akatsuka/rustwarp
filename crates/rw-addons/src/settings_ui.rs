@@ -41,6 +41,9 @@ const SWITCH_WIDTH: f32 = 40.0;
 const SWITCH_HEIGHT: f32 = 22.0;
 // settings.css:322-328 (`.tag`: 16px line box + 2px padding * 2 + 2px bottom border)
 const TAG_HEIGHT: f32 = 22.0;
+// settings.css:70-90,460-475 (`.button` padding 8px 12px + 1px border around the 20px icon,
+// with `border-left-width: 0`): 20 + 24 + 1 = 45px
+const RESET_WIDTH: f32 = 45.0;
 
 macro_rules! icon {
     ($name:literal) => {
@@ -984,9 +987,9 @@ impl SettingsPage {
                 | SettingKind::PositiveInteger
                 | SettingKind::Untranslated
                 | SettingKind::String
-                | SettingKind::Key => (75.0 + 44.0, 35.0),
-                // settings.css:449-475 (100x30 swatch + 44x30 reset button)
-                SettingKind::Color => (100.0 + 44.0, 30.0),
+                | SettingKind::Key => (75.0 + RESET_WIDTH, 35.0),
+                // settings.css:449-475 (100x30 swatch + 45x30 reset button)
+                SettingKind::Color => (100.0 + RESET_WIDTH, 30.0),
                 // settings.css:477-509 (10px padding + 1px borders, 14px line box)
                 SettingKind::Select => {
                     let mut total = 0.0;
@@ -1343,7 +1346,7 @@ impl SettingsPage {
                 let reset_id = ui.scope_id().with((key_id, "reset"));
                 if self.reset_control(
                     ui,
-                    Rect::from_min_size(pos2(x + 100.0, cy - 15.0), vec2(44.0, 30.0)),
+                    Rect::from_min_size(pos2(x + 100.0, cy - 15.0), vec2(RESET_WIDTH, 30.0)),
                     reset_id,
                     colors,
                     4,
@@ -1418,7 +1421,7 @@ impl SettingsPage {
                 let reset_id = ui.scope_id().with((key_id, "reset"));
                 if self.reset_control(
                     ui,
-                    Rect::from_min_size(pos2(x + 75.0, cy - 17.5), vec2(44.0, 35.0)),
+                    Rect::from_min_size(pos2(x + 75.0, cy - 17.5), vec2(RESET_WIDTH, 35.0)),
                     reset_id,
                     colors,
                     20,
@@ -1463,8 +1466,14 @@ impl SettingsPage {
             0,
             colors.input,
         );
-        icon_tinted!("undo", colors.icon)
-            .paint_at(ui, Rect::from_center_size(rect.center(), vec2(20.0, 20.0)));
+        // `.button` padding-left 12px puts the 20x20 icon at the content box origin.
+        icon_tinted!("undo", colors.icon).paint_at(
+            ui,
+            Rect::from_min_size(
+                pos2(rect.left() + 12.0, rect.center().y - 10.0),
+                vec2(20.0, 20.0),
+            ),
+        );
         response.clicked()
     }
 
