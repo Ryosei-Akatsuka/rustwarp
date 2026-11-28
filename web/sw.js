@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // RustWarp Service Worker:
-// - Cache-First for content-hashed immutable bundles and .wasm.gz / .wasm assets
+// - Cache-First for content-hashed immutable bundles and legacy .wasm.gz assets
+// - Browser HTTP cache for .wasm so it can retain compiled code alongside the response
 // - Network-First (with cache fallback) for HTML app shell routes
 // - Shared MD5 asset Cache Storage (`rustwarp-md5-assets-v1`) for assets.scratch.mit.edu
 
@@ -67,8 +68,7 @@ self.addEventListener('fetch', event => {
 
     if (url.origin !== self.location.origin) return;
 
-    // Never cache the Service Worker script itself.
-    if (url.pathname === '/sw.js') return;
+    if (url.pathname === '/sw.js' || url.pathname.endsWith('.wasm')) return;
 
     if (HASHED_ASSET_RE.test(url.pathname)) {
         event.respondWith(cacheFirst(request, STATIC_CACHE));

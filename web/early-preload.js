@@ -9,8 +9,19 @@
 //    (`rustwarp-md5-assets-v1`) so repeat visits load with zero network roundtrips
 // 5. Exposes `window.__rustwarpPreload` for main.js / scratch-storage / scratch-audio
 
+import wasmUrl from './pkg/rw_app_bg.wasm';
+
 (() => {
     if (typeof window === 'undefined' || typeof location === 'undefined') return;
+    const searchParams = new URLSearchParams(location.search);
+    const perf = searchParams.get('perf') === '1';
+    if (typeof WebAssembly !== 'undefined' && typeof WebAssembly.instantiateStreaming === 'function' &&
+        !(perf && ['gzip', 'raw-late'].includes(searchParams.get('wasm')))) {
+        // Keep the original response so Chromium can associate compiled code with its URL.
+        const response = fetch(wasmUrl);
+        response.catch(() => {}); // main.js handles a failed fetch when it consumes the promise.
+        window.__rustwarpWasmResponse = response;
+    }
     if (location.pathname.endsWith('/addons.html')) return;
 
     const CACHE_NAME = 'rustwarp-md5-assets-v1';
@@ -23,7 +34,6 @@
     const nativeFetch = typeof window.fetch === 'function' ? window.fetch.bind(window) : null;
     if (!nativeFetch) return;
 
-    const searchParams = new URLSearchParams(location.search);
     if (searchParams.get('pixeltest') === '1') return;
 
     function parseRoute() {
