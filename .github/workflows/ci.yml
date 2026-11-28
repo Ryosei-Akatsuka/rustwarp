@@ -37,6 +37,14 @@ jobs:
         with:
           shared-key: native
           save-if: ${{ github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main' }}
+      - name: Guard rusty_v8 cached static library
+        run: |
+          # v8 152.2.0 build.rs writes librusty_v8.a into target/<profile>/gn_out/obj/librusty_v8.a
+          # (outside Cargo's standard build/deps/.fingerprint dirs), which rust-cache prunes.
+          if [ -d target ] && ! find target -name 'librusty_v8.a' -size +0c -print -quit | grep -q .; then
+            echo "librusty_v8.a missing from restored target cache; clearing stale v8 build artifacts"
+            rm -rf target/*/build/v8-* target/*/build/v8.fslock target/*/deps/libv8* target/*/.fingerprint/v8-* target/*/gn_out
+          fi
       - run: cargo clippy --workspace --all-targets --locked
       - run: cargo test --workspace --locked
       - run: cargo build --workspace --locked
