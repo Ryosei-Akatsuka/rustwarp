@@ -23,16 +23,49 @@ export function createStorage() {
     return storage;
 }
 
-async function fetchProjectToken(id) {
+export class ProjectUnsharedError extends Error {
+    constructor(message = 'Project is unshared') {
+        super(message);
+        this.name = 'ProjectUnsharedError';
+    }
+}
+
+export class ProjectUnavailableLegalReasons extends Error {
+    constructor(message = 'Project is unavailable due to legal reasons', moreUrl = null) {
+        super(message);
+        this.name = 'ProjectUnavailableLegalReasons';
+        this.moreUrl = moreUrl;
+    }
+}
+
+export class ProjectFetchError extends Error {
+    constructor(message) {
+        super(message);
+        this.name = 'ProjectFetchError';
+    }
+}
+
+export async function fetchProjectMeta(id) {
     let firstError;
     const query = new URLSearchParams({rudebuster: Math.random()});
     for (const host of METADATA_HOSTS) {
         let response;
         try {
             response = await fetch(`https://${host}/api/projects/${id}?${query}`);
+            if (response.status === 400 || response.status === 404) {
+                throw new ProjectUnsharedError(`HTTP ${response.status}`);
+            }
+            if (response.status === 451) {
+                const body = await response.json().catch(() => ({}));
+                const moreUrl = typeof body?.url === 'string' ? body.url : null;
+                throw new ProjectUnavailableLegalReasons('HTTP 451', moreUrl);
+            }
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            return (await response.json()).project_token;
+            return await response.json();
         } catch (error) {
+            if (error instanceof ProjectUnsharedError || error instanceof ProjectUnavailableLegalReasons) {
+                throw error;
+            }
             if ([400, 404, 451].includes(response?.status)) throw error;
             firstError ??= error;
         }
@@ -42,7 +75,7 @@ async function fetchProjectToken(id) {
 
 async function fetchProject(url) {
     const response = await fetch(url);
-    if (!response.ok) throw new Error(`Could not load project: HTTP ${response.status}`);
+    if (!response.ok) throw new ProjectFetchError(`Could not load project: HTTP ${response.status}`);
     return response.arrayBuffer();
 }
 
@@ -53,12 +86,20 @@ export function loadProjectUrl(url) {
     return fetchProject(url);
 }
 
-export async function loadProjectId(input) {
+export async function loadProjectId(input, onMeta) {
     const [id, query] = input.replace(/^#/, '').split('?');
     if (id === '0') return defaultProject;
     if (!/^\d+$/.test(id)) throw new Error(`Invalid Scratch project ID: ${id}`);
-    const token = new URLSearchParams(query).get('token') ??
-        new URLSearchParams(location.search).get('token') ?? await fetchProjectToken(id);
+    const explicitToken = new URLSearchParams(query).get('token') ??
+        new URLSearchParams(location.search).get('token');
+    let token = explicitToken;
+    if (!token) {
+        const meta = await fetchProjectMeta(id);
+        onMeta?.(meta);
+        token = meta?.project_token;
+    } else if (typeof onMeta === 'function') {
+        fetchProjectMeta(id).then(onMeta).catch(() => {});
+    }
     const url = new URL(`${PROJECT_HOST}/${id}`);
     if (token) url.searchParams.set('token', token);
     return fetchProject(url);
@@ -72,11 +113,11 @@ export function extractProjectIdFromLocation() {
     return null;
 }
 
-export function initialProject() {
+export function initialProject(onMeta) {
     const url = new URLSearchParams(location.search).get('project_url');
     if (url) return loadProjectUrl(url);
     const id = extractProjectIdFromLocation();
-    if (id) return loadProjectId(location.hash.startsWith(`#${id}`) ? location.hash : id);
+    if (id) return loadProjectId(location.hash.startsWith(`#${id}`) ? location.hash : id, onMeta);
     return defaultProject;
 }
 

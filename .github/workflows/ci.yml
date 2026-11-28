@@ -99,6 +99,12 @@ jobs:
         env:
           SMOKE_TIMEOUT_MS: "120000"
           SMOKE_LOG_CONSOLE: "1"
+          # Hosted runners have no GPU. Without --use-angle=swiftshader, scratch-render's shaders fail
+          # to compile; these flags passed on ci/smoke alongside headed xvfb and Mesa variants.
+          SMOKE_GPU_ARGS: >-
+            --use-angle=swiftshader --enable-unsafe-swiftshader --enable-unsafe-webgpu
+            --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
+            --ignore-gpu-blocklist
         run: |
           # Same headers as the webpack dev server (web/webpack.config.cjs).
           cat > "$RUNNER_TEMP/serve.py" <<'EOF'

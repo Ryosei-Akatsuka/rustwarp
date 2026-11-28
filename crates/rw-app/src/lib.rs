@@ -831,6 +831,19 @@ impl eframe::App for RustWarpApp {
         }
 
         rw_gui::modals::show(&ctx, state, rt, &theme);
+        if !state.player_only
+            && let Some((err_kind, more_url)) = state.project_load_error.clone()
+        {
+            state.stage_rect = None;
+            rw_gui::modals::project_load_error::show(
+                ui,
+                viewport,
+                err_kind,
+                more_url.as_deref(),
+                rt,
+                &theme,
+            );
+        }
         if let Some(request) = state.addon_settings.take() {
             let addon = match &request {
                 rw_core::AddonSettingsRequest::All => None,
@@ -1067,12 +1080,24 @@ fn show_embed(
     });
 
     draw_stage_frame(ui, frame, theme, stage_radius);
-    if use_addons {
-        addons.paint_gamepad_cursor(ui, frame.shrink(STAGE_BORDER), custom.width, custom.height);
-    }
-    state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
+    if let Some((err_kind, more_url)) = state.project_load_error.clone() {
+        state.stage_rect = None;
+        rw_gui::modals::project_load_error::show(
+            ui,
+            viewport,
+            err_kind,
+            more_url.as_deref(),
+            rt,
+            theme,
+        );
+    } else {
+        if use_addons {
+            addons.paint_gamepad_cursor(ui, frame.shrink(STAGE_BORDER), custom.width, custom.height);
+        }
+        state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
 
-    draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
+        draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
+    }
 
     if state.fullscreen && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         state.fullscreen = false;
@@ -1109,15 +1134,27 @@ fn show_player(
         rw_gui::stage_header::show_player_with_addons(ui, state, rt, theme, menu, addons)
     });
     draw_stage_frame(ui, frame, theme, stage_radius);
-    addons.paint_gamepad_cursor(
-        ui,
-        frame.shrink(STAGE_BORDER),
-        state.custom_stage_size.width,
-        state.custom_stage_size.height,
-    );
-    state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
+    if let Some((err_kind, more_url)) = state.project_load_error.clone() {
+        state.stage_rect = None;
+        rw_gui::modals::project_load_error::show(
+            ui,
+            frame.shrink(STAGE_BORDER),
+            err_kind,
+            more_url.as_deref(),
+            rt,
+            theme,
+        );
+    } else {
+        addons.paint_gamepad_cursor(
+            ui,
+            frame.shrink(STAGE_BORDER),
+            state.custom_stage_size.width,
+            state.custom_stage_size.height,
+        );
+        state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
 
-    draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
+        draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
+    }
 
     let project_input = Rect::from_min_size(
         frame.left_bottom() + vec2(0.0, 8.0),
@@ -1334,11 +1371,23 @@ fn show_fullscreen(
 
     // `align-items: center` で横方向だけ中央寄せ。上は padding 3px。
     draw_stage_frame(ui, frame, theme, stage_radius);
-    addons.paint_gamepad_cursor(ui, frame.shrink(STAGE_BORDER), custom.width, custom.height);
-    state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
+    if let Some((err_kind, more_url)) = state.project_load_error.clone() {
+        state.stage_rect = None;
+        rw_gui::modals::project_load_error::show(
+            ui,
+            viewport,
+            err_kind,
+            more_url.as_deref(),
+            rt,
+            theme,
+        );
+    } else {
+        addons.paint_gamepad_cursor(ui, frame.shrink(STAGE_BORDER), custom.width, custom.height);
+        state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
 
-    if state.player_only {
-        draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
+        if state.player_only {
+            draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
+        }
     }
 
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
@@ -1809,11 +1858,27 @@ fn register_pagehide_destroy(runner: eframe::WebRunner) {
     on_pagehide.forget();
 }
 
+#[cfg(target_arch = "wasm32")]
+fn install_wasm_panic_hook() {
+    use wasm_bindgen::{JsCast, JsValue};
+    std::panic::set_hook(Box::new(|info| {
+        let message = info.to_string();
+        web_sys::console::error_1(&JsValue::from_str(&message));
+        if let Some(window) = web_sys::window()
+            && let Ok(func) = js_sys::Reflect::get(&window, &JsValue::from_str("rustwarpShowCrash"))
+            && let Some(func) = func.dyn_ref::<js_sys::Function>()
+        {
+            let _ = func.call1(&window, &JsValue::from_str(&message));
+        }
+    }));
+}
+
 /// ブラウザ向けの入口。web/ のホストから `start("rustwarp-canvas")` で呼ぶ。
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
     use wasm_bindgen::JsCast;
+    install_wasm_panic_hook();
     let canvas = web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.get_element_by_id(&canvas_id))

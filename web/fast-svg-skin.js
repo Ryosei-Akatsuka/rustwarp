@@ -376,6 +376,16 @@ export function installFastSvgSkin(renderer) {
                 imageSrc = blobUrl;
             }
 
+            const invalidSize = !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0;
+            if (invalidSize) {
+                revokeBlob(skin);
+                skin._size[0] = 0;
+                skin._size[1] = 0;
+                Object.getPrototypeOf(proto).setEmptyImageData.call(skin);
+                skin._svgImageLoaded = true;
+                skin._rwLoadPromise = Promise.resolve();
+                return;
+            }
             skin._size[0] = width;
             skin._size[1] = height;
 
@@ -448,7 +458,9 @@ export function installFastSvgSkin(renderer) {
                     fallbackToOrigSetSVG();
                     return;
                 }
-                if (width === 0 || height === 0) {
+                if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+                    skin._size[0] = 0;
+                    skin._size[1] = 0;
                     Object.getPrototypeOf(proto).setEmptyImageData.call(skin);
                     skin._svgImageLoaded = true;
                     finishLoad();
@@ -457,9 +469,11 @@ export function installFastSvgSkin(renderer) {
                 const maxDimension = Math.ceil(Math.max(width, height));
                 const rendererMax = skin._renderer.maxTextureDimension;
                 skin._maxTextureScale = 1;
-                let testScale = 2;
-                for (; maxDimension * testScale <= rendererMax; testScale *= 2) {
-                    skin._maxTextureScale = testScale;
+                if (maxDimension > 0) {
+                    let testScale = 2;
+                    for (; maxDimension * testScale <= rendererMax; testScale *= 2) {
+                        skin._maxTextureScale = testScale;
+                    }
                 }
                 skin.resetMIPs();
                 const rc = typeof rotationCenter === 'undefined' ?

@@ -254,6 +254,14 @@ pub enum Event {
         channels: Vec<Vec<f32>>,
     },
     ProjectSaved { bytes: Vec<u8> },
+    ProjectLoadError {
+        #[serde(default)]
+        kind: ProjectLoadErrorKind,
+        #[serde(default)]
+        message: String,
+        #[serde(default)]
+        more_url: Option<String>,
+    },
     Error { message: String },
     /// サウンド編集用の PCM データ。`getSoundBuffer` 要求への応答。
     /// samples はモノラル（scratch-vm の AudioBuffer の 0 チャンネル）。
@@ -268,6 +276,15 @@ pub enum Event {
         /// サウンドアセットのバイト数（WAV ファイル全体）
         size: usize,
     },
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectLoadErrorKind {
+    #[default]
+    Invalid,
+    Unshared,
+    Legal,
 }
 
 /// エディタの状態。各 UI モジュールはこれを読み書きする。
@@ -322,6 +339,8 @@ pub struct AppState {
     pub dragging_block: bool,
     /// 今フレームのスプライト / ステージタイルの矩形（`rw-gui` が登録し、`rw-blocks` がドロップ判定する）。
     pub block_drop_targets: Vec<(TargetId, [f32; 4])>,
+    /// HTTP 404 (Unshared) / 451 (Legal) プロジェクト読込エラー状態。
+    pub project_load_error: Option<(ProjectLoadErrorKind, Option<String>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -346,6 +365,18 @@ impl AppState {
                 self.project_changed = false;
                 self.procedure_returns_enabled = false;
                 self.has_started = !self.player_only && !self.embedded;
+                self.project_load_error = None;
+            }
+            Event::ProjectLoadError { kind, message, more_url } => {
+                self.modals.hide_loader();
+                match kind {
+                    ProjectLoadErrorKind::Invalid => {
+                        self.modals.show_invalid_project(message.clone());
+                    }
+                    ProjectLoadErrorKind::Unshared | ProjectLoadErrorKind::Legal => {
+                        self.project_load_error = Some((*kind, more_url.clone()));
+                    }
+                }
             }
             Event::ProjectChanged => self.project_changed = true,
             Event::ProjectSaved { .. } => {

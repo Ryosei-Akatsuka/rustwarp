@@ -22,7 +22,12 @@ const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR
 const browser = await chromium.launch({
     channel: 'chromium',
     executablePath: process.env.CHROMIUM_PATH,
-    args: ['--enable-unsafe-swiftshader', '--enable-unsafe-webgpu', '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'],
+    headless: process.env.SMOKE_HEADLESS !== '0',
+    // CI overrides the GPU flags (no hardware GPU on hosted runners); media flags always apply.
+    args: [
+        ...(process.env.SMOKE_GPU_ARGS?.split(/\s+/).filter(Boolean) ?? ['--enable-unsafe-swiftshader', '--enable-unsafe-webgpu']),
+        '--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream',
+    ],
 });
 try {
     const page = await browser.newPage({

@@ -29,6 +29,7 @@ mod extension_gallery;
 mod frame;
 mod library;
 mod loader;
+pub mod project_load_error;
 mod prompt;
 mod settings;
 mod sound_recorder;
