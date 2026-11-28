@@ -21,6 +21,10 @@ use crate::{
 /// Block label base font size in workspace units: `.blocklyText { font-size: 12pt; }` = 16px at 96dpi
 /// (reference/scratch-blocks/core/css.js:471).
 const BLOCK_BASE_FONT_SIZE_WU: f32 = 16.0;
+/// Sample the primary font's x-height with subpixel precision before scaling the
+/// SVG baseline (reference/scratch-blocks/core/field.js:251-254 and workspace_svg.js:878-880).
+#[cfg(any(target_arch = "wasm32", test))]
+const X_HEIGHT_SAMPLE_SCALE: f32 = 16.0;
 /// `custom-block-text` addon text shadow: `text-shadow: 1px 1px 0 rgba(0, 0, 0, 0.4)`
 /// (reference/scratch-gui/src/addons/addons/custom-block-text/userscript.js:42).
 const TEXT_SHADOW_ALPHA: u8 = 102;
@@ -527,19 +531,14 @@ pub(crate) fn draw(
     }
 }
 
-/// Compute the alphabetic baseline offset below `world_pos.y` matching SVG
-/// `dominant-baseline: middle` (`scratch-blocks/core/field.js:252`, `field_label.js:92`):
-/// `baseline = y + x_height / 2`, where `x_height` is the primary block font's `"x"` ascent.
-/// Falls back to line-box centering when `x_height` is unavailable.
-#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-pub(crate) fn middle_baseline_offset(
-    x_height_px: Option<f32>,
-    line_height_px: f32,
-    baseline_px: f32,
-) -> f32 {
-    x_height_px
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .map_or(baseline_px - line_height_px * 0.5, |xh| xh * 0.5)
+/// SVG's middle baseline is half of the primary font's x-height below the anchor
+/// (reference/scratch-blocks/core/field.js:251-254 and field_label.js:90-93).
+/// Canvas ink bounds at the output size are already pixel-quantized. Sample the
+/// outline at a larger size so the baseline is rounded once, at placement.
+#[cfg(any(target_arch = "wasm32", test))]
+fn middle_baseline_from_sample(sample_ascent: f64) -> Option<f32> {
+    (sample_ascent.is_finite() && sample_ascent > 0.0)
+        .then_some(sample_ascent as f32 / X_HEIGHT_SAMPLE_SCALE / 2.0)
 }
 
 #[allow(dead_code)]
@@ -2021,18 +2020,18 @@ fn build_text_batch(
                 band_max_y = band_max_y.max(ay + h);
             }
 
-            // Match SVG `dominant-baseline: middle` (`scratch-blocks/core/field.js:252`,
-            // `field_label.js:92`): alphabetic baseline sits at `y + x_height / 2` using the
-            // primary block font (`"Helvetica Neue", Helvetica, sans-serif`), even for CJK runs.
-            let x_height = *x_height_cache
+            let middle_baseline = *x_height_cache
                 .entry(item.style.size.to_bits())
                 .or_insert_with(|| {
-                    text::measure_ink("x", item.style)
-                        .map(|m| m.ink_ascent as f32)
-                        .filter(|v| v.is_finite() && *v > 0.0)
+                    let sample_style = TextStyle {
+                        size: item.style.size * X_HEIGHT_SAMPLE_SCALE,
+                        ..item.style
+                    };
+                    text::measure_ink("x", sample_style)
+                        .and_then(|m| middle_baseline_from_sample(m.ink_ascent))
                 });
-            let baseline_from_center =
-                middle_baseline_offset(x_height, item.ink.line_height, item.ink.baseline);
+            let baseline_from_center = middle_baseline
+                .unwrap_or(item.ink.baseline - item.ink.line_height * 0.5);
             let inv_scale = 1.0 / (build_scale * item.raster_scale).max(0.001);
             let glyph = AtlasGlyph {
                 uv_min: [ax as f32 * inv_w, ay as f32 * inv_h],
@@ -2491,6 +2490,22 @@ mod tests {
         valid::Validator::new(valid::ValidationFlags::all(), valid::Capabilities::empty())
             .validate(&module)
             .unwrap();
+    }
+
+    #[test]
+    fn middle_baseline_preserves_fractional_x_height_until_placement() {
+        use super::{X_HEIGHT_SAMPLE_SCALE, middle_baseline_from_sample};
+
+        // Measured x-height near 8.45 CSS px at .blocklyText's 12pt size
+        // (scratch-blocks/core/css.js:471). Match field.js:251-254 under the
+        // single workspace scale in workspace_svg.js:878-880.
+        let scale = f64::from(X_HEIGHT_SAMPLE_SCALE);
+        for (zoom, expected) in [(1.0_f64, 4.0), (2.0, 8.0), (3.0, 13.0)] {
+            let sample_ascent = (8.45 * zoom * scale).round();
+            let offset = middle_baseline_from_sample(sample_ascent).unwrap();
+            assert_eq!(offset.round(), expected);
+        }
+        assert_eq!(middle_baseline_from_sample(f64::NAN), None);
     }
 
     #[test]
