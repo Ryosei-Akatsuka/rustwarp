@@ -345,6 +345,8 @@ measured on the same runner.
 | Early fetch and Rust `opt-level=s`, unified headless and Web smoke flags, repeated after integrating #59 | 1739.2 | 977.0 | 1865.8 | 1023.7 | [Repeat trial](https://github.com/rbstxt/rustwarp/actions/runs/46150279660) |
 | Same loading path, unified headless and Web smoke flags, repeated after integrating #65 | 1783.9 | 1402.4 | 1830.5 | 1048.8 | [Third trial](https://github.com/rbstxt/rustwarp/actions/runs/46151444846) |
 | Stream compilation from the HTML with `opt-level=s`, unified headless with only ANGLE SwiftShader flags | 1731.6 | 1005.7 | 1593.7 | 842.6 | [Early compilation trial](https://github.com/rbstxt/rustwarp/actions/runs/46150616612) |
+| Early fetch and `opt-level=s`, repaint only when Costumes is visible | 1378.1 | 794.7 | 1434.0 | 831.7 | [Repaint trial](https://github.com/rbstxt/rustwarp/actions/runs/46152684790) |
+| Live editors in the repaint trial | 1868.3 | 1006.6 | 1506.8 | 863.9 | [Repaint trial](https://github.com/rbstxt/rustwarp/actions/runs/46152684790) |
 
 The live baseline transferred 8260.6 KiB cold and 0.5 KiB warm for
 RustWarp. TurboWarp transferred 2097.1 KiB cold and 2.2 KiB warm. All
@@ -374,3 +376,8 @@ to reach Editor Ready. The same run measured both deployed editors at
 2103.8 ms cold and 1331.0 ms warm for RustWarp, and 1885.4 ms cold and
 1060.0 ms warm for TurboWarp. A production run after merge is needed to
 measure the branch's improvements with Cloudflare delivery.
+
+The branch still loads costume fonts in the background. Installing a font
+now requests a repaint only when the costume editor is visible. In the
+repaint trial the loopback build reached Editor Ready 55.9 ms sooner
+cold and 37.0 ms sooner warm than live TurboWarp on the same runner.
