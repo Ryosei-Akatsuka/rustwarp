@@ -239,6 +239,10 @@ pub struct PageProbe {
     pub cards: Vec<([f32; 4], String)>,
     /// このフレームでマウスが乗っているリンクの矩形（ヒットテストの確認用）。
     pub hovered_links: Vec<[f32; 4]>,
+    /// egui が認識しているポインタ位置（CSS px）。
+    pub pointer: Option<[f32; 2]>,
+    /// `View project on Scratch` のリンク矩形。
+    pub view_on_scratch: Option<[f32; 4]>,
     /// このフレームでクリックされたリンクの遷移先（`@user` / `#tag` / URL /
     /// `View project on Scratch` / スタジオ）。ヘッドレス環境では `window.open` が
     /// 観測できないことがあるため、クリックが実際に届いたかをここで確かめる。
@@ -275,6 +279,8 @@ impl PageProbe {
                 .map(|(r, id)| serde_json::json!({"rect": r, "id": id}))
                 .collect::<Vec<_>>(),
             "hoveredLinks": self.hovered_links,
+            "pointer": self.pointer,
+            "viewOnScratch": rect(&self.view_on_scratch),
             "clicks": self.clicks,
             "frames": self.frames,
         })
@@ -1052,7 +1058,11 @@ fn description(
     const DIVIDER_GAP: f32 = 8.0;
 
     // `.description { margin: 5px 0 8px 0 }` — 下の 8px は次の `.section` と相殺。
+    // `.description { margin: 5px 0 8px 0 }` — 下の 8px は次の `.section` と相殺。
     y += 5.0;
+    probe(|p| {
+        p.pointer = ui.ctx().input(|i| i.pointer.hover_pos()).map(|pos| [pos.x, pos.y]);
+    });
     let inner_w = (col_w - PAD * 2.0).max(40.0);
     let plain_style = TextStyle::gui(16.0).line_height(LINE_H);
     let bold_style = TextStyle::gui(16.0).bold().line_height(LINE_H);
@@ -1132,10 +1142,11 @@ fn description(
                 let link_w = text::measure(ui.ctx(), &view_on_scratch, bold_style).x;
                 let link_rect =
                     Rect::from_min_size(pos2(left, cy), vec2(link_w.min(inner_w), LINE_H));
+                probe(|p| p.view_on_scratch = Some(rect_array(link_rect)));
                 let resp = ui
                     .interact(
                         link_rect,
-                        ui.scope_id().with("tw_desc_view_on_scratch"),
+                        egui::Id::new("tw_desc_view_on_scratch"),
                         Sense::click(),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);

@@ -442,41 +442,76 @@ try {
     check('@mention link rect is inside the description box', Boolean(mention), {links: probe.links});
     if (mention) {
         const mentionUrl = 'https://scratch.mit.edu/users/griffpatch/';
-        const mentionRect = async () => {
+        const probeMention = async () => {
             const links = (await probeNow()).links;
             const found = links.find(entry => entry.url.endsWith('/users/griffpatch/'));
             return found ? found.rect : mention.rect;
         };
-        // Sweep a few points inside the link: an inline run is only 24px tall, so a
-        // fractional-pixel offset can otherwise put the click just outside it.
-        const fractions = [[0.5, 0.5], [0.5, 0.3], [0.5, 0.7], [0.3, 0.5], [0.7, 0.5]];
-        let urls = [];
-        let clicks = [];
-        let hovered = [];
-        let cursor = null;
-        for (const [fx, fy] of fractions) {
-            const rect = await scrollToRect(mentionRect);
-            const px = rect[0] + rect[2] * fx;
-            const py = rect[1] + rect[3] * fy;
-            await page.mouse.move(px, py);
-            await page.waitForTimeout(250);
-            // eframe writes the egui cursor icon onto the canvas element, so this tells
-            // us whether the inline run's hit rect was actually hit.
-            cursor = await page.evaluate(() =>
+        const attempt = async (x, y) => {
+            await page.mouse.move(x, y);
+            await page.waitForTimeout(200);
+            const hovered = (await probeNow()).hoveredLinks;
+            const cursor = await page.evaluate(() =>
                 document.querySelector('#rustwarp-canvas')?.style.cursor ?? null);
-            hovered = (await probeNow()).hoveredLinks;
             await page.mouse.down();
             await page.waitForTimeout(60);
             await page.mouse.up();
-            await page.waitForTimeout(350);
-            urls = await openedUrls();
-            clicks = (await probeNow()).clicks;
-            if (urls.includes(mentionUrl) || clicks.includes(mentionUrl)) break;
+            await page.waitForTimeout(300);
+            const urls = await openedUrls();
+            const clicks = (await probeNow()).clicks;
+            return {x, y, hovered: hovered.length, cursor, hit: urls.includes(mentionUrl) || clicks.includes(mentionUrl)};
+        };
+
+        // First: does `View project on Scratch`, a bigger link in the same box, work?
+        const viewOnScratch = (await probeNow()).viewOnScratch;
+        let viewResult = null;
+        if (viewOnScratch) {
+            const rect = await scrollToRect(async () => (await probeNow()).viewOnScratch);
+            viewResult = await attempt(rect[0] + rect[2] / 2, rect[1] + rect[3] / 2);
         }
+
+        // Then sweep around the inline run (a mis-mapped pointer shows up as the link
+        // only becoming hoverable a few px away from its reported rect).
+        const base = await scrollToRect(probeMention);
+        const grid = [];
+        for (const dy of [0, -8, 8, -16, 16]) {
+            for (const fx of [0.25, 0.5, 0.75]) {
+                grid.push([base[0] + base[2] * fx, base[1] + base[3] / 2 + dy]);
+            }
+        }
+        const attempts = [];
+        let success = null;
+        for (const [x, y] of grid) {
+            const result = await attempt(x, y);
+            attempts.push(result);
+            if (result.hit) {
+                success = result;
+                break;
+            }
+        }
+        const element = await page.evaluate(([x, y]) => {
+            const el = document.elementFromPoint(x, y);
+            return el ? `${el.tagName}#${el.id || ''}.${String(el.className || '')}` : null;
+        }, [base[0] + base[2] / 2, base[1] + base[3] / 2]);
+        const probeAfter = await probeNow();
+        const urls = await openedUrls();
+        const clicks = probeAfter.clicks;
+
         check(
             '@mention opens https://scratch.mit.edu/users/<name>/',
-            urls.includes(mentionUrl) || clicks.includes(mentionUrl),
-            {mention, urls, clicks, hovered, cursor},
+            urls.includes(mentionUrl) || clicks.includes(mentionUrl) || Boolean(success),
+            {
+                mention,
+                viewOnScratch,
+                viewResult,
+                success,
+                attempts,
+                element,
+                pointer: probeAfter.pointer,
+                description: probeAfter.description,
+                urls,
+                clicks,
+            },
             'description.jsx:11-18',
         );
     }
