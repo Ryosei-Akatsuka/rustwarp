@@ -1201,7 +1201,8 @@ impl Measure {
             if !leading.is_empty() {
                 decorations.push(Visual::Text {
                     text: leading.to_owned(),
-                    at: pos2(x, cy),
+                    // scratch-blocks/core/field_label.js:90, block_render_svg_vertical.js:378
+                    at: pos2(x, cy + FIELD_TOP_PADDING),
                     size: text_style.size,
                     color: text_color,
                 });
@@ -1221,7 +1222,8 @@ impl Measure {
                 x += m.padding;
                 decorations.push(Visual::Text {
                     text: trailing.to_owned(),
-                    at: pos2(x, cy),
+                    // scratch-blocks/core/field_label.js:90, block_render_svg_vertical.js:378
+                    at: pos2(x, cy + FIELD_TOP_PADDING),
                     size: text_style.size,
                     color: text_color,
                 });
@@ -1362,7 +1364,8 @@ impl Measure {
                     Token::Label(text) => {
                         decorations.push(Visual::Text {
                             text: text.clone(),
-                            at: pos2(x, cy),
+                            // scratch-blocks/core/field_label.js:90, block_render_svg_vertical.js:378
+                            at: pos2(x, cy + FIELD_TOP_PADDING),
                             size: text_style.size,
                             color: text_color,
                         });
@@ -1553,7 +1556,11 @@ impl Measure {
                         }
                         decorations.push(Visual::Text {
                             text: display,
-                            at: pos2(field_left + (field_width - text_width - arrow) / 2.0, cy),
+                            // scratch-blocks/core/field.js:251, block_render_svg_vertical.js:378
+                            at: pos2(
+                                field_left + (field_width - text_width - arrow) / 2.0,
+                                cy + FIELD_TOP_PADDING,
+                            ),
                             size: text_style.size,
                             color: text_color,
                         });

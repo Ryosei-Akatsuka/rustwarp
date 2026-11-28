@@ -301,7 +301,7 @@ pub struct Editor {
     flyout_scroll: f32,
     flyout_scroll_target: Option<f32>,
     category_scroll: f32,
-    category_row_height: f32,
+    category_row_heights: Vec<f32>,
     last_added_category: Option<String>,
     selected_block: Option<Id>,
     context_at: Pos2,
@@ -402,7 +402,7 @@ impl Editor {
             flyout_scroll: 0.0,
             flyout_scroll_target: None,
             category_scroll: 0.0,
-            category_row_height: input::CATEGORY_ROW,
+            category_row_heights: Vec::new(),
             last_added_category: None,
             selected_block: None,
             context_at: Pos2::ZERO,
@@ -886,8 +886,8 @@ impl Editor {
                     state,
                     &self.flyout_fields,
                 );
-                self.category_row_height =
-                    toolbox::category_row_height(ctx, &self.flyout.categories);
+                self.category_row_heights =
+                    toolbox::category_row_heights(ctx, &self.flyout.categories);
                 if !prev_categories.is_empty()
                     && let Some(added) = self
                         .flyout
@@ -918,10 +918,18 @@ impl Editor {
                     state,
                     &self.flyout_fields,
                 );
-                self.category_row_height =
-                    toolbox::category_row_height(ctx, &self.flyout.categories);
+                self.category_row_heights =
+                    toolbox::category_row_heights(ctx, &self.flyout.categories);
             }
         }
+    }
+
+    pub(crate) fn category_row_height_at(&self, index: usize) -> f32 {
+        self.category_row_heights
+            .get(index)
+            .copied()
+            .filter(|h| *h > 0.0)
+            .unwrap_or(input::CATEGORY_ROW)
     }
 
     /// Scroll the flyout and category rail directly to `category_id` (`WP-7`).
@@ -946,19 +954,20 @@ impl Editor {
         } else {
             input::EXTENSION_HEIGHT
         };
-        let row_h = if columns {
-            input::columns_row_height(compact)
+        let (row_heights, fallback_row_h): (&[f32], f32) = if columns {
+            (&[], input::columns_row_height(compact))
         } else if compact.active {
-            36.0
+            (&[], 36.0)
         } else {
-            self.category_row_height
+            (&self.category_row_heights, input::CATEGORY_ROW)
         };
         let rail_h = (categories.height() - ext_h).max(0.0);
         let Some((flyout_scroll, category_scroll)) = self.flyout.category_scroll_target(
             category_id,
             flyout.height(),
             rail_h,
-            row_h,
+            row_heights,
+            fallback_row_h,
             self.category_scroll,
         ) else {
             return false;
@@ -975,7 +984,7 @@ impl Editor {
                 let (row, _) = input::columns_category_row_col(&self.flyout.categories, idx);
                 self.category_scroll = toolbox::ensure_category_visible(
                     row,
-                    row_h,
+                    fallback_row_h,
                     rail_h,
                     self.category_scroll,
                     input::columns_total_rows(&self.flyout.categories),
@@ -1293,16 +1302,31 @@ impl Editor {
         }
     }
 
-    fn view(&self, workspace: Rect) -> View {
+    /// Unrounded workspace view (matches Blockly's floating-point `scrollX`/`scrollY` used
+    /// during zoom pivot calculation so repeated zooms never accumulate rounding drift,
+    /// `scratch-blocks/core/workspace_svg.js:1766-1774`).
+    fn exact_view(&self, workspace: Rect) -> View {
         View {
             origin: workspace.min + self.hide_flyout_origin_offset + self.pan,
             zoom: self.zoom,
         }
     }
 
-    fn flyout_view(&self, flyout: Rect) -> View {
+    /// Rendered workspace view with translation rounded via JS `Math.round` (`floor(v + 0.5)`),
+    /// matching `Blockly.WorkspaceSvg.prototype.translate` (`scratch-blocks/core/workspace_svg.js:873-874`)
+    /// and `Blockly.Grid.prototype.moveTo` (`scratch-blocks/core/grid.js:185-186`).
+    fn view(&self, workspace: Rect) -> View {
+        let offset = self.hide_flyout_origin_offset + self.pan;
         View {
-            origin: flyout.min + vec2(0.0, 2.0 - self.flyout_scroll),
+            origin: workspace.min + vec2(js_round(offset.x), js_round(offset.y)),
+            zoom: self.zoom,
+        }
+    }
+
+    fn flyout_view(&self, flyout: Rect) -> View {
+        // scratch-blocks/core/flyout_vertical.js:248,300-301 -> WorkspaceSvg.translate (Math.round)
+        View {
+            origin: flyout.min + vec2(0.0, js_round(2.0 - self.flyout_scroll)),
             zoom: START_SCALE,
         }
     }
@@ -1320,7 +1344,7 @@ impl Editor {
     }
 
     fn zoom_to(&mut self, point: Pos2, workspace: Rect, zoom: f32) {
-        let world = self.view(workspace).world(point);
+        let world = self.exact_view(workspace).world(point);
         self.zoom = zoom.clamp(self.min_zoom(), self.max_zoom());
         self.pan = point
             - workspace.min
@@ -1768,6 +1792,14 @@ impl Editor {
             self.workspace.connect(&next, &parent, true, at);
         }
     }
+}
+
+/// JavaScript `Math.round(v)` (`floor(v + 0.5)`), rounding halves toward +∞,
+/// matching `Blockly.WorkspaceSvg.prototype.translate`
+/// (`scratch-blocks/core/workspace_svg.js:873-874`) and
+/// `Blockly.Grid.prototype.moveTo` (`scratch-blocks/core/grid.js:185-186`).
+pub(crate) fn js_round(v: f32) -> f32 {
+    (v + 0.5).floor()
 }
 
 fn send(rt: &mut dyn Runtime, event: Value) {
@@ -2841,9 +2873,14 @@ mod tests {
             .drop_without_applying_deltas();
         };
 
-        // Initial English render: single-line 46px category rows
+        // Initial English render: single-line category rows (34px CSS chrome + 1-line label height,
+        // scratch-blocks/core/css.js:1331,1345-1349 + blocks.css:93).
         run(&mut editor, &mut state);
-        assert_eq!(editor.category_row_height, 46.0);
+        let en_row0 = editor.category_row_height_at(0);
+        assert!(
+            (43.0..=48.0).contains(&en_row0),
+            "expected single-line English category row height in 43..=48px, got {en_row0}"
+        );
 
         // Request "pen" before extension XML arrives -> pending must NOT be dropped yet
         state.pending_select_category = Some("pen".into());
@@ -2862,7 +2899,8 @@ mod tests {
         assert!(editor.flyout_scroll > 0.0);
 
         // Request "*" for a newly added custom extension with a 2-line wrapped label ->
-        // auto-scrolls once custom_ext appears AND expands `category_row_height` >= 49px.
+        // auto-scrolls once custom_ext appears AND expands ONLY custom_ext's row height
+        // while keeping preceding single-line rows (e.g. Motion) unchanged.
         state.pending_select_category = Some("*".into());
         let custom_xml = format!(
             "{pen_xml}{}",
@@ -2876,12 +2914,13 @@ mod tests {
         run(&mut editor, &mut state);
         assert!(state.pending_select_category.is_none());
         assert!(editor.last_added_category.is_none());
-        let custom_cat = editor
+        let custom_idx = editor
             .flyout
             .categories
             .iter()
-            .find(|c| c.id == "custom_ext")
+            .position(|c| c.id == "custom_ext")
             .unwrap();
+        let custom_cat = &editor.flyout.categories[custom_idx];
         assert!(
             editor.flyout_scroll
                 >= (custom_cat.y * START_SCALE)
@@ -2891,14 +2930,21 @@ mod tests {
                     )))
                     - 1.0
         );
+        let custom_row_h = editor.category_row_height_at(custom_idx);
         assert!(
-            editor.category_row_height >= 49.0,
-            "wrapped 2-line category label should expand category_row_height >= 49px, got {}",
-            editor.category_row_height
+            custom_row_h >= en_row0 + 8.0,
+            "wrapped 2-line category label should expand its own row >= {}, got {}",
+            en_row0 + 8.0,
+            custom_row_h
         );
         let (cat_rects, _) =
             editor.category_rects(Rect::from_min_size(Pos2::ZERO, vec2(CATEGORY_WIDTH, screen.height())));
-        assert_eq!(cat_rects[0].height(), editor.category_row_height);
+        assert_eq!(
+            cat_rects[0].height(),
+            en_row0,
+            "preceding single-line Motion row must not expand when custom_ext wraps"
+        );
+        assert_eq!(cat_rects[custom_idx].height(), custom_row_h);
 
         rw_i18n::set_locale_code("en");
     }
@@ -3443,5 +3489,98 @@ mod tests {
             "expected VM field change event on b6_dyn_m/dynMenu -> BetaDyn, got {:?}",
             rt.events
         );
+    }
+
+    #[test]
+    fn js_round_and_view_translation_parity_without_zoom_drift() {
+        // JS Math.round(v) rounds halves toward +infinity (workspace_svg.js:873-874).
+        assert_eq!(js_round(0.5), 1.0);
+        assert_eq!(js_round(-0.5), 0.0);
+        assert_eq!(js_round(-1.5), -1.0);
+        assert_eq!(js_round(-11.5556), -12.0);
+        assert_eq!(js_round(-9.6296), -10.0);
+        assert_eq!(js_round(-47.1111), -47.0);
+        assert_eq!(js_round(-39.2593), -39.0);
+        assert_eq!(js_round(13.3333), 13.0);
+        assert_eq!(js_round(11.1111), 11.0);
+
+        let mut editor = Editor::default();
+        let ws = Rect::from_min_size(pos2(311.0, 92.0), vec2(485.0, 628.0));
+        let pivot = ws.min + vec2(24.0, 20.0);
+        let initial_world = editor.exact_view(ws).world(pivot);
+
+        // Step through all canonical zoom levels (zmin, z1.0, z2.0, zmax) and back to zdefault.
+        for &(target_zoom, expected_dx, expected_dy) in &[
+            (0.3, 13.0, 11.0),
+            (1.0, -12.0, -10.0),
+            (2.0, -47.0, -39.0),
+            (3.0, -83.0, -69.0),
+            (START_SCALE, 0.0, 0.0),
+        ] {
+            editor.zoom_to(pivot, ws, target_zoom);
+            let rendered = editor.view(ws);
+            assert_eq!(
+                rendered.origin,
+                ws.min + vec2(expected_dx, expected_dy),
+                "rendered origin mismatch at zoom={target_zoom}"
+            );
+            let after_world = editor.exact_view(ws).world(pivot);
+            assert!(
+                (after_world - initial_world).length() < 1e-3,
+                "zoom pivot drifted at zoom={target_zoom}: {initial_world:?} -> {after_world:?}"
+            );
+        }
+        assert!(
+            editor.pan.length() < 1e-3,
+            "returning to START_SCALE must have zero cumulative pan drift, got {:?}",
+            editor.pan
+        );
+    }
+
+    #[test]
+    fn block_text_anchor_includes_field_top_padding_and_middle_baseline_offset() {
+        let _locale_guard = LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
+
+        let xml = r#"<xml><block id="mv" type="motion_movesteps" x="24" y="20">
+            <value name="STEPS"><shadow id="num" type="math_number"><field name="NUM">10</field></shadow></value>
+        </block></xml>"#;
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let ws = Workspace::parse(xml).expect("parse workspace");
+        let defs = Definitions::default();
+        let palette = Palette::new(&theme, false, false);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let layout = Layout::build(ui.ctx(), &ws, &defs, palette, None, |_, _| Vec::new());
+            let placed = layout.block("mv").expect("mv block");
+            let row_center = placed.measure.outline.size.y * 0.5;
+            let expected_y = row_center + geometry::FIELD_TOP_PADDING;
+
+            let text_ys: Vec<f32> = placed
+                .measure
+                .decorations
+                .iter()
+                .filter_map(|v| match v {
+                    layout::Visual::Text { at, .. } => Some(at.y),
+                    _ => None,
+                })
+                .collect();
+            assert!(!text_ys.is_empty(), "expected label text visuals on motion_movesteps");
+            for y in text_ys {
+                assert!(
+                    (y - expected_y).abs() < 1e-3,
+                    "label text anchor y={y} must include FIELD_TOP_PADDING ({expected_y})"
+                );
+            }
+        })
+        .drop_without_applying_deltas();
+
+        // SVG dominant-baseline="middle" shifts baseline by +x_height/2 (field.js:252).
+        assert_eq!(render::middle_baseline_offset(Some(8.0), 18.0, 14.0), 4.0);
+        // Fallback when x-height is unavailable uses baseline - line_height / 2.
+        assert_eq!(render::middle_baseline_offset(None, 18.0, 14.0), 5.0);
     }
 }

@@ -44,6 +44,7 @@ pub(crate) const BOX_FIELD_PADDING: f32 = 2.0 * GRID_UNIT; // scratch-blocks/cor
 pub(crate) const DROPDOWN_ARROW_PADDING: f32 = 2.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:354
 pub(crate) const FIELD_WIDTH_MIN_EDIT: f32 = 8.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:360
 pub(crate) const FIELD_HEIGHT_MAX_EDIT: f32 = FIELD_HEIGHT; // scratch-blocks/core/block_render_svg_vertical.js:372
+pub(crate) const FIELD_TOP_PADDING: f32 = 0.5 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:378
 pub(crate) const TEXT_FIELD_CORNER_RADIUS: f32 = 1.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:390
 pub(crate) const INPUT_AND_FIELD_MIN_X: f32 = 12.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:409
 pub(crate) const INLINE_PADDING_Y: f32 = 1.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:415
