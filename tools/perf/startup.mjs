@@ -8,6 +8,7 @@ const iterations = 8;
 const settleMs = 2_000;
 const timeout = 60_000;
 const browserOptions = {
+    channel: 'chromium',
     headless: true,
     viewport: {width: 1280, height: 720},
     deviceScaleFactor: 1,
