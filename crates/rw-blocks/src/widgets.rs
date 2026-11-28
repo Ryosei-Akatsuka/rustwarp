@@ -1,7 +1,7 @@
 mod procedure_dialog;
 
 use super::*;
-use egui::{Align2, FontId, Frame, Margin, Response, Stroke, StrokeKind};
+use egui::{Align2, Frame, Margin, Response, Stroke, StrokeKind};
 use model::{Block, Comment, Field, Input, Variable, Xml};
 use rw_theme::text::{Font, TextStyle, Weight};
 
@@ -1987,6 +1987,30 @@ impl Editor {
             edit.cached_options = Some(opts);
         }
         let dropdown = menu || color || matrix || note || touch || arg.kind == "field_angle";
+        let inline_text = !color && !matrix && (!menu || arg.kind == "field_numberdropdown");
+        let active_layout = if edit.from_flyout {
+            &self.flyout.layout
+        } else {
+            &self.layout
+        };
+        let active_view = if edit.from_flyout {
+            self.flyout_view(flyout)
+        } else {
+            self.view(workspace)
+        };
+        let placed = active_layout.block(&edit.block);
+        let base_inline_rect = if let Some(placed) = placed {
+            if block.shadow {
+                active_view.rect(placed.bounds)
+            } else {
+                active_view.rect(edit.field.rect.translate(placed.at.to_vec2()))
+            }
+        } else {
+            edit.anchor
+        };
+        if inline_text {
+            edit.anchor = base_inline_rect;
+        }
         let bounds = ui.max_rect().intersect(ui.ctx().content_rect());
         let now = ui.input(|input| input.time);
         let opened_at = *edit.opened_at.get_or_insert(now);
@@ -2032,6 +2056,20 @@ impl Editor {
         } else {
             [primary, secondary, tertiary]
         };
+        let active_zoom = active_view.zoom;
+        let inline_is_round = placed.map_or(block.shadow, |p| {
+            block.shadow && p.measure.outline.shape == definitions::Shape::Round
+        });
+        let inline_border_color = if block.shadow {
+            model
+                .parents()
+                .get(edit.block.as_str())
+                .and_then(|parent| active_layout.block(parent.parent()))
+                .map(|parent| parent.measure.colors[2])
+                .unwrap_or(keypad_colors[2])
+        } else {
+            placed.map(|p| p.measure.colors[2]).unwrap_or(tertiary)
+        };
         let (dd_fill, dd_border, dd_text) = if color {
             (
                 palette.get("valueReportBackground"),
@@ -2041,15 +2079,23 @@ impl Editor {
         } else {
             (keypad_colors[0], keypad_colors[2], palette.get("text"))
         };
-        let style = if dropdown {
-            theme_frame(palette)
-                .fill(dd_fill)
-                .stroke(Stroke::new(1.0, dd_border))
-        } else {
-            theme_frame(palette)
-        };
+        let style = theme_frame(palette)
+            .fill(dd_fill)
+            .stroke(Stroke::new(1.0, dd_border));
+        let ime_active = ui.input(|input| {
+            input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::Ime(egui::ImeEvent::Preedit { .. } | egui::ImeEvent::Commit(_))
+                )
+            })
+        });
+        if !ime_active && ui.input(|input| input.key_pressed(Key::Escape)) {
+            ui.ctx().request_repaint();
+            return;
+        }
         // Consume Tab before egui focus navigation steals it while editing an inline text/number field.
-        let tab_dir = if !menu || numeric || note {
+        let tab_dir = if !ime_active && (!menu || numeric || note) {
             ui.input_mut(|input| {
                 if input.consume_key(egui::Modifiers::SHIFT, Key::Tab) {
                     Some(false)
@@ -2062,6 +2108,84 @@ impl Editor {
         } else {
             None
         };
+        let edit_id = WidgetId::unique((
+            &self.instance_key,
+            "rw_block_field_edit",
+            &edit.block,
+            &edit.field.arg.name,
+        ));
+        if !dropdown {
+            let inline_rect = show_inline_field_editor(
+                ui,
+                WidgetId::unique((&self.instance_key, "field_inline")),
+                edit_id,
+                &mut edit.value,
+                &mut edit.selection,
+                edit.fresh,
+                arg,
+                base_inline_rect,
+                active_zoom,
+                inline_is_round,
+                numeric,
+                bounds,
+                inline_border_color,
+                palette,
+                settings.as_deref(),
+            );
+            let (escape, enter, clicked_out, wheel_out) = ui.input(|input| {
+                let pos = input.pointer.interact_pos();
+                let outside_popup = pos.is_some_and(|p| !inline_rect.contains(p));
+                let wheel_event = input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::MouseWheel { .. }));
+                (
+                    input.key_pressed(Key::Escape) && !ime_active,
+                    input.key_pressed(Key::Enter) && !ime_active,
+                    input.pointer.button_pressed(PointerButton::Primary)
+                        && pos.is_some_and(|p| !inline_rect.contains(p) && !edit.anchor.contains(p)),
+                    wheel_event && outside_popup,
+                )
+            });
+            if escape {
+                ui.ctx().request_repaint();
+                return;
+            }
+            let commit_now = enter || clicked_out || wheel_out || tab_dir.is_some();
+            let from_flyout = edit.from_flyout;
+            let current_block = edit.block.clone();
+            let current_field_name = edit.field.arg.name.clone();
+            let touch_mode = edit.touch;
+            if commit_now {
+                let valid = if numeric {
+                    normalize_number(&edit.value, arg)
+                } else {
+                    Some(edit.value.clone())
+                };
+                if let Some(value) = valid {
+                    self.commit_field(ui.ctx(), state, palette, edit, value.clone(), value, rt);
+                }
+                ui.ctx().request_repaint();
+            } else {
+                edit.fresh = false;
+                self.field = Some(edit);
+            }
+            if let Some(forward) = tab_dir {
+                self.open_tab_neighbour(
+                    ui.ctx(),
+                    workspace,
+                    flyout,
+                    from_flyout,
+                    &current_block,
+                    &current_field_name,
+                    forward,
+                    touch_mode,
+                    state,
+                    palette,
+                );
+            }
+            return;
+        }
         let area = egui::Area::new(WidgetId::unique((&self.instance_key, "field")))
             .order(egui::Order::Foreground)
             .fixed_pos(anchor)
@@ -2359,16 +2483,6 @@ impl Editor {
                             matrix_off,
                         );
                     } else if note {
-                        ui.scope(|ui| {
-                            ui.visuals_mut().override_text_color =
-                                Some(palette.get("textFieldText"));
-                            ui.visuals_mut().extreme_bg_color = palette.get("textField");
-                            ui.add(
-                                egui::TextEdit::singleline(&mut edit.value)
-                                    .desired_width(64.0)
-                                    .text_color(palette.get("textFieldText")),
-                            );
-                        });
                         if let Some(pitch) = crate::special_fields::edit_note(
                             ui,
                             &mut edit.value,
@@ -2429,73 +2543,6 @@ impl Editor {
                             raw(rt, "stageEyedropper.start", json!([]));
                         }
                     } else if !menu || arg.kind == "field_numberdropdown" {
-                        let edit_id =
-                            ui.make_persistent_id(("rw_block_field_edit", &edit.block, &edit.field.arg.name));
-                        let had_focus = ui.memory(|m| m.has_focus(edit_id));
-                        if had_focus
-                            && let Some(settings) = settings.as_deref()
-                            && settings.step_number(ui, &mut edit.value)
-                        {
-                            if numeric {
-                                restrict_number_input(&mut edit.value, arg);
-                            }
-                            if let Some(mut edit_state) =
-                                egui::TextEdit::load_state(ui.ctx(), edit_id)
-                            {
-                                let len = edit.value.chars().count();
-                                edit_state.cursor.set_char_range(Some(
-                                    egui::text::CCursorRange::one(egui::text::CCursor::new(len)),
-                                ));
-                                egui::TextEdit::store_state(ui.ctx(), edit_id, edit_state);
-                            }
-                            let len = edit.value.chars().count();
-                            edit.selection = Some((len, len));
-                        }
-                        let response = ui
-                            .scope(|ui| {
-                                ui.visuals_mut().override_text_color =
-                                    Some(palette.get("textFieldText"));
-                                ui.visuals_mut().extreme_bg_color = palette.get("textField");
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut edit.value)
-                                        .id(edit_id)
-                                        .desired_width(edit.anchor.width().max(if numeric {
-                                            48.0
-                                        } else {
-                                            56.0
-                                        }))
-                                        .text_color(palette.get("textFieldText"))
-                                        .font(FontId::proportional(12.0)),
-                                )
-                            })
-                            .inner;
-                        if numeric && response.changed() {
-                            restrict_number_input(&mut edit.value, arg);
-                        }
-                        if edit.fresh {
-                            let len = edit.value.chars().count();
-                            response.request_focus();
-                            if let Some(mut edit_state) =
-                                egui::TextEdit::load_state(ui.ctx(), response.id)
-                            {
-                                edit_state.cursor.set_char_range(Some(
-                                    egui::text::CCursorRange::two(
-                                        egui::text::CCursor::new(0),
-                                        egui::text::CCursor::new(len),
-                                    ),
-                                ));
-                                egui::TextEdit::store_state(ui.ctx(), response.id, edit_state);
-                            }
-                            edit.selection = Some((0, len));
-                        } else if response.has_focus()
-                            && let Some(edit_state) =
-                                egui::TextEdit::load_state(ui.ctx(), response.id)
-                            && let Some(range) = edit_state.cursor.char_range()
-                        {
-                            let a: usize = range.primary.index.min(range.secondary.index).into();
-                            let b: usize = range.primary.index.max(range.secondary.index).into();
-                            edit.selection = Some((a, b));
-                        }
                         if arg.kind == "field_angle" {
                             crate::special_fields::edit_angle(ui, &mut edit.value, keypad_colors);
                         }
@@ -2503,7 +2550,7 @@ impl Editor {
                             crate::special_fields::edit_keypad(
                                 ui,
                                 &mut edit.value,
-                                response.id,
+                                edit_id,
                                 &mut edit.selection,
                                 arg,
                                 keypad_colors,
@@ -2514,20 +2561,44 @@ impl Editor {
                 })
             });
         edit.popup_size = Some(area.response.rect.size());
+        let dropdown_rect = Some(area.response.rect);
+        let inline_rect = if inline_text {
+            Some(show_inline_field_editor(
+                ui,
+                WidgetId::unique((&self.instance_key, "field_inline")),
+                edit_id,
+                &mut edit.value,
+                &mut edit.selection,
+                edit.fresh,
+                arg,
+                base_inline_rect,
+                active_zoom,
+                inline_is_round,
+                numeric,
+                bounds,
+                inline_border_color,
+                palette,
+                settings.as_deref(),
+            ))
+        } else {
+            None
+        };
         let (escape, enter, clicked_out, wheel_out) = ui.input(|input| {
             let pos = input.pointer.interact_pos();
-            let outside_popup = pos.is_some_and(|p| !area.response.rect.contains(p));
+            let inside_popup = |p: Pos2| {
+                inline_rect.is_some_and(|r| r.contains(p))
+                    || dropdown_rect.is_some_and(|r| r.contains(p))
+            };
+            let outside_popup = pos.is_some_and(|p| !inside_popup(p));
             let wheel_event = input
                 .events
                 .iter()
                 .any(|event| matches!(event, egui::Event::MouseWheel { .. }));
             (
-                input.key_pressed(Key::Escape),
-                input.key_pressed(Key::Enter),
+                input.key_pressed(Key::Escape) && !ime_active,
+                input.key_pressed(Key::Enter) && !ime_active,
                 input.pointer.button_pressed(PointerButton::Primary)
-                    && pos.is_some_and(|p| {
-                        !area.response.rect.contains(p) && !edit.anchor.contains(p)
-                    }),
+                    && pos.is_some_and(|p| !inside_popup(p) && !edit.anchor.contains(p)),
                 wheel_event && outside_popup,
             )
         });
@@ -3711,6 +3782,285 @@ fn image(painter: &Painter, asset: egui::ImageSource<'static>, rect: Rect) {
     }
 }
 
+fn inline_corner_radius(height: f32, zoom: f32, is_round: bool) -> f32 {
+    if is_round {
+        height * 0.5
+    } else {
+        // Scratch Blocks `TEXT_FIELD_CORNER_RADIUS = 1 * GRID_UNIT = 4px` (pre-scale).
+        geometry::GRID_UNIT * zoom
+    }
+}
+
+fn inline_selection_colors(bg: Color32, fg: Color32) -> (Color32, Color32) {
+    let luminance_sum = u16::from(bg.r()) + u16::from(bg.g()) + u16::from(bg.b());
+    if luminance_sum > 384 {
+        // Light field background (Three / HighContrast): classic light-blue selection highlight.
+        (Color32::from_rgb(0xB3, 0xD7, 0xFF), fg)
+    } else {
+        // Dark field background (Dark blocks theme): high-contrast dark-mode blue highlight.
+        (Color32::from_rgb(0x33, 0x67, 0xD1), Color32::WHITE)
+    }
+}
+
+fn inline_field_colors(
+    palette: Palette,
+    settings: Option<&rw_addons::SettingsStore>,
+) -> (Color32, Color32, Color32) {
+    let custom = settings.and_then(rw_addons::SettingsStore::field_colors);
+    let bg = custom.map_or_else(|| palette.get("textField"), |colors| colors.input);
+    let fg = custom.map_or_else(|| palette.get("textFieldText"), |colors| colors.input_text);
+    let shadow = match palette.get("fieldShadow") {
+        Color32::TRANSPARENT => Color32::from_rgba_unmultiplied(255, 255, 255, 77),
+        color => color,
+    };
+    (bg, fg, shadow)
+}
+
+/// Compute the screen-space rect for an inline text/number field editor matching
+/// `scratch-blocks`'s `FieldTextInput.resizeEditor_` and RustWarp's `layout.rs` pill metrics.
+fn inline_pill_rect(
+    base_rect: Rect,
+    text_width: f32,
+    zoom: f32,
+    bounds: Rect,
+    rtl: bool,
+    has_arrow: bool,
+) -> Rect {
+    let zoom = zoom.max(0.05);
+    // Match `layout.rs` field sizing:
+    //   base = text_width + 6.0; field_width = base.max(24.0);
+    //   pill_w = (field_width + 2 * PADDING).max(SHADOW_WIDTH)
+    // Add small caret breathing room (4px pre-scale) so the cursor never clips or scrolls early.
+    let editable_pad = 6.0 * zoom;
+    let caret_room = 4.0 * zoom;
+    let min_field_w = 24.0 * zoom;
+    let arrow_w = if has_arrow { 20.0 * zoom } else { 0.0 };
+    let outer_pad = 2.0 * geometry::PADDING * zoom;
+    let min_pill_w = geometry::SHADOW_WIDTH * zoom;
+    let measured_w =
+        ((text_width + editable_pad + caret_room).max(min_field_w) + arrow_w + outer_pad)
+            .max(min_pill_w);
+
+    // Never shrink narrower than `base_rect` so the opaque pill always completely covers the
+    // underlying static block text (zero double-drawn ghost text underneath while backspacing).
+    let desired_w = measured_w.max(base_rect.width());
+    let max_w = if bounds.is_positive() && bounds.width() > 16.0 {
+        (bounds.width() - 8.0).max(base_rect.width())
+    } else {
+        desired_w
+    };
+    let width = desired_w.min(max_w);
+
+    let min_x = if rtl {
+        let mut left = base_rect.right() - width;
+        if bounds.is_positive() && left < bounds.left() + 4.0 {
+            left = (bounds.left() + 4.0).min(base_rect.left());
+        }
+        left
+    } else {
+        let mut left = base_rect.left();
+        if bounds.is_positive() && left + width > bounds.right() - 4.0 {
+            left = (bounds.right() - 4.0 - width).max(bounds.left() + 4.0);
+        }
+        left
+    };
+
+    Rect::from_min_size(pos2(min_x, base_rect.top()), vec2(width, base_rect.height()))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn show_inline_field_editor(
+    ui: &egui::Ui,
+    area_id: WidgetId,
+    edit_id: WidgetId,
+    value: &mut String,
+    selection: &mut Option<(usize, usize)>,
+    fresh: bool,
+    arg: &definitions::Arg,
+    base_rect: Rect,
+    zoom: f32,
+    is_round: bool,
+    numeric: bool,
+    bounds: Rect,
+    border_color: Color32,
+    palette: Palette,
+    settings: Option<&rw_addons::SettingsStore>,
+) -> Rect {
+    let had_focus = ui.memory(|m| m.has_focus(edit_id));
+    if had_focus
+        && let Some(settings) = settings
+        && settings.step_number(ui, value)
+    {
+        if numeric {
+            restrict_number_input(value, arg);
+        }
+        if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), edit_id) {
+            let len = value.chars().count();
+            edit_state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(
+                    egui::text::CCursor::new(len),
+                )));
+            egui::TextEdit::store_state(ui.ctx(), edit_id, edit_state);
+        }
+        let len = value.chars().count();
+        *selection = Some((len, len));
+    }
+
+    let (field_bg, field_fg, field_shadow) = inline_field_colors(palette, settings);
+    let (selection_bg, selection_fg) = inline_selection_colors(field_bg, field_fg);
+    let world_text_style = layout::block_text_style(settings, 16.0);
+    let screen_text_style = TextStyle {
+        size: (world_text_style.size * zoom).max(1.0),
+        ..world_text_style
+    };
+    let font_id = screen_text_style.egui_id();
+    let canvas_w = rw_theme::text::measure_width(ui.ctx(), value, screen_text_style);
+    let egui_w = if value.is_empty() {
+        0.0
+    } else {
+        ui.fonts_mut(|fonts| {
+            fonts
+                .layout_no_wrap(value.clone(), font_id.clone(), field_fg)
+                .size()
+                .x
+        })
+    };
+    let text_w = canvas_w.max(egui_w);
+    let rtl = rw_i18n::is_rtl();
+    let has_arrow = arg.kind == "field_numberdropdown";
+    let pill_rect = inline_pill_rect(base_rect, text_w, zoom, bounds, rtl, has_arrow);
+    let corner_radius = inline_corner_radius(pill_rect.height(), zoom, is_round);
+    let glow_spread = 4.0 * zoom;
+    let border_width = (1.0 * zoom).max(1.0);
+
+    if fresh {
+        let len = value.chars().count();
+        ui.memory_mut(|m| m.request_focus(edit_id));
+        let mut edit_state = egui::TextEdit::load_state(ui.ctx(), edit_id).unwrap_or_default();
+        edit_state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::two(
+                egui::text::CCursor::new(0),
+                egui::text::CCursor::new(len),
+            )));
+        egui::TextEdit::store_state(ui.ctx(), edit_id, edit_state);
+        *selection = Some((0, len));
+    }
+
+    let max_pad = ((pill_rect.width() * 0.25).floor() as i32).clamp(1, 64);
+    let side_pad = ((6.0 * zoom).round() as i32).clamp(2, max_pad) as i8;
+    let arrow_pad = if has_arrow {
+        ((20.0 * zoom).round() as i32).clamp(8, max_pad.max(8)) as i8
+    } else {
+        side_pad
+    };
+    let inner_margin = if rtl {
+        Margin {
+            left: arrow_pad,
+            right: side_pad,
+            top: 0,
+            bottom: 0,
+        }
+    } else {
+        Margin {
+            left: side_pad,
+            right: arrow_pad,
+            top: 0,
+            bottom: 0,
+        }
+    };
+
+    let response = egui::Area::new(area_id)
+        .order(egui::Order::Foreground)
+        .fixed_pos(pill_rect.min)
+        .fade_in(false)
+        .constrain(false)
+        .show(ui.ctx(), |ui| {
+            ui.set_min_size(pill_rect.size());
+            ui.set_max_size(pill_rect.size());
+            ui.set_clip_rect(pill_rect.expand(glow_spread + border_width + 2.0));
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            ui.spacing_mut().interact_size = Vec2::ZERO;
+
+            // 1. Outer focus glow matching `.blocklyWidgetDiv.fieldTextInput`
+            //    `box-shadow: 0px 0px 0px 4px $colour_fieldShadow` (scaled by zoom).
+            ui.painter().rect_filled(
+                pill_rect.expand(glow_spread),
+                (corner_radius + glow_spread).min(255.0),
+                field_shadow,
+            );
+            // 2. Opaque field pill background covering the static block field text underneath.
+            ui.painter()
+                .rect_filled(pill_rect, corner_radius.min(255.0), field_bg);
+            // 3. 1px (scaled) stroke matching the shadow block's tertiary outline.
+            ui.painter().rect_stroke(
+                pill_rect,
+                corner_radius.min(255.0),
+                Stroke::new(border_width, border_color),
+                StrokeKind::Middle,
+            );
+
+            let visuals = ui.visuals_mut();
+            visuals.override_text_color = Some(field_fg);
+            visuals.extreme_bg_color = Color32::TRANSPARENT;
+            visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
+            visuals.selection = egui::style::Selection {
+                bg_fill: selection_bg,
+                stroke: Stroke::new(1.0, selection_fg),
+            };
+            visuals.text_cursor.stroke = Stroke::new((1.25 * zoom).clamp(1.0, 2.5), field_fg);
+            visuals.ime_composition.active_underline_stroke =
+                Stroke::new((2.0 * zoom).clamp(1.0, 3.0), field_fg);
+            visuals.ime_composition.inactive_underline_stroke =
+                Stroke::new((1.0 * zoom).clamp(1.0, 2.0), field_fg.gamma_multiply(0.7));
+
+            ui.add(
+                egui::TextEdit::singleline(value)
+                    .id(edit_id)
+                    .frame(Frame::NONE.inner_margin(inner_margin))
+                    .background_color(Color32::TRANSPARENT)
+                    .font(font_id)
+                    .text_color(field_fg)
+                    .align(Align2::CENTER_CENTER)
+                    .min_size(pill_rect.size())
+                    .desired_width(pill_rect.width())
+                    .clip_text(true),
+            )
+        })
+        .inner;
+
+    if numeric && response.changed() {
+        restrict_number_input(value, arg);
+    }
+    if response.changed() {
+        ui.ctx().request_repaint();
+    }
+    if fresh {
+        let len = value.chars().count();
+        response.request_focus();
+        if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), response.id) {
+            edit_state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(len),
+                )));
+            egui::TextEdit::store_state(ui.ctx(), response.id, edit_state);
+        }
+        *selection = Some((0, len));
+    } else if response.has_focus()
+        && let Some(edit_state) = egui::TextEdit::load_state(ui.ctx(), response.id)
+        && let Some(range) = edit_state.cursor.char_range()
+    {
+        let a: usize = range.primary.index.min(range.secondary.index).into();
+        let b: usize = range.primary.index.max(range.secondary.index).into();
+        *selection = Some((a, b));
+    }
+
+    pill_rect
+}
+
 fn theme_frame(palette: Palette) -> Frame {
     Frame::new()
         .inner_margin(Margin::same(4))
@@ -3726,4 +4076,304 @@ fn blend_srgb(fg: Color32, alpha: f32, bg: Color32) -> Color32 {
             .clamp(0.0, 255.0) as u8
     };
     Color32::from_rgb(mix(fg.r(), bg.r()), mix(fg.g(), bg.g()), mix(fg.b(), bg.b()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rw_bridge::NullRuntime;
+
+    #[test]
+    fn inline_corner_radius_matches_scratch_blocks() {
+        // Round pill: radius = height / 2 = 16 * zoom (NUMBER_FIELD_CORNER_RADIUS).
+        assert!((inline_corner_radius(32.0, 1.0, true) - 16.0).abs() < 1e-4);
+        assert!((inline_corner_radius(64.0, 2.0, true) - 32.0).abs() < 1e-4);
+        // Rectangular / square-input field: radius = 4 * zoom (TEXT_FIELD_CORNER_RADIUS).
+        assert!((inline_corner_radius(32.0, 1.0, false) - 4.0).abs() < 1e-4);
+        assert!((inline_corner_radius(64.0, 2.0, false) - 8.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn inline_pill_rect_matches_base_and_expands_dynamically() {
+        let bounds = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
+        let base = Rect::from_min_size(pos2(200.0, 150.0), vec2(48.0, 32.0));
+
+        // Short / empty text never shrinks below base_rect (covers static field text cleanly).
+        let empty_rect = inline_pill_rect(base, 0.0, 1.0, bounds, false, false);
+        assert_eq!(empty_rect, base);
+
+        // Longer typed text expands rightward in LTR while keeping exact top/bottom & left.
+        let long_rect = inline_pill_rect(base, 120.0, 1.0, bounds, false, false);
+        assert_eq!(long_rect.left(), base.left());
+        assert_eq!(long_rect.top(), base.top());
+        assert_eq!(long_rect.height(), base.height());
+        assert!(long_rect.width() > base.width());
+
+        // In RTL mode, expanding keeps the right edge anchored.
+        let rtl_rect = inline_pill_rect(base, 120.0, 1.0, bounds, true, false);
+        assert_eq!(rtl_rect.right(), base.right());
+        assert!(rtl_rect.width() > base.width());
+
+        // Zoomed workspace scales pill width proportionally.
+        let base_2x = Rect::from_min_size(pos2(200.0, 150.0), vec2(96.0, 64.0));
+        let long_2x = inline_pill_rect(base_2x, 240.0, 2.0, bounds, false, false);
+        assert!((long_2x.width() - long_rect.width() * 2.0).abs() < 1e-3);
+        assert_eq!(long_2x.height(), 64.0);
+    }
+
+    #[test]
+    fn inline_field_colors_match_all_themes_including_dark_gui_with_three_blocks() {
+        // Light GUI + Three blocks: white pill, #575E75 text.
+        let light_three = Theme::default();
+        let p_lt = Palette::new(&light_three, false, false);
+        let (bg, fg, shadow) = inline_field_colors(p_lt, None);
+        assert_eq!(bg, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(fg, Color32::from_rgb(0x57, 0x5E, 0x75));
+        assert_ne!(shadow, Color32::TRANSPARENT);
+
+        // Dark GUI + Three blocks (exact user screenshot combo!): STILL white pill, #575E75 text!
+        let dark_gui = Theme {
+            mode: rw_theme::Mode::Dark,
+            ..Theme::default()
+        };
+        let p_dt = Palette::new(&dark_gui, false, false);
+        let (bg, fg, _) = inline_field_colors(p_dt, None);
+        assert_eq!(bg, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(fg, Color32::from_rgb(0x57, 0x5E, 0x75));
+
+        // Dark blocks theme: #4C4C4C pill, #E5E5E5 text.
+        let p_db = Palette::new(&dark_gui, true, false);
+        let (bg, fg, _) = inline_field_colors(p_db, None);
+        assert_eq!(bg, Color32::from_rgb(0x4C, 0x4C, 0x4C));
+        assert_eq!(fg, Color32::from_rgb(0xE5, 0xE5, 0xE5));
+        let (sel_bg, sel_fg) = inline_selection_colors(bg, fg);
+        assert_eq!(sel_fg, Color32::WHITE);
+        assert_ne!(sel_bg, bg);
+
+        // HighContrast blocks: white pill, #000000 text.
+        let p_hc = Palette::new(&light_three, false, true);
+        let (bg, fg, _) = inline_field_colors(p_hc, None);
+        assert_eq!(bg, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(fg, Color32::from_rgb(0x00, 0x00, 0x00));
+    }
+
+    #[test]
+    fn inline_field_editing_commit_escape_tab_and_cjk_ime() {
+        let ctx = Context::default();
+        let theme = Theme {
+            mode: rw_theme::Mode::Dark,
+            ..Theme::default()
+        };
+        theme.install(&ctx);
+
+        let mut editor = Editor::new(None);
+        let mut rt = NullRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        editor.on_event(&Event::ProjectLoaded);
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: r#"<xml>
+                <block id="go" type="motion_gotoxy" x="40" y="40">
+                    <value name="X"><shadow id="sx" type="math_number"><field name="NUM">100</field></shadow></value>
+                    <value name="Y"><shadow id="sy" type="math_number"><field name="NUM">20</field></shadow></value>
+                    <next>
+                        <block id="say" type="looks_say">
+                            <value name="MESSAGE"><shadow id="sm" type="text"><field name="TEXT">hello</field></shadow></value>
+                        </block>
+                    </next>
+                </block>
+            </xml>"#
+                .into(),
+        });
+
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(960.0, 640.0));
+        let mut run = |editor: &mut Editor, rt: &mut NullRuntime, events: Vec<egui::Event>| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                editor.show(ui, &mut state, rt, &theme);
+            })
+            .drop_without_applying_deltas();
+        };
+
+        // Initial layout frame.
+        run(&mut editor, &mut rt, vec![]);
+
+        // Click on the `sx` ("100") number pill.
+        let view = editor.view(editor.workspace_rect);
+        let sx_pill = view.rect(editor.layout.block("sx").unwrap().bounds);
+        let click_pos = sx_pill.center();
+        run(
+            &mut editor,
+            &mut rt,
+            vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run(
+            &mut editor,
+            &mut rt,
+            vec![egui::Event::PointerButton {
+                pos: click_pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(editor.field.as_ref().map(|f| f.block.as_str()), Some("sx"));
+
+        // First render frame of inline editor aligns anchor to the exact shadow pill bounds!
+        run(&mut editor, &mut rt, vec![]);
+        let anchor = editor.field.as_ref().unwrap().anchor;
+        assert!((anchor.left() - sx_pill.left()).abs() < 0.5);
+        assert!((anchor.top() - sx_pill.top()).abs() < 0.5);
+        assert!((anchor.width() - sx_pill.width()).abs() < 0.5);
+        assert!((anchor.height() - sx_pill.height()).abs() < 0.5);
+
+        // Escape cancels without mutating the workspace value.
+        editor.field.as_mut().unwrap().value = "999".into();
+        run(
+            &mut editor,
+            &mut rt,
+            vec![egui::Event::Key {
+                key: Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(editor.field.is_none());
+        assert_eq!(editor.workspace.blocks["sx"].fields["NUM"].text, "100");
+
+        // Re-open `sx`, edit to "250", press Tab -> commits "250" and advances to `sy`!
+        run(
+            &mut editor,
+            &mut rt,
+            vec![
+                egui::Event::PointerMoved(click_pos),
+                egui::Event::PointerButton {
+                    pos: click_pos,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run(
+            &mut editor,
+            &mut rt,
+            vec![egui::Event::PointerButton {
+                pos: click_pos,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run(&mut editor, &mut rt, vec![]);
+        editor.field.as_mut().unwrap().value = "250".into();
+        run(
+            &mut editor,
+            &mut rt,
+            vec![egui::Event::Key {
+                key: Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(editor.workspace.blocks["sx"].fields["NUM"].text, "250");
+        assert_eq!(editor.field.as_ref().map(|f| f.block.as_str()), Some("sy"));
+
+        // Press Tab again to advance to `sm` (text field), then Shift+Tab back to `sy`, then Tab to `sm`.
+        run(
+            &mut editor,
+            &mut rt,
+            vec![egui::Event::Key {
+                key: Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(editor.field.as_ref().map(|f| f.block.as_str()), Some("sm"));
+        run(
+            &mut editor,
+            &mut rt,
+            vec![egui::Event::Key {
+                key: Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::SHIFT,
+            }],
+        );
+        assert_eq!(editor.field.as_ref().map(|f| f.block.as_str()), Some("sy"));
+        run(
+            &mut editor,
+            &mut rt,
+            vec![egui::Event::Key {
+                key: Key::Tab,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert_eq!(editor.field.as_ref().map(|f| f.block.as_str()), Some("sm"));
+
+        // Render `sm` once so focus is active, then simulate Japanese IME commit + Enter on same frame:
+        // must NOT close the inline editor prematurely!
+        run(&mut editor, &mut rt, vec![]);
+        run(
+            &mut editor,
+            &mut rt,
+            vec![
+                egui::Event::Ime(egui::ImeEvent::Commit("こんにちは".into())),
+                egui::Event::Key {
+                    key: Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert_eq!(editor.field.as_ref().map(|f| f.block.as_str()), Some("sm"));
+
+        // Plain Enter (no IME event) commits Japanese text cleanly and closes the editor!
+        editor.field.as_mut().unwrap().value = "こんにちは".into();
+        run(
+            &mut editor,
+            &mut rt,
+            vec![egui::Event::Key {
+                key: Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(editor.field.is_none());
+        assert_eq!(editor.workspace.blocks["sm"].fields["TEXT"].text, "こんにちは");
+    }
 }
