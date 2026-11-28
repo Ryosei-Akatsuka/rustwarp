@@ -29,7 +29,7 @@ mod table;
 
 use std::fmt;
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
 use table::Namespace;
 
@@ -87,6 +87,15 @@ impl Default for Locale {
 
 static CURRENT: AtomicUsize = AtomicUsize::new(data::EN_INDEX);
 static ALL_LOCALES: OnceLock<Vec<Locale>> = OnceLock::new();
+/// Monotonic revision of the current locale and its translation tables.
+///
+/// The locale code alone is not enough to describe the strings the editor can
+/// display: on wasm the non-English tables are fetched after the locale
+/// changes, so `locale()` may already be `ja` while `block_msg` still falls
+/// back to English. UI caches that bake translated strings (the block
+/// workspace layout, flyout labels, dropdown options) compare this revision so
+/// they rebuild when the pack finally arrives.
+static REVISION: AtomicU64 = AtomicU64::new(0);
 
 /// Every locale TurboWarp supports, in scratch-l10n's language-menu order.
 pub fn available_locales() -> &'static [Locale] {
@@ -116,6 +125,19 @@ pub fn locale_code() -> &'static str {
     locale().code()
 }
 
+/// Monotonic revision of the current locale and the loaded translation tables.
+///
+/// Bumped by [`init_locale`], [`set_locale`] and [`install_locale_pack`].
+/// Caches that store translated text should include this value in their key:
+/// a lazily fetched locale pack can land while the locale code is unchanged.
+pub fn revision() -> u64 {
+    REVISION.load(Ordering::Relaxed)
+}
+
+fn bump_revision() {
+    REVISION.fetch_add(1, Ordering::Relaxed);
+}
+
 /// Whether the current locale is right-to-left.
 pub fn is_rtl() -> bool {
     locale().is_rtl()
@@ -125,6 +147,7 @@ pub fn is_rtl() -> bool {
 /// WITHOUT writing to `localStorage['tw:language']`.
 pub fn init_locale(locale: Locale) {
     CURRENT.store(locale.0 as usize, Ordering::Relaxed);
+    bump_revision();
     sync_document_lang_dir(locale);
     notify_locale_needed(locale);
 }
@@ -133,6 +156,7 @@ pub fn init_locale(locale: Locale) {
 /// `localStorage` on wasm), like TurboWarp's language menu.
 pub fn set_locale(locale: Locale) {
     CURRENT.store(locale.0 as usize, Ordering::Relaxed);
+    bump_revision();
     detect::store(locale.code());
     sync_document_lang_dir(locale);
     notify_locale_needed(locale);
@@ -154,9 +178,14 @@ pub fn install_locale_pack(lang: &str, gui: Vec<u8>, blocks: Vec<u8>, addons: Ve
         return;
     }
     let idx = locale.0 as usize;
+    let was_missing = !GUI.has_dynamic(idx) || !BLOCKS.has_dynamic(idx) || !ADDONS.has_dynamic(idx);
     GUI.install_dynamic(idx, gui);
     BLOCKS.install_dynamic(idx, blocks);
     ADDONS.install_dynamic(idx, addons);
+    let installed = GUI.has_dynamic(idx) || BLOCKS.has_dynamic(idx) || ADDONS.has_dynamic(idx);
+    if was_missing && installed {
+        bump_revision();
+    }
 }
 
 /// Returns `true` if translation tables for `lang` are available in memory.
@@ -625,11 +654,16 @@ mod tests {
         let addon_key = ADDONS.key_index_pub("find-bar/@name").expect("addon key");
 
         with_locale("ab", || {
+            let before_install = revision();
             install_locale_pack(
                 "ab",
                 encode_single(gui_key, "DynFile"),
                 encode_single(block_key, "DynMove %1"),
                 encode_single(addon_key, "DynFindBar"),
+            );
+            assert!(
+                revision() > before_install,
+                "installing a locale pack must bump the translation revision"
             );
             assert!(has_locale_pack("ab"));
             assert!(has_locale_pack("en"));
@@ -637,6 +671,18 @@ mod tests {
             assert_eq!(t("gui.menuBar.file", "File"), "DynFile");
             assert_eq!(block_msg("MOTION_MOVESTEPS"), "DynMove %1");
             assert_eq!(addon_msg("find-bar/@name"), "DynFindBar");
+
+            // Re-installing the same pack is idempotent and must not look like a
+            // translation change (which would rebuild every visible block layout).
+            let installed = revision();
+            install_locale_pack(
+                "ab",
+                encode_single(gui_key, "DynFile"),
+                encode_single(block_key, "DynMove %1"),
+                encode_single(addon_key, "DynFindBar"),
+            );
+            assert_eq!(revision(), installed);
+
             GUI.remove_dynamic(idx);
             BLOCKS.remove_dynamic(idx);
             ADDONS.remove_dynamic(idx);

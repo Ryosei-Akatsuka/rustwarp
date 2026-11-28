@@ -143,7 +143,14 @@ struct Drag {
     preview: Option<connect::DragPreview>,
 }
 
-type PaletteSignature = (rw_theme::Mode, rw_theme::Accent, bool, bool, rw_i18n::Locale);
+type PaletteSignature = (
+    rw_theme::Mode,
+    rw_theme::Accent,
+    bool,
+    bool,
+    rw_i18n::Locale,
+    u64,
+);
 
 /// LRU cache entry for recently visited sprites so switching back to a 15,000-block sprite
 /// restores its tessellated layout & GPU buffers instantaneously (< 1 ms).
@@ -839,15 +846,22 @@ impl Editor {
 
     fn rebuild(&mut self, ctx: &Context, state: &AppState, theme: &Theme, palette: Palette) {
         let locale = rw_i18n::locale();
+        // The locale code alone cannot tell when a lazily fetched wasm locale
+        // pack finished loading, so keep the table revision in the signature too.
+        let translations = rw_i18n::revision();
         let signature = (
             theme.mode,
             theme.accent,
             self.options.dark_blocks || theme.blocks == BlockTheme::Dark,
             self.options.high_contrast_blocks || theme.blocks == BlockTheme::HighContrast,
             locale,
+            translations,
         );
         if self.palette_signature != Some(signature) {
-            if self.palette_signature.is_some_and(|prev| prev.4 != locale) {
+            if self
+                .palette_signature
+                .is_some_and(|prev| prev.4 != locale || prev.5 != translations)
+            {
                 self.target_cache.clear();
                 self.flyout_fields.clear();
                 if let Some(field) = &mut self.field {
@@ -2592,6 +2606,118 @@ mod tests {
         assert!(flyout_buttons(&editor).contains(&"Make a Variable".to_owned()));
         assert!(flyout_text_values(&editor).contains(&"Hello!".to_owned()));
         rw_i18n::set_locale_code("en");
+    }
+
+    #[test]
+    fn blocks_editor_rebuilds_when_locale_pack_arrives_without_locale_change() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev_locale = rw_i18n::locale();
+        let _restore = {
+            struct Restore(rw_i18n::Locale);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    rw_i18n::set_locale(self.0);
+                }
+            }
+            Restore(prev_locale)
+        };
+
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![
+                rw_core::Target {
+                    id: "stage".into(),
+                    name: "Stage".into(),
+                    is_stage: true,
+                    ..Default::default()
+                },
+                rw_core::Target {
+                    id: "sprite".into(),
+                    name: "Sprite1".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: r#"<xml>
+                <block id="move" type="motion_movesteps">
+                    <value name="STEPS"><shadow type="math_number"><field name="NUM">10</field></shadow></value>
+                </block>
+            </xml>"#
+                .into(),
+        });
+
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let mut run_frame = |editor: &mut Editor, state: &mut AppState| {
+            let input = egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                editor.show(ui, state, &mut runtime, &theme);
+            })
+            .drop_without_applying_deltas();
+        };
+        let block_texts = |editor: &Editor, id: &str| -> Vec<String> {
+            editor
+                .layout
+                .block(id)
+                .expect("block in layout")
+                .measure
+                .decorations
+                .iter()
+                .filter_map(|v| match v {
+                    layout::Visual::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect()
+        };
+
+        assert!(rw_i18n::set_locale_code("ja"));
+        run_frame(&mut editor, &mut state);
+        assert_eq!(block_texts(&editor, "move"), vec!["歩動かす"]);
+
+        // On wasm the non-English tables are fetched after `set_locale` runs, so the
+        // first layout pass can only show English fallbacks. Simulate that late
+        // arrival: the locale code stays `ja` and only the table revision moves.
+        editor.layout = Layout::default();
+        editor.layout_dirty = false;
+        editor.flyout = Flyout::default();
+        editor.flyout_dirty = false;
+        let before = rw_i18n::revision();
+        assert!(rw_i18n::init_locale_code("ja"));
+        assert_eq!(rw_i18n::locale_code(), "ja");
+        assert!(rw_i18n::revision() > before);
+
+        run_frame(&mut editor, &mut state);
+        assert!(
+            editor.layout.block("move").is_some(),
+            "layout must rebuild when the translation revision changes"
+        );
+        assert_eq!(block_texts(&editor, "move"), vec!["歩動かす"]);
+        assert_eq!(
+            editor
+                .flyout
+                .categories
+                .iter()
+                .find(|c| c.id == "motion")
+                .map(|c| c.name.as_str()),
+            Some("動き"),
+            "toolbox categories must rebuild when the translation revision changes"
+        );
+        assert_eq!(
+            editor.palette_signature.map(|sig| sig.5),
+            Some(rw_i18n::revision())
+        );
     }
 
     #[test]
