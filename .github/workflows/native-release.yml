@@ -8,6 +8,7 @@ on:
     branches: [integration]
     paths:
       - ".github/workflows/native-release.yml"
+      - "CHANGELOG.md"
       - "crates/rw-native-*/**"
       - "crates/rw-stage-render/**"
       - "crates/rw-app/**"
@@ -32,8 +33,55 @@ env:
   RUST_TOOLCHAIN: "1.100.0"
 
 jobs:
+  preflight:
+    name: Release metadata
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check versions and resolve the release version
+        id: version
+        run: |
+          set -euo pipefail
+          RUST_VERSION="$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -n 1)"
+          WEB_VERSION="$(node -p "require('./web/package.json').version")"
+          if [ -z "${RUST_VERSION}" ]; then
+            echo "::error::Cargo.toml has no [workspace.package] version"
+            exit 1
+          fi
+          if [ "${RUST_VERSION}" != "${WEB_VERSION}" ]; then
+            echo "::error::Cargo.toml version ${RUST_VERSION} != web/package.json version ${WEB_VERSION}"
+            exit 1
+          fi
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG_VERSION="${GITHUB_REF_NAME#v}"
+            CHANGELOG_VERSION="${TAG_VERSION%%-*}"
+            if [ "${CHANGELOG_VERSION}" != "${RUST_VERSION}" ]; then
+              echo "::error::tag ${GITHUB_REF_NAME} does not match workspace version ${RUST_VERSION}"
+              exit 1
+            fi
+          else
+            CHANGELOG_VERSION="${RUST_VERSION}"
+          fi
+          echo "version=${RUST_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "changelog_version=${CHANGELOG_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "Both manifests are at ${RUST_VERSION}; release notes use ${CHANGELOG_VERSION}."
+
+      - name: Check CHANGELOG.md documents the release version
+        env:
+          VERSION: ${{ steps.version.outputs.changelog_version }}
+        run: |
+          set -euo pipefail
+          if ! awk -v heading="## [${VERSION}]" 'index($0, heading) == 1 { found = 1 } END { exit found ? 0 : 1 }' CHANGELOG.md; then
+            echo "::error::CHANGELOG.md has no '## [${VERSION}]' section; add one before tagging"
+            exit 1
+          fi
+          echo "CHANGELOG.md documents ${VERSION}."
+
   build-native:
     name: Native Build (${{ matrix.label }})
+    needs: [preflight]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     strategy:
@@ -109,6 +157,89 @@ jobs:
       - name: Build release binary (rw-app)
         run: cargo build --release --locked -p rw-app
 
+      # RustWarp links GPL-3.0 and MPL-2.0/BSD-3-Clause TurboWarp and Scratch
+      # packages, so every archive ships this notice next to LICENSE.
+      - name: Generate third-party notices
+        shell: bash
+        run: |
+          cat > THIRD-PARTY-NOTICES.txt <<'EOF'
+          RustWarp third-party notices
+          ============================
+
+          RustWarp is licensed under the GNU General Public License, version 3
+          only (GPL-3.0-only). The complete license text is in LICENSE, which
+          ships next to this file.
+
+          RustWarp is an independent, unofficial project. It is not affiliated
+          with, endorsed by, or supported by TurboWarp, Scratch, the Scratch
+          Foundation, or the MIT Scratch Team. "Scratch" is a trademark of the
+          Massachusetts Institute of Technology and is used only to describe
+          compatibility with Scratch projects.
+
+          Bundled and ported upstream work
+          --------------------------------
+
+          TurboWarp scratch-gui (GPL-3.0)
+            https://github.com/TurboWarp/scratch-gui
+            Editor layout, CSS values, translations and GUI assets under
+            assets/gui/ are copied or ported from this repository.
+
+          TurboWarp scratch-blocks (GPL-3.0)
+            https://github.com/TurboWarp/scratch-blocks
+            Block geometry, metrics and field behaviour are ported from this
+            repository.
+
+          TurboWarp scratch-paint (GPL-3.0)
+            https://github.com/TurboWarp/scratch-paint
+            The costume editor is a port of this repository, including its
+            bundled icons.
+
+          TurboWarp desktop (GPL-3.0)
+            https://github.com/TurboWarp/desktop
+            Desktop menus, shortcuts and integrations follow this repository.
+
+          Scratch Addons (GPL-3.0)
+            https://github.com/ScratchAddons/ScratchAddons
+            Addon manifests, userscripts and userstyles are ported or
+            reimplemented from this project.
+
+          TurboWarp scratch-vm (MPL-2.0)
+            https://github.com/TurboWarp/scratch-vm
+            Bundled unmodified as the project runtime, both in the Web build and
+            in the native embedded V8 isolate.
+
+          TurboWarp scratch-render (MPL-2.0)
+            https://github.com/TurboWarp/scratch-render
+            Bundled unmodified as the Web build's stage renderer.
+
+          TurboWarp scratch-svg-renderer (MPL-2.0)
+            https://github.com/TurboWarp/scratch-svg-renderer
+            Bundled unmodified for SVG costume handling in the Web build.
+
+          TurboWarp scratch-parser (MPL-2.0)
+            https://github.com/TurboWarp/scratch-parser
+            Bundled unmodified for project validation.
+
+          scratch-audio (BSD-3-Clause)
+            https://github.com/TurboWarp/scratch-audio
+            Bundled unmodified for Web audio. The native build reimplements its
+            semantics in crates/rw-native-audio.
+
+          scratch-storage (BSD-3-Clause)
+            https://github.com/TurboWarp/scratch-storage
+            Bundled unmodified for Web asset storage.
+
+          scratch-render-fonts (SIL Open Font License 1.1)
+            https://github.com/LLK/scratch-render-fonts
+            The costume and stage editor fonts in crates/rw-paint/assets/fonts/
+            come from this package; OFL.txt ships with them.
+
+          The exact package pins are in web/package.json. Every RustWarp crate in
+          this repository is covered by the same GPL-3.0-only license as the
+          application.
+          EOF
+          wc -l THIRD-PARTY-NOTICES.txt
+
       - name: Package macOS RustWarp.app bundle
         if: matrix.platform == 'macos'
         env:
@@ -127,7 +258,8 @@ jobs:
           mkdir -p dist/RustWarp.app/Contents/MacOS dist/RustWarp.app/Contents/Resources
           cp target/release/rustwarp dist/RustWarp.app/Contents/MacOS/rustwarp
           chmod +x dist/RustWarp.app/Contents/MacOS/rustwarp
-          cp LICENSE README.md dist/RustWarp.app/Contents/Resources/
+          cp LICENSE README.md THIRD-PARTY-NOTICES.txt dist/RustWarp.app/Contents/Resources/
+          cp THIRD-PARTY-NOTICES.txt dist/THIRD-PARTY-NOTICES.txt
 
           cat > dist/RustWarp.app/Contents/Info.plist <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
@@ -165,6 +297,8 @@ jobs:
           EOF
 
           plutil -lint dist/RustWarp.app/Contents/Info.plist
+          # Ad-hoc signature only: the release is not notarized. The release notes
+          # document the Gatekeeper right-click / xattr step.
           codesign --force --deep --sign - dist/RustWarp.app
           codesign --verify --deep --strict --verbose=2 dist/RustWarp.app
 
@@ -186,7 +320,8 @@ jobs:
           mkdir -p "${STAGE_DIR}"
           cp target/release/rustwarp "${STAGE_DIR}/rustwarp"
           chmod +x "${STAGE_DIR}/rustwarp"
-          cp LICENSE README.md "${STAGE_DIR}/"
+          cp LICENSE README.md THIRD-PARTY-NOTICES.txt "${STAGE_DIR}/"
+          cp THIRD-PARTY-NOTICES.txt dist/THIRD-PARTY-NOTICES.txt
 
           tar -C dist -czf "dist/${ARTIFACT_NAME}" rustwarp-linux-x86_64
           (
@@ -209,6 +344,8 @@ jobs:
           Copy-Item "target\release\rustwarp.exe" "$stageDir\rustwarp.exe"
           Copy-Item "LICENSE" "$stageDir\LICENSE"
           Copy-Item "README.md" "$stageDir\README.md"
+          Copy-Item "THIRD-PARTY-NOTICES.txt" "$stageDir\THIRD-PARTY-NOTICES.txt"
+          Copy-Item "THIRD-PARTY-NOTICES.txt" "dist\THIRD-PARTY-NOTICES.txt"
 
           $archivePath = "dist\$env:ARTIFACT_NAME"
           Compress-Archive -Path $stageDir -DestinationPath $archivePath -Force
@@ -226,6 +363,7 @@ jobs:
           path: |
             dist/${{ matrix.artifact_name }}
             dist/${{ matrix.artifact_name }}.sha256
+            dist/THIRD-PARTY-NOTICES.txt
           if-no-files-found: error
           retention-days: 14
 
@@ -240,12 +378,22 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v4
+
       - name: Download native build artifacts
         uses: actions/download-artifact@v4
         with:
           pattern: rustwarp-*
           path: release-artifacts
           merge-multiple: true
+
+      - name: Verify downloaded archives against their checksums
+        working-directory: release-artifacts
+        run: |
+          set -euo pipefail
+          for checksum in *.sha256; do
+            sha256sum -c "${checksum}"
+          done
 
       - name: Generate SHA256SUMS.txt
         working-directory: release-artifacts
@@ -256,8 +404,89 @@ jobs:
             rustwarp-macos-arm64.tar.gz \
             rustwarp-linux-x86_64.tar.gz \
             rustwarp-windows-x86_64.zip \
+            THIRD-PARTY-NOTICES.txt \
             > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Build release notes from CHANGELOG.md
+        env:
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          awk -v heading="## [${VERSION}]" '
+            index($0, heading) == 1 { grab = 1; next }
+            grab && /^## / { exit }
+            grab { print }
+          ' CHANGELOG.md > changelog-section.md
+          if [ ! -s changelog-section.md ]; then
+            echo "::error::CHANGELOG.md has no '## [${VERSION}]' section"
+            exit 1
+          fi
+
+          {
+            cat <<EOF
+          ## RustWarp ${TAG}
+
+          TurboWarp-compatible Scratch editor. The editor UI is drawn in Rust
+          (egui 0.37 + wgpu 30); projects run on TurboWarp's own \`scratch-vm\`.
+
+          ## What's changed
+
+          EOF
+            cat changelog-section.md
+            cat <<EOF
+
+          ## Downloads
+
+          | Platform | Asset | Contents |
+          | --- | --- | --- |
+          | macOS 12+ (Apple Silicon / arm64) | \`rustwarp-macos-arm64.tar.gz\` | \`RustWarp.app\` |
+          | Linux (x86_64) | \`rustwarp-linux-x86_64.tar.gz\` | \`rustwarp\` |
+          | Windows (x86_64) | \`rustwarp-windows-x86_64.zip\` | \`rustwarp.exe\` |
+          | Checksums | \`SHA256SUMS.txt\` | SHA-256 for the three archives and the notices file |
+          | Notices | \`THIRD-PARTY-NOTICES.txt\` | Upstream GPL-3.0 / MPL-2.0 / BSD-3-Clause notices |
+
+          Every archive also contains \`LICENSE\`, \`README.md\` and
+          \`THIRD-PARTY-NOTICES.txt\`.
+
+          ## Install
+
+          - **macOS**: unpack the archive and move \`RustWarp.app\` to Applications.
+            The build is ad-hoc signed but **not notarized**, so Gatekeeper blocks
+            the first launch. Right-click the app and choose **Open**, or run
+            \`xattr -dr com.apple.quarantine /Applications/RustWarp.app\`.
+          - **Linux**: unpack the archive and run \`./rustwarp\`. It needs a working
+            Vulkan or OpenGL driver plus the usual X11/Wayland client libraries.
+          - **Windows**: unzip the archive and run \`rustwarp.exe\`. The binary is
+            unsigned, so SmartScreen may show "Windows protected your PC"; choose
+            **More info** then **Run anyway**.
+
+          Verify a download before running it:
+
+          \`\`\`sh
+          sha256sum -c SHA256SUMS.txt          # Linux
+          shasum -a 256 -c SHA256SUMS.txt      # macOS
+          \`\`\`
+
+          On Windows compare the output of
+          \`Get-FileHash -Algorithm SHA256 <file>\` with \`SHA256SUMS.txt\`.
+
+          The Web editor is at <https://rustwarp.1zworks.com/>. Release steps are
+          documented in
+          <https://github.com/${REPO}/blob/${TAG}/docs/release.md>.
+
+          ## License
+
+          RustWarp is **GPL-3.0-only**. It uses TurboWarp's runtime packages and
+          ports parts of TurboWarp's and Scratch Addons' UI logic and assets under
+          GPL-3.0, MPL-2.0 and BSD-3-Clause. RustWarp is not affiliated with
+          TurboWarp, Scratch, the Scratch Foundation, or the MIT Scratch Team.
+          EOF
+          } > release-notes.md
+
+          cat release-notes.md
 
       - name: Publish GitHub Release
         env:
@@ -266,21 +495,6 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          cat > release-notes.md <<'EOF'
-          ## RustWarp Native Desktop Builds
-
-          Standalone native builds of RustWarp compiled with Rust (`egui 0.37` + `wgpu 30`) and embedded V8 JIT.
-
-          ### Downloads
-          - **macOS (Apple Silicon / arm64)**: `rustwarp-macos-arm64.tar.gz` (ad-hoc signed `RustWarp.app`)
-          - **Linux (x86_64)**: `rustwarp-linux-x86_64.tar.gz`
-          - **Windows (x86_64)**: `rustwarp-windows-x86_64.zip`
-          - **Checksums**: `SHA256SUMS.txt`
-
-          ### License & Notice
-          RustWarp is a TurboWarp-compatible Scratch editor reimplemented in Rust under the **GPL-3.0-only** license. It uses TurboWarp's runtime packages and ports parts of its UI logic and assets under GPL-3.0. RustWarp is not affiliated with TurboWarp or the Scratch Foundation.
-          EOF
-
           EXTRA_ARGS=()
           if [[ "${TAG}" == *-* ]]; then
             EXTRA_ARGS+=(--prerelease)
@@ -295,4 +509,5 @@ jobs:
             release-artifacts/rustwarp-macos-arm64.tar.gz \
             release-artifacts/rustwarp-linux-x86_64.tar.gz \
             release-artifacts/rustwarp-windows-x86_64.zip \
-            release-artifacts/SHA256SUMS.txt
+            release-artifacts/SHA256SUMS.txt \
+            release-artifacts/THIRD-PARTY-NOTICES.txt
