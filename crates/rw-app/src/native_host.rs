@@ -2249,6 +2249,28 @@ impl DesktopRuntimeHandle {
         self.inner.borrow_mut().load_sb3_file(path)
     }
 
+    /// List monitor column prompt plumbing for the window shell (`containers/monitor.jsx`
+    /// `handleImport` asks which column to use).
+    pub fn list_import_needs_prompt(&self) -> Option<usize> {
+        self.inner.borrow().list_import_needs_prompt()
+    }
+
+    pub fn list_import_prompt(&self) -> Option<(u64, usize)> {
+        self.inner.borrow().list_import_prompt()
+    }
+
+    pub fn set_list_import_prompt(&self, prompt_id: u64) {
+        self.inner.borrow_mut().set_list_import_prompt(prompt_id);
+    }
+
+    pub fn apply_pending_list_import(&self, column: Option<usize>) {
+        self.inner.borrow_mut().apply_pending_list_import(column);
+    }
+
+    pub fn clear_list_import_prompt(&self) {
+        self.inner.borrow_mut().clear_list_import_prompt();
+    }
+
     pub fn begin_remote_load(&self, input: &str) {
         self.inner.borrow_mut().begin_remote_load(input);
     }
