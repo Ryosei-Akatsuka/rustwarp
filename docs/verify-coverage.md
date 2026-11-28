@@ -92,39 +92,54 @@ The harness change has three parts:
 3. `vreg_9_selected_shape_screenshot` records the idle cadence plus clipped/full-surface/Advanced
    Settings capture timings in the report artifact.
 
-Result: `Verify Extras (b4)` is 5/5 on run 46156256097 (`b4_extra_3_modal_key_guards` 22.6s,
-`settingsOpened: true`, paint pixel delta 0), and `Verify Extras (b9)` is green. The batched
-`b7-b9` suite that previously died on the b9 settings screenshot is green as well.
+Result: `Verify Extras (b4)` is 5/5 on run 46172204529 (`b4_extra_3_modal_key_guards` passes
+with `settingsOpened: true` and a 0px paint delta), `Verify Extras (b9)` is green, and the batched
+`b4-b6`/`b7-b9` suites that previously died on analogous screenshots are green on the merged runs.
 
-## Measured results (run 46158726859, merged `origin/integration` f63673d)
+## Measured results
 
-`Verify Extras (vreg)`: 7/9 passed (run 46156256097 was also 7/9 before the final cosmetic change).
+Final run: [46172204529](https://github.com/rbstxt/rustwarp/actions/runs/46172204529) on branch head
+`f5ce3a0` (merged `origin/integration` `14400ae2`). `Verify Extras (vreg)`: **8/9 passed, 1 failed**.
 
 | Check | Result | Measured |
 | --- | --- | --- |
 | `vreg_1_block_field_commit` | pass | Enter/blur/Tab committed `42`/`7`/`9`; field pixels changed 72px |
 | `vreg_2_ask_prompt_focus_enter` | pass | `#answer` focused, typed `RustWarp`, `ANSWER='RustWarp'`, prompt hidden |
-| `vreg_3_block_dropdown_plain` | pass | popup 180×315 at the pill, second row selected `up arrow` |
-| `vreg_4_cards_reference_colors` | pass | light selected fill 4548 vs ref 4520, accent 3249 vs 3166; dark 6837 vs 6786, accent 3227 vs 3147; costume/sound tiles within reference counts |
+| `vreg_3_block_dropdown_plain` | pass | popup 180×315 anchored at the pill, second row selected `up arrow` |
+| `vreg_4_cards_reference_colors` | pass | light selected fill 4618 vs ref 4520, accent 3183 vs 3166; dark 6906 vs 6786, accent 3161 vs 3147; unselected background 61219 vs 61158; costume/sound tiles within reference counts |
 | `vreg_5_define_args_reference` | pass | pink define bbox identical (338,106,311×63) in both; labels `textArg`, `numArg`, `boolArg` |
-| `vreg_6_find_bar_flag_green_min_height` | pass after the merged `9df613d` fix | one-match list 138px (≥128), 160 `#4cbf56` pixels |
-| `vreg_7_ja_chrome_layout` | pass | all ja labels present; tabs diff 1.44%, sprite_info 2.95%, sprite_list 2.53% vs reference |
+| `vreg_6_find_bar_flag_green_min_height` | pass | one-match list 138px (≥128), 160 `#4cbf56` pixels |
+| `vreg_7_ja_chrome_layout` | pass | all ja labels present; tabs 1.44%, sprite_info 1.47%, sprite_list 1.72% vs reference |
 | `vreg_8_locale_live_switch` | **fail** | menu/tabs/sprite-info become Japanese and `vm.getLocale()==='ja'`, but the workspace block stays `move 10 steps` (block-region pixel delta 0) and the category rail/flyout stay English |
-| `vreg_9_selected_shape_screenshot` | pass | 60fps, max gap 17ms; clipped 48–59ms, full 74–84ms, Settings modal 49ms |
+| `vreg_9_selected_shape_screenshot` | pass | 60fps, max gap 17ms; clipped 60ms, full 96ms, Settings modal 63ms |
+
+### Branch vs integration (`14400ae2`, run 46171527327)
+
+| Job | Integration | This branch |
+| --- | --- | --- |
+| `Verify Extras (b4)` | failure (`page.screenshot` timeout) | **success** |
+| `Verify Extras (b9)` | success | success |
+| `Verify Extras (b11)` | success | success |
+| `Verify Extras (w4)` | pending at comparison time | success |
+| `Verify Batches (b4-b6)` | failure | failure (same batch checks) |
+| `Verify Batches (b7-b9)` | failure | success |
+| `Verify Batches (b10-b12)` | failure | failure (same batch checks) |
+| `Verify Batches (b1-b3)` | success | success |
+| `Verify Multi-Zoom Pixeldiff` | success | success |
 
 ### Real bug kept as a failing check
 
 **Live locale switch does not relocalize the block workspace** (`vreg_8_locale_live_switch`).
 After Settings → Language → 日本語 the menu bar (`ファイル`, `編集`), tabs (`コード`,
-`コスチューム`, `音`) and sprite info (`大きさ`, `向き`) switch, and `vm.getLocale()` is `ja`, but:
+`コスチューム`, `音`) and sprite info switch, and `vm.getLocale()` is `ja`, but:
 
 - the injected `move 10 steps` block still reads `move 10 steps` (English) — the block-region
   screenshot diff before/after is exactly 0 pixels;
 - the category rail (`Motion`, `Looks`, `Sound`, …) and the flyout remain English;
 - no `歩動かす` text is ever rasterized after the switch.
 
-Evidence screenshot: `tools/verify/out/ci-vreg3/user-regressions-shots/vreg8_after_switch.png`
-(local artifact from the run; the CI artifact `verify-extras-vreg` carries the same images).
+Evidence screenshot: `tools/verify/out/ci-v5/user-regressions-shots/vreg8_after_switch.png`
+(local artifact from a run; the CI artifact `verify-extras-vreg` carries the same images).
 
 The find-bar bug (`green flag` colour / 128px minimum) was real on `dde28c3` (39px panel, 0 green
 pixels) and is fixed by the `9df613d` change that landed in integration during this task; the check
