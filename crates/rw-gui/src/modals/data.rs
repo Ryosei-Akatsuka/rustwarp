@@ -311,6 +311,8 @@ impl Item {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
+// Only `md5ext` is consumed; the remaining fields exist so serde accepts the project shape.
+#[allow(dead_code)]
 struct RawCostume {
     name: String,
     md5ext: String,
@@ -506,6 +508,7 @@ const SOUND_ICON: ImageAsset = asset!("components/library-item/lib-icon--sound.s
 const SOUND_ICON_RTL: ImageAsset = asset!("components/library-item/lib-icon--sound-rtl.svg");
 const SPRITE_ICON: ImageAsset = asset!("components/action-menu/icon--sprite.svg");
 
+#[allow(clippy::too_many_arguments)]
 fn ext(
     name_id: &'static str,
     name_default: &'static str,

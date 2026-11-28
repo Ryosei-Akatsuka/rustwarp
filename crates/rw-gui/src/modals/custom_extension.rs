@@ -451,7 +451,7 @@ fn paragraph(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f32 {
     let rtl = rw_i18n::is_rtl();
     let galley = text::layout(
         ui.ctx(),
-        &text,
+        text,
         TextStyle::gui(16.0),
         Overflow::Wrap(content.width()),
     );
@@ -510,7 +510,7 @@ fn warning_box(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette, danger
     let rtl = rw_i18n::is_rtl();
     let galley = text::layout(
         ui.ctx(),
-        &text,
+        text,
         TextStyle::gui(16.0),
         Overflow::Wrap((content.width() - 16.0).max(60.0)),
     );
