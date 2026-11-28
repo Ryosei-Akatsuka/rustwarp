@@ -11,6 +11,8 @@ import init, {
 import wasmGzUrl from './pkg/rw_app_bg.wasm.gz';
 import wasmUrl from './pkg/rw_app_bg.wasm';
 import {createHost} from './host.js';
+import Renderer from 'scratch-render';
+import {parseRouteFromLocation} from './projects.js';
 import {
     checkInvalidEmbed,
     probeEnvironment,
@@ -22,26 +24,136 @@ import * as addons from 'rustwarp-addons';
 import css from './style.css?raw';
 import enterIcon from '../assets/gui/components/question/icon--enter.svg?url';
 
+const startupParams = new URLSearchParams(location.search);
+const profileStartup = startupParams.get('perf') === '1';
+const wasmMode = profileStartup ? startupParams.get('wasm') : null;
+const splitWasmPhases = profileStartup && startupParams.get('split') === '1';
+const overlapStartup = profileStartup && startupParams.has('overlap')
+    ? startupParams.get('overlap') === '1'
+    : wasmMode === null;
+const mark = name => {
+    if (profileStartup) performance.mark(`rustwarp:${name}`);
+};
+const measure = (name, start, end) => {
+    if (!profileStartup) return;
+    performance.measure(`rustwarp:${name}`, {
+        start: typeof start === 'number' ? start : `rustwarp:${start}`,
+        end: typeof end === 'number' ? end : `rustwarp:${end}`,
+    });
+};
+mark('bundle-ready');
+measure('navigation-to-bundle', 0, 'bundle-ready');
+if (profileStartup && performance.getEntriesByName('rustwarp:html').length) {
+    measure('html-to-bundle', 'html', 'bundle-ready');
+}
+if (profileStartup && performance.getEntriesByName('rustwarp:bundle-start').length) {
+    measure('bundle-evaluation', 'bundle-start', 'bundle-ready');
+}
+
+async function gzipWasmResponse() {
+    const response = await fetch(wasmGzUrl);
+    if (!response.ok || !response.body) throw new Error(`Wasm gzip fetch failed (${response.status})`);
+    const encoding = response.headers.get('content-encoding') || '';
+    const body = encoding.toLowerCase().includes('gzip')
+        ? response.body
+        : response.body.pipeThrough(new DecompressionStream('gzip'));
+    return new Response(body, {headers: {'Content-Type': 'application/wasm'}});
+}
+
+async function initializeWasm(responsePromise, url) {
+    // Keep the original Response for wasm-bindgen's instantiateStreaming fast path.
+    // Splitting the APIs is useful for diagnosis and changes how the browser schedules the work.
+    mark('wasm-pipeline-start');
+    if (profileStartup) {
+        responsePromise.then(() => mark('wasm-headers'), () => {});
+    }
+    let source = responsePromise;
+    if (splitWasmPhases) {
+        const response = await responsePromise;
+        mark('wasm-compile-start');
+        source = typeof WebAssembly.compileStreaming === 'function' &&
+            response.headers.get('content-type') === 'application/wasm'
+            ? await WebAssembly.compileStreaming(response)
+            : await WebAssembly.compile(await response.arrayBuffer());
+        mark('wasm-compile-end');
+        measure('wasm-compile-stream', 'wasm-compile-start', 'wasm-compile-end');
+        mark('wasm-instantiate-start');
+    }
+    await init({module_or_path: source});
+    mark('wasm-pipeline-end');
+    measure('wasm-compile-and-instantiate', 'wasm-headers', 'wasm-pipeline-end');
+    if (splitWasmPhases) {
+        measure('wasm-instantiate-and-bindgen', 'wasm-instantiate-start', 'wasm-pipeline-end');
+    }
+    measureWasmFetch(url);
+}
+
+function measureWasmFetch(url) {
+    if (!profileStartup) return;
+    const resource = performance.getEntriesByName(new URL(url, location.href).href, 'resource').at(-1);
+    if (resource) measure('wasm-fetch', resource.startTime, resource.responseEnd);
+}
+
 async function loadWasmStreaming() {
-    if (typeof DecompressionStream === 'function' && wasmGzUrl) {
+    if (wasmMode === 'gzip' && typeof DecompressionStream === 'function') {
         try {
-            const res = await fetch(wasmGzUrl);
-            if (res.ok && res.body) {
-                const encoding = (res.headers.get('content-encoding') || '').toLowerCase();
-                const stream = encoding.includes('gzip')
-                    ? res.body
-                    : res.body.pipeThrough(new DecompressionStream('gzip'));
-                const wasmResponse = new Response(stream, {
-                    status: 200,
-                    headers: {'Content-Type': 'application/wasm'},
-                });
-                return await init({module_or_path: wasmResponse});
-            }
+            return await initializeWasm(gzipWasmResponse(), wasmGzUrl);
         } catch (error) {
-            console.warn('[RustWarp] Streaming .wasm.gz load failed; falling back to uncompressed .wasm', error);
+            console.warn('[RustWarp] Streaming .wasm.gz load failed; trying .wasm', error);
         }
     }
-    return init({module_or_path: wasmUrl});
+    // Early preloading is optional. wasm-bindgen can also fall back to arrayBuffer
+    // when the browser lacks instantiateStreaming or the host has the wrong MIME type.
+    const early = window.__rustwarpWasmSource;
+    delete window.__rustwarpWasmSource;
+    if (early?.compile) {
+        let module;
+        try {
+            module = await early.source;
+        } catch (error) {
+            console.warn('[RustWarp] Early .wasm compile failed; trying standard initialization', error);
+        }
+        if (!module) return initializeWasm(fetch(wasmUrl), wasmUrl);
+        measure('wasm-compile-stream', 'wasm-headers', 'wasm-compile-end');
+        mark('wasm-instantiate-start');
+        await init({module_or_path: module});
+        mark('wasm-pipeline-end');
+        measure('wasm-instantiate-and-bindgen', 'wasm-instantiate-start', 'wasm-pipeline-end');
+        measure('wasm-compile-and-instantiate', 'wasm-headers', 'wasm-pipeline-end');
+        measureWasmFetch(wasmUrl);
+        return;
+    }
+    await initializeWasm(early?.source || fetch(wasmUrl), wasmUrl);
+}
+
+function canLoadDefaultProjectEarly() {
+    const {playerOnly, fullscreen, projectId} = parseRouteFromLocation();
+    return !playerOnly && !fullscreen && !projectId &&
+        !startupParams.has('project_url') && startupParams.get('pixeltest') !== '1' &&
+        window.rustwarpExternalAssets?.initialLocale === 'en';
+}
+
+function observeEditorReady() {
+    return new Promise(resolve => {
+        const check = () => {
+            const ui = document.getElementById('rustwarp-canvas');
+            const stage = document.getElementById('stage-canvas');
+            if (ui?.width > 0 && ui.height > 0 &&
+                window.rustwarpHost && window.vm?.runtime?.targets?.length >= 1 &&
+                stage?.width > 0 && stage.height > 0 && stage.offsetWidth > 0) {
+                requestAnimationFrame(() => requestAnimationFrame(() => {
+                    mark('editor-ready');
+                    measure('editor-ready', 0, 'editor-ready');
+                    resolve();
+                }));
+            } else if (performance.now() < 60_000) {
+                requestAnimationFrame(check);
+            } else {
+                resolve();
+            }
+        };
+        requestAnimationFrame(check);
+    });
 }
 
 function registerServiceWorker() {
@@ -732,14 +844,18 @@ async function main() {
     if (!isAddonsPage && checkInvalidEmbed()) {
         return;
     }
-    const envProbe = probeEnvironment({requireRenderer: !isAddonsPage});
+    const envProbe = probeEnvironment({requireRenderer: !overlapStartup && !isAddonsPage});
+    if (overlapStartup && !isAddonsPage) {
+        // Scratch's probe and renderer request the same context attributes.
+        envProbe.rendererOk = Renderer.isSupported(document.getElementById('stage-canvas'));
+        envProbe.ok &&= envProbe.rendererOk;
+    }
     if (!envProbe.ok) {
         showBrowserModal(envProbe);
         return;
     }
 
-    // Start fetching & streaming-compiling WASM (.wasm.gz -> DecompressionStream -> instantiateStreaming)
-    // immediately while JS initializes the VM/host.
+    // Consume the early Wasm compilation while JavaScript initializes the VM/host.
     const wasmReady = loadWasmStreaming();
     registerServiceWorker();
 
@@ -784,20 +900,74 @@ async function main() {
         return;
     }
 
+    let editorReady;
+    if (profileStartup) {
+        window.__rustwarpStartupMark = name => {
+            mark(name);
+            if (name === 'wgpu-ready') measure('wgpu-init', 'wgpu-start', 'wgpu-ready');
+            if (name === 'first-egui-pass') {
+                // eframe paints synchronously after the egui pass. The next RAF samples
+                // the first frame after that render submission.
+                requestAnimationFrame(() => {
+                    mark('first-egui-frame');
+                    measure('ui-start-to-first-frame', 'ui-start', 'first-egui-frame');
+                    measure('first-egui-frame', 'ui-start-return', 'first-egui-frame');
+                    delete window.__rustwarpStartupMark;
+                });
+            }
+        };
+        editorReady = observeEditorReady();
+    }
+
     document.querySelector('#question button img').src = enterIcon;
     enableCanvasAlpha(canvas);
+    mark('vm-init-start');
     const host = createHost(canvas);
     window.vm = host.vm;
     installPreloadStorageHelper(host.vm);
     installDeferredAudioDecode(host.vm);
 
     addons.installAddons?.(host.vm, window.rustwarpHost);
+    mark('vm-init-end');
+    measure('vm-init', 'vm-init-start', 'vm-init-end');
 
+    const loadInitialProject = async () => {
+        mark('initial-project-start');
+        await host.start();
+        mark('initial-project-end');
+        measure('initial-project-load', 'initial-project-start', 'initial-project-end');
+    };
+    // The host queues VM events until egui connects. Keep localized and remote
+    // projects behind the initial UI and VM locale setup.
+    const projectReady = overlapStartup && canLoadDefaultProjectEarly() ? loadInitialProject() : null;
     await wasmReady;
+    mark('locale-install-start');
     await window.rustwarpExternalAssets?.ensureInitialLocaleLoaded?.(wasmAssetsApi);
+    mark('locale-install-end');
+    measure('locale-install', 'locale-install-start', 'locale-install-end');
+    mark('ui-start');
     await start(canvas.id);
-    window.rustwarpExternalAssets?.preloadPaintFonts?.(wasmAssetsApi);
-    await host.start();
+    mark('ui-start-return');
+    measure('wasm-start', 'ui-start', 'ui-start-return');
+    mark('paint-fonts-start');
+    const paintFonts = window.rustwarpExternalAssets?.preloadPaintFonts?.(wasmAssetsApi);
+    await (projectReady || loadInitialProject());
+    if (profileStartup) {
+        await Promise.all([
+            editorReady,
+            Promise.resolve(paintFonts).then(() => {
+                mark('paint-fonts-end');
+                measure('paint-font-preload', 'paint-fonts-start', 'paint-fonts-end');
+            }),
+        ]);
+        console.table(performance.getEntriesByType('measure')
+            .filter(entry => entry.name.startsWith('rustwarp:'))
+            .map(({name, startTime, duration}) => ({
+                phase: name.slice('rustwarp:'.length),
+                startMs: +startTime.toFixed(1),
+                durationMs: +duration.toFixed(1),
+            })));
+    }
 }
 
 main().catch(error => {

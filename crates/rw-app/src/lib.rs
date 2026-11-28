@@ -3722,6 +3722,21 @@ fn install_wasm_panic_hook() {
     }));
 }
 
+#[cfg(target_arch = "wasm32")]
+fn startup_mark(name: &str) -> bool {
+    use wasm_bindgen::{JsCast, JsValue};
+    let Some(window) = web_sys::window() else {
+        return false;
+    };
+    let Ok(callback) = js_sys::Reflect::get(&window, &JsValue::from_str("__rustwarpStartupMark"))
+        .and_then(|value| value.dyn_into::<js_sys::Function>())
+    else {
+        return false;
+    };
+    let _ = callback.call1(&window, &JsValue::from_str(name));
+    true
+}
+
 /// ブラウザ向けの入口。web/ のホストから `start("rustwarp-canvas")` で呼ぶ。
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
@@ -3740,11 +3755,24 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
         }
     });
     register_pagehide_destroy(runner.clone());
+    let profile_startup = startup_mark("wgpu-start");
     runner
         .start(
             canvas.clone(),
             web_options(),
             Box::new(move |cc| {
+                if profile_startup {
+                    startup_mark("wgpu-ready");
+                    let first_pass = std::sync::Once::new();
+                    cc.egui_ctx.on_end_pass(
+                        "startup timing",
+                        std::sync::Arc::new(move |_| {
+                            first_pass.call_once(|| {
+                                startup_mark("first-egui-pass");
+                            });
+                        }),
+                    );
+                }
                 let context = cc.egui_ctx.clone();
                 rw_bridge::web::wake_on_events(move || context.request_repaint());
                 let mut app = RustWarpApp::new(cc);

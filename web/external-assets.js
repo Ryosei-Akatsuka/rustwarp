@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // External i18n locale pack & costume font loader.
-// Runs before main.js so non-English locale packs fetch in parallel with .wasm.gz,
+// Runs before main.js so non-English locale packs fetch in parallel with .wasm,
 // and loads the 7 built-in costume .ttf fonts in the background right after startup.
 
 (() => {
@@ -268,9 +268,16 @@
 
     const initialLocale = detectInitialLocale();
     if (initialLocale.slug !== 'en') {
-        prefetchLocale(initialLocale.code);
+        const pack = prefetchLocale(initialLocale.code);
         const parentSlug = REGIONAL_PARENTS[initialLocale.slug];
-        if (parentSlug) prefetchLocale(parentSlug);
+        const parent = parentSlug && prefetchLocale(parentSlug);
+        if (new URLSearchParams(location.search).get('perf') === '1') {
+            performance.mark('rustwarp:locale-preload-start');
+            Promise.all([pack, parent]).then(() => {
+                performance.mark('rustwarp:locale-preload-end');
+                performance.measure('rustwarp:locale-preload', 'rustwarp:locale-preload-start', 'rustwarp:locale-preload-end');
+            });
+        }
     }
 
     function ensureInitialLocaleLoaded(wasmModule) {

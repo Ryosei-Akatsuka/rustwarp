@@ -1,6 +1,6 @@
 const path = require('node:path');
 const fs = require('node:fs');
-const {ProvidePlugin, sources: {RawSource}} = require('webpack');
+const {BannerPlugin, ProvidePlugin, sources: {RawSource}} = require('webpack');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
 
 const addons = path.join(__dirname, 'addons', 'index.js');
@@ -102,6 +102,11 @@ module.exports = (_env, argv = {}) => ({
         fallback: {buffer: require.resolve('buffer/'), events: require.resolve('events/'), fs: false},
     },
     plugins: [
+        new BannerPlugin({
+            banner: "if (new URLSearchParams(location.search).get('perf') === '1') performance.mark('rustwarp:bundle-start');",
+            include: /^main\./,
+            raw: true,
+        }),
         // Scratch's archive parser and legacy importers use Webpack 4's Buffer global.
         new ProvidePlugin({Buffer: ['buffer', 'Buffer']}),
         ...htmlPages.map(filename => new HtmlWebpackPlugin({
