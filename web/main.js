@@ -727,7 +727,8 @@ async function main() {
         handleRuntimeCrash(event.reason);
     });
 
-    const isAddonsPage = location.pathname.endsWith('/addons.html');
+    // Cloudflare Pages serves addons.html at the pretty URL /addons (308 from /addons.html).
+    const isAddonsPage = /\/addons(\.html)?\/?$/i.test(location.pathname);
     if (!isAddonsPage && checkInvalidEmbed()) {
         return;
     }
