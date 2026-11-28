@@ -1,25 +1,32 @@
 # Cloudflare Pages redirects / rewrites for RustWarp.
 #
-# RustWarp serves the editor, the player, fullscreen and every `/<id>/…` route
-# from the same document shell, so the router needs that shell back at any depth.
-# Proxying with `200` serves the destination at the original URL and keeps
-# `location.pathname` intact, which is what `web/routing.js` parses; a redirect
-# would rewrite the URL and lose the project id.
+# This file deliberately carries no rules. Every page the router supports is
+# served either by a real file or by Pages' own SPA fallback:
 #
-# Two notes on what is deliberately absent:
+# - `/` and every `/<id>…` route (project page, editor, fullscreen, embed) are
+#   the root `index.html` through the SPA fallback Pages applies to unmatched
+#   paths (developers.cloudflare.com/pages/configuration/serving-pages/). The
+#   URL is kept as requested, so `location.pathname` still carries the project
+#   id that `web/routing.js` parses.
+# - `/editor`, `/fullscreen`, `/embed` and `/addons` are the `editor.html`,
+#   `fullscreen.html`, `embed.html` and `addons.html` documents
+#   `web/webpack.config.cjs` emits. Pages serves them for the extensionless URL
+#   and `308`-canonicalises `/editor.html` (etc.) back to `/editor`.
 #
-# - No `/*` catch-all. Pages already falls back to the root `index.html` for
-#   unmatched paths (developers.cloudflare.com/pages/configuration/serving-pages/),
-#   and a catch-all would proxy real asset requests (`/main.<hash>.js`,
+# Do NOT add `200` proxy rules whose destination is `/index.html`
+# (`/editor /index.html 200`, `/fullscreen /index.html 200`, `/embed
+# /index.html 200`, `/addons /index.html 200`). On Pages a rewrite to a real
+# file still goes through URL normalisation, so `/index.html` answers
+# `308 Location: /` instead of the shell and all four routes land on the editor
+# root — `/addons` no longer opens Addon Settings, which broke the production
+# E2E. `web/tests/routing.mjs` models that Pages behaviour and fails the build
+# if such a rule comes back.
+#
+# Two more things that are deliberately absent:
+#
+# - No `/*` catch-all. Pages already falls back to the root `index.html`, and a
+#   catch-all would proxy real asset requests (`/main.<hash>.js`,
 #   `/static/**`) to the HTML shell, turning a broken asset URL into a confusing
 #   200 `text/html` instead of a 404.
-# - No `X.html` rules. Pages already 308-redirects `/editor.html` to `/editor`
-#   and `/addons.html` to `/addons`, and the production E2E relies on that.
-#
-# These rules make the page types explicit and keep working if a top-level
-# `404.html` is ever added (which would otherwise disable the SPA fallback).
-
-/editor /index.html 200
-/fullscreen /index.html 200
-/embed /index.html 200
-/addons /index.html 200
+# - No top-level `404.html`. Pages only applies the SPA fallback while there is
+#   no `404.html`; adding one would turn every nested route into a 404.
