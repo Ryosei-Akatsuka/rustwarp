@@ -541,6 +541,12 @@ same eight interleaved cold/warm pairs as §7.
 - **Cold: −122.6 ms** (RustWarp 1118.1 ms vs TurboWarp 1240.7 ms).
 - **Warm: −29.6 ms** (RustWarp 658.7 ms vs TurboWarp 688.3 ms).
 
+A second run of the same commit on a slower runner
+([run 46194344826](https://github.com/rbstxt/rustwarp/actions/runs/46194344826))
+measured 1723.2 / 940.8 ms for RustWarp against 1911.9 / 1034.4 ms for
+TurboWarp, i.e. **−188.7 ms cold and −93.6 ms warm**. Both runs keep both deltas
+negative; the absolute values move with the runner while the sign does not.
+
 Both medians are now below TurboWarp's on the same runner, which Wave 2 could
 only claim for cold. Loopback understates the warm win: the shell and the hashed
 bundles come from Cache Storage instead of a CDN round trip, and the production
