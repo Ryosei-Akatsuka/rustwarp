@@ -4691,6 +4691,10 @@ mod tests {
 
     #[test]
     fn inline_field_editing_commit_escape_tab_and_cjk_ime() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
         let ctx = Context::default();
         let theme = Theme {
             mode: rw_theme::Mode::Dark,
