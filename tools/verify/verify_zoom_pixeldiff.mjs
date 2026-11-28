@@ -26,20 +26,64 @@ import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
-import { withStaticSite } from '../pixeldiff/static-site.mjs';
 import {
-    DEFAULT_BUILD_DIR,
-    DEFAULT_OUT_DIR,
-    DEFAULT_REF_BUILD_DIR,
-    PNG,
-    VIEWPORT,
-    attachPageDiagnostics,
-    chromium,
-    getChromiumLaunchOptions,
-    waitForEditorReady,
-    waitForFrames,
-} from './helpers.mjs';
+    REGIONS_CSS as CANONICAL_REGIONS_CSS,
+    analyzePair as analyzeCanonicalRegions,
+    formatMatrixMarkdown as formatRegionMatrixMarkdown,
+    formatSingleMarkdown as formatRegionSingleMarkdown,
+} from './region_diff.mjs';
+
+const VERIFY_DIR = dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = resolve(VERIFY_DIR, '../..');
+const DEFAULT_BUILD_DIR = process.env.RUSTWARP_BUILD_DIR
+    ? resolve(process.env.RUSTWARP_BUILD_DIR)
+    : join(PROJECT_ROOT, 'web/dist');
+const DEFAULT_REF_BUILD_DIR = process.env.TURBOWARP_BUILD_DIR
+    ? resolve(process.env.TURBOWARP_BUILD_DIR)
+    : join(PROJECT_ROOT, 'tools/pixeldiff/out/scratch-gui/build');
+const DEFAULT_OUT_DIR = process.env.VERIFY_OUT_DIR
+    ? resolve(process.env.VERIFY_OUT_DIR)
+    : join(VERIFY_DIR, 'out');
+const VIEWPORT = { width: 1280, height: 720 };
+
+// Lazy-loaded in runSuite() so `--self-test` and `--help` run cleanly offline
+// without requiring Playwright or pngjs to be installed in tools/pixeldiff.
+let runtimeHelpers = null;
+let PNG = null;
+let attachPageDiagnostics = null;
+let chromium = null;
+let getChromiumLaunchOptions = null;
+let waitForEditorReady = null;
+let waitForFrames = null;
+let withStaticSite = null;
+
+async function loadRuntimeHelpers() {
+    if (runtimeHelpers) return runtimeHelpers;
+    const [helpers, staticSite] = await Promise.all([
+        import('./helpers.mjs'),
+        import('../pixeldiff/static-site.mjs'),
+    ]);
+    ({
+        PNG,
+        attachPageDiagnostics,
+        chromium,
+        getChromiumLaunchOptions,
+        waitForEditorReady,
+        waitForFrames,
+    } = helpers);
+    ({ withStaticSite } = staticSite);
+    runtimeHelpers = { ...helpers, withStaticSite };
+    return runtimeHelpers;
+}
+
+function createRgbaSurface(width, height) {
+    if (PNG) {
+        return new PNG({ width, height });
+    }
+    return { width, height, data: Buffer.alloc(width * height * 4) };
+}
 
 // ---------------------------------------------------------------------------
 // Matrix & Layout Constants (cited from TurboWarp reference + RustWarp layout)
@@ -138,9 +182,88 @@ const FREEZE_STYLE = `
     }
 `;
 
-// Regression thresholds (informative P0 sanity gates)
+// Regression thresholds (defect sanity guards + ratcheted pixeldiff ceilings)
 const DIFF_CHANNEL_THRESHOLD = 16; // > 16/255 per channel (matches tools/pixeldiff/diff.mjs:47)
 const MAX_ZOOM_SWEEP_FRAME_MS = 2500; // Software SwiftShader hang guard
+
+// Strict visual parity target for workspace `>16/255` diff percentage.
+// "MATCH" / "OK" wording is reserved strictly for cases at or below this target;
+// cases above this target are NEVER called a parity "PASS" even when within their ratchet cap.
+const PARITY_TARGET_WORKSPACE_DIFF_PCT = 2.0;
+
+// Ratchet-down upper-bound ceilings for workspace `>16/255` diff percentage per matrix case.
+// Initialized with a tight +1.0% safety margin above the 46128756730 baseline so there are
+// zero false flakes while any visual regression fails CI immediately.
+//
+// RATCHET POLICY: Every Pixel Parity PR MUST ratchet these numbers downward after measuring
+// its new CI diff. Passing a ratchet cap means "no regression above the current ceiling",
+// NOT "UI parity achieved".
+const RATCHET_MAX_WORKSPACE_DIFF_PCT = {
+    light_en_zmin: 4.5,
+    light_ja_zmin: 4.5,
+    dark_en_zmin: 4.5,
+    dark_ja_zmin: 4.5,
+
+    light_en_zdefault: 6.0,
+    dark_en_zdefault: 6.0,
+    light_ja_zdefault: 7.5,
+    dark_ja_zdefault: 7.5,
+
+    'light_en_z1.0': 14.5,
+    'light_ja_z1.0': 14.5,
+    'dark_en_z1.0': 14.5,
+    'dark_ja_z1.0': 14.5,
+
+    'light_en_z2.0': 10.0,
+    'light_ja_z2.0': 10.0,
+    'dark_en_z2.0': 10.0,
+    'dark_ja_z2.0': 10.0,
+
+    light_en_zmax: 6.5,
+    light_ja_zmax: 6.5,
+    dark_en_zmax: 6.5,
+    dark_ja_zmax: 6.5,
+};
+
+function getRatchetCeiling(caseId) {
+    return Object.prototype.hasOwnProperty.call(RATCHET_MAX_WORKSPACE_DIFF_PCT, caseId)
+        ? RATCHET_MAX_WORKSPACE_DIFF_PCT[caseId]
+        : null;
+}
+
+function evaluateRatchetCeiling(caseId, workspaceDiffPct) {
+    const ceilingPct = getRatchetCeiling(caseId);
+    if (ceilingPct == null || workspaceDiffPct == null) {
+        return null;
+    }
+    const withinCeiling = workspaceDiffPct <= ceilingPct;
+    const withinParityTarget = workspaceDiffPct <= PARITY_TARGET_WORKSPACE_DIFF_PCT;
+    const deltaToCeilingPct = Number((workspaceDiffPct - ceilingPct).toFixed(4));
+    let status;
+    if (!withinCeiling) {
+        status = 'REGRESSED';
+    } else if (withinParityTarget) {
+        status = 'MATCH';
+    } else {
+        status = 'WITHIN_CAP';
+    }
+    return {
+        ceilingPct,
+        parityTargetPct: PARITY_TARGET_WORKSPACE_DIFF_PCT,
+        actualPct: workspaceDiffPct,
+        deltaToCeilingPct,
+        withinCeiling,
+        withinParityTarget,
+        status,
+    };
+}
+
+function formatWorkspaceDiffWithCap(workspaceDiffPct, ratchet) {
+    if (workspaceDiffPct == null) return 'no-ref';
+    const base = `workspace>16=${workspaceDiffPct.toFixed(2)}%`;
+    if (!ratchet || ratchet.ceilingPct == null) return base;
+    return `${base} (cap<=${ratchet.ceilingPct.toFixed(2)}%)`;
+}
 
 // ---------------------------------------------------------------------------
 // CLI Argument Parsing
@@ -805,7 +928,7 @@ function compareRegion(refPng, rwPng, rect, channelThreshold = DIFF_CHANNEL_THRE
 function buildDiffHeatmap(refPng, rwPng, channelThreshold = DIFF_CHANNEL_THRESHOLD) {
     const width = Math.min(refPng.width, rwPng.width);
     const height = Math.min(refPng.height, rwPng.height);
-    const out = new PNG({ width, height });
+    const out = createRgbaSurface(width, height);
 
     for (let y = 0; y < height; y++) {
         for (let x = 0; x < width; x++) {
@@ -843,7 +966,7 @@ function buildDiffHeatmap(refPng, rwPng, channelThreshold = DIFF_CHANNEL_THRESHO
 
 function cropPng(src, rect) {
     const r = clampRect(rect, src.width, src.height);
-    const out = new PNG({ width: r.w, height: r.h });
+    const out = createRgbaSurface(r.w, r.h);
     for (let y = 0; y < r.h; y++) {
         const srcRowStart = ((r.y + y) * src.width + r.x) * 4;
         const dstRowStart = (y * r.w) * 4;
@@ -860,7 +983,7 @@ function buildSideBySide(refPng, rwPng, diffPng, cropRect) {
     const panelW = refCrop.width;
     const panelH = refCrop.height;
     const totalW = panelW * 3 + divider * 2;
-    const out = new PNG({ width: totalW, height: panelH });
+    const out = createRgbaSurface(totalW, panelH);
 
     // Fill dividers with neutral mid-gray
     for (let i = 0; i < out.data.length; i += 4) {
@@ -1582,6 +1705,12 @@ function renderMarkdownSummary(report, mdPath) {
     const relLink = p => (p ? relative(mdDir, p).split('\\').join('/') : null);
     const fmt = (v, suffix = '') => (v == null ? 'n/a' : `${v}${suffix}`);
 
+    const ratchetChecked = report.summary.ratchetCheckedCases ?? 0;
+    const ratchetWithinCap = report.summary.ratchetWithinCapCases ?? 0;
+    const ratchetViolationsCount = report.summary.ratchetViolations ?? 0;
+    const parityTargetPct = report.summary.parityTargetPct ?? PARITY_TARGET_WORKSPACE_DIFF_PCT;
+    const parityMatched = report.summary.parityMatchedCases ?? 0;
+
     const lines = [
         '# Multi-Zoom × Theme × Locale Reference TurboWarp Pixeldiff Report',
         '',
@@ -1591,21 +1720,27 @@ function renderMarkdownSummary(report, mdPath) {
         `- **Cases Run:** ${report.summary.totalCases} (Reference compared: ${report.summary.comparedCases})`,
         `- **Average Workspace Diff (>16/255):** ${fmt(report.summary.avgWorkspaceDiffAbove16Pct, '%')}`,
         `- **Max Workspace Diff (>16/255):** ${fmt(report.summary.maxWorkspaceDiffAbove16Pct, '%')} (${report.summary.worstCaseId ?? 'n/a'})`,
-        `- **P0 Sanity Checks:** ${report.summary.p0ChecksPassed}/${report.summary.p0ChecksTotal} passed`,
+        `- **Ratchet Ceilings (regression gate only, not parity):** ${ratchetWithinCap}/${ratchetChecked} within cap (${ratchetViolationsCount} regressed)`,
+        `- **Strict Parity Target (<=${parityTargetPct.toFixed(1)}% workspace >16/255):** ${parityMatched}/${ratchetChecked} MATCH`,
+        `- **Defect Sanity Guards (non-parity):** ${report.summary.p0ChecksPassed}/${report.summary.p0ChecksTotal} clear`,
         `- **Runtime Errors / Panics:** consoleErrors=${report.summary.totalConsoleErrors}, pageErrors=${report.summary.totalPageErrors}, panics=${report.summary.totalPanics}`,
         '',
         '## Full Verification Matrix',
         '',
-        '| Case | Theme | Locale | Zoom | Workspace >16% | Workspace MAE | Workspace RMSE | Flyout >16% | Full >16% | P0 Check | Diff Images |',
-        '| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |',
+        '| Case | Theme | Locale | Zoom | Workspace >16% (Cap) | Parity / Cap Status | Workspace MAE | Workspace RMSE | Flyout >16% | Full >16% | Defect Guard | Diff Images |',
+        '| --- | --- | --- | --- | --- | --- | ---: | ---: | ---: | ---: | --- | --- |',
     ];
 
     for (const c of report.cases) {
         const ws = c.diff?.workspace;
         const fl = c.diff?.flyout;
         const full = c.diff?.full;
+        const wsWithCap = ws
+            ? `\`${formatWorkspaceDiffWithCap(ws.diffAbove16Pct, c.ratchet)}\``
+            : 'n/a';
+        const statusCell = c.ratchet ? `\`${c.ratchet.status}\`` : '—';
         const p0Badge = c.p0Check
-            ? (c.p0Check.pass ? `PASS (${c.p0Check.check})` : `FAIL (${c.p0Check.check})`)
+            ? (c.p0Check.pass ? `NO_DEFECT (${c.p0Check.check})` : `DEFECT (${c.p0Check.check})`)
             : '—';
         const links = [];
         if (c.shots?.sideBySide) links.push(`[side-by-side](${relLink(c.shots.sideBySide)})`);
@@ -1616,10 +1751,20 @@ function renderMarkdownSummary(report, mdPath) {
 
         lines.push(
             `| \`${c.id}\` | ${c.theme} | \`${c.locale}\` | ${c.zoomLabel} | ` +
-            `${fmt(ws?.diffAbove16Pct, '%')} | ${fmt(ws?.mae)} | ${fmt(ws?.rmse)} | ` +
+            `${wsWithCap} | ${statusCell} | ${fmt(ws?.mae)} | ${fmt(ws?.rmse)} | ` +
             `${fmt(fl?.diffAbove16Pct, '%')} | ${fmt(full?.diffAbove16Pct, '%')} | ` +
             `${p0Badge} | ${artifactsCell} |`
         );
+    }
+
+    const regionCases = report.cases
+        .filter(c => c.regionBreakdown)
+        .map(c => ({ caseId: c.id, report: c.regionBreakdown }));
+    if (regionCases.length > 0) {
+        lines.push('', formatRegionMatrixMarkdown(regionCases).trimEnd());
+        for (const item of regionCases) {
+            lines.push('', formatRegionSingleMarkdown(item.caseId, item.report).trimEnd());
+        }
     }
 
     if (report.perfSweeps.length > 0) {
@@ -1632,15 +1777,26 @@ function renderMarkdownSummary(report, mdPath) {
         );
         for (const p of report.perfSweeps) {
             lines.push(
-                `| \`${p.profile}\` | ${p.pass ? 'PASS' : 'FAIL'} | ${p.frames} | ${p.fps} | ` +
+                `| \`${p.profile}\` | ${p.pass ? 'WITHIN_BUDGET' : 'EXCEEDED_BUDGET'} | ${p.frames} | ${p.fps} | ` +
                 `${p.avgFrameMs} | ${p.p95FrameMs} | ${p.maxFrameMs} | ${p.totalMs} |`
+            );
+        }
+    }
+
+    const regressedCases = report.cases.filter(c => c.ratchet && !c.ratchet.withinCeiling);
+    if (regressedCases.length > 0) {
+        lines.push('', '## Ratchet Ceiling Regressions', '');
+        for (const c of regressedCases) {
+            lines.push(
+                `- **\`${c.id}\`:** \`${formatWorkspaceDiffWithCap(c.diff?.workspace?.diffAbove16Pct, c.ratchet)}\` ` +
+                `(+${c.ratchet.deltaToCeilingPct.toFixed(2)}% above ceiling)`
             );
         }
     }
 
     const failedP0 = report.cases.filter(c => c.p0Check && !c.p0Check.pass);
     if (failedP0.length > 0) {
-        lines.push('', '## Failed P0 Sanity Checks', '');
+        lines.push('', '## Failed Defect Sanity Guards', '');
         for (const c of failedP0) {
             lines.push(`- **\`${c.id}\` (${c.p0Check.check}):** \`${JSON.stringify(c.p0Check)}\``);
         }
@@ -1667,6 +1823,30 @@ function runSelfTest() {
         throw new Error(`Expected 20 matrix cases, got ${matrix.length}`);
     }
 
+    // Verify ratchet ceiling table covers every case in the 20-case matrix
+    for (const c of matrix) {
+        const cap = getRatchetCeiling(c.id);
+        if (typeof cap !== 'number' || !Number.isFinite(cap) || cap <= 0) {
+            throw new Error(`Missing or invalid ratchet ceiling for matrix case "${c.id}": ${cap}`);
+        }
+    }
+    const rMatch = evaluateRatchetCeiling('light_en_zdefault', 1.25);
+    if (!rMatch || !rMatch.withinCeiling || !rMatch.withinParityTarget || rMatch.status !== 'MATCH') {
+        throw new Error(`Expected MATCH below parity target, got ${JSON.stringify(rMatch)}`);
+    }
+    const rWithinCap = evaluateRatchetCeiling('light_en_zdefault', 5.2);
+    if (!rWithinCap || !rWithinCap.withinCeiling || rWithinCap.withinParityTarget || rWithinCap.status !== 'WITHIN_CAP') {
+        throw new Error(`Expected WITHIN_CAP (not MATCH/PASS) at 5.2%, got ${JSON.stringify(rWithinCap)}`);
+    }
+    const rRegressed = evaluateRatchetCeiling('light_en_zdefault', 6.5);
+    if (!rRegressed || rRegressed.withinCeiling || rRegressed.withinParityTarget || rRegressed.status !== 'REGRESSED') {
+        throw new Error(`Expected REGRESSED above 6.0% ceiling, got ${JSON.stringify(rRegressed)}`);
+    }
+    const formattedCap = formatWorkspaceDiffWithCap(5.2, rWithinCap);
+    if (formattedCap !== 'workspace>16=5.20% (cap<=6.00%)') {
+        throw new Error(`Unexpected formatWorkspaceDiffWithCap output: ${formattedCap}`);
+    }
+
     // Verify wheel pan math invariant for RW_ZOOM_PIVOT_CSS
     const panDefault = wheelPanForScale(START_ZOOM);
     if (panDefault.x !== 0 || panDefault.y !== 0) {
@@ -1688,7 +1868,7 @@ function runSelfTest() {
 
     // Synthetic 64x64 PNG diff check
     const makeSolid = (w, h, [r, g, b]) => {
-        const p = new PNG({ width: w, height: h });
+        const p = createRgbaSurface(w, h);
         for (let i = 0; i < p.data.length; i += 4) {
             p.data[i] = r; p.data[i + 1] = g; p.data[i + 2] = b; p.data[i + 3] = 255;
         }
@@ -1711,33 +1891,115 @@ function runSelfTest() {
         throw new Error(`Side-by-side dimensions mismatch: ${sbs.width}x${sbs.height}`);
     }
 
+    // Verify 11-region canonical breakdown integration (region_diff.mjs)
+    const refFull = { width: 1280, height: 720, data: Buffer.alloc(1280 * 720 * 4, 255) };
+    const rwFull = { width: 1280, height: 720, data: Buffer.alloc(1280 * 720 * 4, 255) };
+    // Paint a 10x10 red block inside backpack_bar [0, 686, 782, 720] and 20x10 inside workspace [310, 92, 782, 686]
+    for (let y = 696; y < 706; y++) {
+        for (let x = 20; x < 30; x++) {
+            const idx = (y * 1280 + x) * 4;
+            rwFull.data[idx] = 255; rwFull.data[idx + 1] = 0; rwFull.data[idx + 2] = 0; rwFull.data[idx + 3] = 255;
+        }
+    }
+    for (let y = 120; y < 130; y++) {
+        for (let x = 350; x < 370; x++) {
+            const idx = (y * 1280 + x) * 4;
+            rwFull.data[idx] = 255; rwFull.data[idx + 1] = 0; rwFull.data[idx + 2] = 0; rwFull.data[idx + 3] = 255;
+        }
+    }
+    const regionBreakdown = analyzeCanonicalRegions(refFull, rwFull, 1);
+    if (regionBreakdown.regions.length !== 11 || CANONICAL_REGIONS_CSS.length !== 11) {
+        throw new Error(`Expected 11 canonical regions, got ${regionBreakdown.regions.length}`);
+    }
+    const bpRegion = regionBreakdown.regions.find(r => r.id === 'backpack_bar');
+    const wsRegion = regionBreakdown.regions.find(r => r.id === 'workspace');
+    if (!bpRegion || bpRegion.gt16Px !== 100 || !wsRegion || wsRegion.gt16Px !== 200 || regionBreakdown.full.gt16Px !== 300) {
+        throw new Error(`Canonical region attribution mismatch: ${JSON.stringify({ full: regionBreakdown.full, bpRegion, wsRegion })}`);
+    }
+
     const md = renderMarkdownSummary({
         generatedAt: '2026-01-01T00:00:00.000Z',
         viewport: VIEWPORT,
         dpr: 1,
         zoomMethod: 'auto',
         summary: {
-            totalCases: 20,
-            comparedCases: 20,
-            avgWorkspaceDiffAbove16Pct: 0,
-            maxWorkspaceDiffAbove16Pct: 0,
-            worstCaseId: 'light_en_zdefault',
-            p0ChecksPassed: 12,
-            p0ChecksTotal: 12,
+            totalCases: 2,
+            comparedCases: 2,
+            avgWorkspaceDiffAbove16Pct: 5.85,
+            maxWorkspaceDiffAbove16Pct: 6.5,
+            worstCaseId: 'dark_en_zdefault',
+            ratchetCheckedCases: 2,
+            ratchetWithinCapCases: 1,
+            ratchetViolations: 1,
+            parityTargetPct: PARITY_TARGET_WORKSPACE_DIFF_PCT,
+            parityMatchedCases: 0,
+            p0ChecksPassed: 1,
+            p0ChecksTotal: 1,
             totalConsoleErrors: 0,
             totalPageErrors: 0,
             totalPanics: 0,
         },
-        cases: [],
+        cases: [
+            {
+                id: 'light_en_zdefault',
+                theme: 'light',
+                locale: 'en',
+                zoomId: 'default',
+                zoomLabel: 'default (0.675)',
+                diff: {
+                    workspace: { diffAbove16Pct: 5.2, mae: 3.1, rmse: 12.4 },
+                    flyout: { diffAbove16Pct: 4.8 },
+                    full: { diffAbove16Pct: 4.0 },
+                },
+                ratchet: rWithinCap,
+                regionBreakdown,
+                p0Check: null,
+                shots: null,
+            },
+            {
+                id: 'dark_en_zdefault',
+                theme: 'dark',
+                locale: 'en',
+                zoomId: 'default',
+                zoomLabel: 'default (0.675)',
+                diff: {
+                    workspace: { diffAbove16Pct: 6.5, mae: 4.0, rmse: 14.2 },
+                    flyout: { diffAbove16Pct: 5.0 },
+                    full: { diffAbove16Pct: 4.5 },
+                },
+                ratchet: rRegressed,
+                regionBreakdown,
+                p0Check: null,
+                shots: null,
+            },
+        ],
         perfSweeps: [],
     }, '/tmp/zoom-pixeldiff/summary.md');
-    if (!md.includes('Full Verification Matrix')) {
-        throw new Error('Markdown summary missing matrix table');
+
+    const requiredSnippets = [
+        'Full Verification Matrix',
+        'workspace>16=5.20% (cap<=6.00%)',
+        'workspace>16=6.50% (cap<=6.00%)',
+        '`WITHIN_CAP`',
+        '`REGRESSED`',
+        'Per-Region Pixel Parity Matrix',
+        'Ratchet Ceiling Regressions',
+        ...CANONICAL_REGIONS_CSS.map(r => `\`${r.id}\``),
+    ];
+    for (const snippet of requiredSnippets) {
+        if (!md.includes(snippet)) {
+            throw new Error(`Markdown summary missing expected snippet: ${snippet}`);
+        }
+    }
+    // Verify multi-percent diff rows are never labeled parity PASS/MATCH/OK
+    const lightRow = md.split('\n').find(line => line.startsWith('| `light_en_zdefault` |'));
+    if (!lightRow || /\b(PASS|MATCH|OK)\b/.test(lightRow)) {
+        throw new Error(`5.2% diff row must not be labeled PASS/MATCH/OK: ${lightRow}`);
     }
 
     console.log(
         `Self-test OK: fixture=${fixture.buffer.length} bytes (${fixture.blockCount} blocks), ` +
-        `matrix=${matrix.length} cases, diff/heatmap/side-by-side/markdown verified.`
+        `matrix=${matrix.length} cases, 11-region breakdown, ratchet ceilings, diff/heatmap/side-by-side/markdown verified.`
     );
 }
 
@@ -1746,6 +2008,7 @@ function runSelfTest() {
 // ---------------------------------------------------------------------------
 
 async function runSuite(cli) {
+    await loadRuntimeHelpers();
     if (!existsSync(join(cli.buildDir, 'index.html'))) {
         throw new Error(
             `RustWarp build not found at ${cli.buildDir} (missing index.html). ` +
@@ -1848,6 +2111,8 @@ async function runSuite(cli) {
                     let refPng = null;
                     let refState = null;
                     let diff = null;
+                    let ratchet = null;
+                    let regionBreakdown = null;
                     let p0Check = null;
                     const shots = {
                         rw: rwShotPath,
@@ -1873,6 +2138,11 @@ async function runSuite(cli) {
                             flyout: compareRegion(refPng, rwPng, flRect),
                             full: compareRegion(refPng, rwPng, fullRect),
                         };
+                        ratchet = evaluateRatchetCeiling(item.id, diff.workspace.diffAbove16Pct);
+
+                        if (item.zoom.id === 'default') {
+                            regionBreakdown = analyzeCanonicalRegions(refPng, rwPng, cli.dpr);
+                        }
 
                         if (cli.saveShots) {
                             const heatPng = buildDiffHeatmap(refPng, rwPng);
@@ -1921,16 +2191,23 @@ async function runSuite(cli) {
                         appliedRwMethod: appliedRw.method,
                         appliedRefScale: refState ? Number(refState.scale.toFixed(4)) : null,
                         diff,
+                        ratchet,
+                        regionBreakdown,
                         p0Check,
                         shots: cli.saveShots ? shots : null,
                     };
                     results.push(entry);
 
-                    const wsPct = diff ? `${diff.workspace.diffAbove16Pct.toFixed(2)}%` : 'no-ref';
-                    const p0Str = p0Check ? ` | ${p0Check.check}=${p0Check.pass ? 'PASS' : 'FAIL'}` : '';
+                    const wsCapStr = diff
+                        ? `${formatWorkspaceDiffWithCap(diff.workspace.diffAbove16Pct, ratchet)}` +
+                          `${ratchet ? ` [${ratchet.status}]` : ''}`
+                        : 'workspace>16=no-ref';
+                    const p0Str = p0Check
+                        ? ` | guard:${p0Check.check}=${p0Check.pass ? 'NO_DEFECT' : 'DEFECT'}`
+                        : '';
                     console.log(
                         `[${item.id}] zoom=${appliedRw.scale.toFixed(3)} (${appliedRw.method}) ` +
-                        `workspace>16=${wsPct}${p0Str}`
+                        `${wsCapStr}${p0Str}`
                     );
                 }
 
@@ -1948,7 +2225,7 @@ async function runSuite(cli) {
                         pass: sweepPass,
                     });
                     console.log(
-                        `[perf:${group.key}] ${sweepPass ? 'PASS' : 'FAIL'} ` +
+                        `[perf:${group.key}] ${sweepPass ? 'WITHIN_BUDGET' : 'EXCEEDED_BUDGET'} ` +
                         `frames=${sweep.frames} fps=${sweep.fps} avg=${sweep.avgFrameMs}ms ` +
                         `p95=${sweep.p95FrameMs}ms max=${sweep.maxFrameMs}ms total=${sweep.totalMs}ms`
                     );
@@ -2005,6 +2282,14 @@ async function runSuite(cli) {
         }
     }
 
+    const ratchetChecked = results.filter(r => r.ratchet);
+    const ratchetWithinCap = ratchetChecked.filter(r => r.ratchet.withinCeiling);
+    const ratchetViolations = ratchetChecked.filter(r => !r.ratchet.withinCeiling);
+    const parityMatched = ratchetChecked.filter(r => r.ratchet.withinParityTarget);
+    const regionBreakdowns = results
+        .filter(r => r.regionBreakdown)
+        .map(r => ({ caseId: r.id, ...r.regionBreakdown }));
+
     const allP0Checks = [
         ...results.filter(r => r.p0Check).map(r => r.p0Check),
         ...perfSweeps,
@@ -2012,7 +2297,7 @@ async function runSuite(cli) {
     const p0ChecksPassed = allP0Checks.filter(c => c.pass).length;
 
     const report = {
-        schema: 'rustwarp-zoom-pixeldiff/v1',
+        schema: 'rustwarp-zoom-pixeldiff/v2',
         generatedAt: new Date().toISOString(),
         viewport: VIEWPORT,
         dpr: cli.dpr,
@@ -2025,18 +2310,27 @@ async function runSuite(cli) {
             scripts: [SCRIPT1_ORIGIN, SCRIPT2_ORIGIN],
         },
         regionsCss: REGIONS_CSS,
+        canonicalRegionsCss: CANONICAL_REGIONS_CSS,
+        parityTargetWorkspaceDiffPct: PARITY_TARGET_WORKSPACE_DIFF_PCT,
+        ratchetCeilings: RATCHET_MAX_WORKSPACE_DIFF_PCT,
         summary: {
             totalCases: results.length,
             comparedCases: compared.length,
             avgWorkspaceDiffAbove16Pct: avgWs,
             maxWorkspaceDiffAbove16Pct: worst ? worst.diff.workspace.diffAbove16Pct : null,
             worstCaseId: worst ? worst.id : null,
+            ratchetCheckedCases: ratchetChecked.length,
+            ratchetWithinCapCases: ratchetWithinCap.length,
+            ratchetViolations: ratchetViolations.length,
+            parityTargetPct: PARITY_TARGET_WORKSPACE_DIFF_PCT,
+            parityMatchedCases: parityMatched.length,
             p0ChecksPassed,
             p0ChecksTotal: allP0Checks.length,
             totalConsoleErrors,
             totalPageErrors,
             totalPanics,
         },
+        regionBreakdowns,
         cases: results,
         perfSweeps,
         diagnostics,
@@ -2052,12 +2346,21 @@ async function runSuite(cli) {
     console.log(`\nReport JSON: ${cli.outPath}`);
     console.log(`Summary MD:  ${cli.mdPath}`);
     if (cli.saveShots) console.log(`Screenshots: ${cli.shotsDir}`);
+    if (ratchetViolations.length > 0) {
+        console.error(
+            `[ratchet] ${ratchetViolations.length} case(s) exceeded workspace diff ceiling: ` +
+            ratchetViolations
+                .map(r => `${r.id} (${formatWorkspaceDiffWithCap(r.diff.workspace.diffAbove16Pct, r.ratchet)})`)
+                .join(', ')
+        );
+    }
 
     const hardFailure =
         totalPanics > 0 ||
         totalPageErrors > 0 ||
         perfSweeps.some(p => !p.pass) ||
-        results.some(r => r.p0Check && !r.p0Check.pass);
+        results.some(r => r.p0Check && !r.p0Check.pass) ||
+        ratchetViolations.length > 0;
 
     if (hardFailure) {
         process.exitCode = 1;
