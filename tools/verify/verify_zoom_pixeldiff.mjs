@@ -1604,6 +1604,68 @@ async function waitForReferenceReady(page, timeout = 30000) {
     await page.waitForTimeout(250);
 }
 
+// scratch-gui components/menu-bar/tw-save-status.jsx:19,58-62 paints `Save to your computer` only while
+// `state.scratchGui.projectChanged` is true. A real `File > Load from your computer` ends with that flag
+// cleared: lib/sb-file-uploader-hoc.jsx:186-241 finishes the upload with `onLoadedProject(...)`, which flips
+// `isShowingProject` back to true, and lib/project-fetcher-hoc.jsx:90-92 then dispatches `onProjectUnchanged()`
+// -> `setProjectUnchanged()` (reducers/project-changed.js:18-21). RustWarp clears the same flag on every load
+// (`Event::ProjectLoaded` -> `AppState::apply` sets `project_changed = false`, crates/rw-core/src/lib.rs:592-594;
+// `web/host.js` `loadProject` sets `projectChanged = false`).
+// This harness loads the fixture with a direct `vm.loadProject(...)`, which never runs that Redux path (the VM
+// only emits `PROJECT_CHANGED` for edits, never for `loadProject`/`installTargets`,
+// reference/scratch-vm/src/virtual-machine.js:820-868), so the reference can end the capture in a state no real
+// editor shows: a stale dirty flag that paints the save-status label while RustWarp's clean state does not.
+const SET_PROJECT_UNCHANGED_ACTION = {
+    type: 'scratch-gui/project-changed/SET_PROJECT_CHANGED',
+    changed: false,
+};
+
+// Read `scratchGui.projectChanged` (the flag TWSaveStatus keys off) from the reference Redux store.
+async function referenceProjectChanged(page) {
+    return page.evaluate(() => {
+        const el = document.querySelector('[class*="gui_page-wrapper_"]');
+        const fiberKey = el && Object.keys(el).find(k => k.startsWith('__reactInternalInstance$'));
+        for (let f = fiberKey ? el[fiberKey] : null; f; f = f.return) {
+            const state = f.memoizedProps?.store?.getState?.();
+            if (state?.scratchGui) return Boolean(state.scratchGui.projectChanged);
+        }
+        return null;
+    });
+}
+
+// Pin the reference to the state a real "Load from your computer" leaves behind (see the comment above):
+// dispatch `setProjectUnchanged`, then re-apply it if async skin/asset work emits a late PROJECT_CHANGED,
+// exactly like the real load path clears the flag once the project is showing again.
+async function pinReferenceProjectUnchanged(page) {
+    return page.evaluate(async action => {
+        const el = document.querySelector('[class*="gui_page-wrapper_"]');
+        if (!el) throw new Error('Could not locate the TurboWarp page wrapper');
+        const fiberKey = Object.keys(el).find(k => k.startsWith('__reactInternalInstance$'));
+        let store = null;
+        for (let f = fiberKey ? el[fiberKey] : null; f; f = f.return) {
+            const state = f.memoizedProps?.store?.getState?.();
+            if (state?.scratchGui) {
+                store = f.memoizedProps.store;
+                break;
+            }
+        }
+        if (!store) throw new Error('Could not locate the TurboWarp Redux store');
+        const dirty = () => Boolean(store.getState().scratchGui.projectChanged);
+        const initial = dirty();
+        if (initial) store.dispatch(action);
+        let reapplied = 0;
+        for (let i = 0; i < 10; i++) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+            if (dirty()) {
+                store.dispatch(action);
+                reapplied++;
+            }
+        }
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        return { initial, final: dirty(), reapplied };
+    }, SET_PROJECT_UNCHANGED_ACTION);
+}
+
 async function loadFixtureIntoReference(page, sb3Bytes) {
     // containers/watermark.jsx:68 throttles costume updates for 500ms.
     // components/watermark/watermark.jsx:9 loads the resulting image lazily.
@@ -1647,6 +1709,19 @@ async function loadFixtureIntoReference(page, sb3Bytes) {
         );
     }, { selector: watermarkSelector, src }, { timeout: 5000 });
     await waitForFrames(page, 2);
+    const projectState = await pinReferenceProjectUnchanged(page);
+    if (projectState.final) {
+        console.warn(
+            'Reference TurboWarp still reports projectChanged=true after the fixture load; ' +
+            'its menu bar will paint TWSaveStatus and differ from RustWarp for a capture-state reason.'
+        );
+    } else if (projectState.initial) {
+        console.log(
+            `Reference projectChanged pinned to false (was true; re-applied ${projectState.reapplied}x) ` +
+            'to match the state a real "Load from your computer" leaves behind.'
+        );
+    }
+    return projectState;
 }
 
 async function loadFixtureIntoRustWarp(page, sb3Bytes) {
@@ -2688,6 +2763,7 @@ async function runSuite(cli) {
 
                 let refPage = null;
                 let refDiag = null;
+                let refProjectState = null;
                 if (refBaseUrl) {
                     const refUrl = new URL('editor.html', refBaseUrl);
                     refUrl.searchParams.set('lang', locale.id);
@@ -2701,7 +2777,7 @@ async function runSuite(cli) {
                     refDiag = attachStrictDiagnostics(refPage);
                     await refPage.goto(refUrl.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
                     await waitForReferenceReady(refPage, 30000);
-                    await loadFixtureIntoReference(refPage, sb3Bytes);
+                    refProjectState = await loadFixtureIntoReference(refPage, sb3Bytes);
                 }
 
                 let currentRwZoom = START_ZOOM;
@@ -2725,6 +2801,7 @@ async function runSuite(cli) {
 
                     let refPng = null;
                     let refState = null;
+                    let refProjectChangedAtCapture = null;
                     let diff = null;
                     let ratchet = null;
                     let regionBreakdown = null;
@@ -2740,6 +2817,25 @@ async function runSuite(cli) {
                         refState = await setReferenceZoom(refPage, appliedRw.scale, appliedRw.pan, {
                             buttonSteps: appliedRw.buttonSteps,
                         });
+                        // Record the dirty flag that drives TWSaveStatus: both editors must be captured in the
+                        // same freshly-loaded state (see SET_PROJECT_UNCHANGED_ACTION above). If anything
+                        // re-dirties the reference after the load, re-pin before the shot instead of capturing
+                        // a state no real editor shows.
+                        refProjectChangedAtCapture = await referenceProjectChanged(refPage);
+                        if (refProjectChangedAtCapture === true) {
+                            console.warn(
+                                `[${item.id}] Reference projectChanged=true before capture; re-pinning the ` +
+                                'freshly-loaded state so the menu bar is compared like-for-like.'
+                            );
+                            await pinReferenceProjectUnchanged(refPage);
+                            refProjectChangedAtCapture = await referenceProjectChanged(refPage);
+                            if (refProjectChangedAtCapture === true) {
+                                console.warn(
+                                    `[${item.id}] Reference projectChanged is still true; the menu_bar region ` +
+                                    'includes a capture-state artifact.'
+                                );
+                            }
+                        }
                         const refShotPath = cli.saveShots ? join(caseDir, 'ref.png') : null;
                         refPng = await captureDevicePng(refPage, refShotPath);
                         shots.ref = refShotPath;
@@ -2804,6 +2900,7 @@ async function runSuite(cli) {
                         appliedRwScale: Number(appliedRw.scale.toFixed(4)),
                         appliedRwMethod: appliedRw.method,
                         appliedRefScale: refState ? Number(refState.scale.toFixed(4)) : null,
+                        refProjectChanged: refProjectChangedAtCapture,
                         diff,
                         ratchet,
                         regionBreakdown,
@@ -2865,6 +2962,7 @@ async function runSuite(cli) {
                             pageErrors: refDiag.pageErrors,
                             panics: refDiag.panics,
                             crashed: refDiag.crashed,
+                            projectChanged: refProjectState,
                         }
                         : null,
                 };
