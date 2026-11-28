@@ -199,37 +199,51 @@ impl Editor {
         let skip_script = preview
             .and_then(|p| p.hidden_script)
             .or_else(|| self.drag.as_ref().and_then(|d| d.hidden_script));
-        // Paint ScriptGlow BEHIND workspace blocks across every descendant of each glowing stack
-        // so internal seams between stacked blocks are covered cleanly by the block bodies.
-        if !self.script_glows.is_empty() {
-            let stack_glow = palette.get("stackGlow");
-            let outer_glow = stack_glow.gamma_multiply(0.35);
-            let inner_glow = stack_glow.gamma_multiply(0.85);
-            for root_id in &self.script_glows {
-                for desc_id in self.workspace.descendants(root_id) {
-                    let b = preview
-                        .and_then(|p| p.overlay.block(desc_id))
-                        .or_else(|| self.layout.block(desc_id));
-                    if let Some(b) = b {
-                        let pts: Vec<Pos2> = b
-                            .measure
-                            .outline
-                            .points()
-                            .into_iter()
-                            .map(|p| view.point(b.at + p.to_vec2()))
-                            .collect();
-                        wp.add(egui::Shape::closed_line(
-                            pts.clone(),
-                            Stroke::new(8.0 * view.zoom, outer_glow),
-                        ));
-                        wp.add(egui::Shape::closed_line(
-                            pts,
-                            Stroke::new(4.0 * view.zoom, inner_glow),
-                        ));
-                    }
-                }
+        self.stack_glow_textures
+            .retain(|id, _| self.script_glows.contains(id));
+        let stack_glows: Vec<_> = self
+            .script_glows
+            .iter()
+            .filter_map(|id| {
+                let blocks = self
+                    .workspace
+                    .descendants(id)
+                    .into_iter()
+                    .filter_map(|desc_id| {
+                        preview
+                            .and_then(|p| p.overlay.block(desc_id))
+                            .or_else(|| self.layout.block(desc_id))
+                    });
+                stack_glow::StackGlow::shape(
+                    self.stack_glow_textures.entry(id.clone()).or_default(),
+                    &wp,
+                    view,
+                    palette.get("stackGlow"),
+                    blocks,
+                )
+            })
+            .collect();
+        let workspace_grid = if stack_glows.is_empty() {
+            workspace_grid
+        } else {
+            // The filter composites its glow over the workspace grid and under the stack
+            // (scratch-blocks core/inject.js:164–178, core/block_svg.js:234–242).
+            if workspace_grid.is_some() {
+                render::draw(
+                    &painter,
+                    &Layout::default(),
+                    workspace,
+                    view,
+                    self.format,
+                    WidgetId::unique((&self.instance_key, "workspace-glow-grid")),
+                    workspace_grid,
+                    None,
+                    None,
+                );
             }
-        }
+            wp.extend(stack_glows);
+            None
+        };
         // Build transient BlockGlow `colourSecondary` fill overlay (drawn under Pass 3 text).
         let glow_solid = if self.block_glows.is_empty() {
             None
@@ -2009,20 +2023,19 @@ impl Editor {
                 });
                 let is_stage = state.editing().is_some_and(|t| t.is_stage);
                 if let Some(block_at) = self.layout.block(&id).map(|b| b.at) {
+                    let source = self.workspace.duplicate_source(&id);
                     if touch {
+                        // scratch-blocks core/scratch_blocks_utils.js:214–217
                         let offset = if rtl {
                             vec2(-100.0, 100.0)
                         } else {
                             vec2(100.0, 100.0)
                         };
-                        let source = self.workspace.clone();
                         self.paste_blocks(&source, &id, block_at + offset, true, is_stage, rt);
                     } else {
-                        // Attach duplicated stack to pointer as an active click-to-drop drag!
-                        let before_dup = self.workspace.clone();
                         let mut floating = Workspace::default();
                         if let Some(root) =
-                            floating.import(&before_dup, &id, Pos2::ZERO, true, || self.new_id())
+                            floating.import(&source, &id, Pos2::ZERO, true, || self.new_id())
                         {
                             let drag_layout = Layout::build(
                                 ui.ctx(),
@@ -2042,7 +2055,7 @@ impl Editor {
                                 root,
                                 workspace: floating,
                                 layout: drag_layout,
-                                before: Some(before_dup),
+                                before: Some(self.workspace.clone()),
                                 offset: vec2(12.0, 12.0),
                                 at,
                                 origin_at: block_at,
@@ -2417,9 +2430,11 @@ impl Editor {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn show_field(
         &mut self,
         ui: &egui::Ui,
+        editor: Rect,
         workspace: Rect,
         flyout: Rect,
         state: &AppState,
@@ -2550,14 +2565,53 @@ impl Editor {
         if dropdown && animation < 1.0 {
             ui.ctx().request_repaint();
         }
-        let size = edit
+        let mut size = edit
             .popup_size
             .unwrap_or(vec2(170.0, if touch { 320.0 } else { 200.0 }));
-        let padding_y = 20.0;
-        let above = dropdown
-            && edit.anchor.bottom() + padding_y + size.y > bounds.bottom()
-            && edit.anchor.top() - padding_y - size.y >= bounds.top();
-        let anchor = if dropdown {
+        let padding_y = dropdown_ui::PADDING_Y;
+        let sound_content_width = edit
+            .cached_options
+            .as_deref()
+            .filter(|_| sound_menu)
+            .map(|options| {
+                if let Some(size) = edit.popup_size {
+                    return size.x - dropdown_ui::FRAME_INSETS;
+                }
+                let widest = options
+                    .iter()
+                    .map(|(label, _)| {
+                        rw_theme::text::measure_width(ui.ctx(), label, dropdown_ui::item_style())
+                    })
+                    .fold(0.0_f32, f32::max);
+                dropdown_ui::sound_content_width(widest)
+            });
+        let (anchor, above, arrow_target_x) = if let Some(content_width) = sound_content_width {
+            let field = placed
+                .and_then(|block| {
+                    dropdown_ui::sound_field_anchor(ui.ctx(), block, settings.as_deref())
+                })
+                .map_or(edit.anchor, |field| active_view.rect(field));
+            size.x = content_width + dropdown_ui::FRAME_INSETS;
+            if edit.popup_size.is_none() {
+                let rows = edit.cached_options.as_ref().map_or(0, Vec::len);
+                let search_h = if rows > 1
+                    && settings
+                        .as_deref()
+                        .is_some_and(|s| s.enabled("editor-searchable-dropdowns"))
+                {
+                    dropdown_ui::SEARCH_RESERVE_H
+                } else {
+                    0.0
+                };
+                size.y = (rows as f32 * dropdown_ui::ROW_H + search_h)
+                    .min(dropdown_ui::CONTENT_MAX_H)
+                    + dropdown_ui::FRAME_INSETS;
+            }
+            let (anchor, above) = dropdown_ui::position(field, size, editor, progress);
+            (anchor, above, field.center().x)
+        } else if dropdown {
+            let above = edit.anchor.bottom() + padding_y + size.y > bounds.bottom()
+                && edit.anchor.top() - padding_y - size.y >= bounds.top();
             let x = (edit.anchor.center().x - size.x / 2.0)
                 .clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left()));
             let y = if above {
@@ -2565,9 +2619,9 @@ impl Editor {
             } else {
                 edit.anchor.bottom() + padding_y * progress
             };
-            pos2(x, y)
+            (pos2(x, y), above, edit.anchor.center().x)
         } else {
-            edit.anchor.left_top()
+            (edit.anchor.left_top(), false, edit.anchor.center().x)
         };
         let [primary, secondary, tertiary] = definitions::definition(&self.definitions, &block.opcode)
             .map(|definition| palette.block(definition))
@@ -2815,7 +2869,7 @@ impl Editor {
             .order(egui::Order::Foreground)
             .fixed_pos(anchor)
             .fade_in(false)
-            .constrain(true)
+            .constrain(sound_content_width.is_none())
             .show(ui.ctx(), |ui| {
                 let shadow_slot = dropdown.then(|| ui.painter().add(egui::Shape::Noop));
                 if dropdown {
@@ -2826,7 +2880,7 @@ impl Editor {
                     let mut enter_committed = false;
                     if menu {
                         let rtl = rw_i18n::is_rtl();
-                        let item_style = TextStyle::gui(13.0).bold();
+                        let item_style = dropdown_ui::item_style();
                         let hover_bg = {
                             let c = palette.get("menuHover");
                             if c.a() == 0 {
@@ -2913,25 +2967,32 @@ impl Editor {
                         // Compute menu width matching `.blocklyDropDownDiv .goog-menuitem`
                         // (`padding: 4px 7em 4px 28px`, bold 13px) so localized action items like
                         // `リスト「! List」を削除する` render in full without ellipsis truncation.
-                        let max_label_w = all_options
-                            .iter()
-                            .take(64)
-                            .map(|(label, _)| label.as_str())
-                            .chain(var_actions.iter().map(|(label, _)| label.as_str()))
-                            .map(|label| rw_theme::text::measure(ui.ctx(), label, item_style).x.ceil())
-                            .fold(0.0_f32, f32::max);
-                        let max_allowed_w = (bounds.width() - 16.0).clamp(150.0, 360.0);
-                        let min_menu_w = edit
-                            .anchor
-                            .width()
-                            .max(
-                                max_label_w
-                                    + dropdown_ui::ITEM_PAD_LEFT
-                                    + dropdown_ui::MENU_RIGHT_PAD,
-                            )
-                            .clamp(150.0, max_allowed_w);
+                        let min_menu_w = sound_content_width.unwrap_or_else(|| {
+                            let max_label_w = all_options
+                                .iter()
+                                .take(64)
+                                .map(|(label, _)| label.as_str())
+                                .chain(var_actions.iter().map(|(label, _)| label.as_str()))
+                                .map(|label| {
+                                    rw_theme::text::measure(ui.ctx(), label, item_style).x.ceil()
+                                })
+                                .fold(0.0_f32, f32::max);
+                            let max_allowed_w = (bounds.width() - 16.0).clamp(150.0, 360.0);
+                            edit.anchor.width()
+                                .max(
+                                    max_label_w
+                                        + dropdown_ui::ITEM_PAD_LEFT
+                                        + dropdown_ui::MENU_RIGHT_PAD,
+                                )
+                                .clamp(150.0, max_allowed_w)
+                        });
                         ui.set_width(min_menu_w);
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        if sound_menu && let Some(size) = edit.popup_size {
+                            // The search addon locks the menu's dimensions before filtering
+                            // (scratch-gui addons/editor-searchable-dropdowns/userscript.js:80–86).
+                            ui.set_min_height(size.y - dropdown_ui::FRAME_INSETS);
+                        }
 
                         // Consume ArrowDown / ArrowUp before TextEdit so search input never eats them.
                         let nav = ui.input_mut(|input| {
@@ -2971,7 +3032,10 @@ impl Editor {
                                 .stroke(Stroke::new(1.0, search_border))
                                 .corner_radius(4)
                                 .inner_margin(Margin::symmetric(8, 7));
-                            let search_inner_w = (min_menu_w - 16.0).max(40.0);
+                            let search_inner_w = sound_content_width.map_or_else(
+                                || (min_menu_w - 16.0).max(40.0),
+                                |width| width - search_frame.total_margin().sum().x,
+                            );
                             let search_box = search_frame.show(ui, |ui| {
                                 ui.set_width(search_inner_w);
                                 ui.scope(|ui| {
@@ -3385,7 +3449,7 @@ impl Editor {
                     dropdown_ui::paint_arrow(
                         ui.painter(),
                         box_rect,
-                        edit.anchor.center().x,
+                        arrow_target_x,
                         above,
                         dd_fill,
                         dd_border,
@@ -5048,8 +5112,16 @@ fn blend_srgb(fg: Color32, alpha: f32, bg: Color32) -> Color32 {
 mod dropdown_ui {
     use egui::Shape;
 
-    use super::{Color32, Painter, Pos2, Rect, Stroke, TextStyle, blend_srgb, pos2};
+    use super::{
+        Color32, Painter, Pos2, Rect, Stroke, TextStyle, Vec2, blend_srgb, geometry, layout, pos2,
+        vec2,
+    };
 
+    const ITEM_FONT_SIZE: f32 = 13.0; // scratch-blocks core/css.js:1108–1109
+    const ITEM_RIGHT_EM: f32 = 7.0; // scratch-blocks core/css.js:1113–1115
+    // The drop-down border and padding are on each side (scratch-blocks core/css.js:245–248).
+    pub(super) const FRAME_INSETS: f32 = 2.0 * (1.0 + 4.0);
+    pub(super) const PADDING_Y: f32 = 20.0; // scratch-blocks core/dropdowndiv.js:89
     /// `.blocklyDropDownDiv .goog-menuitem`: `min-height: 24px` + `padding: 4px 0` (content-box).
     pub(super) const ROW_H: f32 = 32.0;
     /// `.blocklyDropDownContent`: `max-height: 300px`.
@@ -5071,6 +5143,67 @@ mod dropdown_ui {
     const ARROW_HORIZONTAL_PADDING: f32 = 12.0;
     /// `.arrowTop { border-top-left-radius: 4px; }` / `.arrowBottom { border-bottom-right-radius: 4px; }`.
     const ARROW_TIP_RADIUS: f32 = 4.0;
+
+    pub(super) fn item_style() -> TextStyle {
+        TextStyle::gui(ITEM_FONT_SIZE).bold()
+    }
+
+    pub(super) fn sound_content_width(widest_label: f32) -> f32 {
+        // Checkable entries retain both CSS paddings (scratch-blocks core/field_dropdown.js:200–204,
+        // core/css.js:1112–1142).
+        (widest_label + ITEM_PAD_LEFT + ITEM_RIGHT_EM * ITEM_FONT_SIZE).round()
+    }
+
+    pub(super) fn sound_field_anchor(
+        ctx: &egui::Context,
+        block: &layout::PlacedBlock,
+        settings: Option<&rw_addons::SettingsStore>,
+    ) -> Option<Rect> {
+        // Shadow dropdowns have no field box. Use the text and arrow bounds of the field group,
+        // then extend from its top left by the full field size (core/field_dropdown.js:139–154,232–241).
+        let (anchor, label) = block.measure.decorations.iter().find_map(|visual| match visual {
+            layout::Visual::Text { at, text, .. } => Some((*at, text.as_str())),
+            _ => None,
+        })?;
+        let arrow = block.measure.decorations.iter().find_map(|visual| match visual {
+            layout::Visual::Image { source, rect, .. } if source == "dropdown-arrow.svg" => {
+                Some(*rect)
+            }
+            _ => None,
+        })?;
+        // The SVG text uses a middle baseline and substitutes NBSP for empty text
+        // (scratch-blocks core/field.js:247–255,629–644).
+        let label = if label.is_empty() { "\u{00a0}" } else { label };
+        let style = layout::block_text_style(settings, geometry::FIELD_TEXT_FONT_SIZE);
+        let size = rw_theme::text::measure(ctx, label, style);
+        let label_rect = Rect::from_min_size(anchor - vec2(0.0, size.y / 2.0), size);
+        let field_size = vec2(
+            size.x + geometry::EDITABLE_FIELD_PADDING
+                + geometry::DROPDOWN_ARROW_PADDING
+                + geometry::FIELD_DROPDOWN_ARROW_SIZE,
+            geometry::FIELD_HEIGHT,
+        );
+        Some(
+            Rect::from_min_size(label_rect.union(arrow).min, field_size)
+                .translate(block.at.to_vec2()),
+        )
+    }
+
+    pub(super) fn position(field: Rect, size: Vec2, bounds: Rect, progress: f32) -> (Pos2, bool) {
+        // scratch-blocks core/dropdowndiv.js:280–314,329–335
+        let above = field.bottom() + size.y > bounds.bottom()
+            && field.top() - size.y >= bounds.top();
+        let x = (field.center().x - size.x / 2.0)
+            .min(bounds.right() - size.x)
+            .max(bounds.left());
+        let gap = PADDING_Y * progress;
+        let y = if above {
+            field.top() - size.y - gap
+        } else {
+            field.bottom() + gap
+        };
+        (pos2(x, y), above)
+    }
 
     fn fill_luma(c: Color32) -> f32 {
         0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b())
@@ -5282,6 +5415,22 @@ mod dropdown_ui {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn sound_dropdown_uses_css_width_and_the_workspace_bounds() {
+            // A 52px label, 28px checkmark gutter, 7em trailing padding at 13px, and the frame.
+            let size = vec2(sound_content_width(52.0) + FRAME_INSETS, 108.0);
+            assert_eq!(size.x, 181.0);
+
+            let field = Rect::from_min_max(pos2(466.5, 278.0), pos2(498.5, 300.0));
+            let bounds = Rect::from_min_max(pos2(0.0, 92.0), pos2(781.0, 685.0));
+            assert_eq!(position(field, size, bounds, 1.0), (pos2(392.0, 320.0), false));
+
+            let field = field.translate(vec2(290.0, 277.0));
+            assert_eq!(position(field, size, bounds, 1.0), (pos2(600.0, 597.0), false));
+            let field = field.translate(vec2(0.0, 8.0));
+            assert_eq!(position(field, size, bounds, 1.0), (pos2(600.0, 435.0), true));
+        }
 
         #[test]
         fn viewport_height_never_clips_or_collapses() {
