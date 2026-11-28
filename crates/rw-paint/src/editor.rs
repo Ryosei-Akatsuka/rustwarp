@@ -21,6 +21,7 @@ use crate::{
     workspace,
 };
 
+// scratch-paint reducers/fill-style.js:7 (DEFAULT_COLOR = '#9966FF')
 const SCRATCH_PURPLE: Color32 = Color32::from_rgb(153, 102, 255);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -273,7 +274,7 @@ impl Default for View {
     fn default() -> Self {
         Self {
             center: ARTBOARD.center(),
-            zoom: 0.5,
+            zoom: 0.5, // scratch-paint helper/view.js:158 (resetZoom: paper.project.view.zoom = .5)
         }
     }
 }
@@ -478,15 +479,15 @@ impl Default for Editor {
             reshape_target: None,
             anchors: Vec::new(),
             text: None,
-            fill: Paint::solid(Some(SCRATCH_PURPLE)),
+            fill: Paint::solid(Some(SCRATCH_PURPLE)), // scratch-paint reducers/fill-style.js:7
             fill_mixed: false,
-            stroke: Paint::solid(Some(Color32::BLACK)),
+            stroke: Paint::solid(Some(Color32::BLACK)), // scratch-paint reducers/stroke-style.js:7 (DEFAULT_COLOR = '#000000')
             stroke_mixed: false,
-            stroke_width: 4.0,
-            vector_brush: 10.0,
-            vector_eraser: 40.0,
-            bitmap_brush: 10.0,
-            bitmap_eraser: 40.0,
+            stroke_width: 4.0, // scratch-paint reducers/stroke-width.js:7 (initialState = 4)
+            vector_brush: 10.0, // scratch-paint reducers/brush-mode.js:4 (brushSize: 10)
+            vector_eraser: 40.0, // scratch-paint reducers/eraser-mode.js:4 (brushSize: 40)
+            bitmap_brush: 10.0, // scratch-paint reducers/bit-brush-size.js:8 (initialState = 10)
+            bitmap_eraser: 40.0, // scratch-paint reducers/bit-eraser-size.js:4 (initialState = 40)
             filled: true,
             font: fonts::FAMILIES[0].into(),
             project_fonts: fonts::ProjectFonts::default(),
@@ -2006,6 +2007,7 @@ impl Editor {
         if !self.ready() || !std::mem::take(&mut self.fit_next) {
             return;
         }
+        // scratch-paint helper/view.js:158 (resetZoom: zoom = 0.5)
         self.view.zoom = 0.5;
         let conversion_bounds = self.fit_conversion_bounds.take();
         let height_change = if conversion_bounds.is_some() && self.document.is_bitmap() {
@@ -2016,6 +2018,7 @@ impl Editor {
         let bounds = conversion_bounds.or_else(|| {
             self.artwork_bounds().map(|bounds| {
                 if self.document.is_bitmap() {
+                    // scratch-paint helper/view.js:18,185 (BUFFER = 50 -> paper.js expand(50) = 25 per side)
                     bounds.inflate(25.0, 25.0)
                 } else {
                     bounds
@@ -2023,6 +2026,7 @@ impl Editor {
             })
         });
         if let Some(bounds) = bounds {
+            // scratch-paint helper/view.js:17,19,199-204 (0.5 * (1 + 2 * PADDING_PERCENT/100) = 0.75, MIN_RATIO = 0.125)
             let ratio = (0.75
                 * (bounds.width() / f64::from(canvas.width()))
                     .max(bounds.height() / (f64::from(canvas.height()) - height_change).max(1.0)))
@@ -2230,6 +2234,7 @@ impl Editor {
                                 self.snap_guides = guides;
                                 delta + Vec2::new(sx, sy)
                             } else if (offset - delta).hypot() <= 4.0 / self.view.zoom {
+                                // scratch-paint helper/selection-tools/move-tool.js:13,140 (SNAPPING_THRESHOLD = 4)
                                 offset
                             } else {
                                 delta
@@ -2940,6 +2945,7 @@ impl Editor {
                 .find_map(|(index, item)| {
                     vector::visual_bounds(tree, index)
                         .filter(|bounds| {
+                            // scratch-paint helper/tools/text-tool.js:24-26,118 (TOLERANCE = 2)
                             bounds
                                 .inflate(2.0 / self.view.zoom, 2.0 / self.view.zoom)
                                 .contains(point)
@@ -2957,7 +2963,7 @@ impl Editor {
                 point,
                 text: String::new(),
                 focus: true,
-                size: 40.0,
+                size: 40.0, // scratch-paint helper/tools/text-tool.js:253 (fontSize: 40)
                 item: None,
                 original: None,
             });
@@ -3230,6 +3236,7 @@ impl Editor {
                 (Key::ArrowRight, Vec2::new(1.0, 0.0)),
             ] {
                 if input.consume_key(Modifiers::SHIFT, key) {
+                    // scratch-paint helper/selection-tools/nudge-tool.js:6,29-30 (NUDGE_MORE_MULTIPLIER = 15)
                     delta += direction * 15.0 / self.view.zoom;
                 } else if input.consume_key(Modifiers::NONE, key) {
                     delta += direction / self.view.zoom;

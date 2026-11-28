@@ -11,8 +11,39 @@ use crate::{
     geometry, vector, workspace,
 };
 
-const MIN_ZOOM: f64 = 0.333;
-const GUIDE: Color32 = Color32::from_rgb(0, 157, 236);
+const MIN_ZOOM: f64 = 0.333; // scratch-paint helper/view.js:21 (OUTERMOST_ZOOM_LEVEL = 0.333)
+const DEFAULT_ZOOM: f64 = 0.5; // scratch-paint helper/view.js:158 (resetZoom: zoom = .5)
+const ZOOM_INCREMENT: f64 = 0.5; // scratch-paint containers/paint-editor.jsx:76-78 (ZOOM_INCREMENT = 0.5)
+const WHEEL_ZOOM_DIVISOR: f32 = 500.0; // scratch-paint containers/scrollable-canvas.jsx:147 (-deltaY / 500)
+const DOUBLE_CLICK_SECONDS: f64 = 0.25; // scratch-paint helper/selection-tools/select-tool.js:23-25 (DOUBLE_CLICK_MILLIS = 250)
+const GUIDE: Color32 = Color32::from_rgb(0, 157, 236); // scratch-paint helper/guides.js:5 (GUIDE_BLUE = '#009dec')
+const GUIDE_GREY: Color32 = Color32::from_gray(170); // scratch-paint helper/guides.js:6 (GUIDE_GREY = '#aaaaaa')
+const GUIDE_STROKE_WIDTH: f32 = 1.0; // scratch-paint helper/guides.js:9 (strokeWidth = 1 / paper.view.zoom)
+const CHECKERBOARD_SIZE: f64 = 8.0; // scratch-paint helper/layer.js:7 (CHECKERBOARD_SIZE = 8)
+const CHECKER_OPACITY: f64 = 0.55; // scratch-paint helper/layer.js:320,333 (opacity: 0.55)
+const PAPER_CANVAS_BG_LIGHT: Color32 = Color32::from_rgb(0xD9, 0xE3, 0xF2); // scratch-paint containers/paper-canvas.css:8 (#D9E3F2)
+const PAPER_CANVAS_BG_DARK: Color32 = Color32::from_rgb(0x22, 0x22, 0x22); // scratch-paint containers/paper-canvas.css:11 (#222)
+const OUTLINE_OUTER_LIGHT_RGBA: [u8; 4] = [66, 128, 215, 64]; // scratch-paint helper/layer.js:286,298 (#4280D7 @ 0.25)
+const OUTLINE_INNER_DARK: Color32 = Color32::from_gray(85); // scratch-paint helper/layer.js:287 (#555555)
+const CROSSHAIR_IDLE_ALPHA: u8 = 41; // scratch-paint helper/layer.js:342 (_makeCrosshair(0.16, guideLayer))
+const CROSSHAIR_FULL_ALPHA: u8 = 191; // scratch-paint helper/layer.js:9 (CROSSHAIR_FULL_OPACITY = 0.75)
+const CROSSHAIR_FADE_DISTANCE: f64 = 10.0; // scratch-paint helper/selection-tools/move-tool.js:14 (FADE_DISTANCE = 10)
+const SCROLLBAR_SIZE: f32 = 8.0; // scratch-paint components/scrollable-canvas/scrollable-canvas.css:1 ($scrollbar-size: 8px)
+const SCROLLBAR_PADDING: f32 = 4.0; // scratch-paint components/scrollable-canvas/scrollable-canvas.css:2 ($scrollbar-padding: 4px)
+const SCROLLBAR_COLOR_RGBA: [u8; 4] = [190, 190, 190, 204]; // scratch-paint components/scrollable-canvas/scrollable-canvas.css:5 (rgba(190, 190, 190, 0.8))
+const CANVAS_BORDER_RADIUS: f32 = 4.0; // scratch-paint components/paint-editor/paint-editor.css:137 (border-radius: .25rem)
+const LINE_SNAP_TOLERANCE: f64 = 6.0; // scratch-paint containers/line-mode.jsx:21-23 (SNAP_TOLERANCE = 6)
+const RESHAPE_TOLERANCE: f32 = 6.25; // scratch-paint helper/selection-tools/reshape-tool.js:35-49 (HANDLE_RADIUS 5.25 + HANDLE_PADDING 1)
+const WORKSPACE_BUFFER_HALF: f64 = 25.0; // scratch-paint helper/view.js:18,65,68 (BUFFER = 50 -> paper.js expand(50) = 25 per side)
+const SELECTION_ANCHOR_SIZE: f32 = 12.0; // scratch-paint helper/selection-tools/bounding-box-tool.js:13 (SELECTION_ANCHOR_SIZE = 12)
+const SCALE_HANDLE_RADIUS: f32 = 4.0; // scratch-paint helper/selection-tools/bounding-box-tool.js:261 (radius: 4 / zoom)
+const SCALE_HANDLE_SHADOW_RADIUS: f32 = 5.5; // scratch-paint helper/selection-tools/bounding-box-tool.js:249 (radius: 5.5 / zoom)
+const SCALE_HANDLE_SHADOW_ALPHA: u8 = 31; // scratch-paint helper/selection-tools/bounding-box-tool.js:251 (opacity: .12)
+const ROTATE_HANDLE_OFFSET: f32 = 20.0; // scratch-paint helper/selection-tools/bounding-box-tool.js:277 (offset = Point(0, 20))
+const LOUPE_RADIUS: usize = 20; // scratch-paint helper/tools/eye-dropper.js:4 (LOUPE_RADIUS = 20)
+const LOUPE_ZOOM_SCALE: usize = 3; // scratch-paint helper/tools/eye-dropper.js:5 (ZOOM_SCALE = 3)
+const LOUPE_BOX_SIZE: f32 = 5.0; // scratch-paint components/loupe/loupe.jsx:22 (boxSize = 5)
+const LOUPE_RING_WIDTH: f32 = 15.0; // scratch-paint components/loupe/loupe.jsx:24 (colorRingWidth = 15; inner half = 7.5 visible)
 const MAX_VECTOR_TEX_DIM: f32 = 2048.0;
 const OVERSCAN_FRAC: f64 = 0.35;
 
@@ -65,13 +96,14 @@ impl Mapping {
 
 pub(crate) fn zoom(editor: &mut Editor, step: i8) {
     if step == 0 {
-        editor.view.zoom = 0.5;
+        editor.view.zoom = DEFAULT_ZOOM;
         return;
     }
+    // scratch-paint containers/paint-editor.jsx:234-237 (step from OUTERMOST_ZOOM_LEVEL lands on 0.5)
     let next = if step == 1 && editor.view.zoom == MIN_ZOOM {
-        0.5
+        DEFAULT_ZOOM
     } else {
-        editor.view.zoom + f64::from(step) * 0.5
+        editor.view.zoom + f64::from(step) * ZOOM_INCREMENT
     };
     let anchor = editor
         .selection_bounds()
@@ -86,6 +118,7 @@ fn zoom_at(view: &mut View, next: f64, anchor: Point) {
 }
 
 pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &Theme) {
+    // scratch-paint components/paint-editor/paint-editor.css:136 (1px border) + containers/paper-canvas.css:2-5 (1px inset)
     let rect = outer.shrink(2.0);
     if rect.width() <= 2.0 || rect.height() <= 2.0 {
         return;
@@ -172,7 +205,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
                     let next = if pinch != 1.0 {
                         editor.view.zoom * f64::from(pinch)
                     } else {
-                        editor.view.zoom + f64::from(scroll.y) / 500.0
+                        editor.view.zoom + f64::from(scroll.y / WHEEL_ZOOM_DIVISOR)
                     };
                     zoom_at(&mut editor.view, next, world);
                 } else {
@@ -189,9 +222,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
                 editor.sample(world);
             } else if editor.eyedropper.is_none() && editor.ready() && (pressed || middle_pressed) {
                 let double_clicked = pressed
-                    && editor
-                        .last_click
-                        .is_some_and(|(t, p)| now - t < 0.25 && p.distance(position) <= 4.0);
+                    && editor.last_click.is_some_and(|(t, p)| {
+                        now - t < DOUBLE_CLICK_SECONDS && p.distance(position) <= 4.0
+                    });
                 if pressed {
                     editor.last_click = Some((now, position));
                 }
@@ -258,7 +291,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
     painter.rect_filled(rect, 0.0, theme.ui_white);
     let checker = Checkerboard::new(editor.board, editor.document.is_bitmap(), dark);
     checker.show(ui, &painter, mapping);
-    crosshair(&painter, mapping.to_screen(editor.board.center()), 41);
+    crosshair(&painter, mapping.to_screen(editor.board.center()), CROSSHAIR_IDLE_ALPHA);
     editor.onions.paint(
         ui,
         &painter,
@@ -279,13 +312,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
     if let Some(alpha) = drag_crosshair_alpha(editor) {
         crosshair(&painter, mapping.to_screen(editor.board.center()), alpha);
     }
+    // scratch-paint helper/layer.js:285-299 (blueRect = ART_BOARD_BOUNDS.expand(5) @ strokeWidth 2, whiteRect = expand(1) @ strokeWidth 2)
     let artboard = mapping.rect(editor.board);
+    let [or, og, ob, oa] = OUTLINE_OUTER_LIGHT_RGBA;
     painter.rect_stroke(
         artboard.expand((editor.view.zoom * 2.5) as f32),
         0.0,
         Stroke::new(
             editor.view.zoom as f32 * 2.0,
-            Color32::from_rgba_unmultiplied(66, 128, 215, 64),
+            Color32::from_rgba_unmultiplied(or, og, ob, oa),
         ),
         StrokeKind::Middle,
     );
@@ -295,7 +330,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         Stroke::new(
             editor.view.zoom as f32 * 2.0,
             if dark {
-                Color32::from_gray(85)
+                OUTLINE_INNER_DARK
             } else {
                 Color32::WHITE
             },
@@ -303,16 +338,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         StrokeKind::Middle,
     );
     guides(editor, &painter, mapping, hovered.then_some(position).flatten());
+    let [sr, sg, sb, sa] = SCROLLBAR_COLOR_RGBA;
+    let scrollbar_color = Color32::from_rgba_unmultiplied(sr, sg, sb, sa);
     for thumb in thumbs.into_iter().flatten() {
-        painter.rect_filled(
-            thumb,
-            4.0,
-            Color32::from_rgba_unmultiplied(190, 190, 190, 204),
-        );
+        painter.rect_filled(thumb, SCROLLBAR_SIZE / 2.0, scrollbar_color);
     }
+    // scratch-paint components/paint-editor/paint-editor.css:136-137 (border: 1px solid $ui-pane-border; border-radius: .25rem)
     ui.painter().rect_stroke(
         outer,
-        4.0,
+        CANVAS_BORDER_RADIUS,
         Stroke::new(1.0, theme.ui_black_transparent),
         StrokeKind::Inside,
     );
@@ -432,7 +466,7 @@ fn press(
         let line_start_hit = if editor.mode == Mode::Line
             && let Document::Vector(vector) = &editor.document
         {
-            vector.snap_endpoint(world, 6.0 / editor.view.zoom, None)
+            vector.snap_endpoint(world, LINE_SNAP_TOLERANCE / editor.view.zoom, None)
         } else {
             None
         };
@@ -493,7 +527,7 @@ fn press(
                             mapping
                                 .to_screen(transform * control.point)
                                 .distance(screen)
-                                <= 6.25
+                                <= RESHAPE_TOLERANCE
                         })
                 {
                     control_hit = Some((anchor.clone(), control));
@@ -506,7 +540,9 @@ fn press(
                 'anchors: for path_id in &candidate_paths {
                     if let Some((path, transform)) = vector.anchors_at(path_id) {
                         for (idx, pt) in geometry::unique_anchors(&path) {
-                            if mapping.to_screen(transform * pt).distance(screen) <= 6.25 {
+                            if mapping.to_screen(transform * pt).distance(screen)
+                                <= RESHAPE_TOLERANCE
+                            {
                                 anchor_hit = Some(AnchorRef {
                                     path: path_id.clone(),
                                     index: idx,
@@ -524,7 +560,7 @@ fn press(
                         {
                             let c = transform.as_coeffs();
                             let scale = c[0].hypot(c[1]).max(c[2].hypot(c[3])).max(1e-6);
-                            let tol = 6.25 / (editor.view.zoom * scale);
+                            let tol = f64::from(RESHAPE_TOLERANCE) / (editor.view.zoom * scale);
                             let local = transform.inverse() * world;
                             if let Some((next_path, inserted)) =
                                 geometry::insert_point_on_curve(&path, local, tol)
@@ -790,8 +826,8 @@ fn work_bounds(editor: &Editor, visible: Rect) -> Rect {
     let art = art.map_or(editor.board, |bounds| {
         editor
             .board
-            .union(bounds.inflate(25.0, 25.0))
-            .intersect(workspace(editor.board).inflate(25.0, 25.0))
+            .union(bounds.inflate(WORKSPACE_BUFFER_HALF, WORKSPACE_BUFFER_HALF))
+            .intersect(workspace(editor.board).inflate(WORKSPACE_BUFFER_HALF, WORKSPACE_BUFFER_HALF))
     });
     art.inflate(
         (visible.width() - art.width()).max(0.0) / 2.0,
@@ -827,17 +863,20 @@ fn scrollbars(
 ) -> [Option<egui::Rect>; 2] {
     let visible = map.visible();
     let mut result = [None; 2];
+    // scratch-paint components/scrollable-canvas/scrollable-canvas.css:1-40
+    let track_inset = SCROLLBAR_SIZE + 2.0 * SCROLLBAR_PADDING;
+    let thumb_offset = SCROLLBAR_SIZE + SCROLLBAR_PADDING;
     for (axis, size, length, offset, workspace_length) in [
         (
             0,
-            rect.width() - 16.0,
+            rect.width() - track_inset,
             visible.width(),
             visible.x0 - bounds.x0,
             bounds.width(),
         ),
         (
             1,
-            rect.height() - 16.0,
+            rect.height() - track_inset,
             visible.height(),
             visible.y0 - bounds.y0,
             bounds.height(),
@@ -846,24 +885,24 @@ fn scrollbars(
         if length >= workspace_length - 0.001 || size <= 0.0 {
             continue;
         }
-        let start = (offset / workspace_length) as f32 * size + 4.0;
+        let start = (offset / workspace_length) as f32 * size + SCROLLBAR_PADDING;
         let extent = (length / workspace_length) as f32 * size;
         let thumb = if axis == 0 {
             egui::Rect::from_min_size(
-                pos2(rect.left() + start, rect.bottom() - 12.0),
-                vec2(extent, 8.0),
+                pos2(rect.left() + start, rect.bottom() - thumb_offset),
+                vec2(extent, SCROLLBAR_SIZE),
             )
         } else {
             egui::Rect::from_min_size(
-                pos2(rect.right() - 12.0, rect.top() + start),
-                vec2(8.0, extent),
+                pos2(rect.right() - thumb_offset, rect.top() + start),
+                vec2(SCROLLBAR_SIZE, extent),
             )
         };
         let mut hitbox = thumb;
         hitbox.extend_with(if axis == 0 {
-            thumb.right_bottom() + vec2(0.0, 4.0)
+            thumb.right_bottom() + vec2(0.0, SCROLLBAR_PADDING)
         } else {
-            thumb.right_bottom() + vec2(4.0, 0.0)
+            thumb.right_bottom() + vec2(SCROLLBAR_PADDING, 0.0)
         });
         let response = ui
             .interact(
@@ -904,6 +943,8 @@ impl Checkerboard {
     }
 
     fn colors(self, on_board: bool) -> (Color32, Color32) {
+        // scratch-paint helper/layer.js:183-186,304-305,320,333
+        // (#FFFFFF / #D9E3F2 / #ECF1F9 light, #111 / #222 / #333 dark, tile opacity 0.55)
         let light = if self.dark {
             if on_board { [17; 3] } else { [51; 3] }
         } else if on_board {
@@ -915,7 +956,7 @@ impl Checkerboard {
         let blend = |cov: f64| {
             let [r, g, b] = std::array::from_fn(|i| {
                 let b = f64::from(light[i]);
-                (b + (f64::from(tile[i]) - b) * cov * 0.55).round() as u8
+                (b + (f64::from(tile[i]) - b) * cov * CHECKER_OPACITY).round() as u8
             });
             Color32::from_rgb(r, g, b)
         };
@@ -927,6 +968,7 @@ impl Checkerboard {
             return outside;
         }
         let on_board = self.board.contains(point);
+        // scratch-paint helper/layer.js:183-186,304-305,320,333
         let light = if self.dark {
             if on_board { [17; 3] } else { [51; 3] }
         } else if on_board {
@@ -945,7 +987,7 @@ impl Checkerboard {
         };
         let [r, g, b] = std::array::from_fn(|i| {
             let b = f64::from(light[i]);
-            (b + (f64::from(tile[i]) - b) * coverage * 0.55).round() as u8
+            (b + (f64::from(tile[i]) - b) * coverage * CHECKER_OPACITY).round() as u8
         });
         Color32::from_rgb(r, g, b)
     }
@@ -979,10 +1021,15 @@ impl Checkerboard {
 
     /// GPU-tiled 2x2 repeating checkerboard with UV coordinates anchored to artboard center.
     fn show(self, ui: &Ui, painter: &egui::Painter, map: Mapping) {
-        let outside = ui.visuals().window_fill();
+        // scratch-paint containers/paper-canvas.css:8,11 (#D9E3F2 light, #222 dark)
+        let outside = if self.dark {
+            PAPER_CANVAS_BG_DARK
+        } else {
+            PAPER_CANVAS_BG_LIGHT
+        };
         painter.rect_filled(map.canvas, 0.0, outside);
 
-        let period_px = (16.0 * map.view.zoom as f32).max(8.0);
+        let period_px = ((2.0 * CHECKERBOARD_SIZE) as f32 * map.view.zoom as f32).max(8.0);
         let origin = map.to_screen(self.board.center());
         let paint_tiled = |target: egui::Rect, on_board: bool| {
             let clipped = target.intersect(map.canvas);
@@ -1011,15 +1058,18 @@ impl Checkerboard {
 }
 
 fn stripe_coverage(center: f64, width: f64) -> f64 {
-    let integral = |point: f64| (point / 16.0).floor() * 8.0 + point.rem_euclid(16.0).min(8.0);
+    let period = 2.0 * CHECKERBOARD_SIZE;
+    let integral =
+        |point: f64| (point / period).floor() * CHECKERBOARD_SIZE + point.rem_euclid(period).min(CHECKERBOARD_SIZE);
     (integral(center + width / 2.0) - integral(center - width / 2.0)) / width
 }
 
 fn loupe(editor: &Editor, ui: &Ui, map: Mapping, checker: Checkerboard, position: Pos2) {
-    const DIAMETER: usize = 120;
+    // scratch-paint components/loupe/loupe.jsx:25-26 (loupeDiameter = ZOOM_SCALE * LOUPE_RADIUS * 2 = 120)
+    const DIAMETER: usize = LOUPE_ZOOM_SCALE * LOUPE_RADIUS * 2;
     const RADIUS: f32 = DIAMETER as f32 / 2.0;
     let center = map.to_world(position);
-    let scale = map.view.zoom * 3.0;
+    let scale = map.view.zoom * LOUPE_ZOOM_SCALE as f64;
     let origin = center - Vec2::new(f64::from(RADIUS) / scale, f64::from(RADIUS) / scale);
     let artwork = editor.scene.as_deref().and_then(|tree| {
         vector::render(
@@ -1070,7 +1120,7 @@ fn loupe(editor: &Editor, ui: &Ui, map: Mapping, checker: Checkerboard, position
 }
 
 fn stage_loupe(ui: &Ui, dark: bool, position: Pos2, patch: &StageColorPatch) {
-    const DIAMETER: usize = 120;
+    const DIAMETER: usize = LOUPE_ZOOM_SCALE * LOUPE_RADIUS * 2;
     const RADIUS: f32 = DIAMETER as f32 / 2.0;
     let pw = patch.width as usize;
     let ph = patch.height as usize;
@@ -1144,16 +1194,22 @@ fn paint_loupe_circle(
         egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
         Color32::WHITE,
     );
-    painter.circle_stroke(position, radius - 3.75, Stroke::new(7.5, color));
-    let border = Color32::from_gray(if dark { 136 } else { 34 });
+    // scratch-paint components/loupe/loupe.jsx:22-24,49-63, components/loupe/loupe.css:6,10
+    let ring_visible = LOUPE_RING_WIDTH / 2.0;
+    painter.circle_stroke(
+        position,
+        radius - ring_visible / 2.0,
+        Stroke::new(ring_visible, color),
+    );
+    let border = Color32::from_gray(if dark { 0x88 } else { 0x22 });
     painter.circle_stroke(position, radius, Stroke::new(1.0, border));
     let center_border = if dark {
-        Color32::from_gray(136)
+        Color32::from_gray(0x88)
     } else {
         Color32::BLACK
     };
     painter.rect(
-        egui::Rect::from_center_size(position, vec2(5.0, 5.0)),
+        egui::Rect::from_center_size(position, ScreenVec::splat(LOUPE_BOX_SIZE)),
         0.0,
         color,
         Stroke::new(1.0, center_border),
@@ -1350,7 +1406,7 @@ fn drag_crosshair_alpha(editor: &Editor) -> Option<u8> {
         GestureKind::Transform {
             handle: Handle::Center,
             ..
-        } => Some(191),
+        } => Some(CROSSHAIR_FULL_ALPHA),
         GestureKind::Transform {
             handle: Handle::Move,
             ..
@@ -1363,9 +1419,12 @@ fn drag_crosshair_alpha(editor: &Editor) -> Option<u8> {
             );
             let dist = center.distance(clamped) * editor.view.zoom;
             if dist <= 0.0 {
-                Some(191)
-            } else if dist < 10.0 {
-                Some(((1.0 - dist / 10.0) * 191.0).round() as u8)
+                Some(CROSSHAIR_FULL_ALPHA)
+            } else if dist < CROSSHAIR_FADE_DISTANCE {
+                Some(
+                    ((1.0 - dist / CROSSHAIR_FADE_DISTANCE) * f64::from(CROSSHAIR_FULL_ALPHA))
+                        .round() as u8,
+                )
             } else {
                 None
             }
@@ -1375,6 +1434,8 @@ fn drag_crosshair_alpha(editor: &Editor) -> Option<u8> {
 }
 
 fn crosshair(painter: &egui::Painter, point: Pos2, alpha: u8) {
+    // scratch-paint helper/layer.js:8,238-274 (CROSSHAIR_SIZE = 16 / raw width 20 = 0.8 scale:
+    // outer strokeWidth 6*0.8=4.8, inner 2*0.8=1.6, line half-len 7*0.8=5.6, circle r 5.5*0.8=4.4)
     for (color, width) in [(255, 4.8), (0, 1.6)] {
         let stroke = Stroke::new(
             width,
@@ -1397,7 +1458,7 @@ fn handles(rect: egui::Rect) -> [(Handle, Pos2); 9] {
         (Handle::Scale { x: -1, y: 1 }, rect.left_bottom()),
         (Handle::Scale { x: 0, y: 1 }, pos2(center.x, rect.bottom())),
         (Handle::Scale { x: 1, y: 1 }, rect.right_bottom()),
-        (Handle::Rotate, pos2(center.x, rect.bottom() + 20.0)),
+        (Handle::Rotate, pos2(center.x, rect.bottom() + ROTATE_HANDLE_OFFSET)),
     ]
 }
 
@@ -1427,13 +1488,14 @@ fn paint_path_outline(
     });
 }
 
-fn paint_dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke) {
+fn paint_dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke, dash: f32, gap: f32) {
     let corners = [
         rect.left_top(),
         rect.right_top(),
         rect.right_bottom(),
         rect.left_bottom(),
     ];
+    let step = (dash + gap).max(1.0);
     for edge in 0..4 {
         let a = corners[edge];
         let b = corners[(edge + 1) % 4];
@@ -1445,9 +1507,9 @@ fn paint_dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke) 
         let dir = delta / len;
         let mut t = 0.0_f32;
         while t < len {
-            let end = (t + 4.0).min(len);
+            let end = (t + dash).min(len);
             painter.line_segment([a + dir * t, a + dir * end], stroke);
-            t += 7.0;
+            t += step;
         }
     }
 }
@@ -1488,14 +1550,16 @@ fn paint_rotate_handle(painter: &egui::Painter, center: Pos2) {
 }
 
 fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Option<Pos2>) {
-    let stroke = Stroke::new(1.0, GUIDE);
+    let stroke = Stroke::new(GUIDE_STROKE_WIDTH, GUIDE);
     if let Some(gesture) = &editor.gesture {
         if let GestureKind::Marquee { end, .. } = gesture.kind {
-            painter.rect_stroke(
+            // scratch-paint helper/guides.js:6,9,58-63 (GUIDE_GREY = '#aaaaaa', dashArray = [3, 3])
+            paint_dashed_rect(
+                painter,
                 map.rect(Rect::from_points(gesture.start, end)),
-                0.0,
-                Stroke::new(1.0, Color32::from_gray(170)),
-                StrokeKind::Middle,
+                Stroke::new(GUIDE_STROKE_WIDTH, GUIDE_GREY),
+                3.0,
+                3.0,
             );
         }
         // Live Vector Brush & Eraser overlays (zero resvg rebuild per mousemove!).
@@ -1526,13 +1590,15 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                 }
             } else if editor.mode == Mode::Line
                 && let Document::Vector(vector) = &editor.document
-                && let Some(snap) = vector.snap_endpoint(current, 6.0 / editor.view.zoom, None)
+                && let Some(snap) =
+                    vector.snap_endpoint(current, LINE_SNAP_TOLERANCE / editor.view.zoom, None)
             {
+                // scratch-paint helper/guides.js:112-115 (radius 4, strokeWidth 1, fill rgba(255,255,255,0.5))
                 painter.circle(
                     map.to_screen(snap.point),
-                    4.0,
-                    Color32::WHITE,
-                    Stroke::new(1.5, GUIDE),
+                    SCALE_HANDLE_RADIUS,
+                    Color32::from_white_alpha(128),
+                    stroke,
                 );
             }
         }
@@ -1554,13 +1620,13 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                             map.to_screen(Point::new(x0, y0)),
                             map.to_screen(Point::new(x1, y1)),
                         ],
-                        Stroke::new(1.0, color),
+                        Stroke::new(GUIDE_STROKE_WIDTH, color),
                     );
                 }
                 SnapGuide::Point { x, y, color } => {
                     let p = map.to_screen(Point::new(x, y));
-                    painter.circle_filled(p, 5.5, Color32::from_black_alpha(48));
-                    painter.circle_filled(p, 4.0, color);
+                    painter.circle_filled(p, SCALE_HANDLE_SHADOW_RADIUS, Color32::from_black_alpha(48));
+                    painter.circle_filled(p, SCALE_HANDLE_RADIUS, color);
                 }
             }
         }
@@ -1576,28 +1642,25 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
             && let Document::Vector(vector) = &editor.document
         {
             if editor.mode == Mode::Reshape {
-                if let Some(leaf) = vector.hit_leaf(world, 6.25 / editor.view.zoom)
+                if let Some(leaf) =
+                    vector.hit_leaf(world, f64::from(RESHAPE_TOLERANCE) / editor.view.zoom)
                     && editor.reshape_target.as_ref() != Some(&leaf)
                     && let Some((path, transform)) = vector.anchors_at(&leaf)
                 {
-                    paint_path_outline(painter, map, &path, transform, Stroke::new(1.5, GUIDE));
+                    // scratch-paint helper/guides.js:9,18 (setDefaultGuideStyle: strokeWidth 1)
+                    paint_path_outline(painter, map, &path, transform, stroke);
                 }
             } else if let Some(item) = editor.hit(world)
                 && !editor.selection.items().contains(&item)
             {
                 if let Some((path, transform)) = vector.anchors(item) {
-                    paint_path_outline(painter, map, &path, transform, Stroke::new(1.5, GUIDE));
+                    paint_path_outline(painter, map, &path, transform, stroke);
                 } else if let Some(bounds) = editor
                     .scene
                     .as_deref()
                     .and_then(|tree| vector::geometry_bounds(tree, item))
                 {
-                    painter.rect_stroke(
-                        map.rect(bounds),
-                        0.0,
-                        Stroke::new(1.5, GUIDE),
-                        StrokeKind::Middle,
-                    );
+                    painter.rect_stroke(map.rect(bounds), 0.0, stroke, StrokeKind::Middle);
                 }
             }
         }
@@ -1627,21 +1690,25 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
         }
         if editor.mode == Mode::Line
             && let Document::Vector(vector) = &editor.document
-            && let Some(snap) = vector.snap_endpoint(world, 6.0 / editor.view.zoom, None)
+            && let Some(snap) =
+                vector.snap_endpoint(world, LINE_SNAP_TOLERANCE / editor.view.zoom, None)
         {
+            // scratch-paint helper/guides.js:112-115 (radius 4, strokeWidth 1, fill rgba(255,255,255,0.5))
             painter.circle(
                 map.to_screen(snap.point),
-                4.0,
-                Color32::WHITE,
-                Stroke::new(1.5, GUIDE),
+                SCALE_HANDLE_RADIUS,
+                Color32::from_white_alpha(128),
+                stroke,
             );
         }
     }
 
     if editor.text.is_some() {
         if let Some(bounds) = editor.selection_bounds() {
+            // scratch-paint helper/tools/text-tool.js:41-43,322-323 (TEXT_PADDING = 8, dashArray = [4, 4])
+            // + helper/guides.js:9 (strokeWidth = 1)
             let rect = map.rect(bounds).expand(8.0);
-            paint_dashed_rect(painter, rect, Stroke::new(1.5, GUIDE));
+            paint_dashed_rect(painter, rect, stroke, 4.0, 4.0);
         }
         return;
     }
@@ -1686,7 +1753,13 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                         .iter()
                         .any(|a| a.path == path_id && a.index == anchor_idx);
                     let color = if selected { GUIDE } else { Color32::WHITE };
-                    painter.circle(map.to_screen(transform * point), 4.0, color, stroke);
+                    // scratch-paint helper/selection-tools/reshape-tool.js:48,92 (handleSize = 5.25*2 - 2.5 = 8 -> radius 4)
+                    painter.circle(
+                        map.to_screen(transform * point),
+                        SCALE_HANDLE_RADIUS,
+                        color,
+                        stroke,
+                    );
                 }
             }
         }
@@ -1694,7 +1767,11 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
         let rect = map.rect(bounds);
         painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Middle);
         let anchor = rect.center();
-        for size in [vec2(12.0, 2.0), vec2(2.0, 12.0)] {
+        // scratch-paint helper/selection-tools/bounding-box-tool.js:13,216-227 (12x2 and 2x12, radius 1)
+        for size in [
+            vec2(SELECTION_ANCHOR_SIZE, 2.0),
+            vec2(2.0, SELECTION_ANCHOR_SIZE),
+        ] {
             painter.rect_filled(egui::Rect::from_center_size(anchor, size), 1.0, GUIDE);
         }
         for (handle, point) in handles(rect) {
@@ -1705,8 +1782,12 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                 );
                 paint_rotate_handle(painter, point);
             } else {
-                painter.circle_filled(point, 5.5, Color32::from_black_alpha(31));
-                painter.circle_filled(point, 4.0, GUIDE);
+                painter.circle_filled(
+                    point,
+                    SCALE_HANDLE_SHADOW_RADIUS,
+                    Color32::from_black_alpha(SCALE_HANDLE_SHADOW_ALPHA),
+                );
+                painter.circle_filled(point, SCALE_HANDLE_RADIUS, GUIDE);
             }
         }
     }

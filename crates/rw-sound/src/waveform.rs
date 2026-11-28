@@ -12,13 +12,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use egui::{Color32, Pos2, Rect, Vec2, load::Bytes};
 
 /// waveform.css の塗り色 `hsl(300, 54%, 72%)`。
-pub const WAVEFORM_FILL: Color32 = Color32::from_rgb(0xDE, 0x91, 0xDE);
+pub const WAVEFORM_FILL: Color32 = Color32::from_rgb(0xDE, 0x91, 0xDE); // scratch-gui components/waveform/waveform.css:11
 /// `$sound-tertiary` = `hsla(300, 48%, 50%, 1)`。
-pub const WAVEFORM_STROKE: Color32 = Color32::from_rgb(0xBD, 0x42, 0xBD);
+pub const WAVEFORM_STROKE: Color32 = Color32::from_rgb(0xBD, 0x42, 0xBD); // scratch-gui components/waveform/waveform.css:12, lib/themes/gui/light.js:37
 
 /// SVG の viewBox サイズ（sound-editor.jsx の `<Waveform width={600} height={160} />`）。
-pub const VIEWBOX_WIDTH: f32 = 600.0;
-pub const VIEWBOX_HEIGHT: f32 = 160.0;
+pub const VIEWBOX_WIDTH: f32 = 600.0; // scratch-gui components/sound-editor/sound-editor.jsx:257
+pub const VIEWBOX_HEIGHT: f32 = 160.0; // scratch-gui components/sound-editor/sound-editor.jsx:256
 
 static NEXT_WAVEFORM_ID: AtomicU64 = AtomicU64::new(1);
 
