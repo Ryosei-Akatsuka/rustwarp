@@ -1,5 +1,10 @@
 name: CI
 
+# Heavy jobs (native clippy/test/build on macOS, wasm release build + webpack + smoke on Linux)
+# only run when a PR touches code. Docs-only PRs (markdown, `docs/`, `LICENSE`) still get a run:
+# the cheap `changes` job and the always-run `CI gate` job report green, so the required check
+# stays present while two of the most expensive jobs (and the scarce macOS runner) are skipped.
+# Pushes to main/integration and manual dispatches always run the full suite.
 on:
   push:
     branches: [main, integration]
@@ -21,8 +26,54 @@ env:
   MAX_WASM_BYTES: "26214400"
 
 jobs:
+  # Classifies the changed files of a pull request so docs-only PRs skip the heavy jobs.
+  # Uses `gh` against the PR files API, so it needs no checkout and no third-party action.
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.classify.outputs.code }}
+    steps:
+      - name: Classify changed files
+        id: classify
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            echo "$EVENT_NAME: running the full suite"
+            exit 0
+          fi
+          gh api "repos/$REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[].filename' \
+            > "$RUNNER_TEMP/changed.txt"
+          echo "changed files:"
+          sed 's/^/  /' "$RUNNER_TEMP/changed.txt"
+          files=$(wc -l < "$RUNNER_TEMP/changed.txt" | tr -d ' ')
+          code=false
+          # The PR files API stops at 3000 entries; on a truncated list, assume code changed.
+          if [ "$files" -ge 3000 ]; then
+            echo "::warning::changed-file list may be truncated at the ${files}-file API cap; running the full suite"
+            code=true
+          fi
+          while IFS= read -r f; do
+            [ -n "$f" ] || continue
+            case "$f" in
+              # Documentation only: no Rust, JS, workflow, asset or tooling change.
+              *.md|docs/*|LICENSE) ;;
+              *) echo "code path changed: $f"; code=true ;;
+            esac
+          done < "$RUNNER_TEMP/changed.txt"
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+
   native:
     name: Native (clippy, test, build)
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     # eframe is built without winit's x11/wayland features, so Linux cannot compile the native app yet.
     # Linux joins this matrix with the native distribution work.
     runs-on: macos-latest
@@ -33,6 +84,8 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           components: clippy
+      # shared-key puts ci.yml and verify.yml in one cache namespace, and save-if keeps writes to
+      # integration/main, so the parallel PR branches restore (never fork) that single cache.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: native
@@ -54,6 +107,8 @@ jobs:
 
   web:
     name: Web (wasm32 release, webpack, smoke)
+    needs: [changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -62,6 +117,7 @@ jobs:
         with:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
           targets: wasm32-unknown-unknown
+      # Same namespace as verify.yml's build-web; only integration/main write, PRs restore.
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: wasm
@@ -101,6 +157,15 @@ jobs:
           name: web-dist
           path: web/dist
           retention-days: 7
+      # Browsers are ~170 MB per job; keying on the pinned Playwright version lets every PR
+      # restore the copy integration saved instead of downloading it again.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
+          restore-keys: |
+            playwright-chromium-${{ runner.os }}-
       - name: Install Playwright Chromium
         working-directory: tools/pixeldiff
         run: |
@@ -199,3 +264,31 @@ jobs:
           name: project-page-logs
           path: /tmp/http-project-page.log
           if-no-files-found: ignore
+
+  # Always-run check that exists on every PR, including docs-only ones where the heavy jobs are
+  # skipped. Keep this name stable: it is the check to make required in branch protection.
+  gate:
+    name: CI gate
+    needs: [changes, native, web]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Require heavy jobs to pass or be skipped
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          NATIVE: ${{ needs.native.result }}
+          WEB: ${{ needs.web.result }}
+        run: |
+          echo "changes=$CHANGES native=$NATIVE web=$WEB"
+          for result in "$CHANGES" "$NATIVE" "$WEB"; do
+            case "$result" in
+              success|skipped) ;;
+              *)
+                echo "::error::CI job did not pass (result: $result)"
+                exit 1
+                ;;
+            esac
+          done
+          echo "CI gate: every required job passed or was skipped for a docs-only change."
+

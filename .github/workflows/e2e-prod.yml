@@ -20,9 +20,11 @@ on:
 permissions:
   contents: read
 
+# Production verification, not a deploy: a newer run (the next deploy, or the daily schedule)
+# supersedes an in-flight one, so cancel it rather than spend a second runner on a stale site.
 concurrency:
   group: e2e-prod
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   prod-e2e:

@@ -1,16 +1,38 @@
 name: Verify
 
+# Full verification suite for `web/dist` (batches, deep extras, multi-zoom pixeldiff).
+#
+# Runs on every push to `integration` (unchanged: full suite) and on manual dispatch.
+#
+# Manual dispatch is also the cheap way to read the multi-zoom pixeldiff region numbers without
+# paying for the other jobs:
+#
+#   gh workflow run verify.yml --ref <branch> -f only=zoom-pixeldiff
+#
+# With `only=zoom-pixeldiff` the run contains exactly `build-web`, `build-reference` and
+# `Verify Multi-Zoom Pixeldiff`; `verify-batches` and `verify-extras` are skipped. The
+# `build-reference` toggle is forced on for that mode because the pixeldiff compares against the
+# Reference TurboWarp build. Artifacts: `verify-zoom-pixeldiff` (report.json, summary.md, shots/).
+# `only` defaults to `all`, so a dispatch without the input keeps the full suite.
 on:
   push:
     branches: [integration]
   workflow_dispatch:
     inputs:
+      only:
+        description: "Job subset to run: all (full suite) or zoom-pixeldiff (build + multi-zoom pixeldiff only)"
+        type: choice
+        required: false
+        default: "all"
+        options:
+          - all
+          - zoom-pixeldiff
       suite:
         description: "Batch suite for verify-batches (all or batch1..batch12)"
         required: false
         default: "all"
       build_reference:
-        description: "Restore or build Reference TurboWarp scratch-gui"
+        description: "Restore or build Reference TurboWarp scratch-gui (always on for only=zoom-pixeldiff)"
         type: boolean
         required: false
         default: true
@@ -80,7 +102,9 @@ jobs:
     name: Build Reference TurboWarp (cached)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_reference != false }}
+    # The multi-zoom pixeldiff always needs the reference build, even when the dispatch turned
+    # the toggle off by habit; `verify-batches`/`verify-extras` respect the toggle as before.
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.only == 'zoom-pixeldiff' || inputs.build_reference != false }}
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -122,6 +146,8 @@ jobs:
   verify-batches:
     name: Verify Batches (${{ matrix.group.id }})
     needs: [build-web]
+    # Skipped for pixeldiff-only dispatches (only=zoom-pixeldiff); every other run executes it.
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
@@ -144,6 +170,15 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: tools/pixeldiff/package-lock.json
+      # Keyed on the pinned Playwright version, so every PR/branch restores the browser copy that
+      # integration saved instead of re-downloading ~170 MB in each batch/extras/zoom job.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
+          restore-keys: |
+            playwright-chromium-${{ runner.os }}-
       - name: Install Playwright Chromium
         working-directory: tools/pixeldiff
         run: |
@@ -187,7 +222,8 @@ jobs:
   verify-extras:
     name: Verify Extras (${{ matrix.extra.id }})
     needs: [build-web, build-reference]
-    if: ${{ always() && needs.build-web.result == 'success' }}
+    # Same subset rule as verify-batches: skipped for only=zoom-pixeldiff dispatches.
+    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == '') && always() && needs.build-web.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
@@ -246,6 +282,15 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: tools/pixeldiff/package-lock.json
+      # Keyed on the pinned Playwright version, so every PR/branch restores the browser copy that
+      # integration saved instead of re-downloading ~170 MB in each batch/extras/zoom job.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
+          restore-keys: |
+            playwright-chromium-${{ runner.os }}-
       - name: Install Playwright Chromium
         working-directory: tools/pixeldiff
         run: |
@@ -273,6 +318,7 @@ jobs:
   verify-zoom-pixeldiff:
     name: Verify Multi-Zoom Pixeldiff
     needs: [build-web, build-reference]
+    # Runs for the full suite and for `only=zoom-pixeldiff` dispatches; both build the reference.
     if: ${{ always() && needs.build-web.result == 'success' && needs.build-reference.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -293,6 +339,15 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: tools/pixeldiff/package-lock.json
+      # Keyed on the pinned Playwright version, so every PR/branch restores the browser copy that
+      # integration saved instead of re-downloading ~170 MB in each batch/extras/zoom job.
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
+          restore-keys: |
+            playwright-chromium-${{ runner.os }}-
       - name: Install Playwright Chromium
         working-directory: tools/pixeldiff
         run: |
