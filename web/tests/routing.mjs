@@ -32,7 +32,15 @@ import {createRequire} from 'node:module';
 import {dirname, extname, join, resolve, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-import {DEFAULT_PROJECT_ID, generateRoutePath, resolveRoute} from '../routing.js';
+import {
+    DEFAULT_PROJECT_ID,
+    canonicalizeHashRoute,
+    generateRoutePath,
+    readHashRoute,
+    resolveRoute,
+    runtimeSearchParams,
+    searchParamsToString,
+} from '../routing.js';
 
 const require = createRequire(import.meta.url);
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -457,6 +465,80 @@ async function main() {
         expect('player default', generateRoutePath({projectId: DEFAULT_PROJECT_ID, playerOnly: true}) === '/');
         return {ok: true};
     });
+
+    // `WildcardRouter.parseURL` -> `parsePageType`: every page type that is not
+    // `fullscreen` or `editor` is the player page. turbowarp.org answers the
+    // unknown paths with a 404 page before the shell runs, but the client-side
+    // fallback (used while RustWarp has no 404 document) must not boot the editor.
+    await add('Model', 'unknown_paths_are_player',
+        '`/foo`, `/104/foo` and `/index.html` resolve to the player page', async () => {
+            const resolved = [];
+            for (const pathname of ['/foo', '/104/foo', '/index.html']) {
+                const route = resolveRoute({pathname});
+                expect(`${pathname} player`, route.playerOnly === true, JSON.stringify(route));
+                expect(`${pathname} not editor`, route.mode !== 'editor', route.mode);
+                resolved.push({pathname, mode: route.mode});
+            }
+            // The bare `/` entry point keeps the RustWarp editor default.
+            const home = resolveRoute({pathname: '/'});
+            expect('bare / editor default', home.mode === 'editor', home.mode);
+            expect('bare / not player', home.playerOnly === false, String(home.playerOnly));
+            return {resolved, home: home.mode};
+        });
+
+    await add('Model', 'hash_loose_id',
+        'a hash id may be followed by trailing text, like `/#(\\d+)/`', async () => {
+            // `hash-parser-hoc.jsx:56`: `location.hash.match(/#(\d+)/)`.
+            const loose = readHashRoute('#104abc');
+            expect('loose hash id', loose?.projectId === '104', JSON.stringify(loose));
+            expect('loose hash mode', loose?.mode === '', loose?.mode);
+            expect('no leading digits', readHashRoute('#project104') === null);
+            const canonical = canonicalizeHashRoute({
+                pathname: '/', search: '', hash: '#104abc?token=abc',
+            });
+            expect('canonical path', canonical === '/104?token=abc', String(canonical));
+            return {loose, canonical};
+        });
+
+    await add('Model', 'addons_hash_is_not_a_project',
+        '`/addons#123` keeps Addon Settings (the hash is an addon id)', async () => {
+            // `render-interface.jsx` `handleClickAddonSettings` opens `addons#<addon id>`;
+            // Addon Settings has `routingStyle="none"` and never rewrites its URL.
+            const next = canonicalizeHashRoute({pathname: '/addons', search: '', hash: '#123'});
+            expect('not rewritten', next === null, String(next));
+            const route = resolveRoute({pathname: '/addons', hash: '#123'});
+            expect('still addons', route.addons === true, JSON.stringify(route));
+            return {next};
+        });
+
+    await add('Model', 'runtime_search_order',
+        '`runtimeSearchParams` reproduces the upstream parameter order', async () => {
+            const next = runtimeSearchParams({
+                params: new URLSearchParams(),
+                framerate: 60,
+                interpolation: true,
+                turbo: true,
+                compilerOptions: {enabled: true, warpTimer: true},
+                runtimeOptions: {maxClones: 500, miscLimits: false, fencing: false},
+                isPlayerOnly: true,
+            });
+            const search = searchParamsToString(next);
+            // tw-state-manager-hoc.jsx:401-481: fps, interpolate, turbo, stuck,
+            // clones, offscreen, limitless (empty values lose their `=`).
+            expect('order', search === '?fps=60&interpolate&turbo&stuck&clones=500&offscreen&limitless',
+                search);
+            const defaults = searchParamsToString(runtimeSearchParams({
+                params: new URLSearchParams({fps: '60', turbo: ''}),
+                framerate: 30,
+                runtimeOptions: {maxClones: 300, miscLimits: true, fencing: true},
+            }));
+            expect('defaults dropped', defaults === '', defaults);
+            expect('url readable', searchParamsToString(new URLSearchParams({
+                project_url: 'https://projects.scratch.mit.edu/104',
+            })) === '?project_url=https://projects.scratch.mit.edu/104',
+            searchParamsToString(new URLSearchParams({project_url: 'https://projects.scratch.mit.edu/104'})));
+            return {search, defaults};
+        });
 
     // ---- Cloudflare Pages serving rules (HTTP only) --------------------
     // The browser checks below run against the mirror, so these assert the
