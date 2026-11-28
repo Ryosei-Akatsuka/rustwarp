@@ -16,6 +16,7 @@ pub enum EditorTab {
     Code,
     Costumes,
     Sounds,
+    Variables,
 }
 
 /// ステージの表示サイズ。TurboWarp の stage size toggle と同じ。

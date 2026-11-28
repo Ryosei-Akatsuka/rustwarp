@@ -20,6 +20,9 @@ use super::widgets::{
 
 const PADDING: f32 = 12.0;
 const ROW_GAP: f32 = 8.0;
+const COMPACT_PADDING: f32 = 6.0;
+const COMPACT_ROW_GAP: f32 = 4.0;
+const CLOSE_BAR_HEIGHT: f32 = 20.0;
 const ICON_WRAPPER: f32 = 34.0;
 const LABEL_GAP: f32 = 8.0;
 const LABEL_ABOVE_GAP: f32 = 4.0;
@@ -53,9 +56,24 @@ fn is_wide_locale() -> bool {
 }
 
 fn label_height(ctx: &egui::Context) -> f32 {
-    text::measure(ctx, "Mg", TextStyle::gui(10.0).bold())
+    let sample = rw_i18n::t("gui.SpriteInfo.sprite", "Sprite");
+    let measured = text::measure(ctx, &sample, TextStyle::gui(10.0).bold())
         .y
-        .ceil()
+        .ceil();
+    let code = rw_i18n::locale_code().to_ascii_lowercase();
+    if matches!(code.as_str(), "ja" | "ja-hira" | "ko") {
+        // Reference browser CSS CJK fallback line-height at 10px is 15px (+3px per row = +6px total).
+        measured.max(15.0)
+    } else {
+        measured
+    }
+}
+
+pub fn is_popover_open(ctx: &egui::Context) -> bool {
+    ctx.data(|d| {
+        d.get_temp::<PopoverState>(egui::Id::unique("rw_direction_popover"))
+            .is_some_and(|state| state.open)
+    })
 }
 
 fn row_heights(ctx: &egui::Context, info_size: SpriteInfoSize) -> (f32, f32) {
@@ -85,11 +103,32 @@ fn row_heights(ctx: &egui::Context, info_size: SpriteInfoSize) -> (f32, f32) {
 }
 
 /// スプライト情報カードの動的高さ（padding 12×2 + row1 + gap 8 + row2 + border 1）。
+#[allow(dead_code)]
 pub fn height(ctx: &egui::Context, info_size: SpriteInfoSize) -> f32 {
-    let (r1, r2) = row_heights(ctx, info_size);
-    PADDING * 2.0 + r1 + ROW_GAP + r2 + 1.0
+    height_with_addons(ctx, info_size, false, false)
 }
 
+pub fn height_with_addons(
+    ctx: &egui::Context,
+    info_size: SpriteInfoSize,
+    compact: bool,
+    show_close_bar: bool,
+) -> f32 {
+    let (r1, r2) = row_heights(ctx, info_size);
+    let (pad, gap) = if compact {
+        (COMPACT_PADDING, COMPACT_ROW_GAP)
+    } else {
+        (PADDING, ROW_GAP)
+    };
+    let base = pad * 2.0 + r1 + gap + r2 + 1.0;
+    if show_close_bar {
+        base + CLOSE_BAR_HEIGHT
+    } else {
+        base
+    }
+}
+
+#[allow(dead_code)]
 pub fn show(
     ui: &mut Ui,
     rect: Rect,
@@ -98,6 +137,20 @@ pub fn show(
     theme: &Theme,
     info_size: SpriteInfoSize,
 ) {
+    let _ = show_with_addons(ui, rect, target, rt, theme, info_size, false, false);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn show_with_addons(
+    ui: &mut Ui,
+    rect: Rect,
+    target: Option<&Target>,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+    info_size: SpriteInfoSize,
+    compact: bool,
+    show_close_bar: bool,
+) -> bool {
     let painter = ui.painter().with_clip_rect(rect);
 
     // 背景: 上だけ角丸、下に 1px の境界線。
@@ -119,17 +172,53 @@ pub fn show(
         Stroke::new(1.0, black_transparent(theme)),
     );
 
+    let (pad, gap) = if compact {
+        (COMPACT_PADDING, COMPACT_ROW_GAP)
+    } else {
+        (PADDING, ROW_GAP)
+    };
+    let close_h = if show_close_bar { CLOSE_BAR_HEIGHT } else { 0.0 };
     let content = Rect::from_min_max(
-        Pos2::new(rect.left() + PADDING, rect.top() + PADDING),
-        Pos2::new(rect.right() - PADDING, rect.bottom() - PADDING - 1.0),
+        Pos2::new(rect.left() + pad, rect.top() + pad),
+        Pos2::new(rect.right() - pad, rect.bottom() - pad - close_h - 1.0),
     );
-    if content.width() <= 0.0 {
-        return;
+    let mut close_clicked = false;
+    if show_close_bar && rect.height() >= CLOSE_BAR_HEIGHT + 1.0 {
+        let bar = Rect::from_min_max(
+            Pos2::new(rect.left(), rect.bottom() - 1.0 - CLOSE_BAR_HEIGHT),
+            Pos2::new(rect.right(), rect.bottom() - 1.0),
+        );
+        let resp = ui
+            .interact(bar, ui.make_persistent_id("rw_sprite_props_close"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(rw_i18n::addon_msg_or(
+                "sprite-properties/close-properties-panel-tooltip",
+                "Collapse properties panel",
+            ));
+        if resp.hovered() {
+            painter.rect_filled(bar, 0.0, theme.ui_tertiary);
+        }
+        painter.line_segment(
+            [
+                Pos2::new(bar.left(), bar.top() + 0.5),
+                Pos2::new(bar.right(), bar.top() + 0.5),
+            ],
+            Stroke::new(1.0, black_transparent(theme)),
+        );
+        let icon_rect = Rect::from_center_size(bar.center(), Vec2::splat(14.0));
+        rw_addons::stage::sprite_collapse_icon()
+            .tint(theme.text_primary)
+            .paint_at(ui, icon_rect);
+        close_clicked = resp.clicked();
+    }
+
+    if content.width() <= 0.0 || content.height() <= 0.0 {
+        return close_clicked;
     }
     let (row1_h, row2_h) = row_heights(ui.ctx(), info_size);
     let row1 = Rect::from_min_size(content.min, Vec2::new(content.width(), row1_h));
     let row2 = Rect::from_min_size(
-        Pos2::new(content.left(), row1.bottom() + ROW_GAP),
+        Pos2::new(content.left(), row1.bottom() + gap),
         Vec2::new(content.width(), row2_h),
     );
 
@@ -153,7 +242,7 @@ pub fn show(
 
     if info_size == SpriteInfoSize::Small {
         show_small(ui, row1, row2, target, disabled, id, rt, theme);
-        return;
+        return close_clicked;
     }
 
     let label_above = is_wide_locale();
@@ -185,6 +274,7 @@ pub fn show(
 
     // 向きのポップオーバー（スプライト情報の外側に描くので、最後に描く）。
     popover(ui, target, disabled, theme, rt);
+    close_clicked
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1074,4 +1164,38 @@ fn load_texture(ui: &Ui, source: egui::ImageSource<'static>) -> Option<egui::loa
 fn direction_to(center: Pos2, p: Pos2) -> f64 {
     let angle = (p.y - center.y).atan2(p.x - center.x) as f64;
     angle.to_degrees() + 90.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sprite_info_height_ja_matches_turbowarp_cjk_metrics() {
+        let ctx = egui::Context::default();
+        let prev = rw_i18n::locale();
+        struct Restore(rw_i18n::Locale);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                rw_i18n::init_locale(self.0);
+            }
+        }
+        let _restore = Restore(prev);
+
+        let mut h_en = 0.0;
+        let mut h_ja = 0.0;
+        ctx.run_ui(egui::RawInput::default(), |_ui| {
+            rw_i18n::init_locale(rw_i18n::Locale::ENGLISH);
+            h_en = height(&ctx, SpriteInfoSize::Full);
+            rw_i18n::init_locale(rw_i18n::Locale::from_code("ja").unwrap());
+            h_ja = height(&ctx, SpriteInfoSize::Full);
+        })
+        .drop_without_applying_deltas();
+
+        assert_eq!(h_en, 101.0);
+        assert!(
+            h_ja >= 137.0,
+            "ja SpriteInfo Full height must include 15px CJK label height (>=137px), got {h_ja}"
+        );
+    }
 }

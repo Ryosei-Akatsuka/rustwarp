@@ -69,6 +69,8 @@ pub(crate) struct PlacedBlock {
 pub(crate) struct Measure {
     pub outline: Outline,
     pub colors: [Color32; 3],
+    pub quaternary: Color32,
+    pub arrow_color: Color32,
     pub empty_color: Color32,
     pub decorations: Vec<Visual>,
     pub fields: Vec<FieldHit>,
@@ -406,18 +408,17 @@ impl Layout {
                     let visual = Arc::make_mut(&mut visual);
                     let shade = |color| settings.zebra_color(color, depth);
                     visual.colors = visual.colors.map(shade);
+                    visual.quaternary = shade(visual.quaternary);
                     visual.empty_color = shade(visual.empty_color);
                     for decoration in &mut visual.decorations {
                         match decoration {
-                            Visual::Text { color, .. } | Visual::Separator { color, .. } => {
-                                *color = shade(*color)
-                            }
+                            Visual::Separator { color, .. } => *color = shade(*color),
                             Visual::Matrix { off, .. } => *off = shade(*off),
                             Visual::DropdownBox { fill, border, .. } => {
                                 *fill = shade(*fill);
                                 *border = shade(*border);
                             }
-                            Visual::Image { .. } => {}
+                            Visual::Text { .. } | Visual::Image { .. } => {}
                         }
                     }
                 }
@@ -545,6 +546,7 @@ impl Layout {
                                     &mut solid.indices,
                                     world_rect,
                                     1.0,
+                                    visual.arrow_color,
                                 );
                             } else {
                                 result.fallback_images.push(ImageInstance {
@@ -852,16 +854,17 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
     rows
 }
 
-fn output_padding(outer: Shape, inner: Option<Shape>, height: f32) -> f32 {
+fn output_padding(outer: Shape, inner: Option<Shape>, height: f32, m: BlockMetrics) -> f32 {
+    let p = m.scale.padding;
     match (outer, inner) {
-        (Shape::Boolean, Some(Shape::Boolean)) => 8.0,
-        (Shape::Boolean, None) => 20.0,
-        (Shape::Boolean, _) => 20.0 + (height - REPORTER_HEIGHT).max(0.0) / 2.0,
-        (Shape::Round, Some(Shape::Round)) => 4.0,
-        (Shape::Round, Some(Shape::Square)) => 8.0,
-        (Shape::Round, _) => 12.0,
-        (Shape::Square, _) => 8.0,
-        _ => PADDING,
+        (Shape::Boolean, Some(Shape::Boolean)) => 8.0 * p,
+        (Shape::Boolean, None) => 20.0 * p,
+        (Shape::Boolean, _) => 20.0 * p + (height - m.reporter_height).max(0.0) / 2.0,
+        (Shape::Round, Some(Shape::Round)) => 4.0 * p,
+        (Shape::Round, Some(Shape::Square)) => 8.0 * p,
+        (Shape::Round, _) => 12.0 * p,
+        (Shape::Square, _) => 8.0 * p,
+        _ => m.padding,
     }
 }
 
@@ -1027,21 +1030,36 @@ impl Measure {
             || block.opcode.starts_with("argument_editor_")
             || def.category == "textfield";
         let define_hat = block.opcode == "procedures_definition";
+        let shape_scale = settings.map_or(
+            rw_addons::theme::ShapeScale::DEFAULT,
+            rw_addons::SettingsStore::shape_scale,
+        );
+        let m = BlockMetrics::from(shape_scale);
+        let cat_ears = settings.and_then(rw_addons::SettingsStore::cat_blocks).is_some()
+            && (define_hat || shape == Shape::Hat);
         let mut colors = palette.block(def);
         let block_colors = settings.and_then(|settings| {
-            settings.block_colors(&def.category, def.extension.then_some(colors[0]))
+            let ext_override = if def.extension
+                && def.category != "addons"
+                && def.category != "a-b"
+                && settings.color_setting("editor-theme3", "Pen-color").is_none()
+            {
+                Some(colors[0])
+            } else {
+                None
+            };
+            settings.block_colors(&def.category, ext_override)
         });
         let field_colors = settings.and_then(rw_addons::SettingsStore::field_colors);
-        let colored_text_mode = settings.is_some_and(|settings| {
-            settings.enabled("editor-theme3")
-                && matches!(
-                    settings.string_setting("editor-theme3", "text"),
-                    "colorOnWhite" | "colorOnBlack"
-                )
-        });
+        let theme3_text_mode = settings
+            .filter(|s| s.enabled("editor-theme3"))
+            .map(|s| s.string_setting("editor-theme3", "text"));
+        let colored_text_mode = matches!(theme3_text_mode, Some("colorOnWhite" | "colorOnBlack"));
         let mut empty_color = colors[2];
+        let mut quaternary = colors[1];
         if let Some(custom) = block_colors {
             colors = [custom.primary, custom.secondary, custom.tertiary];
+            quaternary = custom.quaternary;
             empty_color = if colored_text_mode {
                 custom.quaternary
             } else {
@@ -1051,6 +1069,7 @@ impl Measure {
         if input_text {
             colors
                 .fill(field_colors.map_or_else(|| palette.get("textField"), |custom| custom.input));
+            quaternary = colors[0];
             empty_color = colors[2];
         } else if block.opcode == "colour_picker" {
             colors[0] = block
@@ -1066,20 +1085,35 @@ impl Measure {
         } else {
             block_colors.map_or_else(|| palette.get("text"), |custom| custom.text)
         };
+        let arrow_color = if field_colors.is_some_and(|fc| fc.dark_icons)
+            || (!input_text && text_color == Color32::BLACK)
+        {
+            text_color
+        } else {
+            Color32::WHITE
+        };
+        let dropdown_fill = if matches!(
+            theme3_text_mode,
+            Some("black" | "colorOnWhite" | "colorOnBlack")
+        ) {
+            quaternary
+        } else {
+            colors[0]
+        };
         let rows = rows(block, def);
         let has_mouth = rows.iter().any(|row| row.statement.is_some());
         let mut width = if has_mouth {
-            MOUTH_WIDTH
+            m.mouth_width
         } else if shape == Shape::Hat {
-            100.0
+            100.0 * shape_scale.padding.max(1.0)
         } else if shape.reporter() {
             if shadow_field {
-                SHADOW_WIDTH
+                m.shadow_width
             } else {
-                REPORTER_WIDTH
+                m.reporter_width
             }
         } else {
-            STACK_WIDTH
+            m.stack_width
         };
         let mut y = 0.0;
         let mut mouths = Vec::new();
@@ -1115,14 +1149,14 @@ impl Measure {
                 .get("custom_block")
                 .and_then(|i| i.visible())
                 .and_then(|cid| measured.get(cid.as_str()).map(|m| (cid, m)));
-            let proto_w = child.map_or(STACK_WIDTH, |(_, m)| m.stack_width);
-            let proto_h = child.map_or(STACK_HEIGHT, |(_, m)| m.outline.size.y);
-            let body_h = (proto_h + 16.0).max(STACK_HEIGHT);
+            let proto_w = child.map_or(m.stack_width, |(_, cm)| cm.stack_width);
+            let proto_h = child.map_or(m.stack_height, |(_, cm)| cm.outline.size.y);
+            let body_h = (proto_h + 16.0 * shape_scale.padding).max(m.stack_height);
             // Match `block_render_svg_vertical.js`: the prototype connects at `cursorY = 0`
             // (directly below the 20px top hat arc, leaving 16px beneath `proto_h` for its
             // 8px bottom notch + 8px padding) and labels sit at `MIN_STATEMENT_INPUT_HEIGHT` (24px).
-            let cy = MOUTH_HEIGHT;
-            let mut x = PADDING;
+            let cy = m.mouth_height;
+            let mut x = m.padding;
             if !leading.is_empty() {
                 decorations.push(Visual::Text {
                     text: leading.to_owned(),
@@ -1130,7 +1164,7 @@ impl Measure {
                     size: text_style.size,
                     color: text_color,
                 });
-                x += cached_width(ctx, leading, text_style, width_cache) + PADDING;
+                x += cached_width(ctx, leading, text_style, width_cache) + m.padding;
             }
             if let Some((child_id, _)) = child {
                 children.push((child_id.clone(), vec2(x, 0.0)));
@@ -1143,7 +1177,7 @@ impl Measure {
             });
             x += proto_w;
             if !trailing.is_empty() {
-                x += PADDING;
+                x += m.padding;
                 decorations.push(Visual::Text {
                     text: trailing.to_owned(),
                     at: pos2(x, cy),
@@ -1152,7 +1186,7 @@ impl Measure {
                 });
                 x += cached_width(ctx, trailing, text_style, width_cache);
             }
-            width = width.max(x + PADDING);
+            width = width.max(x + m.padding);
             y = body_h;
         } else {
         for (index, row) in rows.iter().enumerate() {
@@ -1162,39 +1196,39 @@ impl Measure {
                     .inputs
                     .get(name)
                     .and_then(|i| i.visible())
-                    .and_then(|id| measured.get(id.as_str()).map(|m| (id, m)));
-                let has_bottom_notch = child.is_none_or(|(_, m)| m.tail_has_next);
-                let height = child.map_or(MOUTH_HEIGHT, |(_, m)| {
-                    (m.stack_height - if has_bottom_notch { NOTCH_HEIGHT } else { 0.0 })
-                        .max(MOUTH_HEIGHT)
+                    .and_then(|id| measured.get(id.as_str()).map(|cm| (id, cm)));
+                let has_bottom_notch = child.is_none_or(|(_, cm)| cm.tail_has_next);
+                let height = child.map_or(m.mouth_height, |(_, cm)| {
+                    (cm.stack_height - if has_bottom_notch { m.notch_height } else { 0.0 })
+                        .max(m.mouth_height)
                 });
-                if let Some((child_id, m)) = child {
-                    children.push((child_id.clone(), vec2(MOUTH_EDGE, y)));
-                    inherited_width = inherited_width.max(MOUTH_EDGE + m.stack_width);
+                if let Some((child_id, cm)) = child {
+                    children.push((child_id.clone(), vec2(m.mouth_edge, y)));
+                    inherited_width = inherited_width.max(m.mouth_edge + cm.stack_width);
                 }
                 ports.push(Port {
                     socket: Socket::Input(id.to_owned(), name.clone()),
-                    at: pos2(MOUTH_EDGE + NOTCH, y),
+                    at: pos2(m.mouth_edge + m.notch, y),
                     statement: true,
                     check: Value::Null,
                 });
                 if define_hat {
-                    width = if let Some((_, m)) = child {
-                        MOUTH_EDGE + m.stack_width + 8.0
+                    width = if let Some((_, cm)) = child {
+                        m.mouth_edge + cm.stack_width + m.padding
                     } else {
-                        width + 8.0
+                        width + m.padding
                     };
-                    y += height + 16.0;
+                    y += height + 16.0 * shape_scale.padding;
                 } else {
                     mouths.push(Mouth {
                         top: y,
                         height,
-                        edge: MOUTH_EDGE,
+                        edge: m.mouth_edge,
                         bottom_notch: has_bottom_notch,
                     });
                     y += height;
                     if following.is_none_or(|row| row.statement.is_some()) {
-                        y += MOUTH_FOOT;
+                        y += m.mouth_foot;
                     }
                 }
                 continue;
@@ -1202,28 +1236,28 @@ impl Measure {
             let after_mouth = index > 0 && rows[index - 1].statement.is_some();
             let mut height = if shape.reporter() {
                 if shadow_field {
-                    SHADOW_HEIGHT
+                    m.shadow_height
                 } else if def.extension {
-                    REPORTER_HEIGHT + 8.0
+                    m.reporter_height + m.padding
                 } else {
-                    REPORTER_HEIGHT
+                    m.reporter_height
                 }
             } else if after_mouth {
-                MOUTH_FOOT
+                m.mouth_foot
             } else if def.extension && shape.previous() {
-                STACK_HEIGHT + 8.0
+                m.stack_height + m.padding
             } else {
-                STACK_HEIGHT
+                m.stack_height
             };
             if !row.inline.is_empty() {
-                height = height.max(text_style.size + 2.0 * GRID_UNIT);
+                height = height.max(text_style.size + m.row_padding);
             }
             let input = |arg: &Arg| {
                 let child = block
                     .inputs
                     .get(&arg.name)
                     .and_then(|i| i.visible())
-                    .and_then(|child| measured.get(child.as_str()).map(|m| (child, m)));
+                    .and_then(|child| measured.get(child.as_str()).map(|cm| (child, cm)));
                 let shape = child.map_or_else(
                     || {
                         if permits_boolean_only(&arg.check) {
@@ -1232,17 +1266,17 @@ impl Measure {
                             Shape::Round
                         }
                     },
-                    |(_, m)| m.outline.shape,
+                    |(_, cm)| cm.outline.shape,
                 );
-                let size = child.map_or(vec2(48.0, SOCKET_HEIGHT), |(_, m)| {
-                    vec2(m.stack_width, m.stack_height)
+                let size = child.map_or(vec2(48.0 * shape_scale.padding, m.socket_height), |(_, cm)| {
+                    vec2(cm.stack_width, cm.stack_height)
                 });
                 (child, shape, size)
             };
             for token in &row.inline {
                 if let Token::Arg(arg) = token {
                     height = height.max(if arg.kind == "input_value" {
-                        input(arg).2.y + 2.0 * GRID_UNIT
+                        input(arg).2.y + m.row_padding
                     } else {
                         arg.height
                     });
@@ -1250,15 +1284,15 @@ impl Measure {
             }
             let padding = |token: Option<&Token>| {
                 if !shape.reporter() || shadow_field {
-                    return PADDING;
+                    return m.padding;
                 }
                 if let Some(Token::Arg(arg)) =
                     token.filter(|t| matches!(t, Token::Arg(a) if a.kind == "input_value"))
                 {
                     let (_, inner, size) = input(arg);
-                    output_padding(shape, Some(inner), size.y + 2.0 * GRID_UNIT)
+                    output_padding(shape, Some(inner), size.y + m.row_padding, m)
                 } else {
-                    output_padding(shape, None, height)
+                    output_padding(shape, None, height, m)
                 }
             };
             let dec_start = decorations.len();
@@ -1279,7 +1313,7 @@ impl Measure {
                     }
                     Token::Arg(arg) if arg.kind == "input_value" => {
                         if shape.previous() {
-                            x = x.max(48.0);
+                            x = x.max(48.0 * shape_scale.padding);
                         }
                         let (child, slot_shape, size) = input(arg);
                         ports.push(Port {
@@ -1299,6 +1333,8 @@ impl Measure {
                                     mouths: Vec::new(),
                                     define_hat: false,
                                     rtl,
+                                    scale: shape_scale,
+                                    cat_ears: false,
                                 },
                                 offset,
                             ));
@@ -1422,7 +1458,7 @@ impl Measure {
                                     pos2(x, cy - 16.0),
                                     vec2(field_width, 32.0),
                                 ),
-                                fill: colors[0],
+                                fill: dropdown_fill,
                                 border: colors[2],
                             });
                         }
@@ -1457,7 +1493,7 @@ impl Measure {
                     }
                 }
                 if i + 1 != row.inline.len() {
-                    x += PADDING;
+                    x += m.padding;
                 }
             }
             let row_end = x + padding(row.inline.last());
@@ -1475,7 +1511,7 @@ impl Measure {
         }
         }
         if define_hat && y == 0.0 {
-            y = STACK_HEIGHT;
+            y = m.stack_height;
         }
         if shape.reporter() {
             width = width.max(y + 2.0);
@@ -1508,23 +1544,23 @@ impl Measure {
         if shape.next() {
             ports.push(Port {
                 socket: Socket::Next(id.to_owned()),
-                at: pos2(NOTCH, y),
+                at: pos2(m.notch, y),
                 statement: true,
                 check: Value::Null,
             });
         }
-        let mut stack_height = y + if shape.next() { NOTCH_HEIGHT } else { 0.0 };
+        let mut stack_height = y + if shape.next() { m.notch_height } else { 0.0 };
         let mut stack_width = width.max(inherited_width);
         let mut tail_has_next = shape.next();
-        if let Some((next, m)) = block
+        if let Some((next, next_m)) = block
             .next
             .as_ref()
-            .and_then(|id| measured.get(id.as_str()).map(|m| (id, m)))
+            .and_then(|id| measured.get(id.as_str()).map(|cm| (id, cm)))
         {
             children.push((next.clone(), vec2(0.0, y)));
-            stack_height = y + m.stack_height;
-            stack_width = stack_width.max(m.stack_width);
-            tail_has_next = m.tail_has_next;
+            stack_height = y + next_m.stack_height;
+            stack_width = stack_width.max(next_m.stack_width);
+            tail_has_next = next_m.tail_has_next;
         }
         if rtl {
             let mirror_rect = |r: Rect| {
@@ -1555,7 +1591,7 @@ impl Measure {
             for (child_id, offset) in &mut children {
                 let child_w = measured
                     .get(child_id.as_str())
-                    .map_or(0.0, |m| m.outline.size.x);
+                    .map_or(0.0, |cm| cm.outline.size.x);
                 if block.next.as_ref() == Some(child_id) {
                     offset.x = width - child_w;
                 } else {
@@ -1569,10 +1605,14 @@ impl Measure {
             mouths,
             define_hat,
             rtl,
+            scale: shape_scale,
+            cat_ears,
         };
         Self {
             outline,
             colors,
+            quaternary,
+            arrow_color,
             empty_color,
             decorations,
             fields,

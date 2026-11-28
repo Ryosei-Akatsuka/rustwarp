@@ -16,6 +16,10 @@ pub(super) enum Dialog {
         target_block: Option<(Id, String)>,
     },
     DeleteVariable(Id),
+    DeleteUnusedLocals {
+        ids: Vec<Id>,
+        names: Vec<String>,
+    },
     Procedure(Procedure),
     DeleteAll,
 }
@@ -141,13 +145,14 @@ enum MenuAction {
     Redo,
     DeleteAll,
     Rename(Id),
+    ConvertVariable(Id),
     DeleteVariable(Id),
     SwitchVariable(Id, Id, String),
     EditProcedure(Id),
     ToggleProcedureReturn(Id),
     JumpToDefinition(Id),
     BlockAddon(rw_addons::blocks::BlockAction),
-    Switch(&'static rw_addons::switches::BlockSwitch),
+    Switch(rw_addons::switches::BlockSwitch),
     Addon(String),
 }
 
@@ -296,6 +301,7 @@ impl Editor {
                                 &mut batch.indices,
                                 rect.translate(b.at.to_vec2()),
                                 1.0,
+                                b.measure.arrow_color,
                             );
                         }
                         _ => {}
@@ -410,6 +416,7 @@ impl Editor {
                 self.flash = None;
             }
         }
+        self.draw_cat_faces(ui, &wp, view, workspace);
         self.draw_comments(ui, &wp, view, rt);
         self.draw_comment_preview(ui, workspace, view);
         if let Some(hooks) = &self.hooks {
@@ -574,39 +581,46 @@ impl Editor {
             } else {
                 ["zoom-in.svg", "zoom-out.svg", "zoom-reset.svg"]
             };
-            for (rect, image) in input::zoom_buttons(workspace).into_iter().zip(icons) {
+            let slide = (1.0 - self.zoom_controls_alpha) * 72.0;
+            for (rect, image) in input::zoom_buttons(workspace, slide).into_iter().zip(icons) {
                 render::paint_media(&wp, image, rect);
             }
         }
         // VISUAL_REPORT value bubble: painted AFTER workspace & flyout so flyout clicks display
         // cleanly over the flyout with wrapping, caret, shadow, min-width 50, max 300x200.
-        if let Some((id, text)) = &self.report {
+        self.report_copy_rect = None;
+        if let Some((id, text)) = self.report.clone() {
+            let copy_enabled = self
+                .addon_settings
+                .as_deref()
+                .is_some_and(|s| s.enabled("copy-reporter"));
             let anchor_rect = self
                 .layout
-                .block(id)
+                .block(&id)
                 .map(|b| view.rect(b.bounds))
                 .or_else(|| {
                     if !self.options.show_flyout {
                         return None;
                     }
-                    let mapped = self.flyout_report_map.get(id).unwrap_or(id);
+                    let mapped = self.flyout_report_map.get(&id).unwrap_or(&id);
                     let fview = self.flyout_view(flyout);
                     self.flyout
                         .layout
                         .block(mapped)
-                        .or_else(|| self.flyout.layout.block(id))
+                        .or_else(|| self.flyout.layout.block(&id))
                         .map(|b| fview.rect(b.bounds))
                 });
             if let Some(anchor_rect) = anchor_rect {
                 let rp = painter.with_clip_rect(painter.clip_rect().intersect(outer));
                 let text_style = TextStyle::gui(12.0);
+                let copy_extra: f32 = if copy_enabled { 24.0 } else { 0.0 };
                 let measured = rw_theme::text::layout(
                     ui.ctx(),
-                    text,
+                    &text,
                     text_style,
-                    rw_theme::text::Overflow::Wrap(284.0),
+                    rw_theme::text::Overflow::Wrap((284.0_f32 - copy_extra).max(40.0)),
                 );
-                let box_w = (measured.size.x + 16.0).clamp(50.0, 300.0);
+                let box_w = (measured.size.x + 16.0 + copy_extra).clamp(50.0 + copy_extra, 300.0);
                 let natural_h = measured.size.y + 10.0;
                 let box_h = natural_h.clamp(24.0, 200.0);
                 let gap = 12.0;
@@ -646,8 +660,13 @@ impl Editor {
                 rp.add(egui::Shape::convex_polygon(caret.clone(), bg, Stroke::NONE));
                 rp.line_segment([caret[0], caret[1]], Stroke::new(1.0, border));
                 rp.line_segment([caret[1], caret[2]], Stroke::new(1.0, border));
+                let content_rect = if copy_enabled {
+                    Rect::from_min_max(rect.min, pos2(rect.right() - 22.0, rect.bottom()))
+                } else {
+                    rect
+                };
                 if natural_h > 200.0 {
-                    let inner_rect = rect.shrink2(vec2(8.0, 5.0));
+                    let inner_rect = content_rect.shrink2(vec2(8.0, 5.0));
                     let text_clone = text.clone();
                     egui::Area::new(WidgetId::unique((&self.instance_key, "visual_report_scroll")))
                         .order(egui::Order::Foreground)
@@ -672,10 +691,34 @@ impl Editor {
                         });
                 } else {
                     let text_pos = pos2(
-                        rect.center().x - measured.size.x * 0.5,
-                        rect.center().y - measured.size.y * 0.5,
+                        content_rect.center().x - measured.size.x * 0.5,
+                        content_rect.center().y - measured.size.y * 0.5,
                     );
-                    measured.paint(&rp.with_clip_rect(rect.shrink(2.0)), text_pos, fg);
+                    measured.paint(&rp.with_clip_rect(content_rect.shrink(2.0)), text_pos, fg);
+                }
+                if copy_enabled {
+                    let btn_rect = Rect::from_center_size(
+                        pos2(rect.right() - 12.0, rect.center().y),
+                        vec2(18.0, 18.0),
+                    );
+                    self.report_copy_rect = Some(btn_rect);
+                    let copy_resp = ui
+                        .interact(
+                            btn_rect,
+                            WidgetId::unique((&self.instance_key, "report_copy")),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text(rw_i18n::addon_msg_or("copy-reporter/copy-value", "Copy value"));
+                    if copy_resp.hovered() {
+                        rp.rect_filled(btn_rect, 3.0, Color32::from_black_alpha(20));
+                    }
+                    rw_addons::blocks::copy_icon()
+                        .tint(fg)
+                        .paint_at(ui, Rect::from_center_size(btn_rect.center(), vec2(12.0, 12.0)));
+                    if copy_resp.clicked() {
+                        rw_addons::blocks::copy_text_to_clipboard(ui.ctx(), &text);
+                    }
                 }
             }
         }
@@ -768,6 +811,121 @@ impl Editor {
         }
     }
 
+    fn draw_cat_faces(&mut self, ui: &egui::Ui, painter: &Painter, view: View, workspace: Rect) {
+        let Some(watch) = self
+            .addon_settings
+            .as_deref()
+            .and_then(rw_addons::SettingsStore::cat_blocks)
+        else {
+            return;
+        };
+        let now = ui.input(|i| i.time);
+        let pointer = ui.ctx().pointer_hover_pos();
+        let mut needs_repaint = false;
+        for script in &self.layout.scripts {
+            let Some(block) = script.blocks.first() else {
+                continue;
+            };
+            if !block.measure.outline.cat_ears {
+                continue;
+            }
+            let head_world = Rect::from_min_max(
+                block.at + vec2(0.0, -32.0),
+                block.at + vec2(96.0, 12.0),
+            );
+            let head_screen = view.rect(head_world);
+            if !head_screen.intersects(workspace) {
+                continue;
+            }
+            let rtl = block.measure.outline.rtl;
+            let w = block.measure.outline.size.x;
+            let map_pt = |lx: f32, ly: f32| {
+                let wx = if rtl { w - lx } else { lx };
+                view.point(block.at + vec2(wx, ly))
+            };
+            let z = view.zoom;
+            let ear_pink = Color32::from_rgb(0xFF, 0xD5, 0xE6);
+            let face_dark = Color32::from_rgba_unmultiplied(0, 0, 0, 165);
+
+            // Inner pink ears
+            for ear in [
+                [map_pt(13.5, -18.0), map_pt(18.0, -27.0), map_pt(26.0, -19.5)],
+                [map_pt(70.0, -19.5), map_pt(78.0, -27.0), map_pt(82.5, -18.0)],
+            ] {
+                painter.add(egui::Shape::convex_polygon(ear.to_vec(), ear_pink, Stroke::NONE));
+            }
+
+            // Mouse-watch offset (clamped smoothly toward cursor)
+            let mut look = Vec2::ZERO;
+            if watch && let Some(ptr) = pointer {
+                let face_center = map_pt(48.0, -9.0);
+                let delta = ptr - face_center;
+                let dist = delta.length();
+                if dist > 1.0 {
+                    let mag = (dist / 120.0).min(1.0);
+                    look = (delta / dist) * (3.5 * mag * z);
+                }
+                // Ear flick on hover over ear area
+                let ear_zone = Rect::from_min_max(
+                    map_pt(10.0, -31.0).min(map_pt(86.0, -31.0)),
+                    map_pt(10.0, -14.0).max(map_pt(86.0, -14.0)),
+                );
+                if ear_zone.contains(ptr) {
+                    self.cat_flicks.entry(script.root.clone()).or_insert(now);
+                }
+            }
+
+            // Blink check (Guardrail C7: use `!self.script_glows.contains(&script.root)`, never deleted highlights)
+            let blinking = !self.script_glows.contains(&script.root) && {
+                let next_blink = *self
+                    .cat_blinks
+                    .entry(script.root.clone())
+                    .or_insert_with(|| now + 3.0 + (script.root.len() % 5) as f64);
+                if now >= next_blink + 0.14 {
+                    self.cat_blinks
+                        .insert(script.root.clone(), now + 4.0 + ((now * 17.0) as usize % 5) as f64);
+                    false
+                } else if now >= next_blink {
+                    needs_repaint = true;
+                    true
+                } else {
+                    false
+                }
+            };
+
+            let left_eye = map_pt(35.0, -9.0) + look;
+            let right_eye = map_pt(61.0, -9.0) + look;
+            if blinking {
+                for eye in [left_eye, right_eye] {
+                    painter.line_segment(
+                        [eye - vec2(3.0 * z, 0.0), eye + vec2(3.0 * z, 0.0)],
+                        Stroke::new(1.8 * z, face_dark),
+                    );
+                }
+            } else {
+                painter.circle_filled(left_eye, 2.7 * z, face_dark);
+                painter.circle_filled(right_eye, 2.7 * z, face_dark);
+            }
+            // Cute ":3" cat mouth centered below eyes
+            let mouth = map_pt(48.0, -5.0) + look * 0.7;
+            let w_m = 4.2 * z;
+            let h_m = 2.4 * z;
+            painter.add(egui::Shape::line(
+                vec![
+                    mouth + vec2(-w_m, -h_m * 0.3),
+                    mouth + vec2(-w_m * 0.5, h_m),
+                    mouth,
+                    mouth + vec2(w_m * 0.5, h_m),
+                    mouth + vec2(w_m, -h_m * 0.3),
+                ],
+                Stroke::new(1.4 * z, face_dark),
+            ));
+        }
+        if needs_repaint {
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn draw_categories(
         &mut self,
         ui: &egui::Ui,
@@ -779,14 +937,16 @@ impl Editor {
         if !rect.is_positive() {
             return;
         }
+        let compact = self
+            .addon_settings
+            .as_deref()
+            .map_or(rw_addons::theme::CompactMetrics::NORMAL, |s| s.compact());
+        let columns = self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|s| s.enabled("columns"));
         let cp = ui.painter().with_clip_rect(ui.clip_rect().intersect(rect));
-        let extension = Rect::from_min_max(
-            pos2(
-                rect.left(),
-                (rect.bottom() - input::EXTENSION_HEIGHT).max(rect.top()),
-            ),
-            rect.max,
-        );
+        let (cat_rects, extension) = self.category_rects(rect);
         cp.rect_filled(rect, 0.0, palette.get("toolbox"));
         let inner = cp.with_clip_rect(
             cp.clip_rect()
@@ -800,61 +960,127 @@ impl Editor {
             .rposition(|c| c.y * START_SCALE <= effective_scroll + 1.0)
             .unwrap_or(0);
         let pointer = ui.ctx().pointer_hover_pos();
-        for (i, category) in self.flyout.categories.iter().enumerate() {
-            let row = Rect::from_min_size(
-                rect.min + vec2(0.0, i as f32 * input::CATEGORY_ROW - self.category_scroll),
-                vec2(rect.width(), input::CATEGORY_ROW),
-            );
+        let rtl = rw_i18n::is_rtl();
+        let bubble = if columns {
+            14.0
+        } else {
+            compact.toolbox_bubble_size
+        };
+        for (i, (category, row)) in self
+            .flyout
+            .categories
+            .iter()
+            .zip(cat_rects.into_iter())
+            .enumerate()
+        {
             if !row.intersects(inner.clip_rect()) {
                 continue;
             }
             let hover = pointer.is_some_and(|p| row.contains(p));
             if i == selected {
-                inner.rect_filled(row, 0.0, palette.get("toolboxSelected"));
+                inner.rect_filled(row, if columns { 4.0 } else { 0.0 }, palette.get("toolboxSelected"));
             }
-            let center = pos2(row.center().x, row.top() + 16.0);
-            if let Some(icon_uri) = &category.icon_uri {
-                render::paint_media(
+            let colors = self
+                .addon_settings
+                .as_deref()
+                .and_then(|settings| settings.block_colors(&category.id, None));
+            let label_color = palette.get(if hover { "toolboxHover" } else { "toolboxText" });
+            if columns {
+                let center = if rtl {
+                    pos2(row.right() - 12.0, row.center().y)
+                } else {
+                    pos2(row.left() + 12.0, row.center().y)
+                };
+                if let Some(icon_uri) = &category.icon_uri {
+                    render::paint_media(
+                        &inner,
+                        icon_uri,
+                        Rect::from_center_size(center, Vec2::splat(bubble)),
+                    );
+                } else {
+                    inner.rect(
+                        Rect::from_center_size(center, Vec2::splat(bubble)),
+                        bubble * 0.5,
+                        colors.map_or(category.color[0], |custom| custom.icon_background),
+                        Stroke::new(
+                            1.0,
+                            colors.map_or(category.color[1], |custom| custom.icon_border),
+                        ),
+                        StrokeKind::Inside,
+                    );
+                    if let Some(icon) = self
+                        .addon_settings
+                        .as_deref()
+                        .and_then(|settings| settings.palette_icon(&category.id))
+                    {
+                        egui::Image::new(icon)
+                            .paint_at(ui, Rect::from_center_size(center, vec2(10.0, 10.0)));
+                    }
+                }
+                let max_w = (row.width() - 26.0).max(8.0);
+                let label_layout = rw_theme::text::layout(
+                    ui.ctx(),
+                    &category.name,
+                    TextStyle::gui(11.0),
+                    rw_theme::text::Overflow::Ellipsis(max_w),
+                );
+                let label_x = if rtl {
+                    row.right() - 23.0 - label_layout.size.x
+                } else {
+                    row.left() + 23.0
+                };
+                label_layout.paint(
                     &inner,
-                    icon_uri,
-                    Rect::from_center_size(center, Vec2::splat(20.0)),
+                    pos2(label_x, row.center().y - label_layout.size.y * 0.5),
+                    label_color,
                 );
             } else {
-                let colors = self
-                    .addon_settings
-                    .as_deref()
-                    .and_then(|settings| settings.block_colors(&category.id, None));
-                inner.rect(
-                    Rect::from_center_size(center, Vec2::splat(20.0)),
-                    10.0,
-                    colors.map_or(category.color[0], |custom| custom.icon_background),
-                    Stroke::new(
-                        1.0,
-                        colors.map_or(category.color[1], |custom| custom.icon_border),
-                    ),
-                    StrokeKind::Inside,
+                let center = pos2(
+                    row.center().x,
+                    row.top() + if compact.active { 12.0 } else { 16.0 },
                 );
-                if let Some(icon) = self
-                    .addon_settings
-                    .as_deref()
-                    .and_then(|settings| settings.palette_icon(&category.id))
-                {
-                    egui::Image::new(icon)
-                        .paint_at(ui, Rect::from_center_size(center, vec2(12.0, 12.0)));
+                if let Some(icon_uri) = &category.icon_uri {
+                    render::paint_media(
+                        &inner,
+                        icon_uri,
+                        Rect::from_center_size(center, Vec2::splat(bubble)),
+                    );
+                } else {
+                    inner.rect(
+                        Rect::from_center_size(center, Vec2::splat(bubble)),
+                        bubble * 0.5,
+                        colors.map_or(category.color[0], |custom| custom.icon_background),
+                        Stroke::new(
+                            1.0,
+                            colors.map_or(category.color[1], |custom| custom.icon_border),
+                        ),
+                        StrokeKind::Inside,
+                    );
+                    if let Some(icon) = self
+                        .addon_settings
+                        .as_deref()
+                        .and_then(|settings| settings.palette_icon(&category.id))
+                    {
+                        egui::Image::new(icon).paint_at(
+                            ui,
+                            Rect::from_center_size(center, Vec2::splat((bubble * 0.6).max(8.0))),
+                        );
+                    }
                 }
+                let label_layout = rw_theme::text::layout(
+                    ui.ctx(),
+                    &category.name,
+                    TextStyle::gui(if compact.active { 9.5 } else { 10.4 }),
+                    rw_theme::text::Overflow::Wrap(56.0),
+                );
+                let label_y = if compact.active {
+                    (row.top() + 26.0 - label_layout.size.y * 0.5).max(row.top() + 20.0)
+                } else {
+                    (row.top() + 34.0 - label_layout.size.y * 0.5).max(row.top() + 26.0)
+                };
+                let label_pos = pos2(center.x - label_layout.size.x * 0.5, label_y);
+                label_layout.paint(&inner, label_pos, label_color);
             }
-            let label_color = palette.get(if hover { "toolboxHover" } else { "toolboxText" });
-            let label_layout = rw_theme::text::layout(
-                ui.ctx(),
-                &category.name,
-                TextStyle::gui(10.4),
-                rw_theme::text::Overflow::Wrap(56.0),
-            );
-            let label_pos = pos2(
-                center.x - label_layout.size.x * 0.5,
-                (row.top() + 34.0 - label_layout.size.y * 0.5).max(row.top() + 26.0),
-            );
-            label_layout.paint(&inner, label_pos, label_color);
         }
         cp.rect_filled(extension, 0.0, theme.looks_secondary);
         let fade_height = 15.0;
@@ -870,10 +1096,11 @@ impl Editor {
         mesh.add_triangle(0, 1, 2);
         mesh.add_triangle(0, 2, 3);
         cp.add(egui::Shape::mesh(mesh));
+        let ext_icon = if compact.active || columns { 22.0 } else { 28.0 };
         image(
             &cp,
             rw_theme::gui_asset!("components/gui/icon--extensions.svg"),
-            Rect::from_center_size(extension.center(), Vec2::splat(28.0)),
+            Rect::from_center_size(extension.center(), Vec2::splat(ext_icon)),
         );
         if pointer.is_some_and(|p| extension.contains(p)) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -888,8 +1115,13 @@ impl Editor {
     }
 
     fn draw_comments(&mut self, ui: &mut egui::Ui, painter: &Painter, view: View, rt: &mut dyn Runtime) {
-        let paper = Color32::from_rgb(254, 244, 156);
-        let border = Color32::from_rgb(188, 169, 3);
+        let field_colors = self
+            .addon_settings
+            .as_deref()
+            .and_then(rw_addons::SettingsStore::field_colors);
+        let paper = field_colors.map_or(Color32::from_rgb(254, 244, 156), |fc| fc.comment);
+        let border = field_colors.map_or(Color32::from_rgb(188, 169, 3), |fc| fc.comment_border);
+        let comment_fg = field_colors.map_or(Color32::BLACK, |fc| fc.comment_text);
         let rtl = rw_i18n::is_rtl();
         let ids: Vec<Id> = self.workspace.comments.keys().cloned().collect();
         let mut commit_edit = false;
@@ -958,7 +1190,7 @@ impl Editor {
                         clip.center().x - laid.size.x * 0.5,
                         clip.center().y - laid.size.y * 0.5,
                     );
-                    laid.paint(&hp, pos, Color32::BLACK);
+                    laid.paint(&hp, pos, comment_fg);
                 }
             }
             let icon_size = Vec2::splat(32.0 * view.zoom);
@@ -1008,7 +1240,7 @@ impl Editor {
                                         &mut comment_mut.text,
                                         body,
                                         TextStyle::gui(font_px),
-                                        Color32::BLACK,
+                                        comment_fg,
                                     )
                                     .id(input_id)
                                     .multiline_rows(rows)
@@ -1028,9 +1260,9 @@ impl Editor {
                     let placeholder =
                         definitions::block_msg_or("COMMENT_TEXT", "Type comment here...");
                     let (body_text, text_color) = if comment.text.is_empty() {
-                        (placeholder.as_ref(), Color32::from_black_alpha(128))
+                        (placeholder.as_ref(), comment_fg.gamma_multiply(0.5))
                     } else {
-                        (comment.text.as_str(), Color32::BLACK)
+                        (comment.text.as_str(), comment_fg)
                     };
                     let laid = rw_theme::text::layout(
                         ui.ctx(),
@@ -1178,12 +1410,21 @@ impl Editor {
                 settings
                     .as_deref()
                     .filter(|settings| settings.enabled("editor-colored-context-menus"))
-                    .and_then(|_| self.context_block.as_deref())
-                    .and_then(|id| self.layout.block(id))
-                    .map(|block| block.measure.colors)
+                    .and_then(|s| {
+                        let block = self.context_block.as_deref().and_then(|id| self.layout.block(id))?;
+                        let text = s
+                            .editor_theme3_uncolored_text()
+                            .unwrap_or_else(|| palette.get("text"));
+                        let hover = if block.measure.quaternary != block.measure.colors[0] {
+                            block.measure.quaternary
+                        } else {
+                            palette.get("contextMenuActiveBackground")
+                        };
+                        Some((block.measure.colors[0], block.measure.colors[2], text, hover))
+                    })
             })
             .flatten();
-        if let Some([fill, _, border]) = menu_colors {
+        if let Some((fill, border, _, _)) = menu_colors {
             popup = popup.frame(
                 egui::Frame::popup(ui.style())
                     .fill(fill)
@@ -1285,13 +1526,24 @@ impl Editor {
                     }
                     next_separator = true;
                 }
-                let var_name = self
-                    .workspace
-                    .variables
-                    .get(&var_id)
-                    .map(|v| v.name.as_str())
-                    .unwrap_or_default();
-                let rename_label = if list {
+                let var_info = self.workspace.variables.get(&var_id);
+                let var_name = var_info.map(|v| v.name.as_str()).unwrap_or_default();
+                let swap_enabled = settings
+                    .as_deref()
+                    .is_some_and(|s| s.enabled("swap-local-global"));
+                let is_stage = state.editing().is_some_and(|t| t.is_stage);
+                let rename_label = if swap_enabled {
+                    if list {
+                        rw_i18n::addon_msg_or("swap-local-global/edit-list-header", "Edit list")
+                            .to_owned()
+                    } else {
+                        rw_i18n::addon_msg_or(
+                            "swap-local-global/edit-variable-header",
+                            "Edit variable",
+                        )
+                        .to_owned()
+                    }
+                } else if list {
                     definitions::block_msg_or("RENAME_LIST", "Rename list").into_owned()
                 } else {
                     definitions::block_msg_or("RENAME_VARIABLE", "Rename variable").into_owned()
@@ -1309,6 +1561,31 @@ impl Editor {
                     MenuAction::Rename(var_id.clone()),
                     &mut next_separator,
                 );
+                if swap_enabled
+                    && !is_stage
+                    && let Some(var) = var_info
+                    && !var.cloud
+                {
+                    let convert_label = if var.local {
+                        rw_i18n::addon_msg_or(
+                            "swap-local-global/to-global",
+                            "Convert to \"For all sprites\"",
+                        )
+                        .to_owned()
+                    } else {
+                        rw_i18n::addon_msg_or(
+                            "swap-local-global/to-local",
+                            "Convert to \"For this sprite only\"",
+                        )
+                        .to_owned()
+                    };
+                    push_entry(
+                        true,
+                        convert_label,
+                        MenuAction::ConvertVariable(var_id.clone()),
+                        &mut next_separator,
+                    );
+                }
                 push_entry(
                     true,
                     delete_label,
@@ -1420,21 +1697,96 @@ impl Editor {
         }
         if let (Some(settings), Some(menu)) = (settings.as_deref(), menu) {
             if let Some(block) = block.filter(|block| !block.shadow) {
-                let procedure = block
-                    .mutation
-                    .as_ref()
-                    .and_then(|mutation| mutation.attr("proccode"));
-                let switches: Vec<_> = settings.block_switches(&block.opcode, procedure).collect();
+                let mut switches: Vec<rw_addons::switches::BlockSwitch> = Vec::new();
+                if matches!(
+                    block.opcode.as_str(),
+                    "argument_reporter_string_number" | "argument_reporter_boolean"
+                ) {
+                    let current = block
+                        .fields
+                        .get("VALUE")
+                        .map(|f| f.text.as_str())
+                        .unwrap_or_default();
+                    let want_bool = block.opcode == "argument_reporter_boolean";
+                    let def_only = settings.string_setting("block-switching", "customargsmode")
+                        != "all";
+                    let enclosing_def = if def_only {
+                        self.context_block.as_deref().and_then(|start| {
+                            let parents = self.workspace.parents();
+                            let mut cur = start;
+                            let mut seen = BTreeSet::new();
+                            while seen.insert(cur) {
+                                if self
+                                    .workspace
+                                    .blocks
+                                    .get(cur)
+                                    .is_some_and(|b| b.opcode == "procedures_definition")
+                                {
+                                    return Some(cur.to_owned());
+                                }
+                                let Some(parent) = parents.get(cur) else {
+                                    break;
+                                };
+                                cur = parent.parent().as_str();
+                            }
+                            None
+                        })
+                    } else {
+                        None
+                    };
+                    let mut arg_names: Vec<String> = Vec::new();
+                    for (bid, b) in &self.workspace.blocks {
+                        if b.opcode != "procedures_definition" {
+                            continue;
+                        }
+                        if def_only && enclosing_def.as_deref() != Some(bid.as_str()) {
+                            continue;
+                        }
+                        let Some(proto_id) = b.inputs.get("custom_block").and_then(|i| i.visible())
+                        else {
+                            continue;
+                        };
+                        let Some(proto) = self.workspace.blocks.get(proto_id) else {
+                            continue;
+                        };
+                        let Some(mutation) = proto.mutation.as_ref() else {
+                            continue;
+                        };
+                        let code = mutation.attr("proccode").unwrap_or_default();
+                        let names: Vec<String> = mutation
+                            .attr("argumentnames")
+                            .and_then(|s| serde_json::from_str(s).ok())
+                            .unwrap_or_default();
+                        let mut name_iter = names.into_iter();
+                        for part in model::parse_proccode(code) {
+                            if let model::ProcPart::Arg(kind) = part
+                                && let Some(name) = name_iter.next()
+                                && (kind == 'b') == want_bool
+                            {
+                                arg_names.push(name);
+                            }
+                        }
+                    }
+                    let arg_refs: Vec<&str> = arg_names.iter().map(String::as_str).collect();
+                    switches.extend(settings.argument_switches(current, arg_refs));
+                } else {
+                    let procedure = block
+                        .mutation
+                        .as_ref()
+                        .and_then(|mutation| mutation.attr("proccode"));
+                    switches.extend(settings.block_switches(&block.opcode, procedure).cloned());
+                }
                 if !switches.is_empty() {
                     next_separator = true;
                 }
                 for rule in switches {
                     let target_opcode = rule.opcode.as_deref().unwrap_or(block.opcode.as_str());
                     let label = rule.msg.clone().unwrap_or_else(|| {
-                        definitions::definition(&self.definitions, target_opcode)
+                        let raw = definitions::definition(&self.definitions, target_opcode)
                             .and_then(|definition| definition.rows.first())
                             .map(|(row_msg, _, _)| definitions::message(row_msg).into_owned())
-                            .unwrap_or_else(|| target_opcode.replace('_', " "))
+                            .unwrap_or_else(|| target_opcode.replace('_', " "));
+                        Self::clean_switch_label(&raw)
                     });
                     push_entry(true, label, MenuAction::Switch(rule), &mut next_separator);
                 }
@@ -1442,24 +1794,21 @@ impl Editor {
             let addon_actions: Vec<_> = settings
                 .block_menu(menu)
                 .into_iter()
-                .filter(|action| {
-                    !matches!(
-                        action,
-                        BlockAction::CopyReporter
-                            | BlockAction::SaveImage
-                            | BlockAction::RenameMessage
-                    )
-                })
+                .filter(|action| !matches!(action, BlockAction::RenameMessage))
                 .collect();
             if !addon_actions.is_empty() {
                 next_separator = true;
             }
             for action in addon_actions {
-                if matches!(action, BlockAction::CopyAll) {
+                if matches!(
+                    action,
+                    BlockAction::CopyAll | BlockAction::ExportAllSvg | BlockAction::ExportSelectedSvg
+                ) {
                     next_separator = true;
                 }
                 let enabled = match action {
                     BlockAction::Paste => self.clipboard.is_some(),
+                    BlockAction::ExportAllSvg | BlockAction::ExportAllPng => self.block_count() > 0,
                     _ => true,
                 };
                 push_entry(
@@ -1488,14 +1837,15 @@ impl Editor {
             .fold(0.0_f32, f32::max)
             + 28.0
             + 91.0;
-        let (menu_fill, menu_border) = menu_colors.map_or_else(
+        let (menu_fill, menu_border, menu_hover) = menu_colors.map_or_else(
             || {
                 (
                     palette.get("contextMenuBackground"),
                     palette.get("contextMenuBorder"),
+                    palette.get("contextMenuActiveBackground"),
                 )
             },
-            |[fill, _, border]| (fill, border),
+            |(fill, border, _, hover)| (fill, border, hover),
         );
         let frame = Frame::NONE
             .inner_margin(Margin::symmetric(0, 4))
@@ -1522,14 +1872,13 @@ impl Editor {
                     },
                 );
                 if item.enabled && (response.hovered() || response.has_focus()) {
-                    ui.painter()
-                        .rect_filled(rect, 0.0, palette.get("contextMenuActiveBackground"));
+                    ui.painter().rect_filled(rect, 0.0, menu_hover);
                 }
-                let text_color = if menu_colors.is_some() {
+                let text_color = if let Some((_, _, fg, _)) = menu_colors {
                     if item.enabled {
-                        Color32::WHITE
+                        fg
                     } else {
-                        Color32::from_white_alpha(150)
+                        fg.gamma_multiply(0.55)
                     }
                 } else {
                     palette.get(if item.enabled {
@@ -1695,6 +2044,28 @@ impl Editor {
                 }
             }
             Some(MenuAction::Rename(id)) => self.rename_dialog(id),
+            Some(MenuAction::ConvertVariable(id)) => {
+                if let Some(var) = self.workspace.variables.get(&id).cloned() {
+                    let next_local = !var.local;
+                    if rw_addons::blocks::convert_variable_in_vm(
+                        self.target.as_deref(),
+                        &id,
+                        &var.name,
+                        &var.kind,
+                        next_local,
+                        var.cloud && !next_local,
+                    ) {
+                        if let Some(v) = self.workspace.variables.get_mut(&id) {
+                            v.local = next_local;
+                            if next_local {
+                                v.cloud = false;
+                            }
+                        }
+                        self.flyout_dirty = true;
+                        self.layout_dirty = true;
+                    }
+                }
+            }
             Some(MenuAction::DeleteVariable(id)) => {
                 let uses = self.count_variable_uses(&id);
                 if uses <= 1 {
@@ -1794,10 +2165,14 @@ impl Editor {
                     BlockAction::Paste => {
                         if let Some((source, cid, orig, include_next)) = self.clipboard.take() {
                             let is_stage = state.editing().is_some_and(|t| t.is_stage);
+                            let paste_at = self
+                                .addon_settings
+                                .as_deref()
+                                .map_or(self.context_at, |s| s.snap_script(self.context_at));
                             self.paste_blocks(
                                 &source,
                                 &cid,
-                                self.context_at,
+                                paste_at,
                                 include_next,
                                 is_stage,
                                 rt,
@@ -1826,12 +2201,44 @@ impl Editor {
                             }
                         }
                     }
-                    _ => {}
+                    BlockAction::CopyReporter => {
+                        if let Some(id) = self.context_block.clone() {
+                            self.pending_copy_report = Some(id.clone());
+                            send(
+                                rt,
+                                json!({"type":"ui","element":"stackclick","blockId":id}),
+                            );
+                        }
+                    }
+                    BlockAction::ExportAllSvg | BlockAction::ExportAllPng => {
+                        let bold = self.layout.text.weight == Weight::Bold;
+                        let shadow = self.layout.text.shadow;
+                        let svg = export::workspace_svg(&self.layout, bold, shadow);
+                        rw_addons::blocks::download_blocks_image(
+                            &svg,
+                            action == BlockAction::ExportAllPng,
+                        );
+                    }
+                    BlockAction::ExportSelectedSvg | BlockAction::ExportSelectedPng => {
+                        if let Some(id) = self.context_block.as_deref()
+                            && let Some(idx) = self.layout.script_index_of(id)
+                            && let Some(script) = self.layout.scripts.get(idx)
+                        {
+                            let bold = self.layout.text.weight == Weight::Bold;
+                            let shadow = self.layout.text.shadow;
+                            let svg = export::script_svg(script, bold, shadow);
+                            rw_addons::blocks::download_blocks_image(
+                                &svg,
+                                action == BlockAction::ExportSelectedPng,
+                            );
+                        }
+                    }
+                    BlockAction::RenameMessage => {}
                 }
             }
             Some(MenuAction::Switch(rule)) => {
                 if let Some(id) = self.context_block.clone() {
-                    self.switch_block(&id, rule, rt);
+                    self.switch_block(&id, &rule, rt);
                 }
             }
             Some(MenuAction::Addon(id)) => self.addon_actions.push(AddonAction {
@@ -1841,6 +2248,31 @@ impl Editor {
             }),
             None => {}
         }
+    }
+
+    fn clean_switch_label(raw: &str) -> String {
+        let mut out = String::with_capacity(raw.len());
+        let bytes = raw.as_bytes();
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] == b'%'
+                && i + 1 < bytes.len()
+                && bytes[i + 1].is_ascii_digit()
+            {
+                i += 2;
+                while i < bytes.len() && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+                continue;
+            }
+            if let Some(ch) = raw[i..].chars().next() {
+                out.push(ch);
+                i += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        out.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     fn count_variable_uses(&self, var_id: &str) -> usize {
@@ -3022,7 +3454,13 @@ impl Editor {
             None,
             |b, a| toolbox::menu_options(&self.workspace, state, b, a),
         );
-        connect::bump_neighbours(&mut self.workspace, &layout, &self.definitions, &target_root);
+        if !self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|s| s.enabled("no-script-bumping"))
+        {
+            connect::bump_neighbours(&mut self.workspace, &layout, &self.definitions, &target_root);
+        }
         self.finish(previous, rt);
     }
 
@@ -3067,9 +3505,14 @@ impl Editor {
             Dialog::DeleteAll => {
                 definitions::block_msg_or("DELETE_ALL_BLOCKS_TITLE", "Delete Blocks").into_owned()
             }
+            Dialog::DeleteUnusedLocals { .. } => {
+                rw_i18n::addon_msg_or("editor-devtools/clean-plus", "Clean up Blocks +").to_owned()
+            }
         };
-        if matches!(dialog, Dialog::DeleteAll | Dialog::DeleteVariable(_))
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Enter))
+        if matches!(
+            dialog,
+            Dialog::DeleteAll | Dialog::DeleteVariable(_) | Dialog::DeleteUnusedLocals { .. }
+        ) && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Enter))
         {
             accepted = true;
         }
@@ -3150,6 +3593,19 @@ impl Editor {
                                     .color(theme.text_primary),
                             );
                         }
+                        Dialog::DeleteUnusedLocals { names, .. } => {
+                            let msg = rw_i18n::addon_msg_or(
+                                "editor-devtools/unused-var",
+                                "Found {count} unused local variables: {names}\nDelete them?",
+                            )
+                            .replace("{count}", &names.len().to_string())
+                            .replace("{names}", &names.join(", "));
+                            ui.label(
+                                egui::RichText::new(msg)
+                                    .size(13.0)
+                                    .color(theme.text_primary),
+                            );
+                        }
                     }
                     ui.add_space(16.0);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -3215,11 +3671,15 @@ impl Editor {
         else {
             return;
         };
+        let swap_enabled = self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|s| s.enabled("swap-local-global"));
         if let Some(request_id) = *request {
             if let Some(outcome) = state.modals.take_prompt_result_matching(request_id) {
                 *request = None;
                 *value = outcome.value;
-                if id.is_none() {
+                if id.is_none() || (swap_enabled && kind != "broadcast_msg") {
                     *local = outcome.scope == VariableScope::Local;
                     *cloud = outcome.is_cloud;
                 }
@@ -3237,14 +3697,20 @@ impl Editor {
             return;
         }
 
-        let (title, label) = match (kind.as_str(), id.is_some()) {
-            ("broadcast_msg", _) => ("New Message", "New message name:"),
-            ("list", true) => ("Rename List", "New list name:"),
-            ("list", false) => ("New List", "New list name:"),
-            (_, true) => ("Rename Variable", "New variable name:"),
-            (_, false) => ("New Variable", "New variable name:"),
+        let (title, label) = match (kind.as_str(), id.is_some(), swap_enabled) {
+            ("broadcast_msg", _, _) => ("New Message", "New message name:"),
+            ("list", true, true) => ("Edit List", "New list name:"),
+            ("list", true, false) => ("Rename List", "New list name:"),
+            ("list", false, _) => ("New List", "New list name:"),
+            (_, true, true) => ("Edit Variable", "New variable name:"),
+            (_, true, false) => ("Rename Variable", "New variable name:"),
+            (_, false, _) => ("New Variable", "New variable name:"),
         };
-        let options = id.is_none() && kind != "broadcast_msg";
+        let options = (id.is_none() || swap_enabled) && kind != "broadcast_msg";
+        let disable_cloud = self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|s| s.enabled("tw-disable-cloud-variables"));
         let prompt = if options {
             let mut prompt = PromptRequest::variable(0, title, label);
             prompt.value.clone_from(value);
@@ -3262,7 +3728,7 @@ impl Editor {
                 is_stage: state.editing().is_some_and(|target| target.is_stage),
                 show_list_message: kind == "list",
                 show_cloud_option: kind.is_empty(),
-                can_add_cloud_variable: true,
+                can_add_cloud_variable: !disable_cloud,
                 is_adding_cloud_variable_scratch_safe: cloud_count < 10,
             };
             prompt
@@ -3375,8 +3841,27 @@ impl Editor {
                     return false;
                 }
                 let var_id = if let Some(id) = id {
+                    let prev_scope = self
+                        .workspace
+                        .variables
+                        .get(id)
+                        .map(|v| (v.local, v.cloud));
                     if let Some(var) = self.workspace.variables.get_mut(id) {
                         var.name.clone_from(&name);
+                        var.local = is_local;
+                        var.cloud = *cloud && !is_local;
+                    }
+                    if let Some((old_local, old_cloud)) = prev_scope
+                        && (old_local != is_local || old_cloud != (*cloud && !is_local))
+                    {
+                        rw_addons::blocks::convert_variable_in_vm(
+                            self.target.as_deref(),
+                            id,
+                            &name,
+                            kind,
+                            is_local,
+                            *cloud && !is_local,
+                        );
                     }
                     for field in self
                         .workspace
@@ -3482,6 +3967,11 @@ impl Editor {
                 self.workspace
                     .comments
                     .retain(|_, comment| comment.block.is_none());
+            }
+            Dialog::DeleteUnusedLocals { ids, .. } => {
+                for id in ids {
+                    self.workspace.variables.remove(id);
+                }
             }
         }
         self.finish(before, rt);
@@ -4094,7 +4584,7 @@ fn show_inline_field_editor(
     settings: Option<&rw_addons::SettingsStore>,
 ) -> Rect {
     let had_focus = ui.memory(|m| m.has_focus(edit_id));
-    if had_focus
+    if (had_focus || fresh)
         && let Some(settings) = settings
         && settings.step_number(ui, value)
     {

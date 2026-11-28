@@ -35,6 +35,31 @@ pub struct ActionMenuSpec {
     pub tooltip_place: TooltipPlace,
 }
 
+pub(crate) fn apply_hd_upload(ctx: &egui::Context, kind: &str, spec: &mut ActionMenuSpec) {
+    let Some(settings) = rw_addons::Addons::settings_for(ctx) else {
+        return;
+    };
+    if !settings.enabled("better-img-uploads") {
+        return;
+    }
+    let method = match kind {
+        "sprite" => "uploadHdSprite",
+        "costume" => "uploadHdCostume",
+        "backdrop" => "uploadHdBackdrop",
+        _ => return,
+    };
+    let fitting = settings.hd_upload_fitting();
+    let args_json = serde_json::json!([fitting]).to_string();
+    spec.more.insert(
+        0,
+        MoreButton {
+            title: rw_i18n::addon_msg_or("better-img-uploads/upload", "HD Upload").to_string(),
+            icon: rw_addons::stage::hd_upload_icon(),
+            action: widgets::raw(method, args_json),
+        },
+    );
+}
+
 pub(crate) fn apply_default(ctx: &egui::Context, kind: &str, spec: &mut ActionMenuSpec) {
     use rw_addons::stage::AddAsset;
     let Some(settings) = rw_addons::Addons::settings_for(ctx) else {
@@ -80,7 +105,9 @@ pub fn show(
         .data_mut(|d| d.get_temp::<MenuState>(id))
         .unwrap_or_default();
 
-    let total_h = MORE_BUTTON * spec.more.len() as f32;
+    let main_size = main_rect.width().min(main_rect.height()).max(20.0);
+    let more_size = (main_size * (MORE_BUTTON / MAIN_BUTTON)).round().max(18.0);
+    let total_h = more_size * spec.more.len() as f32;
     let factor = ui.ctx().animate_bool_with_time_and_easing(
         id.with("open"),
         state.open && !state.force_hidden,
@@ -90,14 +117,14 @@ pub fn show(
     let revealed = total_h * factor;
     let menu_rect = Rect::from_min_max(
         Pos2::new(
-            main_rect.center().x - MORE_BUTTON / 2.0,
+            main_rect.center().x - more_size / 2.0,
             main_rect.top() - revealed,
         ),
-        Pos2::new(main_rect.center().x + MORE_BUTTON / 2.0, main_rect.top()),
+        Pos2::new(main_rect.center().x + more_size / 2.0, main_rect.top()),
     );
     let cap_rect = Rect::from_min_max(
         Pos2::new(menu_rect.left(), menu_rect.top()),
-        Pos2::new(menu_rect.right(), main_rect.top() + MAIN_BUTTON / 2.0),
+        Pos2::new(menu_rect.right(), main_rect.top() + main_size / 2.0),
     );
 
     // コンテナ（メインボタン + 展開部）へのホバーで開き、離れて 300ms で閉じる。
@@ -157,9 +184,9 @@ pub fn show(
         let buttons_painter = ui.painter().with_clip_rect(buttons_clip);
         for (i, button) in spec.more.iter().enumerate() {
             // 配列の先頭が一番上。メニュー上端と一緒にメインボタンから滑らかにせり上がる。
-            let top = menu_rect.top() + MORE_BUTTON * i as f32;
+            let top = menu_rect.top() + more_size * i as f32;
             let rect =
-                Rect::from_min_size(Pos2::new(menu_rect.left(), top), Vec2::splat(MORE_BUTTON));
+                Rect::from_min_size(Pos2::new(menu_rect.left(), top), Vec2::splat(more_size));
             let hit_rect = rect.intersect(menu_rect);
             if !hit_rect.is_positive() {
                 continue;
@@ -178,7 +205,7 @@ pub fn show(
             let response = ui.interact(
                 hit_rect,
                 button_id,
-                if hit_rect.height() >= MORE_BUTTON * 0.5 {
+                if hit_rect.height() >= more_size * 0.5 {
                     Sense::click()
                 } else {
                     Sense::hover()
@@ -186,7 +213,8 @@ pub fn show(
             );
             let is_hovered = response.hovered();
             buttons_painter.rect_filled(rect, radius, if is_hovered { hover_color } else { dark });
-            let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(MORE_BUTTON - 16.0));
+            let icon_rect =
+                Rect::from_center_size(rect.center(), Vec2::splat((more_size - 14.0).max(12.0)));
             widgets::paint_icon_in(&buttons_painter, icon_rect, button.icon.clone());
             if is_hovered {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -210,11 +238,12 @@ pub fn show(
     let center = main_rect.center();
     painter.circle_filled(
         center,
-        MAIN_BUTTON / 2.0 * scale + ring,
+        main_size / 2.0 * scale + ring,
         looks_transparent(theme),
     );
-    painter.circle_filled(center, MAIN_BUTTON / 2.0 * scale, bg);
-    let icon_rect = Rect::from_center_size(center, Vec2::splat((MAIN_BUTTON - 16.0) * scale));
+    painter.circle_filled(center, main_size / 2.0 * scale, bg);
+    let icon_rect =
+        Rect::from_center_size(center, Vec2::splat(((main_size - 16.0).max(14.0)) * scale));
     if rw_i18n::is_rtl() {
         paint_icon_flipped(ui, icon_rect, spec.main_icon.clone());
     } else {
@@ -285,7 +314,7 @@ fn dispatch(app: &mut AppState, rt: &mut dyn Runtime, action: &Command) {
         }
         Command::Raw { method, .. } => {
             match method.as_str() {
-                "paintNewSprite" | "paintNewBackdrop" | "uploadBackdrop" => {
+                "paintNewSprite" | "paintNewBackdrop" | "uploadBackdrop" | "uploadHdBackdrop" => {
                     app.tab = EditorTab::Costumes;
                 }
                 "surpriseSprite" => {

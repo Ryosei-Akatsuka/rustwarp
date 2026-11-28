@@ -169,9 +169,11 @@ pub fn show(
     );
 
     // 右下の「背景を選ぶ」ボタン（stage selector は align-items:center なので中央）
+    let main_btn = rw_addons::Addons::settings_for(ui.ctx())
+        .map_or(MAIN_BUTTON, |s| s.compact().action_menu_button_size);
     let main_rect = Rect::from_center_size(
-        Pos2::new(rect.center().x, rect.bottom() - 12.0 - MAIN_BUTTON / 2.0),
-        Vec2::splat(MAIN_BUTTON),
+        Pos2::new(rect.center().x, rect.bottom() - 12.0 - main_btn / 2.0),
+        Vec2::splat(main_btn),
     );
     let mut spec = ActionMenuSpec {
         title: rw_i18n::t(
@@ -211,6 +213,7 @@ pub fn show(
             TooltipPlace::Left
         },
     };
+    super::action_menu::apply_hd_upload(ui.ctx(), "backdrop", &mut spec);
     super::action_menu::apply_default(ui.ctx(), "backdrop", &mut spec);
     action_menu::show(ui, id.with("add"), main_rect, &spec, state, rt, theme);
 

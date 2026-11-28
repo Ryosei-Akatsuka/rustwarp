@@ -157,9 +157,67 @@ pub fn show(
         selector_bg,
     );
 
-    let info_h = sprite_info::height(ui.ctx(), info_size).min(inner.height());
+    let settings = rw_addons::Addons::settings_for(ui.ctx());
+    let compact = settings
+        .as_deref()
+        .map_or(rw_addons::theme::CompactMetrics::NORMAL, |s| s.compact());
+    let sp = settings
+        .as_deref()
+        .map_or_else(rw_addons::stage::SpritePropertiesConfig::default, |s| {
+            s.sprite_properties()
+        });
+    let props_open_id = egui::Id::unique("rw_sprite_props_open");
+    let props_init_id = egui::Id::unique("rw_sprite_props_init");
+    let props_hover_id = egui::Id::unique("rw_sprite_props_hovered");
+    let mut props_open = if sp.enabled {
+        let was_init = ui.data(|d| d.get_temp::<bool>(props_init_id)).unwrap_or(false);
+        if !was_init {
+            ui.data_mut(|d| {
+                d.insert_temp(props_init_id, true);
+                d.insert_temp(props_open_id, !sp.hide_by_default);
+            });
+            !sp.hide_by_default
+        } else {
+            ui.data(|d| d.get_temp::<bool>(props_open_id))
+                .unwrap_or(!sp.hide_by_default)
+        }
+    } else {
+        ui.data_mut(|d| {
+            d.remove::<bool>(props_init_id);
+            d.remove::<bool>(props_hover_id);
+        });
+        true
+    };
+    let props_open_before = props_open;
+
+    let full_info_h =
+        sprite_info::height_with_addons(ui.ctx(), info_size, compact.active, sp.enabled)
+            .min(inner.height());
+    let open_t = if sp.enabled {
+        ui.ctx().animate_bool_with_time(
+            egui::Id::unique("rw_sprite_props_anim"),
+            props_open,
+            sp.transition_secs,
+        )
+    } else {
+        1.0
+    };
+    let info_h = (full_info_h * open_t).round().min(inner.height());
     let info_rect = Rect::from_min_size(inner.min, egui::vec2(inner.width(), info_h));
-    sprite_info::show(ui, info_rect, editing.as_ref(), rt, theme, info_size);
+    if info_h > 1.0
+        && sprite_info::show_with_addons(
+            ui,
+            info_rect,
+            editing.as_ref(),
+            rt,
+            theme,
+            info_size,
+            compact.active,
+            sp.enabled,
+        )
+    {
+        props_open = false;
+    }
 
     let list_rect = Rect::from_min_max(Pos2::new(inner.left(), info_rect.bottom()), inner.max);
     let mut drop_targets = Vec::with_capacity(sprite_indices.len() + 1);
@@ -171,21 +229,53 @@ pub fn show(
         rt,
         theme,
         &mut drop_targets,
+        sp.enabled.then_some(&mut props_open),
     );
+    if sp.enabled {
+        let toggled_now = props_open != props_open_before;
+        if sp.auto_collapse
+            && props_open
+            && !toggled_now
+            && !sprite_info::is_popover_open(ui.ctx())
+            && !ui.ctx().text_edit_focused()
+        {
+            let pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
+            let in_info = pointer_pos.is_some_and(|p| info_rect.contains(p));
+            let was_hovered = ui.data(|d| d.get_temp::<bool>(props_hover_id)).unwrap_or(false);
+            let clicked_outside = ui.ctx().input(|i| {
+                i.pointer.primary_pressed()
+                    && i.pointer
+                        .interact_pos()
+                        .is_some_and(|p| !info_rect.contains(p) && !selector_rect.contains(p))
+            });
+            let left_after_hover =
+                was_hovered && !in_info && !ui.ctx().input(|i| i.pointer.primary_down());
+            if clicked_outside || left_after_hover {
+                props_open = false;
+                ui.data_mut(|d| d.insert_temp(props_hover_id, false));
+            } else if in_info {
+                ui.data_mut(|d| d.insert_temp(props_hover_id, true));
+            }
+        } else if !props_open {
+            ui.data_mut(|d| d.insert_temp(props_hover_id, false));
+        }
+        ui.data_mut(|d| d.insert_temp(props_open_id, props_open));
+    }
     state.block_drop_targets = drop_targets;
     crate::backpack::accept(ui.ctx(), selector_rect, None, &[crate::backpack::Kind::Sprite], None);
 
     // 追加ボタン（LTR: `bottom: .75rem; right: 1rem;`, RTL: `left: 1rem;`）
+    let main_btn = compact.action_menu_button_size;
     let main_rect = Rect::from_center_size(
         Pos2::new(
             if rtl {
-                selector_rect.left() + 16.0 + widgets::MAIN_BUTTON / 2.0
+                selector_rect.left() + 16.0 + main_btn / 2.0
             } else {
-                selector_rect.right() - 16.0 - widgets::MAIN_BUTTON / 2.0
+                selector_rect.right() - 16.0 - main_btn / 2.0
             },
-            selector_rect.bottom() - 12.0 - widgets::MAIN_BUTTON / 2.0,
+            selector_rect.bottom() - 12.0 - main_btn / 2.0,
         ),
-        egui::Vec2::splat(widgets::MAIN_BUTTON),
+        egui::Vec2::splat(main_btn),
     );
     let mut spec = action_menu::ActionMenuSpec {
         title: rw_i18n::t("gui.spriteSelector.addSpriteFromLibrary", "Choose a Sprite"),
@@ -219,6 +309,7 @@ pub fn show(
             widgets::TooltipPlace::Left
         },
     };
+    action_menu::apply_hd_upload(ui.ctx(), "sprite", &mut spec);
     action_menu::apply_default(ui.ctx(), "sprite", &mut spec);
     action_menu::show(
         ui,

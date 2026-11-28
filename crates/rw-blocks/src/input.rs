@@ -82,7 +82,8 @@ impl Editor {
             }
         }
         let inside = response.rect.contains(pointer) && ui.rect_contains_pointer(response.rect);
-        let in_flyout = self.options.show_flyout && flyout.contains(pointer);
+        let in_flyout =
+            self.options.show_flyout && self.flyout_progress > 0.01 && flyout.contains(pointer);
         if click_to_drop {
             let drag_at = self.view(workspace).world(pointer);
             if let Some(drag) = &mut self.drag {
@@ -171,7 +172,11 @@ impl Editor {
                 }
             } else if workspace.contains(pointer) {
                 if zoom != 1.0 {
-                    self.zoom_to(pointer, workspace, self.zoom * zoom);
+                    self.zoom_to(
+                        pointer,
+                        workspace,
+                        self.zoom * zoom.powf(self.zoom_speed_multiplier),
+                    );
                 } else if !modifiers.ctrl && !modifiers.command {
                     if modifiers.shift && wheel.x == 0.0 && wheel.y != 0.0 {
                         self.pan.x += wheel.y;
@@ -227,8 +232,15 @@ impl Editor {
         if pressed && inside {
             self.flyout_scroll_target = None;
             response.request_focus();
+            if self
+                .report_copy_rect
+                .is_some_and(|rect| rect.contains(pointer))
+            {
+                return;
+            }
             if self.options.show_zoom_controls {
-                let buttons = zoom_buttons(workspace);
+                let slide = (1.0 - self.zoom_controls_alpha) * 72.0;
+                let buttons = zoom_buttons(workspace, slide);
                 if let Some(index) = buttons.iter().position(|rect| rect.contains(pointer)) {
                     let next = match index {
                         0 => self.zoom * self.options.zoom_step,
@@ -268,9 +280,7 @@ impl Editor {
                     },
                 });
             } else if categories.contains(pointer) {
-                let index = ((pointer.y - categories.top() + self.category_scroll) / CATEGORY_ROW)
-                    .floor() as usize;
-                if pointer.y < categories.bottom() - EXTENSION_HEIGHT
+                if let Some(index) = self.category_index_at(categories, pointer)
                     && let Some(category) = self.flyout.categories.get(index)
                 {
                     self.flyout_scroll_target = Some(category.y * START_SCALE);
@@ -516,7 +526,11 @@ impl Editor {
                     self.script_drop = Some(ScriptDrop {
                         block: drag.root.clone(),
                         block_ids: drag.workspace.blocks.keys().cloned().collect(),
-                        thumbnail: export::script_svg(script),
+                        thumbnail: export::script_svg(
+                            script,
+                            drag.layout.text.weight == rw_theme::text::Weight::Bold,
+                            drag.layout.text.shadow,
+                        ),
                     });
                 }
                 self.cancel_drag();
@@ -565,7 +579,7 @@ impl Editor {
                                 if self.addon_settings.as_deref().is_some_and(|settings| settings.enabled("tw-straighten-comments"))
                                     && let Some(block) = comment.block.as_deref().and_then(|id| self.layout.block(id))
                                 {
-                                    comment.at.y = block.at.y;
+                                    comment.at.y = block.bounds.center().y - comment_header(comment).height() * 0.5;
                                 }
                             } else if (!rtl && click.x < header.left() + 32.0)
                                 || (rtl && click.x > header.right() - 32.0)
@@ -612,7 +626,7 @@ impl Editor {
             && self.dialog.is_none()
             && !ui.ctx().text_edit_focused()
         {
-            self.shortcuts(ui, state, rt);
+            self.shortcuts(ui, workspace, state, rt);
         }
         self.clamp_scroll(workspace, flyout, categories);
     }
@@ -695,8 +709,14 @@ impl Editor {
         let Some(drag) = self.drag.take() else {
             return;
         };
+        let dragged_from_workspace = drag.before.is_some();
         let before = drag.before.unwrap_or_else(|| self.workspace.clone());
+        let no_bumping = self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|s| s.enabled("no-script-bumping"));
         if workspace.contains(pointer) {
+            let did_snap = drag.snap.is_some();
             let at = self
                 .addon_settings
                 .as_deref()
@@ -729,20 +749,25 @@ impl Editor {
             {
                 self.layout.translate_script(script_idx, delta);
                 self.layout.rebuild_spatial_index();
-                let bumps = connect::bump_neighbours(
-                    &mut self.workspace,
-                    &self.layout,
-                    &self.definitions,
-                    &target_root,
-                );
-                if !bumps.is_empty() {
-                    for (idx, bump_delta) in bumps {
-                        self.layout.translate_script(idx, bump_delta);
+                if !no_bumping {
+                    let bumps = connect::bump_neighbours(
+                        &mut self.workspace,
+                        &self.layout,
+                        &self.definitions,
+                        &target_root,
+                    );
+                    if !bumps.is_empty() {
+                        for (idx, bump_delta) in bumps {
+                            self.layout.translate_script(idx, bump_delta);
+                        }
+                        self.layout.rebuild_spatial_index();
                     }
-                    self.layout.rebuild_spatial_index();
                 }
                 self.selected_block = Some(drag.root);
                 self.finish(before, rt);
+                if did_snap && let Some(settings) = self.addon_settings.as_deref() {
+                    settings.play_editor_sound("click");
+                }
                 self.layout_dirty = false;
                 self.press = None;
                 return;
@@ -755,16 +780,25 @@ impl Editor {
                 None,
                 |b, a| toolbox::menu_options(&self.workspace, state, b, a),
             );
-            let bumps =
-                connect::bump_neighbours(&mut self.workspace, &layout, &self.definitions, &target_root);
-            if !bumps.is_empty() {
-                for (script_idx, delta) in bumps {
-                    layout.translate_script(script_idx, delta);
+            if !no_bumping {
+                let bumps = connect::bump_neighbours(
+                    &mut self.workspace,
+                    &layout,
+                    &self.definitions,
+                    &target_root,
+                );
+                if !bumps.is_empty() {
+                    for (script_idx, delta) in bumps {
+                        layout.translate_script(script_idx, delta);
+                    }
+                    layout.rebuild_spatial_index();
                 }
-                layout.rebuild_spatial_index();
             }
             self.selected_block = Some(drag.root);
             self.finish(before, rt);
+            if did_snap && let Some(settings) = self.addon_settings.as_deref() {
+                settings.play_editor_sound("click");
+            }
             self.layout = layout;
             self.layout_dirty = false;
             self.press = None;
@@ -773,6 +807,9 @@ impl Editor {
             self.selected_block = None;
         }
         self.finish(before, rt);
+        if dragged_from_workspace && let Some(settings) = self.addon_settings.as_deref() {
+            settings.play_editor_sound("delete");
+        }
         self.press = None;
     }
 
@@ -1005,7 +1042,7 @@ impl Editor {
         }
     }
 
-    fn shortcuts(&mut self, ui: &egui::Ui, state: &AppState, rt: &mut dyn Runtime) {
+    fn shortcuts(&mut self, ui: &egui::Ui, workspace: Rect, state: &AppState, rt: &mut dyn Runtime) {
         let (undo, redo, copy, cut, paste, delete) = ui.input_mut(|input| {
             let command = egui::Modifiers::COMMAND;
             let shift_command = command | egui::Modifiers::SHIFT;
@@ -1023,6 +1060,15 @@ impl Editor {
         });
         if redo || undo {
             self.history(redo, rt);
+        } else if copy
+            && self.selected_block.is_none()
+            && self
+                .addon_settings
+                .as_deref()
+                .is_some_and(|s| s.enabled("copy-reporter"))
+            && let Some((_, text)) = &self.report
+        {
+            rw_addons::blocks::copy_text_to_clipboard(ui.ctx(), text);
         } else if let Some(id) = self.selected_block.clone() {
             let movable = self.workspace.blocks.get(&id).is_some_and(|block| {
                 block
@@ -1049,7 +1095,20 @@ impl Editor {
         }
         if paste && let Some((source, id, at, include_next)) = self.clipboard.take() {
             let is_stage = state.editing().is_some_and(|t| t.is_stage);
-            self.paste_blocks(&source, &id, at, include_next, is_stage, rt);
+            let paste_at = if let Some(settings) = self
+                .addon_settings
+                .as_deref()
+                .filter(|s| s.paste_at_cursor())
+                && let Some(hover) = ui
+                    .ctx()
+                    .pointer_hover_pos()
+                    .filter(|p| workspace.contains(*p))
+            {
+                settings.snap_script(self.view(workspace).world(hover))
+            } else {
+                at
+            };
+            self.paste_blocks(&source, &id, paste_at, include_next, is_stage, rt);
             self.clipboard = Some((source, id, at, include_next));
         }
     }
@@ -1072,13 +1131,90 @@ impl Editor {
         (self.flyout.scroll_height * START_SCALE - rect.height()).max(last)
     }
 
+    pub(crate) fn category_rects(&self, categories: Rect) -> (Vec<Rect>, Rect) {
+        let compact = self
+            .addon_settings
+            .as_deref()
+            .map_or(rw_addons::theme::CompactMetrics::NORMAL, |s| s.compact());
+        let columns = self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|s| s.enabled("columns"));
+        let ext_h = if columns {
+            compact.toolbox_ext_btn_height.min(36.0)
+        } else if compact.active {
+            compact.toolbox_ext_btn_height
+        } else {
+            EXTENSION_HEIGHT
+        };
+        let extension = Rect::from_min_max(
+            pos2(categories.left(), (categories.bottom() - ext_h).max(categories.top())),
+            categories.max,
+        );
+        let count = self.flyout.categories.len();
+        let mut rects = Vec::with_capacity(count);
+        if columns {
+            let row_h = if compact.active { 22.0 } else { 26.0 };
+            let col_w = (categories.width() - 8.0).max(20.0) * 0.5;
+            let rtl = rw_i18n::is_rtl();
+            for i in 0..count {
+                let row = i / 2;
+                let col = i % 2;
+                let visual_col = if rtl { 1 - col } else { col };
+                let x = categories.left() + 4.0 + visual_col as f32 * col_w;
+                let y = categories.top() + 4.0 + row as f32 * row_h - self.category_scroll;
+                rects.push(Rect::from_min_size(pos2(x, y), vec2(col_w, row_h)));
+            }
+        } else {
+            let row_h = if compact.active { 36.0 } else { CATEGORY_ROW };
+            for i in 0..count {
+                rects.push(Rect::from_min_size(
+                    categories.min + vec2(0.0, i as f32 * row_h - self.category_scroll),
+                    vec2(categories.width(), row_h),
+                ));
+            }
+        }
+        (rects, extension)
+    }
+
+    pub(crate) fn category_index_at(&self, categories: Rect, pointer: Pos2) -> Option<usize> {
+        let (rects, extension) = self.category_rects(categories);
+        if pointer.y >= extension.top() {
+            return None;
+        }
+        rects.iter().position(|r| r.contains(pointer))
+    }
+
     fn clamp_scroll(&mut self, workspace: Rect, flyout: Rect, categories: Rect) {
         self.flyout_scroll = self.flyout_scroll.clamp(0.0, self.flyout_limit(flyout));
+        let compact = self
+            .addon_settings
+            .as_deref()
+            .map_or(rw_addons::theme::CompactMetrics::NORMAL, |s| s.compact());
+        let columns = self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|s| s.enabled("columns"));
+        let (rows, row_h, ext_h) = if columns {
+            (
+                self.flyout.categories.len().div_ceil(2) as f32,
+                if compact.active { 22.0 } else { 26.0 },
+                compact.toolbox_ext_btn_height.min(36.0),
+            )
+        } else {
+            (
+                self.flyout.categories.len() as f32,
+                if compact.active { 36.0 } else { CATEGORY_ROW },
+                if compact.active {
+                    compact.toolbox_ext_btn_height
+                } else {
+                    EXTENSION_HEIGHT
+                },
+            )
+        };
         self.category_scroll = self.category_scroll.clamp(
             0.0,
-            (CATEGORY_ROW * self.flyout.categories.len() as f32
-                - (categories.height() - EXTENSION_HEIGHT).max(0.0))
-            .max(0.0),
+            (row_h * rows - (categories.height() - ext_h).max(0.0)).max(0.0),
         );
         let (min, max) = self.pan_limits(workspace);
         self.pan = self.pan.clamp(min, max);
@@ -1205,13 +1341,13 @@ impl Scrollbar {
     }
 }
 
-pub(super) fn zoom_buttons(rect: Rect) -> [Rect; 3] {
+pub(super) fn zoom_buttons(rect: Rect, slide_offset: f32) -> [Rect; 3] {
     let rtl = rw_i18n::is_rtl();
     core::array::from_fn(|i| {
         let min = if rtl {
-            rect.left_bottom() + vec2(23.0, -(147.0 - 44.0 * i as f32))
+            rect.left_bottom() + vec2(23.0 - slide_offset, -(147.0 - 44.0 * i as f32))
         } else {
-            rect.right_bottom() - vec2(59.0, 147.0 - 44.0 * i as f32)
+            rect.right_bottom() - vec2(59.0 - slide_offset, 147.0 - 44.0 * i as f32)
         };
         Rect::from_min_size(min, vec2(36.0, 36.0))
     })

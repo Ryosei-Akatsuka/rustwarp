@@ -70,6 +70,9 @@ impl Platform {
     pub fn copy_png(&self, _: &[u8]) -> bool {
         false
     }
+    pub fn copy_text(&self, _: &str) -> bool {
+        false
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -100,6 +103,7 @@ mod web {
         imported: Rc<RefCell<Option<Result<String, String>>>>,
         pending_hash: Rc<RefCell<Option<String>>>,
         on_change: Option<Closure<dyn FnMut(MessageEvent)>>,
+        on_storage: Option<Closure<dyn FnMut(web_sys::Event)>>,
         on_pagehide: Option<Closure<dyn FnMut(web_sys::Event)>>,
         on_hashchange: Option<Closure<dyn FnMut(web_sys::Event)>>,
         cached_poll: RefCell<Option<(JsValue, Function)>>,
@@ -211,6 +215,35 @@ mod web {
                     hashchange.as_ref().unchecked_ref(),
                 );
                 self.on_hashchange = Some(hashchange);
+            }
+            {
+                let received = self.received.clone();
+                let context = self.context.clone();
+                let capabilities = self.capabilities;
+                let storage_handler: Closure<dyn FnMut(web_sys::Event)> =
+                    Closure::new(move |event: web_sys::Event| {
+                        let key = Reflect::get(&event, &JsValue::from_str("key"))
+                            .ok()
+                            .and_then(|v| v.as_string());
+                        if key.is_some() && key.as_deref() != Some(STORAGE_KEY) {
+                            return;
+                        }
+                        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok()).flatten()
+                            && let Ok(raw) = storage.get_item(STORAGE_KEY)
+                        {
+                            let raw = raw.unwrap_or_default();
+                            let store = SettingsStore::from_local_storage(&raw, capabilities);
+                            received.borrow_mut().push(Value::Object(store.channel_snapshot()));
+                            if let Some(ctx) = context.borrow().as_ref() {
+                                ctx.request_repaint();
+                            }
+                        }
+                    });
+                let _ = window.add_event_listener_with_callback(
+                    "storage",
+                    storage_handler.as_ref().unchecked_ref(),
+                );
+                self.on_storage = Some(storage_handler);
             }
             self.stored()
                 .unwrap_or_else(|| SettingsStore::new(capabilities))
@@ -364,18 +397,27 @@ mod web {
         }
 
         pub fn import_file(&self) -> bool {
-            let Some(input) = web_sys::window()
-                .and_then(|window| window.document())
-                .and_then(|document| document.create_element("input").ok())
+            let Some(document) = web_sys::window().and_then(|window| window.document()) else {
+                return false;
+            };
+            let Some(input) = document
+                .create_element("input")
+                .ok()
                 .and_then(|element| element.dyn_into::<HtmlInputElement>().ok())
             else {
                 return false;
             };
             input.set_type("file");
             input.set_accept(".json,application/json");
+            let _ = input.set_attribute("style", "display:none");
+            if let Some(body) = document.body() {
+                let _ = body.append_child(&input);
+            }
             let imported = self.imported.clone();
             let context = self.context.clone();
+            let input_for_change = input.clone();
             let handler = Closure::once_into_js(move |event: web_sys::Event| {
+                input_for_change.remove();
                 if let Some(input) = event
                     .target()
                     .and_then(|target| target.dyn_into::<HtmlInputElement>().ok())
@@ -394,7 +436,12 @@ mod web {
                     });
                 }
             });
+            let input_for_cancel = input.clone();
+            let cancel_handler = Closure::once_into_js(move |_event: web_sys::Event| {
+                input_for_cancel.remove();
+            });
             input.set_onchange(Some(handler.unchecked_ref()));
+            let _ = input.add_event_listener_with_callback("cancel", cancel_handler.unchecked_ref());
             input.click();
             true
         }
@@ -440,6 +487,34 @@ mod web {
                 return false;
             };
             if let Ok(promise) = write.call1(&clipboard, &Array::of1(&item))
+                && let Ok(promise) = promise.dyn_into::<js_sys::Promise>()
+            {
+                spawn_local(async move {
+                    let _ = JsFuture::from(promise).await;
+                });
+                return true;
+            }
+            false
+        }
+
+        pub fn copy_text(&self, text: &str) -> bool {
+            let Some(window) = web_sys::window() else {
+                return false;
+            };
+            let get =
+                |value: &JsValue, key: &str| Reflect::get(value, &JsValue::from_str(key)).ok();
+            let Some(navigator) = get(&window, "navigator") else {
+                return false;
+            };
+            let Some(clipboard) = get(&navigator, "clipboard") else {
+                return false;
+            };
+            let Some(write_text) =
+                get(&clipboard, "writeText").and_then(|value| value.dyn_into::<Function>().ok())
+            else {
+                return false;
+            };
+            if let Ok(promise) = write_text.call1(&clipboard, &JsValue::from_str(text))
                 && let Ok(promise) = promise.dyn_into::<js_sys::Promise>()
             {
                 spawn_local(async move {
@@ -498,6 +573,14 @@ mod web {
             {
                 let _ = window.remove_event_listener_with_callback(
                     "pagehide",
+                    handler.as_ref().unchecked_ref(),
+                );
+            }
+            if let Some(handler) = self.on_storage.take()
+                && let Some(window) = web_sys::window()
+            {
+                let _ = window.remove_event_listener_with_callback(
+                    "storage",
                     handler.as_ref().unchecked_ref(),
                 );
             }
