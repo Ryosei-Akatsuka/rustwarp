@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import * as pause from "./upstream/addons/debugger/module.js";
 import * as volume from "./upstream/addons/vol-slider/module.js";
+import clickSoundUrl from "./media/click.mp3";
+import deleteSoundUrl from "./media/delete.mp3";
 
 const FOLDER_DIVIDER = "//";
 const RESERVED_SPRITE_NAMES = ["_mouse_", "_stage_", "_edge_", "_myself_", "_random_"];
@@ -85,6 +87,429 @@ export function installEditorRuntime(vm, host) {
     const perfClones = [];
     let lastPerfUpdate = performance.now();
     let pauseStartTime = null;
+    const blockSounds = new Map();
+    const mediaRecorderState = { recording: false, stopping: false, mimeType: "" };
+    let activeRecorder = null;
+    let recorderCleanup = null;
+
+    function playBlockSound(kind) {
+        const url = kind === "delete" ? deleteSoundUrl : clickSoundUrl;
+        if (!url || typeof Audio === "undefined") return false;
+        try {
+            let base = blockSounds.get(kind);
+            if (!base) {
+                base = new Audio(url);
+                base.preload = "auto";
+                blockSounds.set(kind, base);
+            }
+            const audio = base.cloneNode();
+            audio.volume = 0.5;
+            audio.play().catch(() => {});
+            return true;
+        } catch {
+            return false;
+        }
+    }
+
+    function downloadBlob(blob, filename) {
+        if (typeof URL === "undefined" || !globalThis.document) return false;
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 5000);
+        return true;
+    }
+
+    function exportBlocksImage(svg, png) {
+        if (typeof svg !== "string" || !svg) return false;
+        if (!png) {
+            return downloadBlob(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }), "blocks.svg");
+        }
+        if (typeof Image === "undefined" || !globalThis.document) return false;
+        const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const img = new Image();
+        img.onload = () => {
+            try {
+                const width = Math.max(1, Math.round(img.naturalWidth || img.width || 1));
+                const height = Math.max(1, Math.round(img.naturalHeight || img.height || 1));
+                const canvas = document.createElement("canvas");
+                canvas.width = width * 2;
+                canvas.height = height * 2;
+                const ctx = canvas.getContext("2d");
+                ctx.scale(2, 2);
+                ctx.drawImage(img, 0, 0, width, height);
+                canvas.toBlob(pngBlob => {
+                    if (pngBlob) downloadBlob(pngBlob, "blocks.png");
+                }, "image/png");
+            } finally {
+                URL.revokeObjectURL(url);
+            }
+        };
+        img.onerror = () => URL.revokeObjectURL(url);
+        img.src = url;
+        return true;
+    }
+
+    function pickRecorderMimeType() {
+        if (typeof MediaRecorder === "undefined" || typeof MediaRecorder.isTypeSupported !== "function") {
+            return "";
+        }
+        const candidates = [
+            "video/webm;codecs=vp9,opus",
+            "video/webm;codecs=vp8,opus",
+            "video/webm;codecs=vp9",
+            "video/webm;codecs=vp8",
+            "video/webm",
+        ];
+        return candidates.find(type => MediaRecorder.isTypeSupported(type)) || "";
+    }
+
+    function stopMediaRecorder() {
+        if (recorderCleanup) {
+            const cleanup = recorderCleanup;
+            recorderCleanup = null;
+            cleanup();
+        }
+        if (activeRecorder && activeRecorder.state !== "inactive") {
+            mediaRecorderState.stopping = true;
+            lastPollSig = null;
+            host?.notify?.();
+            try {
+                activeRecorder.stop();
+            } catch {
+                mediaRecorderState.recording = false;
+                mediaRecorderState.stopping = false;
+                activeRecorder = null;
+                lastPollSig = null;
+                host?.notify?.();
+            }
+            return true;
+        }
+        if (mediaRecorderState.recording || mediaRecorderState.stopping) {
+            mediaRecorderState.recording = false;
+            mediaRecorderState.stopping = false;
+            lastPollSig = null;
+            host?.notify?.();
+        }
+        return false;
+    }
+
+    function startMediaRecorder(opts) {
+        if (typeof MediaRecorder === "undefined" || mediaRecorderState.recording) return false;
+        const canvas = globalThis.document?.getElementById("stage") || runtime.renderer?.canvas;
+        if (!canvas || typeof canvas.captureStream !== "function") return false;
+
+        const secs = Math.max(1, Math.min(600, Number(opts.secs) || 30));
+        const delay = Math.max(0, Math.min(600, Number(opts.delay) || 0));
+        const audioEnabled = Boolean(opts.audioEnabled);
+        const micEnabled = Boolean(opts.micEnabled);
+        const waitUntilFlag = Boolean(opts.waitUntilFlag);
+        const useStopSign = Boolean(opts.useStopSign);
+        const mimeType = pickRecorderMimeType();
+
+        let cancelled = false;
+        let delayTimer = null;
+        let maxDurationTimer = null;
+        let extraStreams = [];
+        let mixContext = null;
+        let onFlag = null;
+        let onStopAll = null;
+
+        const detachListeners = () => {
+            if (delayTimer !== null) {
+                clearTimeout(delayTimer);
+                delayTimer = null;
+            }
+            if (maxDurationTimer !== null) {
+                clearTimeout(maxDurationTimer);
+                maxDurationTimer = null;
+            }
+            if (onFlag) {
+                vm.off("PROJECT_RUN_START", onFlag);
+                onFlag = null;
+            }
+            if (onStopAll) {
+                vm.off("PROJECT_RUN_STOP", onStopAll);
+                onStopAll = null;
+            }
+        };
+
+        const releaseStreams = () => {
+            for (const stream of extraStreams) {
+                for (const track of stream.getTracks()) track.stop();
+            }
+            extraStreams = [];
+            if (mixContext) {
+                mixContext.close().catch(() => {});
+                mixContext = null;
+            }
+        };
+
+        mediaRecorderState.recording = true;
+        mediaRecorderState.stopping = false;
+        mediaRecorderState.mimeType = mimeType;
+        lastPollSig = null;
+        host?.notify?.();
+
+        recorderCleanup = () => {
+            cancelled = true;
+            detachListeners();
+            if (!activeRecorder) {
+                releaseStreams();
+            }
+        };
+
+        const beginCapture = async () => {
+            if (cancelled) return;
+            try {
+                const videoStream = canvas.captureStream(30);
+                const tracks = [...videoStream.getVideoTracks()];
+                extraStreams.push(videoStream);
+
+                if (audioEnabled || micEnabled) {
+                    const AudioCtx = globalThis.AudioContext || globalThis.webkitAudioContext;
+                    const vmAudioCtx = runtime.audioEngine?.audioContext;
+                    const audioTracks = [];
+                    if (audioEnabled && vmAudioCtx && typeof vmAudioCtx.createMediaStreamDestination === "function") {
+                        try {
+                            const dest = vmAudioCtx.createMediaStreamDestination();
+                            const sourceNode = runtime.audioEngine.inputNode || runtime.audioEngine.effectsChain;
+                            if (sourceNode && typeof sourceNode.connect === "function") {
+                                sourceNode.connect(dest);
+                            }
+                            audioTracks.push(...dest.stream.getAudioTracks());
+                        } catch {
+                            // Continue without project audio if audio engine is not ready.
+                        }
+                    }
+                    if (micEnabled && globalThis.navigator?.mediaDevices?.getUserMedia) {
+                        try {
+                            const micStream = await globalThis.navigator.mediaDevices.getUserMedia({ audio: true });
+                            extraStreams.push(micStream);
+                            audioTracks.push(...micStream.getAudioTracks());
+                        } catch {
+                            // Continue if microphone access is denied.
+                        }
+                    }
+                    if (audioTracks.length === 1) {
+                        tracks.push(audioTracks[0]);
+                    } else if (audioTracks.length > 1 && AudioCtx) {
+                        mixContext = new AudioCtx();
+                        const mixedDest = mixContext.createMediaStreamDestination();
+                        for (const track of audioTracks) {
+                            const src = mixContext.createMediaStreamSource(new MediaStream([track]));
+                            src.connect(mixedDest);
+                        }
+                        tracks.push(...mixedDest.stream.getAudioTracks());
+                    }
+                }
+
+                if (cancelled) {
+                    releaseStreams();
+                    return;
+                }
+
+                const combined = new MediaStream(tracks);
+                const chunks = [];
+                const recorder = mimeType
+                    ? new MediaRecorder(combined, { mimeType })
+                    : new MediaRecorder(combined);
+                activeRecorder = recorder;
+
+                recorder.ondataavailable = event => {
+                    if (event.data && event.data.size > 0) chunks.push(event.data);
+                };
+                recorder.onstop = () => {
+                    detachListeners();
+                    releaseStreams();
+                    activeRecorder = null;
+                    recorderCleanup = null;
+                    mediaRecorderState.recording = false;
+                    mediaRecorderState.stopping = false;
+                    lastPollSig = null;
+                    host?.notify?.();
+                    if (chunks.length > 0) {
+                        const outType = recorder.mimeType || mimeType || "video/webm";
+                        const ext = outType.includes("mp4") ? "mp4" : "webm";
+                        downloadBlob(new Blob(chunks, { type: outType }), `recording.${ext}`);
+                    }
+                };
+                recorder.onerror = () => {
+                    stopMediaRecorder();
+                };
+
+                if (useStopSign) {
+                    onStopAll = () => stopMediaRecorder();
+                    vm.on("PROJECT_RUN_STOP", onStopAll);
+                }
+                maxDurationTimer = setTimeout(() => stopMediaRecorder(), secs * 1000);
+                recorder.start(1000);
+            } catch (error) {
+                console.error("[RustWarp] MediaRecorder failed:", error);
+                detachListeners();
+                releaseStreams();
+                activeRecorder = null;
+                recorderCleanup = null;
+                mediaRecorderState.recording = false;
+                mediaRecorderState.stopping = false;
+                lastPollSig = null;
+                host?.notify?.();
+            }
+        };
+
+        const scheduleCapture = () => {
+            if (cancelled) return;
+            if (delay > 0) {
+                delayTimer = setTimeout(() => {
+                    delayTimer = null;
+                    beginCapture();
+                }, delay * 1000);
+            } else {
+                beginCapture();
+            }
+        };
+
+        if (waitUntilFlag) {
+            onFlag = () => {
+                vm.off("PROJECT_RUN_START", onFlag);
+                onFlag = null;
+                scheduleCapture();
+            };
+            vm.on("PROJECT_RUN_START", onFlag);
+        } else {
+            scheduleCapture();
+        }
+        return true;
+    }
+
+    function getVariablesPayload() {
+        const out = [];
+        const pushTarget = (target, isLocal) => {
+            if (!target?.variables) return;
+            for (const variable of Object.values(target.variables)) {
+                if (!variable || variable.type === "broadcast_msg") continue;
+                out.push({
+                    id: variable.id,
+                    name: variable.name,
+                    type: variable.type || "",
+                    isCloud: Boolean(variable.isCloud),
+                    isLocal,
+                    targetId: target.id,
+                    value: variable.type === "list"
+                        ? (Array.isArray(variable.value) ? variable.value.map(v => String(v ?? "")) : [])
+                        : (variable.value ?? ""),
+                });
+            }
+        };
+        const editing = vm.editingTarget;
+        const stage = runtime.getTargetForStage();
+        if (editing && !editing.isStage) {
+            pushTarget(editing, true);
+        }
+        if (stage) {
+            pushTarget(stage, false);
+        }
+        return out;
+    }
+
+    function renameVariableInVm(targetId, id, nextName) {
+        const trimmed = String(nextName ?? "").trim();
+        if (!trimmed) return false;
+        const target = runtime.getTargetById(targetId) || runtime.getTargetForStage();
+        const variable = target?.variables?.[id];
+        if (!variable || variable.name === trimmed) return false;
+        const targetsToUpdate = target.isStage ? runtime.targets : [target];
+        for (const t of targetsToUpdate) {
+            for (const block of Object.values(t.blocks?._blocks || {})) {
+                for (const field of Object.values(block.fields || {})) {
+                    if (field?.id === id) {
+                        field.value = trimmed;
+                    }
+                }
+            }
+        }
+        variable.name = trimmed;
+        vm.emitTargetsUpdate();
+        refreshProject();
+        return true;
+    }
+
+    function setVariableValueInVm(targetId, id, value) {
+        const target = runtime.getTargetById(targetId) || runtime.getTargetForStage();
+        const variable = target?.variables?.[id];
+        if (!variable) return false;
+        if (variable.type === "list") {
+            variable.value = Array.isArray(value) ? value.map(item => String(item ?? "")) : [];
+        } else {
+            variable.value = value ?? "";
+            if (variable.isCloud) {
+                runtime.ioDevices?.cloud?.requestUpdateVariable?.(variable.name, variable.value);
+            }
+        }
+        runtime.emitProjectChanged();
+        return true;
+    }
+
+    function convertVariableInVm({ targetId, id, name, type, isLocal, isCloud }) {
+        const stage = runtime.getTargetForStage();
+        const sprite = (targetId ? runtime.getTargetById(targetId) : null) || vm.editingTarget;
+        if (!stage || !id) return false;
+        const fromStage = Boolean(stage.variables?.[id]);
+        const sourceTarget = fromStage ? stage : (sprite?.variables?.[id] ? sprite : runtime.targets.find(t => t.variables?.[id]));
+        if (!sourceTarget) return false;
+        const variable = sourceTarget.variables[id];
+        const destTarget = isLocal ? (sprite && !sprite.isStage ? sprite : sourceTarget) : stage;
+        const trimmed = String(name ?? variable.name ?? "").trim() || variable.name;
+        const wantCloud = !isLocal && (type || variable.type) !== "list" && Boolean(isCloud);
+        const finalName = wantCloud && !trimmed.startsWith("\u2601 ") ? `\u2601 ${trimmed}` : trimmed;
+
+        if (sourceTarget !== destTarget) {
+            delete sourceTarget.variables[id];
+            destTarget.variables[id] = variable;
+            // Remove clones' stale local copies when converting local -> global
+            if (destTarget.isStage && sourceTarget.sprite?.clones) {
+                for (const clone of sourceTarget.sprite.clones) {
+                    if (clone !== sourceTarget && clone.variables?.[id]) {
+                        delete clone.variables[id];
+                    }
+                }
+            } else if (!destTarget.isStage && destTarget.sprite?.clones) {
+                for (const clone of destTarget.sprite.clones) {
+                    if (clone !== destTarget && !clone.variables?.[id]) {
+                        clone.variables[id] = {
+                            ...variable,
+                            value: Array.isArray(variable.value) ? [...variable.value] : variable.value,
+                        };
+                    }
+                }
+            }
+        }
+
+        const prevCloud = Boolean(variable.isCloud);
+        variable.name = finalName;
+        variable.isCloud = wantCloud;
+        for (const t of runtime.targets) {
+            for (const block of Object.values(t.blocks?._blocks || {})) {
+                for (const field of Object.values(block.fields || {})) {
+                    if (field?.id === id) {
+                        field.value = finalName;
+                    }
+                }
+            }
+        }
+        if (prevCloud !== wantCloud) {
+            if (wantCloud) runtime.addCloudVariable?.();
+            else runtime.removeCloudVariable?.();
+        }
+        vm.emitTargetsUpdate();
+        refreshProject();
+        return true;
+    }
 
     function resetPerf() {
         renderTimes.length = 0;
@@ -347,6 +772,22 @@ export function installEditorRuntime(vm, host) {
                 currentAssetFolder = args.folder || null;
             }
             break;
+        case "playBlockSound":
+            return playBlockSound(args.kind);
+        case "exportBlocksImage":
+            return exportBlocksImage(args.svg, Boolean(args.png));
+        case "startMediaRecorder":
+            return startMediaRecorder(args);
+        case "stopMediaRecorder":
+            return stopMediaRecorder();
+        case "getVariables":
+            return getVariablesPayload();
+        case "renameVariable":
+            return renameVariableInVm(args.targetId, args.id, args.name);
+        case "setVariableValue":
+            return setVariableValueInVm(args.targetId, args.id, args.value);
+        case "convertVariable":
+            return convertVariableInVm(args);
         }
     }
 
@@ -433,6 +874,11 @@ export function installEditorRuntime(vm, host) {
                     id, buttons: controller.buttonMappings, axes: controller.axesMappings,
                 })),
             },
+            mediaRecorder: {
+                recording: mediaRecorderState.recording,
+                stopping: mediaRecorderState.stopping,
+                mimeType: mediaRecorderState.mimeType,
+            },
         });
     }
 
@@ -455,7 +901,8 @@ export function installEditorRuntime(vm, host) {
         const debuggerActive = Boolean(debuggerAddon && !debuggerAddon.self.disabled);
         const timerCount = Object.keys(timers).length;
         const compilerEnabled = Boolean(runtime.compilerOptions?.enabled);
-        const sig = `${generation}|${paused}|${vol}|${clones}|${blockCount}|${execLen}:${execSig}|${fullscreenExit}|${maxClones}|${mx},${my}|${logs.length}|${timerCount}|${perfFps.length}|${compilerEnabled}|${connected}|${cursor}|${stored}|${gpCount}`;
+        const recSig = `${mediaRecorderState.recording}:${mediaRecorderState.stopping}`;
+        const sig = `${generation}|${paused}|${vol}|${clones}|${blockCount}|${execLen}:${execSig}|${fullscreenExit}|${maxClones}|${mx},${my}|${logs.length}|${timerCount}|${perfFps.length}|${compilerEnabled}|${connected}|${cursor}|${stored}|${gpCount}|${recSig}`;
         if (sig === lastPollSig && gpCount === 0 && logs.length === 0 && execLen === 0 && !debuggerActive) {
             return null;
         }
@@ -491,6 +938,8 @@ export function installEditorRuntime(vm, host) {
                 const sprites = new Set(runtime.targets.map(target => target.sprite.blocks));
                 blockCount = [...sprites].reduce((total, container) => total +
                     Object.values(container._blocks).filter(block => !block.shadow).length, 0);
+                lastPollSig = null;
+                host?.notify?.();
             };
             const schedule = () => {
                 clearTimeout(updateTimer);
@@ -500,6 +949,7 @@ export function installEditorRuntime(vm, host) {
             vm.on("PROJECT_CHANGED", schedule);
             runtime.on("PROJECT_LOADED", schedule);
             addon.self.addEventListener("reenabled", update);
+            addon.self.addEventListener("disabled", () => clearTimeout(updateTimer));
         },
         enablePause(addon) {
             preparePause(addon);

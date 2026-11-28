@@ -394,11 +394,26 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
             '.svg,.png,.bmp,.jpg,.jpeg,.jfif,.webp,.gif,.sprite,.sprite2,.sprite3',
             (file, name, format) => importSpriteFile(file, name, format),
         ),
+        uploadHdSprite: fitting => picker(
+            'Sprite',
+            'image/*',
+            (file, name, format) => importSpriteFile(file, name, format, {hd: true, hdFitting: fitting || 'fit'}),
+        ),
         uploadCostume: () => picker('Costume', 'image/*', (...args) => loadImage('Costume', ...args)),
+        uploadHdCostume: fitting => picker(
+            'Costume',
+            'image/*',
+            (...args) => loadImage('Costume', ...args, {hd: true, hdFitting: fitting || 'fit'}),
+        ),
         uploadBackdrop: () => picker('Backdrop', 'image/*', async (...args) => {
             const stage = vm.runtime.getTargetForStage();
             if (stage) vm.setEditingTarget(stage.id);
             return loadImage('Backdrop', ...args);
+        }),
+        uploadHdBackdrop: fitting => picker('Backdrop', 'image/*', async (...args) => {
+            const stage = vm.runtime.getTargetForStage();
+            if (stage) vm.setEditingTarget(stage.id);
+            return loadImage('Backdrop', ...args, {hd: true, hdFitting: fitting || 'fit'});
         }),
         uploadSound: () => picker('Sound', '.wav, .mp3, .ogg, .flac, .aac, .m4a', importSoundFile),
         surpriseSprite: () => {
