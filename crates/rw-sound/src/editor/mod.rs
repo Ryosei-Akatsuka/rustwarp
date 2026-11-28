@@ -24,29 +24,63 @@ use crate::waveform::Waveform;
 use icons::{Icon, Icons};
 
 /// 1rem = 16px。sound-editor.css と実測 DOM の値。
-const ROW_HEIGHT: f32 = 46.0;
-const NAME_INPUT_WIDTH: f32 = 139.0;
-const UNDO_FIRST_WIDTH: f32 = 32.1875;
-const UNDO_SECOND_WIDTH: f32 = 33.1875;
-const TOOL_BUTTON_WIDTH: f32 = 64.0;
-const EFFECT_WIDTH: f32 = 60.0;
-const EFFECT_HEIGHT: f32 = 42.0;
-const PLAY_OUTER_WIDTH: f32 = 65.0;
+const SPACE: f32 = 8.0; // scratch-gui css/units.css:4 ($space: 0.5rem)
+const EDITOR_PADDING: f32 = 2.0 * SPACE; // scratch-gui components/sound-editor/sound-editor.css:8 (calc(2 * $space))
+const ROW_GAP: f32 = 2.0 * SPACE; // scratch-gui components/sound-editor/sound-editor.css:22 (calc(2 * $space))
+const LABEL_MARGIN: f32 = 8.0; // scratch-gui components/forms/label.css:29,33 (0.5rem)
+const INPUT_HEIGHT: f32 = 32.0; // scratch-gui components/forms/input.css:5 (height: 2rem)
+const BUTTON_GROUP_MARGIN: f32 = 16.0; // scratch-gui components/sound-editor/sound-editor.css:210,214 (1rem)
+const BUTTON_RADIUS: u8 = 4; // scratch-gui css/units.css:19 ($form-radius: calc($space / 2)), components/sound-editor/sound-editor.css:75,238,245
+const WAVEFORM_MARGIN_Y: f32 = 20.0; // scratch-gui components/sound-editor/sound-editor.css:71-72 (margin-top/bottom: 20px)
+const WAVEFORM_RADIUS: u8 = 5; // scratch-gui components/sound-editor/sound-editor.css:69 (border-radius: 5px)
+const WAVEFORM_BG_TINT: Color32 = Color32::from_rgb(207, 99, 207); // scratch-gui components/sound-editor/sound-editor.css:67 (hsl(300, 53%, 60%))
+const WAVEFORM_BG_OPACITY: f32 = 0.15; // scratch-gui components/sound-editor/sound-editor.css:67 (hsla(..., 0.15))
+const PLAY_BUTTON_SIZE: f32 = 48.0; // scratch-gui components/sound-editor/sound-editor.css:120-121 (3rem)
+const PLAY_BUTTON_PADDING: f32 = 12.0; // scratch-gui components/sound-editor/sound-editor.css:127 (0.75rem)
+const PLAY_ICON_HEIGHT: f32 = PLAY_BUTTON_SIZE - 2.0 * PLAY_BUTTON_PADDING; // scratch-gui components/sound-editor/sound-editor.css:120,127,131-134 (24px)
+const PLAY_ICON_WIDTH: f32 = PLAY_ICON_HEIGHT * 49.0 / 52.0; // scratch-gui components/sound-editor/icon--play.svg:2 (49x52 aspect ratio = 22.615px)
+const TOOL_ICON_SIZE: f32 = 24.0; // scratch-gui components/sound-editor/sound-editor.css:201 (height: 1.5rem)
+const EFFECT_ICON_SIZE: f32 = 20.0; // scratch-gui components/sound-editor/sound-editor.css:182-183 (1.25rem)
+const ICON_BUTTON_PAD_Y: f32 = 4.0; // scratch-gui components/sound-editor/sound-editor.css:174,192 (padding: 0.25rem 0)
+const ICON_BUTTON_LABEL_GAP: f32 = 2.0; // scratch-gui components/icon-button/icon-button.css:19 (0.5rem) + sound-editor.css:184,202 (-0.375rem) = 0.125rem
+const ICON_BUTTON_RADIUS: f32 = 8.0; // scratch-gui components/icon-button/icon-button.css:11 (border-radius: 0.5rem)
+const ICON_BUTTON_DISABLED_OPACITY: f32 = 0.5; // scratch-gui components/icon-button/icon-button.css:24 (opacity: 0.5)
+const UNDO_DISABLED_OPACITY: f32 = 0.25; // scratch-gui components/sound-editor/sound-editor.css:249 (opacity: 0.25)
+const ALERT_RADIUS: u8 = 5; // scratch-gui components/sound-editor/sound-editor.css:266 (border-radius: 5px)
+const ALERT_PADDING: f32 = SPACE; // scratch-gui components/sound-editor/sound-editor.css:267 (padding: $space = 8px)
+const ALERT_BORDER: f32 = 1.0; // scratch-gui components/sound-editor/sound-editor.css:270 (border-width: 1px)
+const ALERT_HEIGHT: f32 = 34.0; // scratch-gui components/sound-editor/sound-editor.css:267,270 (8px*2 padding + 1px*2 border + 16px line-height)
+const ALERT_TOO_LARGE_BG_RGBA: [u8; 4] = [0xFF, 0x77, 0x00, 77]; // scratch-gui components/sound-editor/sound-editor.css:280 (rgba(255, 119, 0, 0.3))
+const ALERT_TOO_LARGE_BORDER: Color32 = Color32::from_rgb(0xFF, 0x77, 0x00); // scratch-gui components/sound-editor/sound-editor.css:281 (rgb(255, 119, 0))
+const ALERT_STEREO_BG_RGBA: [u8; 4] = [0x91, 0x91, 0xFF, 77]; // scratch-gui components/sound-editor/sound-editor.css:275 (rgba(145, 145, 255, 0.3))
+const ALERT_STEREO_BORDER: Color32 = Color32::from_rgb(0x91, 0x91, 0xFF); // scratch-gui components/sound-editor/sound-editor.css:276 (rgb(145, 145, 255))
 
-const FONT_TINY: TextStyle = TextStyle::gui(10.0);
-const FONT_BODY: TextStyle = TextStyle::gui(13.6);
+const ROW_HEIGHT: f32 = 46.0; // scratch-gui components/sound-editor/sound-editor.css:190-203 (4 + 24 + 2 + 12 + 4)
+const NAME_INPUT_WIDTH: f32 = 139.0; // scratch-gui components/sound-editor/sound-editor.css:56, components/forms/input.css:5-17 (default size=20 text input)
+const UNDO_FIRST_WIDTH: f32 = 32.1875; // scratch-gui components/sound-editor/sound-editor.css:79,110,226 (1px border + 0.35rem*2 + 1.25rem)
+const UNDO_SECOND_WIDTH: f32 = 33.1875; // scratch-gui components/sound-editor/sound-editor.css:79,83,110 (2px borders + 0.35rem*2 + 1.25rem)
+const TOOL_BUTTON_WIDTH: f32 = 64.0; // scratch-gui components/sound-editor/sound-editor.css:200 (.tool-button img width: 4rem)
+const EFFECT_WIDTH: f32 = 60.0; // scratch-gui components/sound-editor/sound-editor.css:170 (flex-basis: 60px)
+const EFFECT_HEIGHT: f32 = 42.0; // scratch-gui components/sound-editor/sound-editor.css:172-185 (4 + 20 + 2 + 12 + 4)
+const PLAY_OUTER_WIDTH: f32 = PLAY_BUTTON_SIZE + 2.0 * SPACE + 1.0; // scratch-gui components/sound-editor/sound-editor.css:39-40,121 (48px + 16px + 1px = 65px)
 
-const UNDO_STACK_SIZE: usize = 99;
-const MAX_RMS: f32 = 1.2;
+const FONT_TINY: TextStyle = TextStyle::gui(10.0); // scratch-gui components/sound-editor/sound-editor.css:172,190, components/forms/label.css:21 (0.625rem)
+const FONT_BODY: TextStyle = TextStyle::gui(13.6); // scratch-gui components/asset-panel/asset-panel.css:10 (0.85rem)
+const FONT_NOT_SUPPORTED: TextStyle = TextStyle::gui(20.4); // scratch-gui components/tw-sound-editor-not-supported/sound-editor-not-supported.css:8 (1.5em of 0.85rem = 20.4px)
+
+const UNDO_STACK_SIZE: usize = 99; // scratch-gui containers/sound-editor.jsx:20
+const MAX_RMS: f32 = 1.2; // scratch-gui containers/sound-editor.jsx:22
+const MIN_SELECTION_DURATION_MS: f64 = 500.0; // scratch-gui containers/audio-selector.jsx:9 (MIN_DURATION = 500)
+const MIN_SELECTION_LENGTH: f64 = 0.01; // scratch-gui containers/audio-selector.jsx:8 (MIN_LENGTH = 0.01)
 
 /// AudioSelector の `selection-background` は `$looks-secondary` を opacity 0.5 で重ねる。
-const SELECTION_ALPHA: u8 = 128;
+const SELECTION_ALPHA: u8 = 128; // scratch-gui components/audio-trimmer/audio-trimmer.css:45 (opacity: 0.5)
 
-const HANDLE_SIZE: f32 = 30.0;
-const LEFT_HANDLE_OFFSET_X: f32 = -25.5;
-const RIGHT_HANDLE_OFFSET_X: f32 = -4.5;
-const TOP_HANDLE_OFFSET_Y: f32 = -26.0;
-const BOTTOM_HANDLE_OFFSET_Y: f32 = -4.0;
+const HANDLE_SIZE: f32 = 30.0; // scratch-gui components/audio-trimmer/audio-trimmer.css:4-5 ($trim-handle-width/height: 30px)
+const LEFT_HANDLE_OFFSET_X: f32 = -25.5; // scratch-gui components/audio-trimmer/audio-trimmer.css:4,6,114,128 (-30 + 3*1.5)
+const RIGHT_HANDLE_OFFSET_X: f32 = -4.5; // scratch-gui components/audio-trimmer/audio-trimmer.css:4,6,93,128 (mirrored scaleX(-1): -3*1.5)
+const TOP_HANDLE_OFFSET_Y: f32 = -26.0; // scratch-gui components/audio-trimmer/audio-trimmer.css:5-6,63,139 (-30 + 3 + 1px trim-line top border)
+const BOTTOM_HANDLE_OFFSET_Y: f32 = -4.0; // scratch-gui components/audio-trimmer/audio-trimmer.css:5-6,63,143 (-(3 + 1px trim-line bottom border))
 
 struct UndoItem {
     buffer: AudioBuffer,
@@ -181,7 +215,7 @@ impl Layout {
         effect_sizes: [(f32, f32); 10],
         rtl: bool,
     ) -> Self {
-        let content = editor.shrink(16.0);
+        let content = editor.shrink(EDITOR_PADDING);
         let row1_height = tool_sizes
             .iter()
             .map(|&(_, h)| h)
@@ -189,23 +223,27 @@ impl Layout {
         let row1 = Rect::from_min_size(content.min, Vec2::new(content.width(), row1_height));
         // The label and undo/redo retain their intrinsic widths. The input can
         // shrink when the panel is narrower than the toolbar.
-        let name_offset = label_width + 8.0;
+        let name_offset = label_width + LABEL_MARGIN;
         let undo_width = UNDO_FIRST_WIDTH + UNDO_SECOND_WIDTH;
         let tool_group_width = tool_sizes[0].0 + tool_sizes[1].0 + tool_sizes[2].0;
         let delete_width = tool_sizes[3].0;
-        let reserved = name_offset + undo_width + 16.0 * 4.0 + 2.0 + tool_group_width + delete_width;
+        // 4 * 16px (button-group margin + 2x input-group padding/margin) + 2px (two 1px dashed borders)
+        // scratch-gui components/sound-editor/sound-editor.css:30-45,209-215
+        let reserved =
+            name_offset + undo_width + BUTTON_GROUP_MARGIN * 4.0 + 2.0 + tool_group_width + delete_width;
         let input_width = NAME_INPUT_WIDTH.min((content.width() - reserved).max(26.0));
-        let input_top = row1.top() + ((row1_height - 32.0) / 2.0).round();
+        let input_top = row1.top() + ((row1_height - INPUT_HEIGHT) / 2.0).round();
         let name_input = Rect::from_min_size(
             Pos2::new(content.left() + name_offset, input_top),
-            Vec2::new(input_width, 32.0),
+            Vec2::new(input_width, INPUT_HEIGHT),
         );
         let undo_group = Rect::from_min_size(
-            Pos2::new(name_input.right() + 16.0, name_input.top()),
-            Vec2::new(undo_width, 32.0),
+            Pos2::new(name_input.right() + BUTTON_GROUP_MARGIN, name_input.top()),
+            Vec2::new(undo_width, INPUT_HEIGHT),
         );
-        let divider_1_x = undo_group.right() + 16.5;
-        let tool_group_left = divider_1_x + 16.5;
+        // scratch-gui components/sound-editor/sound-editor.css:31,39-40 (padding 16px + 1px dashed border + margin 16px)
+        let divider_1_x = undo_group.right() + ROW_GAP + 0.5;
+        let tool_group_left = divider_1_x + ROW_GAP + 0.5;
         let mut tool_rects = [Rect::NOTHING; 3];
         let mut cursor_x = tool_group_left;
         for i in 0..3 {
@@ -214,7 +252,7 @@ impl Layout {
             tool_rects[i] = Rect::from_min_size(Pos2::new(cursor_x, top), Vec2::new(w, h));
             cursor_x += w;
         }
-        let divider_2_x = cursor_x + 16.5;
+        let divider_2_x = cursor_x + ROW_GAP + 0.5;
         let delete_top = row1.top() + ((row1_height - tool_sizes[3].1) / 2.0).round();
         let delete = Rect::from_min_size(
             Pos2::new(divider_2_x + 0.5, delete_top),
@@ -243,15 +281,18 @@ impl Layout {
             * 64.0)
             .floor()
             / 64.0
-            + 2.0;
+            + 2.0; // scratch-gui components/sound-editor/sound-editor.css:68 (1px border top & bottom)
         let wave_outer = Rect::from_min_size(
-            Pos2::new(content.left(), row1.bottom() + 16.0 + 20.0),
+            Pos2::new(content.left(), row1.bottom() + ROW_GAP + WAVEFORM_MARGIN_Y),
             Vec2::new(wave_width, wave_height),
         );
-        let wave_inner = wave_outer.shrink(1.0);
+        let wave_inner = wave_outer.shrink(1.0); // scratch-gui components/sound-editor/sound-editor.css:68 (border: 1px)
 
         let effects_width = (content.width() - PLAY_OUTER_WIDTH).max(EFFECT_WIDTH);
-        let effects_origin = Pos2::new(content.left() + PLAY_OUTER_WIDTH, wave_outer.bottom() + 20.0 + 16.0);
+        let effects_origin = Pos2::new(
+            content.left() + PLAY_OUTER_WIDTH,
+            wave_outer.bottom() + WAVEFORM_MARGIN_Y + ROW_GAP,
+        );
         let mut effect_rects = [Rect::NOTHING; 10];
         let mut row_items: Vec<(usize, f32, f32)> = Vec::new();
         let mut row_w = 0.0f32;
@@ -293,17 +334,20 @@ impl Layout {
         flush_row(&mut row_items, &mut cursor_y, &mut effect_rects);
 
         let effects_height = cursor_y.max(EFFECT_HEIGHT);
-        let row3_height = effects_height.max(48.0);
+        let row3_height = effects_height.max(PLAY_BUTTON_SIZE);
         let row3 = Rect::from_min_size(
-            Pos2::new(content.left(), wave_outer.bottom() + 20.0 + 16.0),
+            Pos2::new(content.left(), wave_outer.bottom() + WAVEFORM_MARGIN_Y + ROW_GAP),
             Vec2::new(content.width(), row3_height),
         );
-        let play_top = (row3.center().y - 24.0).round();
-        let play = Rect::from_min_size(Pos2::new(row3.left(), play_top), Vec2::splat(48.0));
+        let play_top = (row3.center().y - PLAY_BUTTON_SIZE / 2.0).round();
+        let play = Rect::from_min_size(
+            Pos2::new(row3.left(), play_top),
+            Vec2::splat(PLAY_BUTTON_SIZE),
+        );
         let effects = Rect::from_min_size(effects_origin, Vec2::new(effects_width, effects_height));
         let info = Rect::from_min_size(
-            Pos2::new(content.left(), row3.bottom() + 16.0),
-            Vec2::new(content.width(), 16.0),
+            Pos2::new(content.left(), row3.bottom() + ROW_GAP), // scratch-gui components/sound-editor/sound-editor.css:255 (margin-top: calc(2 * $space))
+            Vec2::new(content.width(), ROW_GAP),
         );
 
         Self {
@@ -368,7 +412,9 @@ fn measure_icon_button(
     let cell_w = min_width.max((min_content_w + 8.0).ceil());
     let wrap_limit = (cell_w - 4.0).max(1.0);
     let label_layout = text::layout(ctx, title, FONT_TINY, text::Overflow::Wrap(wrap_limit));
-    let cell_h = min_height.max((4.0 + icon_size + 2.0 + label_layout.size.y + 4.0).ceil());
+    let cell_h = min_height.max(
+        (ICON_BUTTON_PAD_Y + icon_size + ICON_BUTTON_LABEL_GAP + label_layout.size.y + ICON_BUTTON_PAD_Y).ceil(),
+    );
     (cell_w, cell_h, label_layout)
 }
 
@@ -731,13 +777,13 @@ impl Editor {
             return;
         };
         if !state.audio_supported {
-            let inner = editor_rect.shrink(16.0);
+            let inner = editor_rect.shrink(EDITOR_PADDING);
             if inner.width() > 0.0 && inner.height() > 0.0 {
                 let message = rw_i18n::t(
                     "tw.soundEditorNotSupported",
                     "Sound editor is not supported in this browser.",
                 );
-                let style = TextStyle::gui(24.0);
+                let style = FONT_NOT_SUPPORTED;
                 let layout = text::layout(ui.ctx(), &message, style, text::Overflow::Wrap(inner.width()));
                 let top = inner.center().y - layout.size.y / 2.0;
                 let mut y = top;
@@ -831,7 +877,7 @@ impl Editor {
         let mut tool_layouts = Vec::with_capacity(4);
         for (i, title) in tool_labels.iter().enumerate() {
             let (w, h, text_layout) =
-                measure_icon_button(ui.ctx(), title, TOOL_BUTTON_WIDTH, 24.0, ROW_HEIGHT);
+                measure_icon_button(ui.ctx(), title, TOOL_BUTTON_WIDTH, TOOL_ICON_SIZE, ROW_HEIGHT);
             tool_sizes[i] = (w, h);
             tool_layouts.push(text_layout);
         }
@@ -840,7 +886,7 @@ impl Editor {
         for (i, (_, _, id, default)) in EFFECTS.iter().enumerate() {
             let title = rw_i18n::t(id, default);
             let (w, h, text_layout) =
-                measure_icon_button(ui.ctx(), &title, EFFECT_WIDTH, 20.0, EFFECT_HEIGHT);
+                measure_icon_button(ui.ctx(), &title, EFFECT_WIDTH, EFFECT_ICON_SIZE, EFFECT_HEIGHT);
             effect_sizes[i] = (w, h);
             effect_layouts.push(text_layout);
         }
@@ -925,11 +971,12 @@ impl Editor {
             if loaded.size >= SOUND_BYTE_LIMIT
                 && let Some(rect) = alerts.first()
             {
+                let [r, g, b, a] = ALERT_TOO_LARGE_BG_RGBA;
                 paint_alert(
                     &painter,
                     *rect,
-                    Color32::from_rgba_unmultiplied(0xFF, 0x77, 0x00, 76),
-                    Color32::from_rgb(0xFF, 0x77, 0x00),
+                    Color32::from_rgba_unmultiplied(r, g, b, a),
+                    ALERT_TOO_LARGE_BORDER,
                     &rw_i18n::t(
                         "tw.tooLarge",
                         "This sound may be too large to upload to Scratch.",
@@ -941,11 +988,12 @@ impl Editor {
             if loaded.channels != 1
                 && let Some(rect) = alerts.last()
             {
+                let [r, g, b, a] = ALERT_STEREO_BG_RGBA;
                 paint_alert(
                     &painter,
                     *rect,
-                    Color32::from_rgba_unmultiplied(0x91, 0x91, 0xFF, 76),
-                    Color32::from_rgb(0x91, 0x91, 0xFF),
+                    Color32::from_rgba_unmultiplied(r, g, b, a),
+                    ALERT_STEREO_BORDER,
                     &rw_i18n::t(
                         "tw.stereoAlert",
                         "Editing this stereo sound will irreversibly convert it to mono.",
@@ -966,18 +1014,18 @@ impl Editor {
             return Vec::new();
         };
         let mut out = Vec::new();
-        let mut y = layout.info.bottom() + 16.0;
+        let mut y = layout.info.bottom() + ROW_GAP; // scratch-gui components/sound-editor/sound-editor.css:265 (margin-top: calc(2 * $space))
         if loaded.size >= SOUND_BYTE_LIMIT {
             out.push(Rect::from_min_size(
                 Pos2::new(layout.content.left(), y),
-                Vec2::new(layout.content.width(), 34.0),
+                Vec2::new(layout.content.width(), ALERT_HEIGHT),
             ));
-            y += 34.0 + 16.0;
+            y += ALERT_HEIGHT + ROW_GAP;
         }
         if loaded.channels != 1 {
             out.push(Rect::from_min_size(
                 Pos2::new(layout.content.left(), y),
-                Vec2::new(layout.content.width(), 34.0),
+                Vec2::new(layout.content.width(), ALERT_HEIGHT),
             ));
         }
         out
@@ -1479,9 +1527,9 @@ impl Editor {
 
         if released {
             if let Drag::NewSelection { press_ms, .. } = self.drag {
-                let too_fast = (now_ms() - press_ms) < 500.0;
+                let too_fast = (now_ms() - press_ms) < MIN_SELECTION_DURATION_MS;
                 let too_short =
-                    (self.trim_end.unwrap_or(0.0) - self.trim_start.unwrap_or(0.0)) < 0.01;
+                    (self.trim_end.unwrap_or(0.0) - self.trim_start.unwrap_or(0.0)) < MIN_SELECTION_LENGTH;
                 if too_fast && too_short {
                     self.trim_start = None;
                     self.trim_end = None;
@@ -1632,16 +1680,16 @@ impl Editor {
 
         let painter = ui.painter().clone();
         let left_corner = CornerRadius {
-            nw: 4,
+            nw: BUTTON_RADIUS,
             ne: 0,
-            sw: 4,
+            sw: BUTTON_RADIUS,
             se: 0,
         };
         let right_corner = CornerRadius {
             nw: 0,
-            ne: 4,
+            ne: BUTTON_RADIUS,
             sw: 0,
-            se: 4,
+            se: BUTTON_RADIUS,
         };
         let (first_corner, second_corner) = if layout.rtl {
             (right_corner, left_corner)
@@ -1650,7 +1698,7 @@ impl Editor {
         };
         painter.rect(
             rect,
-            CornerRadius::same(4),
+            CornerRadius::same(BUTTON_RADIUS),
             theme.ui_white,
             Stroke::NONE,
             StrokeKind::Inside,
@@ -1675,9 +1723,9 @@ impl Editor {
         }
         painter.rect(
             rect,
-            CornerRadius::same(4),
+            CornerRadius::same(BUTTON_RADIUS),
             Color32::TRANSPARENT,
-            Stroke::new(1.0, theme.ui_black_transparent),
+            Stroke::new(1.0, theme.ui_black_transparent), // scratch-gui components/sound-editor/sound-editor.css:83
             StrokeKind::Inside,
         );
         painter.line_segment(
@@ -1693,6 +1741,7 @@ impl Editor {
             ],
             Stroke::new(1.0, theme.ui_black_transparent),
         );
+        // scratch-gui components/sound-editor/sound-editor.css:78-79,106-111 (min-width: 1.25rem = 20px; max-height = 32 - 2*1 - 2*0.35rem = 18.8px)
         let size = Vec2::new(20.0, 18.8125);
         let offset = if layout.rtl { -0.5 } else { 0.5 };
         for (icon, rect, enabled) in [
@@ -1705,7 +1754,7 @@ impl Editor {
                 icon,
                 Rect::from_center_size(Pos2::new(x, rect.center().y), size),
                 theme.looks_secondary,
-                if enabled { 1.0 } else { 0.25 },
+                if enabled { 1.0 } else { UNDO_DISABLED_OPACITY },
                 layout.rtl && icon_flips_in_rtl(icon),
                 false,
             );
@@ -1746,7 +1795,7 @@ impl Editor {
                 false,
                 Id::unique(("rw_sound_tool", i)),
                 theme,
-                24.0,
+                TOOL_ICON_SIZE,
             ) {
                 action = action.or(Some(act));
             }
@@ -1773,7 +1822,7 @@ impl Editor {
             false,
             Id::unique("rw_sound_delete"),
             theme,
-            24.0,
+            TOOL_ICON_SIZE,
         ) {
             Some(Action::Delete)
         } else {
@@ -1799,12 +1848,13 @@ impl Editor {
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text(title);
         let painter = ui.painter().clone();
-        painter.circle_filled(rect.center(), 24.0, theme.looks_secondary);
+        painter.circle_filled(rect.center(), PLAY_BUTTON_SIZE / 2.0, theme.looks_secondary);
         let icon = if playing { Icon::Stop } else { Icon::Play };
         let icon_rect = if playing {
-            Rect::from_center_size(rect.center(), Vec2::splat(24.0))
+            // scratch-gui components/sound-editor/icon--stop.svg:2 (52x52 square)
+            Rect::from_center_size(rect.center(), Vec2::splat(PLAY_ICON_HEIGHT))
         } else {
-            Rect::from_center_size(rect.center(), Vec2::new(22.61, 24.0))
+            Rect::from_center_size(rect.center(), Vec2::new(PLAY_ICON_WIDTH, PLAY_ICON_HEIGHT))
         };
         self.icons.paint(
             ui,
@@ -1841,7 +1891,7 @@ impl Editor {
                 self.test_hover == Some(*effect),
                 Id::unique(("rw_sound_effect", i)),
                 theme,
-                20.0,
+                EFFECT_ICON_SIZE,
             ) {
                 action = action.or(Some(*effect));
             }
@@ -1859,16 +1909,17 @@ impl Editor {
     fn draw_waveform(&mut self, ui: &mut egui::Ui, layout: &Layout, theme: &Theme) {
         let painter = ui.painter().clone();
         // CSS paints the waveform background under its translucent border.
-        let wave_bg = blend_over(theme.assets_background, Color32::from_rgb(207, 99, 207), 0.15);
+        // scratch-gui components/sound-editor/sound-editor.css:67-69
+        let wave_bg = blend_over(theme.assets_background, WAVEFORM_BG_TINT, WAVEFORM_BG_OPACITY);
         let [r, g, b, a] = theme.ui_black_transparent.to_srgba_unmultiplied();
         let wave_border = blend_over_floor(
             wave_bg,
             Color32::from_rgb(r, g, b),
-            (f32::from(a) / 255.0).max(0.15),
+            (f32::from(a) / 255.0).max(WAVEFORM_BG_OPACITY),
         );
         painter.rect(
             layout.wave_outer,
-            CornerRadius::same(5),
+            CornerRadius::same(WAVEFORM_RADIUS),
             wave_bg,
             Stroke::new(1.0, wave_border),
             StrokeKind::Inside,
@@ -1898,6 +1949,7 @@ impl Editor {
                 0.0,
                 selection,
             );
+            // scratch-gui components/audio-trimmer/audio-trimmer.css:61,67 (.trim-line width: 0; border: 1px solid $looks-secondary -> 2px total)
             painter.rect_filled(
                 Rect::from_min_max(
                     Pos2::new(x0 - 1.0, inner.top()),
@@ -1972,6 +2024,7 @@ impl Editor {
         if let Some(playhead) = self.playhead {
             let inner = layout.wave_inner;
             let x = inner.left() + (playhead.clamp(0.0, 1.0) * f64::from(inner.width())) as f32;
+            // scratch-gui components/audio-trimmer/audio-trimmer.css:86 (border-left: 1px solid $looks-secondary)
             painter.rect_filled(
                 Rect::from_min_max(
                     Pos2::new(x, inner.top()),
@@ -2041,10 +2094,10 @@ fn draw_icon_button(
     }
     let painter = ui.painter();
     if enabled && response.is_pointer_button_down_on() {
-        painter.rect_filled(rect, 8.0, theme.looks_light_transparent);
+        painter.rect_filled(rect, ICON_BUTTON_RADIUS, theme.looks_light_transparent);
     }
-    let opacity = if enabled { 1.0 } else { 0.5 };
-    let center = Pos2::new(rect.center().x, rect.top() + 4.0 + icon_size / 2.0);
+    let opacity = if enabled { 1.0 } else { ICON_BUTTON_DISABLED_OPACITY };
+    let center = Pos2::new(rect.center().x, rect.top() + ICON_BUTTON_PAD_Y + icon_size / 2.0);
     icons.paint(
         ui,
         icon,
@@ -2055,7 +2108,7 @@ fn draw_icon_button(
         false,
     );
     let color = theme.text_primary.gamma_multiply(opacity);
-    let mut top = rect.top() + 4.0 + icon_size + 2.0;
+    let mut top = rect.top() + ICON_BUTTON_PAD_Y + icon_size + ICON_BUTTON_LABEL_GAP;
     for line in &label_layout.lines {
         let x = rect.center().x - line.width / 2.0;
         text::paint_baseline(
@@ -2081,12 +2134,12 @@ fn paint_alert(
 ) {
     painter.rect(
         rect,
-        CornerRadius::same(5),
+        CornerRadius::same(ALERT_RADIUS),
         fill,
-        Stroke::new(1.0, border),
+        Stroke::new(ALERT_BORDER, border),
         StrokeKind::Inside,
     );
-    let inner = rect.shrink(9.0);
+    let inner = rect.shrink(ALERT_PADDING + ALERT_BORDER);
     let (anchor, align) = if rtl {
         (inner.right_center(), Align2::RIGHT_CENTER)
     } else {
@@ -2100,8 +2153,8 @@ fn is_container_click(layout: &Layout, alerts: &[Rect], pos: Pos2) -> bool {
         return false;
     }
     let wave_row = Rect::from_min_max(
-        Pos2::new(layout.content.left(), layout.wave_outer.top() - 20.0),
-        Pos2::new(layout.content.right(), layout.wave_outer.bottom() + 20.0),
+        Pos2::new(layout.content.left(), layout.wave_outer.top() - WAVEFORM_MARGIN_Y),
+        Pos2::new(layout.content.right(), layout.wave_outer.bottom() + WAVEFORM_MARGIN_Y),
     );
     let mut children = vec![layout.row1, wave_row, layout.row3, layout.info];
     children.extend_from_slice(alerts);
