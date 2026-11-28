@@ -1109,12 +1109,30 @@ async function checkSelectedShapeScreenshot(browser, rwUrl) {
         }
         const fullMs = Date.now() - t1;
 
+        // Probe the Advanced Settings modal too: b4 check 3a opens it over the paint editor and
+        // its post-open capture is the one that timed out on integration dde28c3.
+        await page.mouse.click(420, 24);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(300);
+        const t2 = Date.now();
+        let modalOk = true;
+        let modalError = null;
+        try {
+            await capturePngSafe(page, { clip, timeout: 8000, savePath: shot('vreg9_settings_modal_clip') });
+        } catch (err) {
+            modalOk = false;
+            modalError = String(err?.message || err);
+            diagnostics = diagnostics ?? err?.diagnostics ?? null;
+        }
+        const modalMs = Date.now() - t2;
+
         // The product bug signal is an app that stops responding: < 5fps or a >1s rAF gap.
         const appResponsive = before.fps >= 5 && before.maxGapMs <= 1000;
-        const pass = clippedOk && appResponsive && diag.pageErrors.length === 0;
+        const pass = clippedOk && modalOk && appResponsive && diag.pageErrors.length === 0;
 
         const reasons = [];
         if (!clippedOk) reasons.push(`clipped 540x540 screenshot failed after ${clippedMs}ms: ${clippedError}`);
+        if (!modalOk) reasons.push(`Advanced Settings modal screenshot failed after ${modalMs}ms: ${modalError}`);
         if (!appResponsive) reasons.push(`paint editor stopped idling after selecting a shape (rafFps=${before.fps.toFixed(1)}, maxGap=${before.maxGapMs}ms)`);
         if (diag.pageErrors.length) reasons.push(`pageErrors=${diag.pageErrors.length}`);
 
@@ -1126,6 +1144,7 @@ async function checkSelectedShapeScreenshot(browser, rwUrl) {
                 idleAfterSelection: before,
                 clipped: { ok: clippedOk, ms: clippedMs, error: clippedError },
                 fullSurface: { ok: fullOk, ms: fullMs, error: fullError },
+                advancedSettingsModal: { ok: modalOk, ms: modalMs, error: modalError },
                 diagnostics,
                 pageErrors: diag.pageErrors,
             },

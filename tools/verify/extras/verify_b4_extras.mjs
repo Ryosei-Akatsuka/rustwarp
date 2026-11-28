@@ -980,7 +980,10 @@ function getPixel(png, x, y) {
 }
 
 async function openAdvancedSettingsModal(page) {
-    for (const x of [335, 420, 375]) {
+    // The top bar at 1280px is Settings (0..104), File, Edit, Addons (~286..370), Advanced
+    // (~378..480). 335 is inside Addons and opened the Addons settings modal instead, which made
+    // the following screenshot stall; try the Advanced button first.
+    for (const x of [420, 400, 440, 335]) {
         await clearTextTelemetry(page);
         await page.mouse.click(x, 24);
         await waitForFrames(page, 8);
@@ -990,6 +993,9 @@ async function openAdvancedSettingsModal(page) {
         if (all.some(t => t.includes('Advanced Settings'))) {
             return true;
         }
+        // A mis-aimed click may have opened another modal; close it before the next attempt.
+        await page.keyboard.press('Escape');
+        await waitForFrames(page, 4);
     }
     return false;
 }
