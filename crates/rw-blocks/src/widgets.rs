@@ -475,10 +475,13 @@ impl Editor {
                     if self.workspace.blocks.contains_key(id) {
                         return None;
                     }
+                    // Flyout clicks send a VM-side canonical id (`input.rs`), so resolve it to the
+                    // local flyout root before walking the stack.
+                    let root = self.flyout_report_map.get(id).unwrap_or(id);
                     let blocks = self
                         .flyout
                         .workspace
-                        .descendants(id)
+                        .descendants(root)
                         .into_iter()
                         .filter_map(|desc_id| self.flyout.layout.block(desc_id));
                     stack_glow::StackGlow::shape(
