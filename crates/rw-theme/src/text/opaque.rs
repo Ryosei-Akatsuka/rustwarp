@@ -14,7 +14,7 @@ use egui::{Color32, Pos2, Rect, TextureHandle, TextureOptions, Vec2, cache::Fram
 use wasm_bindgen::{JsCast as _, JsValue};
 use js_sys::{Array, Function, Reflect, Uint8ClampedArray};
 
-use super::{TextLayout, TextStyle};
+use super::TextLayout;
 
 fn tile_rect(rect: Rect, pixels_per_point: f32) -> Rect {
     let min = rect.min.to_vec2() * pixels_per_point;
@@ -49,11 +49,10 @@ type TileCache = FramePublisher<egui::Id, TextureHandle>;
 ///
 /// `rect` must be the CSS line box (`layout.size`), and `background` must be fully opaque: a
 /// translucent fill would force Chromium back to grayscale coverage and change the fringe colors.
-pub fn paint_opaque(
+pub fn paint_opaque_raw(
     painter: &egui::Painter,
     rect: Rect,
     layout: &TextLayout,
-    style: TextStyle,
     foreground: Color32,
     background: Color32,
 ) -> Option<()> {
@@ -69,7 +68,7 @@ pub fn paint_opaque(
     // `layout` is laid out from its line-box top-left, so the offset only carries the
     // sub-pixel phase of `rect` inside the integer-aligned tile.
     let offset = rect.min.to_vec2() * ppp - tile.min.to_vec2();
-    let font = style.canvas_font();
+    let font = layout.style.canvas_font();
     let rtl = super::is_rtl();
     let mut id = egui::Id::new((&font, rtl, foreground, background, size, ppp.to_bits()));
     id = id.with((offset.x.to_bits(), offset.y.to_bits()));

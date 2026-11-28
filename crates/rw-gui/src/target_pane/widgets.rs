@@ -449,10 +449,10 @@ pub fn draw_label(
         let layout = text::layout(painter.ctx(), text, style, text::Overflow::Visible);
         let position = Pos2::new(right_x - layout.size.x, center_y - layout.size.y / 2.0);
         if text::paint_opaque(
+            painter.ctx(),
             painter,
             Rect::from_min_size(position, layout.size),
             &layout,
-            style,
             theme.text_primary,
             theme.ui_white,
         )

@@ -423,10 +423,10 @@ fn draw_above_label(
         let layout = text::layout(painter.ctx(), text, style, text::Overflow::Visible);
         let min = align.anchor_size(pos, layout.size).min;
         if text::paint_opaque(
+            painter.ctx(),
             painter,
             Rect::from_min_size(min, layout.size),
             &layout,
-            style,
             color,
             theme.ui_white,
         )

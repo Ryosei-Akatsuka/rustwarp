@@ -20,7 +20,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use egui::{
-    Align2, Color32, Context, Painter, Pos2, Response, Sense, Ui, Vec2, Widget, pos2, vec2,
+    Align2, Color32, Context, Painter, Pos2, Rect, Response, Sense, Ui, Vec2, Widget, pos2, vec2,
 };
 
 static RTL: AtomicBool = AtomicBool::new(false);
@@ -47,7 +47,44 @@ pub(crate) use web::register_fonts as register_web_fonts;
 #[cfg(target_arch = "wasm32")]
 mod opaque;
 #[cfg(target_arch = "wasm32")]
-pub use opaque::paint_opaque;
+pub use opaque::paint_opaque_raw;
+
+/// Whether Blink would currently use LCD (subpixel) text coverage for chrome painted over an
+/// opaque panel.
+///
+/// Reference TurboWarp renders the sprite-info / stage-selector / sprite-list labels as HTML, and
+/// Chromium silently drops to grayscale coverage once the page is zoomed in far enough. Captures
+/// from `verify_zoom_pixeldiff.mjs` show the flip between workspace zoom `1.0` and `2.0`:
+/// at `0.3` / `0.675` / `1.0` the `Sprite` label edge pixels carry colored fringes
+/// (chroma `>30` on 135 px), at `2.0` / `3.0` the same crop has none. Camera-based chrome such as
+/// the menu bar keeps LCD at every zoom, so only the target-pane panels consult this.
+///
+/// The zoom is published by `rw_blocks::Editor::show` under `rw_workspace_zoom`.
+pub fn lcd_text_enabled(ctx: &Context) -> bool {
+    ctx.data(|d| d.get_temp::<f32>(egui::Id::new("rw_workspace_zoom")))
+        .is_none_or(|zoom| zoom < 2.0)
+}
+
+/// Paint `layout` (positioned by its CSS line box at `rect`) onto an opaque `background` tile
+/// using the browser's LCD rasterizer.
+///
+/// Returns `None` when the caller must fall back to the regular grayscale painter: non-web builds,
+/// zoomed-in pages where the reference also uses grayscale coverage, or a tile that cannot be
+/// allocated.
+#[cfg(target_arch = "wasm32")]
+pub fn paint_opaque(
+    ctx: &Context,
+    painter: &Painter,
+    rect: Rect,
+    layout: &TextLayout,
+    foreground: Color32,
+    background: Color32,
+) -> Option<()> {
+    if !lcd_text_enabled(ctx) {
+        return None;
+    }
+    paint_opaque_raw(painter, rect, layout, foreground, background)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextStyle {
@@ -163,7 +200,7 @@ pub struct TextLayout {
     /// Distance from the top of the first line box to its alphabetic baseline.
     pub baseline: f32,
     pub elided: bool,
-    style: TextStyle,
+    pub style: TextStyle,
 }
 
 impl TextLayout {

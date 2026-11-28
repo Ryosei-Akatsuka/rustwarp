@@ -1128,6 +1128,14 @@ impl Editor {
         if !size.x.is_finite() || !size.y.is_finite() || size.min_elem() <= 0.0 {
             return;
         }
+        // Publish the workspace zoom for chrome painters that must match Blink's text
+        // antialiasing mode (see `rw_theme::text::lcd_text_enabled`).
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new("rw_workspace_zoom"),
+                self.zoom,
+            )
+        });
         if let Some(text) = self.pending_clipboard_text.take() {
             rw_addons::blocks::copy_text_to_clipboard(ui.ctx(), &text);
         }
