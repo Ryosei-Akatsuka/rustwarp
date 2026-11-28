@@ -133,6 +133,7 @@ enum Action {
     Undo,
     Redo,
     Copy,
+    Cut,
     Paste,
     CopyToNew,
     Delete,
@@ -141,6 +142,14 @@ enum Action {
     ClearSelection,
     ApplyEffect(Effect),
     Rename,
+}
+
+/// Icons that receive `transform: scaleX(-1)` in RTL (`sound-editor.css` + `sound-editor.jsx`).
+fn icon_flips_in_rtl(icon: Icon) -> bool {
+    matches!(
+        icon,
+        Icon::Undo | Icon::Redo | Icon::CopyToNew | Icon::Louder | Icon::Softer | Icon::Mute
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -1110,6 +1119,7 @@ impl Editor {
             Action::Undo => self.undo(rt),
             Action::Redo => self.redo(rt),
             Action::Copy => self.copy(),
+            Action::Cut => self.cut(rt),
             Action::Paste => self.paste(rt),
             Action::CopyToNew => self.copy_to_new(rt),
             Action::Delete => self.delete_selection(false, rt),
@@ -1182,6 +1192,13 @@ impl Editor {
         let end = slice_index(self.trim_end.unwrap_or(1.0), len);
         let samples = loaded.buffer.samples[start..end.max(start)].to_vec();
         self.copy_buffer = Some(AudioBuffer::new(samples, loaded.buffer.sample_rate));
+    }
+
+    fn cut(&mut self, rt: &mut dyn Runtime) {
+        self.copy();
+        if self.trim_start.is_some() {
+            self.delete_selection(false, rt);
+        }
     }
 
     fn copy_to_new(&mut self, rt: &mut dyn Runtime) {
@@ -1353,13 +1370,29 @@ impl Editor {
         let has_undo = !self.undo_stack.is_empty();
 
         ui.input_mut(|input| {
+            let take_event = |input: &mut egui::InputState, pred: fn(&egui::Event) -> bool| {
+                if let Some(pos) = input.events.iter().position(pred) {
+                    input.events.remove(pos);
+                    true
+                } else {
+                    false
+                }
+            };
             if input.consume_key(cmd_shift, Key::Z) || input.consume_key(cmd, Key::Y) {
                 has_redo.then_some(Action::Redo)
             } else if input.consume_key(cmd, Key::Z) {
                 has_undo.then_some(Action::Undo)
-            } else if input.consume_key(cmd, Key::C) {
+            } else if take_event(input, |e| matches!(e, egui::Event::Copy))
+                | input.consume_key(cmd, Key::C)
+            {
                 Some(Action::Copy)
-            } else if input.consume_key(cmd, Key::V) {
+            } else if take_event(input, |e| matches!(e, egui::Event::Cut))
+                | input.consume_key(cmd, Key::X)
+            {
+                Some(Action::Cut)
+            } else if take_event(input, |e| matches!(e, egui::Event::Paste(_)))
+                | input.consume_key(cmd, Key::V)
+            {
                 Some(Action::Paste)
             } else if input.consume_key(cmd, Key::A) {
                 Some(Action::SelectAll)
@@ -1678,7 +1711,7 @@ impl Editor {
                 Rect::from_center_size(Pos2::new(x, rect.center().y), size),
                 theme.looks_secondary,
                 if enabled { 1.0 } else { 0.25 },
-                layout.rtl,
+                layout.rtl && icon_flips_in_rtl(icon),
                 false,
             );
         }
@@ -1714,7 +1747,7 @@ impl Editor {
                 icon,
                 &label_layouts[i],
                 enabled,
-                layout.rtl && icon == Icon::CopyToNew,
+                layout.rtl && icon_flips_in_rtl(icon),
                 false,
                 Id::unique(("rw_sound_tool", i)),
                 theme,
@@ -1809,7 +1842,7 @@ impl Editor {
                 *icon,
                 &label_layouts[i],
                 enabled,
-                layout.rtl && matches!(effect, Effect::Louder | Effect::Softer | Effect::Mute),
+                layout.rtl && icon_flips_in_rtl(*icon),
                 self.test_hover == Some(*effect),
                 Id::unique(("rw_sound_effect", i)),
                 theme,
@@ -2786,5 +2819,98 @@ mod tests {
         assert!(editor.undo_stack.is_empty());
         assert!(editor.loaded.is_none());
         assert_eq!(editor.sound_id.as_deref(), Some("s2"));
+    }
+
+    #[test]
+    fn rtl_icon_flips_match_sound_editor_css() {
+        for icon in [
+            Icon::Undo,
+            Icon::Redo,
+            Icon::CopyToNew,
+            Icon::Louder,
+            Icon::Softer,
+            Icon::Mute,
+        ] {
+            assert!(icon_flips_in_rtl(icon), "{icon:?} should flip in RTL");
+        }
+        for icon in [
+            Icon::Play,
+            Icon::Stop,
+            Icon::Copy,
+            Icon::Paste,
+            Icon::Delete,
+            Icon::Faster,
+            Icon::Slower,
+            Icon::FadeIn,
+            Icon::FadeOut,
+            Icon::Reverse,
+            Icon::Robot,
+            Icon::Echo,
+        ] {
+            assert!(!icon_flips_in_rtl(icon), "{icon:?} should not flip in RTL");
+        }
+    }
+
+    #[test]
+    fn web_clipboard_events_copy_cut_and_paste() {
+        let (mut editor, mut state, mut rt) = setup();
+        let theme = Theme::default();
+        let ctx = egui::Context::default();
+        theme.install(&ctx);
+
+        let run_event = |editor: &mut Editor,
+                         state: &AppState,
+                         rt: &mut Recorder,
+                         events: Vec<egui::Event>| {
+            let mut raw = egui::RawInput::default();
+            raw.events = events;
+            let mut output = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    editor.show(ui, state, rt, &theme);
+                });
+            });
+            output.textures_delta.clear();
+        };
+
+        // Web Event::Copy copies the active selection.
+        editor.set_trim(0.5, 1.0);
+        run_event(&mut editor, &state, &mut rt, vec![egui::Event::Copy]);
+        assert_eq!(
+            editor.copy_buffer.as_ref().unwrap().samples,
+            vec![4.0, 5.0, 6.0]
+        );
+
+        // Web Event::Paste appends when no selection is active.
+        editor.clear_trim();
+        run_event(
+            &mut editor,
+            &state,
+            &mut rt,
+            vec![egui::Event::Paste(String::new())],
+        );
+        assert_eq!(
+            samples(&editor),
+            vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 4.0, 5.0, 6.0]
+        );
+
+        // Web Event::Cut copies the selection and removes it from the buffer.
+        editor.set_trim(0.0, 3.0 / 9.0);
+        run_event(&mut editor, &state, &mut rt, vec![egui::Event::Cut]);
+        assert_eq!(
+            editor.copy_buffer.as_ref().unwrap().samples,
+            vec![1.0, 2.0, 3.0]
+        );
+        assert_eq!(samples(&editor), vec![4.0, 5.0, 6.0, 4.0, 5.0, 6.0]);
+
+        // Clipboard events are ignored when a modal blocks input or name input is active.
+        state.modals.open(rw_core::ModalKind::Settings);
+        editor.copy_buffer = None;
+        run_event(&mut editor, &state, &mut rt, vec![egui::Event::Copy]);
+        assert!(editor.copy_buffer.is_none());
+        state.modals.close();
+
+        editor.name_input_active = true;
+        run_event(&mut editor, &state, &mut rt, vec![egui::Event::Copy]);
+        assert!(editor.copy_buffer.is_none());
     }
 }

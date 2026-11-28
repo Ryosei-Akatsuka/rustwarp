@@ -322,8 +322,10 @@ try {
     await raw('stopSoundPreview');
 
     await raw('recordSound');
-    await raw('soundRecorder.listen');
     await page.waitForFunction(() => window.testEvents.some(event => event.type === 'soundRecorderReady'));
+    const readyBefore = await page.evaluate(() => window.testEvents.filter(event => event.type === 'soundRecorderReady').length);
+    await raw('soundRecorder.listen');
+    await page.waitForFunction(count => window.testEvents.filter(event => event.type === 'soundRecorderReady').length > count, readyBefore);
     await raw('soundRecorder.start');
     await page.waitForTimeout(600);
     await raw('soundRecorder.stop');
