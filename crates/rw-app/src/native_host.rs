@@ -53,8 +53,13 @@ const V8_RAW_METHODS: &[&str] = &[
     "clearFlyoutBlocks",
     "refreshWorkspace",
     "getSoundBuffer",
+    "updateSoundBuffer",
     "setCostume",
     "updateSvg",
+    "updateBitmap",
+    "updateStageMonitor",
+    "setStageMonitorValue",
+    "editStageMonitorList",
 ];
 
 /// Summary returned by [`run_smoke_sb3`] for headless verification & CI smoke tests.
@@ -85,6 +90,7 @@ pub struct DesktopRuntimeState {
     restore_archives: HashMap<u64, Vec<u8>>,
     monitor_layout: MonitorLayout,
     monitors: StageMonitors,
+    monitor_editor_controls: bool,
     interactive_dialogs: bool,
     fps: u32,
     turbo: bool,
@@ -93,6 +99,7 @@ pub struct DesktopRuntimeState {
     input_blocked: bool,
     popup_rects: Vec<[f32; 4]>,
     pointer_down_on_stage: bool,
+    pointer_down_on_monitor: bool,
     pressed_keys: HashSet<&'static str>,
     project_title: String,
     current_file_path: Option<PathBuf>,
@@ -139,6 +146,7 @@ impl DesktopRuntimeState {
             restore_archives: HashMap::new(),
             monitor_layout: MonitorLayout::new(),
             monitors: StageMonitors::default(),
+            monitor_editor_controls: true,
             interactive_dialogs,
             fps: DEFAULT_FPS,
             turbo: false,
@@ -147,6 +155,7 @@ impl DesktopRuntimeState {
             input_blocked: false,
             popup_rects: Vec::new(),
             pointer_down_on_stage: false,
+            pointer_down_on_monitor: false,
             pressed_keys: HashSet::new(),
             project_title: "Project".to_owned(),
             current_file_path: None,
@@ -196,6 +205,7 @@ impl DesktopRuntimeState {
         self.security.reset_session();
         self.monitor_layout.reset();
         self.monitors = StageMonitors::default();
+        self.pointer_down_on_monitor = false;
         self.last_step_at = None;
         self.project_title = "Project".to_owned();
         self.current_file_path = None;
@@ -565,6 +575,11 @@ impl DesktopRuntimeState {
                     self.vm.send_raw("setLocale", json!([locale]));
                 }
             }
+            "setEditorDragStyle" => {
+                if let Some(enabled) = args.get(0).and_then(Value::as_bool) {
+                    self.monitor_editor_controls = enabled;
+                }
+            }
             "setFramerate" => {
                 if let Some(fps) = args.get(0).and_then(Value::as_u64) {
                     self.send_command(Command::SetFramerate { fps: fps as u32 });
@@ -616,7 +631,6 @@ impl DesktopRuntimeState {
             // Benign web-shell UI sync methods that have no side effects in pure native mode.
             "tw.setInEditor"
             | "tw.syncRoute"
-            | "setEditorDragStyle"
             | "setPaintEyedropper"
             | "tw.setWindowFullscreen"
             | "tw.fetchFeaturedProjects"
@@ -708,6 +722,9 @@ impl DesktopRuntimeState {
 
     fn set_stage_rect(&mut self, rect: Option<[f32; 4]>) {
         self.stage_rect = rect;
+        if rect.is_none() {
+            self.monitors.clear_hit_rects();
+        }
         self.vm.set_stage_rect(rect);
     }
 
@@ -850,16 +867,29 @@ impl Runtime for DesktopNativeRuntime {
 }
 
 impl DesktopRuntimeHandle {
+    pub fn play_editor_preview(&self, samples: &[f32], rate: u32) -> Option<Box<dyn FnOnce()>> {
+        let voice = self.inner.borrow_mut().vm.play_editor_preview(samples, rate)?;
+        let inner = Rc::downgrade(&self.inner);
+        Some(Box::new(move || {
+            if let Some(inner) = inner.upgrade() {
+                inner.borrow_mut().vm.stop_editor_preview(voice);
+            }
+        }))
+    }
+
     pub fn load_sb3_file(&self, path: &Path) -> Result<(), String> {
         self.inner.borrow_mut().load_sb3_file(path)
     }
 
     pub fn report_project_load_error(&self, message: String) {
-        self.inner.borrow_mut().pending_events.push(Event::ProjectLoadError {
-            kind: ProjectLoadErrorKind::Invalid,
-            message,
-            more_url: None,
-        });
+        self.inner
+            .borrow_mut()
+            .pending_events
+            .push(Event::ProjectLoadError {
+                kind: ProjectLoadErrorKind::Invalid,
+                message,
+                more_url: None,
+            });
     }
 
     pub fn load_default_project(&self) -> Result<(), String> {
@@ -870,18 +900,26 @@ impl DesktopRuntimeHandle {
         self.inner.borrow_mut().tick_frame(now)
     }
 
-    pub fn monitor_shapes(
-        &self,
-        painter: &egui::Painter,
-        stage_rect: egui::Rect,
-    ) -> Vec<egui::Shape> {
+    pub fn show_monitors(&self, ui: &mut egui::Ui, stage_rect: egui::Rect) -> Vec<egui::Shape> {
         let mut state = self.inner.borrow_mut();
+        let blocked = state.input_blocked
+            || ui.input(|input| {
+                input
+                    .pointer
+                    .hover_pos()
+                    .is_some_and(|pos| state.is_point_blocked_by_popup(pos.x, pos.y))
+            });
+        let editor = state.monitor_editor_controls;
         let DesktopRuntimeState {
             monitors,
             monitor_layout,
             ..
         } = &mut *state;
-        monitors.shapes(painter, stage_rect, monitor_layout)
+        let (shapes, commands) = monitors.show(ui, stage_rect, monitor_layout, blocked, editor);
+        for command in commands {
+            state.vm.send_raw(command.method, command.args);
+        }
+        shapes
     }
 
     pub fn stage_rect(&self) -> Option<[f32; 4]> {
@@ -896,7 +934,10 @@ impl DesktopRuntimeHandle {
             ctx.input(|input| {
                 (
                     input.events.clone(),
-                    input.pointer.hover_pos().or_else(|| input.pointer.interact_pos()),
+                    input
+                        .pointer
+                        .hover_pos()
+                        .or_else(|| input.pointer.interact_pos()),
                     input.pointer.primary_down(),
                     input.pointer.primary_pressed(),
                     input.pointer.primary_released(),
@@ -935,10 +976,19 @@ impl DesktopRuntimeHandle {
             && sh > 0.0
         {
             if let Some(pos) = pointer_pos {
+                let over_monitor = st.monitors.contains(pos);
+                if primary_pressed {
+                    st.pointer_down_on_monitor = over_monitor;
+                } else if !primary_down {
+                    st.pointer_down_on_monitor = false;
+                }
                 let inside = pos.x >= sx
                     && pos.x <= sx + sw
                     && pos.y >= sy
                     && pos.y <= sy + sh
+                    && !over_monitor
+                    && !st.pointer_down_on_monitor
+                    && !egui::Popup::is_any_open(ctx)
                     && !st.is_point_blocked_by_popup(pos.x, pos.y);
                 if inside || st.pointer_down_on_stage {
                     let local_x = (pos.x - sx).clamp(0.0, sw) as f64;
@@ -1440,6 +1490,140 @@ mod tests {
     }
 
     #[test]
+    fn costume_edits_update_the_stage_and_saved_assets() {
+        let mut rt = DesktopNativeRuntime::new_headless().unwrap();
+        rt.load_sb3_bytes(&crate::native_smoke_fixture::build().unwrap())
+            .unwrap();
+        let target =
+            rt.with_state_mut(|state| state.vm.get_target(Some("PenBot")).unwrap().unwrap());
+        let url = rt.with_state_mut(|state| {
+            state.vm.eval_json(
+                "globalThis.__rw_encode_png_data_url(new Uint8Array(16 * 16 * 4).fill(255).map((v,i) => i % 4 === 1 ? 0 : v), 16, 16)"
+            ).unwrap()
+        });
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="16"><rect width="20" height="16" fill="#00ff00"/></svg>"##;
+
+        for (method, args, format, color) in [
+            (
+                "updateBitmap",
+                json!([0, url, 6, 4, 2, target.id]),
+                "png",
+                [255, 0, 255, 255],
+            ),
+            (
+                "updateSvg",
+                json!([0, svg, 6, 4, target.id]),
+                "svg",
+                [0, 255, 0, 255],
+            ),
+        ] {
+            rt.send(Command::Raw {
+                method: method.into(),
+                args_json: args.to_string(),
+            });
+            let (_, _, rgba) = rt.render_stage_rgba();
+            assert!(rgba.chunks_exact(4).any(|pixel| pixel == color));
+
+            let saved = Sb3Project::from_zip_bytes(&rt.save_sb3_bytes().unwrap()).unwrap();
+            let costume = &saved.project_json["targets"][1]["costumes"][0];
+            assert_ne!(costume["assetId"], target.costumes[0].asset_id);
+            assert_eq!(costume["dataFormat"], format);
+            assert_eq!(costume["rotationCenterX"], 6);
+            assert_eq!(costume["rotationCenterY"], 4);
+            let bytes = &saved.assets[costume["md5ext"].as_str().unwrap()];
+            if format == "svg" {
+                assert_eq!(bytes, svg.as_bytes());
+                assert_eq!(costume["bitmapResolution"], 1);
+            } else {
+                assert!(bytes.starts_with(b"\x89PNG"));
+                assert_eq!(costume["bitmapResolution"], 2);
+            }
+        }
+        assert!(
+            rt.poll()
+                .iter()
+                .all(|event| !matches!(event, Event::Error { .. }))
+        );
+    }
+
+    #[test]
+    fn sound_editor_previews_original_and_edited_pcm_and_saves_the_edit() {
+        let (mut rt, handle) = DesktopNativeRuntime::new_shared(false).unwrap();
+        rt.load_sb3_bytes(&crate::native_smoke_fixture::build().unwrap())
+            .unwrap();
+        let target =
+            rt.with_state_mut(|state| state.vm.get_target(Some("PenBot")).unwrap().unwrap());
+        let get_buffer = |rt: &mut DesktopNativeRuntime| {
+            rt.send(Command::Raw {
+                method: "getSoundBuffer".into(),
+                args_json: json!([0, target.id]).to_string(),
+            });
+            rt.poll()
+                .into_iter()
+                .find_map(|event| match event {
+                    Event::SoundData { samples, rate, .. } => {
+                        Some(rw_sound::audio::AudioBuffer::new(samples, rate))
+                    }
+                    Event::Error { message, .. } => panic!("{message}"),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        let mut player = rw_sound::player::Player::default();
+        let preview_handle = handle.clone();
+        player.set_native_preview(move |samples, rate| {
+            preview_handle.play_editor_preview(samples, rate)
+        });
+        let mut mix = [0.0; 256];
+        let render = |mix: &mut [f32]| {
+            handle.with_state_mut(|state| state.vm.audio_engine_mut().render_frames(mix));
+        };
+        player.play(&get_buffer(&mut rt), 0.0, 1.0);
+        render(&mut mix);
+        assert!(mix.iter().any(|sample| sample.abs() > 0.001));
+        player.stop();
+        render(&mut mix);
+        assert!(mix.iter().all(|sample| *sample == 0.0));
+
+        let samples = vec![0.0; 128]
+            .into_iter()
+            .chain(vec![0.5; 128])
+            .collect::<Vec<_>>();
+        rt.send(Command::Raw {
+            method: "updateSoundBuffer".into(),
+            args_json: json!([0, {"sampleRate": 44100, "channels": [samples]}, target.id])
+                .to_string(),
+        });
+        let edited = get_buffer(&mut rt);
+        assert_eq!(edited.samples, samples);
+        assert_eq!(edited.sample_rate, 44_100);
+        player.play(&edited, 0.5, 1.0);
+        render(&mut mix);
+        assert!(mix.first().is_some_and(|sample| *sample > 0.1));
+
+        let saved_bytes = rt.save_sb3_bytes().unwrap();
+        let saved = Sb3Project::from_zip_bytes(&saved_bytes).unwrap();
+        let sound = &saved.project_json["targets"][1]["sounds"][0];
+        assert_ne!(sound["assetId"], target.sounds[0].asset_id);
+        assert_eq!(sound["rate"], 44_100);
+        assert_eq!(sound["sampleCount"], samples.len());
+        let bytes = &saved.assets[sound["md5ext"].as_str().unwrap()];
+        assert!(bytes.starts_with(b"RIFF"));
+
+        player.stop();
+        rt.load_sb3_bytes(&saved_bytes).unwrap();
+        rt.send(Command::Raw {
+            method: "getSoundBuffer".into(),
+            args_json: r#"[0,"PenBot"]"#.into(),
+        });
+        assert!(rt.poll().iter().any(|event| matches!(
+            event,
+            Event::SoundData { samples, rate: 44_100, .. }
+                if samples.len() == 256 && (samples[128] - 0.5).abs() < 0.001
+        )));
+    }
+
+    #[test]
     fn native_layout_composites_stage_texture_and_monitor_shapes() {
         let (mut rt, handle) = DesktopNativeRuntime::new_shared(false).unwrap();
         rt.load_sb3_bytes(&crate::native_smoke_fixture::build().unwrap())
@@ -1473,7 +1657,7 @@ mod tests {
                 .unwrap();
             assert!(matches!(texture, egui::TextureId::Managed(_)));
             stage_texture = Some(texture);
-            let shapes = handle.monitor_shapes(ui.painter(), stage_rect);
+            let shapes = handle.show_monitors(ui, stage_rect);
             assert!(!shapes.is_empty());
             let egui::Shape::Rect(monitor) = &shapes[0] else {
                 panic!("monitor should start with a background rectangle");
@@ -1485,6 +1669,168 @@ mod tests {
         // There is no graphics backend to consume the uploads in this headless test.
         output.textures_delta.clear();
         assert!(uploaded_stage);
+    }
+
+    #[test]
+    fn native_monitor_commands_update_values_geometry_and_modes_in_the_saved_project() {
+        let mut fixture =
+            Sb3Project::from_zip_bytes(&crate::native_smoke_fixture::build().unwrap()).unwrap();
+        fixture.project_json["targets"][1]["lists"] = json!({"items": ["items", ["one", "two"]]});
+        fixture.project_json["monitors"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id": "items", "opcode": "data_listcontents", "mode": "list",
+                "spriteName": "PenBot", "params": {"LIST": "items"}, "visible": true,
+                "value": [], "x": 20, "y": 40, "width": 110, "height": 200
+            }));
+        let mut rt = DesktopNativeRuntime::new_headless().unwrap();
+        rt.load_sb3_bytes(&fixture.to_zip_bytes().unwrap()).unwrap();
+        rt.step_frame().unwrap();
+        rt.poll();
+
+        for (method, args) in [
+            (
+                "updateStageMonitor",
+                json!(["score", {"mode": "slider", "sliderMin": -5, "sliderMax": 50, "isDiscrete": false}]),
+            ),
+            ("setStageMonitorValue", json!(["score", 12.75])),
+            ("updateStageMonitor", json!(["score", {"x": 42, "y": 18}])),
+            (
+                "editStageMonitorList",
+                json!(["items", "replace", 1, "second"]),
+            ),
+            (
+                "editStageMonitorList",
+                json!(["items", "insert", 2, "third"]),
+            ),
+            ("editStageMonitorList", json!(["items", "remove", 0, ""])),
+            (
+                "updateStageMonitor",
+                json!(["items", {"width": 150, "height": 135}]),
+            ),
+        ] {
+            rt.send(Command::Raw {
+                method: method.into(),
+                args_json: args.to_string(),
+            });
+        }
+        rt.step_frame().unwrap();
+        let events = rt.poll();
+        assert!(
+            events
+                .iter()
+                .all(|event| !matches!(event, Event::Error { .. })),
+            "{events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::ProjectChanged))
+        );
+        assert!(events.iter().any(|event| {
+            let Event::MonitorsUpdate { monitors_json } = event else {
+                return false;
+            };
+            let monitors = serde_json::from_str::<Vec<Value>>(monitors_json).unwrap();
+            monitors
+                .iter()
+                .any(|monitor| monitor["id"] == "score" && monitor["value"] == 12.75)
+                && monitors.iter().any(|monitor| {
+                    monitor["id"] == "items" && monitor["value"] == json!(["second", "third"])
+                })
+        }));
+        rt.send(Command::Raw {
+            method: "updateStageMonitor".into(),
+            args_json: json!(["items", {"visible": false}]).to_string(),
+        });
+
+        let saved = Sb3Project::from_zip_bytes(&rt.save_sb3_bytes().unwrap()).unwrap();
+        let project = saved.project_json;
+        let score = &project["monitors"][0];
+        assert_eq!(score["mode"], "slider");
+        assert_eq!(score["x"], 42);
+        assert_eq!(score["y"], 18);
+        assert_eq!(score["sliderMin"], -5);
+        assert_eq!(score["sliderMax"], 50);
+        assert_eq!(score["isDiscrete"], false);
+        let items = &project["monitors"][1];
+        assert_eq!(items["width"], 150);
+        assert_eq!(items["height"], 135);
+        assert_eq!(items["visible"], false);
+        assert_eq!(project["targets"][0]["variables"]["score"][1], 12.75);
+        assert_eq!(
+            project["targets"][1]["lists"]["items"][1],
+            json!(["second", "third"])
+        );
+    }
+
+    #[test]
+    fn dragging_the_monitor_slider_and_header_does_not_click_the_stage() {
+        let (mut rt, handle) = DesktopNativeRuntime::new_shared(false).unwrap();
+        rt.load_sb3_bytes(&crate::native_smoke_fixture::build().unwrap())
+            .unwrap();
+        rt.send(Command::Raw {
+            method: "updateStageMonitor".into(),
+            args_json: r#"["score",{"mode":"slider"}]"#.into(),
+        });
+        rt.step_frame().unwrap();
+        rt.poll();
+
+        let stage = egui::Rect::from_min_size(egui::pos2(80.0, 60.0), egui::vec2(480.0, 360.0));
+        rt.set_stage_rect(Some([80.0, 60.0, 480.0, 360.0]));
+        let ctx = egui::Context::default();
+        rw_theme::Theme::default().install(&ctx);
+        let frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    handle.forward_egui_input(ui.ctx());
+                    let _ = handle.show_monitors(ui, stage);
+                },
+            );
+            output.textures_delta.clear();
+        };
+        let bounds =
+            || handle.with_state_mut(|state| state.monitor_layout.get_monitor("score").unwrap());
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        frame(vec![]);
+        let original = bounds();
+        let slider_start = stage.min
+            + egui::vec2(
+                (original.x + original.width * 0.5) as f32,
+                (original.y + original.height - 12.0) as f32,
+            );
+        let slider_end = slider_start + egui::vec2(original.width as f32 * 0.3, 0.0);
+        frame(vec![egui::Event::PointerMoved(slider_start)]);
+        frame(vec![button(slider_start, true)]);
+        assert!(!rt.with_state(|state| state.pointer_down_on_stage));
+        frame(vec![egui::Event::PointerMoved(slider_end)]);
+        frame(vec![button(slider_end, false)]);
+        let score = rt.with_state_mut(|state| state.vm.get_variable(None, "score").unwrap());
+        assert!(score.as_f64().unwrap() > 60.0, "got slider value {score}");
+
+        let header = stage.min + egui::vec2((original.x + 10.0) as f32, (original.y + 10.0) as f32);
+        let destination = header + egui::vec2(70.0, 50.0);
+        frame(vec![egui::Event::PointerMoved(header)]);
+        frame(vec![button(header, true)]);
+        assert!(!rt.with_state(|state| state.pointer_down_on_stage));
+        frame(vec![egui::Event::PointerMoved(destination)]);
+        frame(vec![button(destination, false)]);
+        rt.step_frame().unwrap();
+        rt.poll();
+        frame(vec![]);
+        let moved = bounds();
+        assert_eq!((moved.x, moved.y), (original.x + 70.0, original.y + 50.0));
     }
 
     #[test]
