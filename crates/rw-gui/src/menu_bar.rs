@@ -78,6 +78,7 @@ pub(crate) enum Action {
     ChangeUsername,
     ToggleCloudVariables,
     OpenAdvancedSettings,
+    OpenAbout,
     OpenAddonSettings(&'static str),
     OpenFeedback,
     SetLanguage(&'static str),
@@ -796,7 +797,7 @@ fn show_mode(
     // ---- ドロップダウン ------------------------------------------------------
     if let Some(top) = ms.open {
         let (entries, style, max_height) = match top {
-            TopMenu::Settings => (settings::entries(&ms), MenuStyle::Settings, None),
+            TopMenu::Settings => (settings_entries(&ms), MenuStyle::Settings, None),
             TopMenu::File => (file_entries(state), MenuStyle::Plain, None),
             TopMenu::Edit => (edit_entries(state, &ms, player), MenuStyle::Plain, None),
             TopMenu::Compiler => (compiler_entries(state), MenuStyle::Plain, None),
@@ -942,6 +943,14 @@ fn language_scroll(entries: &[Entry], visible_height: f32) -> f32 {
     let selected_pos = selected as f32 * item_height;
     (selected_pos - (visible_height - item_height) / 2.0)
         .clamp(0.0, (content - visible_height).max(0.0))
+}
+
+fn settings_entries(menu: &MenuBarState) -> Vec<Entry> {
+    let mut entries = settings::entries(menu);
+    entries.push(
+        Entry::action(rw_i18n::t("gui.menuBar.about", "About"), Action::OpenAbout).section(),
+    );
+    entries
 }
 
 fn compiler_entries(state: &AppState) -> Vec<Entry> {
@@ -1173,6 +1182,7 @@ fn run_action(
         }
         Action::ToggleCloudVariables => raw(rt, "tw.toggleCloudVariables", "[]"),
         Action::OpenAdvancedSettings => state.modals.open(ModalKind::Settings),
+        Action::OpenAbout => state.modals.open(ModalKind::About),
         Action::OpenAddonSettings(addon) => {
             state.addon_settings = Some(AddonSettingsRequest::Addon(addon.to_owned()));
         }
@@ -2098,6 +2108,103 @@ mod tests {
         assert!(
             pb.height() >= 30.0 && pb.height() <= 34.0,
             "Expected ~31px padding-box height inside 33px title field, got {pb:?}"
+        );
+    }
+
+    #[test]
+    fn settings_about_entry_opens_about_modal_and_closes_menu() {
+        let _locale = crate::target_pane::locale_test_guard();
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState::default();
+        let mut rt = RecordingRuntime::default();
+
+        // Appending About after a divider preserves existing Settings item indices (0..4).
+        let entries = settings_entries(&MenuBarState::default());
+        assert_eq!(entries.len(), 5);
+        assert_eq!(entries[0].label, "Language");
+        assert_eq!(entries[4].label, "About");
+        assert!(entries[4].section, "About entry should have a top section divider");
+        assert_eq!(entries[4].action, Some(Action::OpenAbout));
+
+        let run_full_screen = |input: egui::RawInput,
+                               state: &mut AppState,
+                               rt: &mut RecordingRuntime|
+         -> egui::FullOutput {
+            let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+            let bar_rect =
+                Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, metrics::MENU_BAR_HEIGHT));
+            let mut raw = input;
+            raw.screen_rect = Some(screen);
+            ctx.run_ui(raw, |ui| {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
+                    show(ui, state, rt, &theme);
+                });
+            })
+        };
+        let click_at = |pos: Pos2, state: &mut AppState, rt: &mut RecordingRuntime| {
+            let mut down = egui::RawInput::default();
+            down.events.push(egui::Event::PointerMoved(pos));
+            down.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            run_full_screen(down, state, rt).drop_without_applying_deltas();
+
+            let mut up = egui::RawInput::default();
+            up.events.push(egui::Event::PointerMoved(pos));
+            up.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            run_full_screen(up, state, rt).drop_without_applying_deltas();
+        };
+
+        // Render closed bar and find Settings item.
+        let initial_out = run_full_screen(egui::RawInput::default(), &mut state, &mut rt);
+        let initial_texts = painted_texts(&initial_out);
+        initial_out.drop_without_applying_deltas();
+        assert!(
+            !initial_texts.iter().any(|(t, _)| t == "About"),
+            "About entry must not render when Settings dropdown is closed"
+        );
+        let (_, settings_rect) = initial_texts
+            .iter()
+            .find(|(t, _)| t == "Settings")
+            .expect("Settings menu item must render on menu bar");
+
+        // Open Settings dropdown and locate About item.
+        click_at(settings_rect.center(), &mut state, &mut rt);
+        let open_out = run_full_screen(egui::RawInput::default(), &mut state, &mut rt);
+        let open_texts = painted_texts(&open_out);
+        open_out.drop_without_applying_deltas();
+        let (_, about_rect) = open_texts
+            .iter()
+            .find(|(t, _)| t == "About")
+            .expect("About entry must render inside open Settings dropdown");
+        assert!(
+            about_rect.top() > metrics::MENU_BAR_HEIGHT,
+            "About entry should render inside the dropdown below the menu bar, got {about_rect:?}"
+        );
+
+        // Hover then click About -> opens ModalKind::About and closes dropdown.
+        assert!(!state.modals.is_open(ModalKind::About));
+        click_at(about_rect.center(), &mut state, &mut rt);
+        assert!(
+            state.modals.is_open(ModalKind::About),
+            "Clicking Settings -> About must open ModalKind::About"
+        );
+        let menu_state = ctx
+            .data(|d| d.get_temp::<MenuBarState>(state_id()))
+            .expect("MenuBarState should be stored");
+        assert!(
+            menu_state.open.is_none(),
+            "Clicking Settings -> About must close the dropdown menu"
         );
     }
 
