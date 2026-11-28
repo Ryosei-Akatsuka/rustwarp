@@ -611,9 +611,13 @@ fn show_mode(
             );
         }
         if let Some(label) = label {
+            // Chromium's HiDPI sub-pixel text positioning paints a centered label one
+            // CSS px lower than at DPR=1 (see `text::hidpi_centered_offset`); icons and
+            // carets are unaffected, so only the label anchor moves.
+            let label_y = y + text::hidpi_centered_offset(ui.painter().pixels_per_point());
             text::paint_aligned(
                 ui.painter(),
-                Pos2::new(item_start + direction * label_offset, y),
+                Pos2::new(item_start + direction * label_offset, label_y),
                 text_align,
                 label,
                 font,
@@ -1966,6 +1970,43 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         });
         run_bar(ctx, up, state, rt, theme, player).drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn menu_bar_labels_keep_their_dpr1_position_and_drop_one_css_px_at_dpr2() {
+        let _locale = crate::target_pane::locale_test_guard();
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState::default();
+        let mut rt = RecordingRuntime::default();
+
+        // Reference TurboWarp puts "File"/"Addons" ink on rows 19..27 at DPR=1 and on
+        // CSS rows 20.5..28.5 (device 41..57) at DPR=2, i.e. one CSS px lower on HiDPI.
+        let mut file_top = Vec::new();
+        for ppp in [1.0_f32, 2.0] {
+            let mut raw = egui::RawInput::default();
+            raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point =
+                Some(ppp);
+            let out = run_bar_width(&ctx, 1280.0, raw, &mut state, &mut rt, &theme, false);
+            let texts = painted_texts(&out);
+            out.drop_without_applying_deltas();
+            let (_, rect) = texts
+                .iter()
+                .find(|(t, _)| t == "File")
+                .unwrap_or_else(|| panic!("File label must render at ppp={ppp}"));
+            assert!(
+                rect.top() >= 0.0 && rect.top() < metrics::MENU_BAR_HEIGHT,
+                "File at ppp={ppp} must sit inside the 48px menu bar, got {rect:?}"
+            );
+            file_top.push(rect.top());
+        }
+
+        let delta = file_top[1] - file_top[0];
+        assert!(
+            (delta - rw_theme::text::hidpi_centered_offset(2.0)).abs() < 0.001,
+            "menu bar labels must drop by the HiDPI baseline offset (1 CSS px) at DPR=2, got {delta}"
+        );
     }
 
     #[test]
