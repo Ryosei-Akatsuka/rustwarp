@@ -24,6 +24,8 @@ pub struct ItemOptions<'a> {
     pub background_tint: Option<Color32>,
     /// Optional 2x2 collage thumbnails for collapsed folder tiles (up to 4 items).
     pub collage: Option<[Option<ImageSource<'static>>; 4]>,
+    /// Optional hover fill override (e.g., Backpack keeps `$ui-primary` on hover).
+    pub hover_fill: Option<Color32>,
 }
 
 pub struct ItemResponse {
@@ -67,8 +69,10 @@ pub(crate) fn draw_with_thumbnail_limit(
         );
     }
 
-    let fill = if selected || hovered {
+    let fill = if selected {
         theme.ui_white
+    } else if hovered {
+        options.hover_fill.unwrap_or(theme.ui_white)
     } else {
         Color32::TRANSPARENT
     };
@@ -113,7 +117,12 @@ pub(crate) fn draw_with_thumbnail_limit(
         }
     } else if let Some(source) = options.thumbnail.clone() {
         if image_rect.width() > 0.0 && image_rect.height() > 0.0 {
-            widgets::paint_image_contained_in(painter, image_rect, source);
+            widgets::paint_image_contained_with_shadow(
+                painter,
+                image_rect,
+                source,
+                selected || hovered,
+            );
         }
     } else if let Some(placeholder) = options.placeholder.clone() {
         if image_rect.width() > 0.0 && image_rect.height() > 0.0 {
@@ -148,7 +157,7 @@ pub(crate) fn draw_with_thumbnail_limit(
     painter.rect_stroke(rect, 8.0, Stroke::new(2.0, border), StrokeKind::Inside);
 
     let text_color = if selected {
-        theme.ui_white
+        Color32::WHITE
     } else {
         theme.text_primary
     };
@@ -168,14 +177,9 @@ pub(crate) fn draw_with_thumbnail_limit(
             Pos2::new(name_rect.right(), name_line.bottom() + 12.0),
         );
         let detail_color = if selected {
-            theme.ui_white
+            Color32::WHITE
         } else {
-            Color32::from_rgba_unmultiplied(
-                theme.text_primary.r(),
-                theme.text_primary.g(),
-                theme.text_primary.b(),
-                204,
-            )
+            theme.text_primary
         };
         draw_text_truncated(painter, detail_line, details, 8.0, detail_color, false);
     } else {

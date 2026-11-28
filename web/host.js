@@ -406,6 +406,7 @@ export function createHost(editorCanvas) {
                 const pending = deferredBinary;
                 deferredBinary = [];
                 for (let i = 0; i < pending.length; i++) emitBinary(pending[i]);
+                onEvents?.();
             }
         } finally {
             holdingBinary = false;
@@ -530,8 +531,24 @@ export function createHost(editorCanvas) {
             target.setCostume(index);
             vm.emitTargetsUpdate();
         },
-        reorderCostume: (...args) => vm.reorderCostume(...args),
-        reorderSound: (...args) => vm.reorderSound(...args),
+        reorderCostume: (...args) => {
+            const ok = vm.reorderCostume(...args);
+            if (ok) vm.emitTargetsUpdate();
+            return ok;
+        },
+        reorderSound: (...args) => {
+            const ok = vm.reorderSound(...args);
+            if (ok) vm.emitTargetsUpdate();
+            return ok;
+        },
+        shareCostumeToTarget: async (costumeIndex, targetId) => {
+            await vm.shareCostumeToTarget(costumeIndex, targetId);
+            vm.emitTargetsUpdate();
+        },
+        shareSoundToTarget: async (soundIndex, targetId) => {
+            await vm.shareSoundToTarget(soundIndex, targetId);
+            vm.emitTargetsUpdate();
+        },
         setVariableValue: (...args) => vm.setVariableValue(...args),
         applyFolderReorder: spec => {
             if (!spec || typeof spec !== 'object') return;

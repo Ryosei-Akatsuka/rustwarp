@@ -337,6 +337,8 @@ pub struct AppState {
     /// プロジェクト読込ごとに増加する世代（`thumbnails.rs` のキャッシュ全破棄トリガー）。
     pub thumbnail_project_gen: u64,
     pub next_thumbnail_gen: u64,
+    /// 新規追加されたサウンド（ライブラリ/サプライズ/アップロード/録音）を次の TargetsUpdate で自動選択する。
+    pub select_last_sound_on_next_update: bool,
     /// モーダル・ライブラリ・ローダー・アラートの状態。描画は `rw_gui::modals`。
     /// 他のクレートは `state.modals.open(..)` などで開くだけでよい。
     pub modals: Modals,
@@ -381,6 +383,7 @@ impl Default for AppState {
             costume_thumbnail_gen: std::collections::HashMap::new(),
             thumbnail_project_gen: 0,
             next_thumbnail_gen: 0,
+            select_last_sound_on_next_update: false,
             modals: Modals::default(),
             dragging_block: false,
             block_drop_targets: Vec::new(),
@@ -408,6 +411,7 @@ impl AppState {
                 self.costume_thumbnails.clear();
                 self.costume_thumbnail_gen.clear();
                 self.thumbnail_project_gen = self.thumbnail_project_gen.wrapping_add(1);
+                self.select_last_sound_on_next_update = false;
                 self.project_changed = false;
                 self.procedure_returns_enabled = false;
                 self.has_started = !self.player_only && !self.embedded;
@@ -579,10 +583,18 @@ impl AppState {
             }
             Event::TurboModeChanged { enabled } => self.turbo = *enabled,
             Event::CostumeThumbnail { target, index, png } => {
-                let key = (target.clone(), *index);
-                self.next_thumbnail_gen = self.next_thumbnail_gen.wrapping_add(1);
-                self.costume_thumbnails.insert(key.clone(), png.clone());
-                self.costume_thumbnail_gen.insert(key, self.next_thumbnail_gen);
+                if self
+                    .targets
+                    .iter()
+                    .find(|t| t.id == *target)
+                    .and_then(|t| t.costumes.get(*index))
+                    .is_some()
+                {
+                    let key = (target.clone(), *index);
+                    self.next_thumbnail_gen = self.next_thumbnail_gen.wrapping_add(1);
+                    self.costume_thumbnails.insert(key.clone(), png.clone());
+                    self.costume_thumbnail_gen.insert(key, self.next_thumbnail_gen);
+                }
             }
             _ => {}
         }

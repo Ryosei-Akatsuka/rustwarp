@@ -103,6 +103,7 @@ impl RustWarpApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         rw_i18n::set_locale(rw_i18n::detect_locale());
+        rw_theme::text::set_rtl(rw_i18n::is_rtl());
         let theme = Theme::detect(&cc.egui_ctx);
         theme.install(&cc.egui_ctx);
         #[cfg(target_arch = "wasm32")]
@@ -247,6 +248,29 @@ impl RustWarpApp {
                 };
             }
             self.state.apply(&ev);
+            if matches!(ev, rw_core::Event::TargetsUpdate { .. }) {
+                self.asset_selection[AssetKind::Costumes as usize] = self
+                    .state
+                    .editing_target
+                    .as_ref()
+                    .and_then(|id| {
+                        self.state
+                            .targets
+                            .iter()
+                            .find(|t| &t.id == id)
+                            .map(|t| (id.clone(), t.current_costume))
+                    });
+                if self.state.select_last_sound_on_next_update
+                    && let Some(target) = self.state.editing()
+                    && !target.sounds.is_empty()
+                {
+                    let idx = target.sounds.len() - 1;
+                    self.asset_selection[AssetKind::Sounds as usize] =
+                        Some((target.id.clone(), idx));
+                    self.sound.set_selected_index(idx);
+                    self.state.select_last_sound_on_next_update = false;
+                }
+            }
             self.blocks.on_event(&ev);
             self.paint.on_event(&ev);
             self.sound.on_event(&ev);
@@ -610,6 +634,7 @@ impl eframe::App for RustWarpApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.pump_events();
+        rw_theme::text::set_rtl(rw_i18n::is_rtl());
         let viewport_size = ctx.content_rect().size();
         let resized = self
             .last_viewport_size
@@ -775,7 +800,7 @@ impl eframe::App for RustWarpApp {
                             .as_ref()
                             .and_then(|(id, index)| (Some(id) == state.editing_target.as_ref()).then_some(*index))
                             .or_else(|| (kind == AssetKind::Sounds).then(|| self.sound.selected_index()));
-                        let selector_w = asset_list::selector_width(&ctx).min(inner.width());
+                        let selector_w = asset_list::selector_width_for(&ctx, kind, inner.width());
                         let (selector_rect, detail) = if rtl {
                             (
                                 Rect::from_min_max(pos2(inner.right() - selector_w, inner.top()), inner.max),
@@ -870,9 +895,21 @@ impl eframe::App for RustWarpApp {
                 // スプライト一覧 / ステージセレクター
                 let target_wrapper = layout.target_wrapper;
                 if !stage_hidden && target_wrapper.is_positive() {
-                    component_ui(ui, target_wrapper, |ui| {
-                        rw_gui::target_pane::show(ui, state, rt, &theme);
-                    });
+                    let info_size = match layout.display {
+                        DisplaySize::Small => rw_gui::target_pane::SpriteInfoSize::Small,
+                        DisplaySize::Constrained => rw_gui::target_pane::SpriteInfoSize::Constrained,
+                        DisplaySize::Full | DisplaySize::Large => {
+                            rw_gui::target_pane::SpriteInfoSize::Full
+                        }
+                    };
+                    // 選択中ステージの 4px 外側リングがクリップされないよう clip_rect のみ 4px 拡張する。
+                    let mut child = ui.new_child(
+                        UiBuilder::new()
+                            .max_rect(target_wrapper)
+                            .layout(egui::Layout::top_down(Align::Min)),
+                    );
+                    child.set_clip_rect(target_wrapper.expand2(vec2(4.0, 4.0)).intersect(ui.clip_rect()));
+                    rw_gui::target_pane::show(&mut child, state, rt, &theme, info_size);
                 } else {
                     state.block_drop_targets.clear();
                 }
@@ -941,6 +978,7 @@ impl eframe::App for RustWarpApp {
             }
         }
 
+        rw_gui::target_pane::show_drag_layer(&ctx, &theme);
         rw_gui::modals::show(&ctx, state, rt, &theme);
         if !state.player_only
             && let Some((err_kind, more_url)) = state.project_load_error.clone()
@@ -2111,6 +2149,7 @@ impl AddonsPageApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
         rw_i18n::set_locale(rw_i18n::detect_locale());
+        rw_theme::text::set_rtl(rw_i18n::is_rtl());
         let theme = Theme::detect(&cc.egui_ctx);
         theme.install(&cc.egui_ctx);
         Self {

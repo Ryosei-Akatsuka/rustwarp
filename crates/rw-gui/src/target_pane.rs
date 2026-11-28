@@ -46,28 +46,17 @@ mod stage_selector;
 pub(crate) mod thumbnails;
 pub(crate) mod widgets;
 
+pub use sprite_info::SpriteInfoSize;
 pub(crate) use widgets::ContextMenuItem;
+pub use widgets::show_drag_layer;
 
-/// Paint the active costume in the Code panel using the shared thumbnail cache.
-pub fn paint_costume_watermark(ui: &Ui, state: &AppState, panel: Rect) {
-    let Some(target) = state.editing() else {
-        return;
-    };
-    let Some(source) = thumbnails::source(state, &target.id, target.current_costume) else {
-        return;
-    };
-    let image = egui::Image::new(source);
-    let limit = egui::Vec2::splat(48.0);
-    let Ok(egui::load::TexturePoll::Ready { texture }) = image.load_for_size(ui.ctx(), limit)
-    else {
-        return;
-    };
-    let size = texture.size * (48.0 / texture.size.max_elem()).min(1.0);
-    let rect = Rect::from_min_size(panel.right_top() + egui::vec2(-20.0 - size.x, 20.0), size);
-    image.tint(egui::Color32::from_white_alpha(89)).paint_at(ui, rect);
-}
-
-pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
+pub fn show(
+    ui: &mut Ui,
+    state: &mut AppState,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+    info_size: SpriteInfoSize,
+) {
     debug_fill(state);
 
     let full = ui.available_rect_before_wrap();
@@ -94,24 +83,35 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
     }
 
     let rtl = rw_i18n::is_rtl();
+    let stage_on_left = rw_addons::Addons::settings_for(ui.ctx())
+        .is_some_and(|settings| settings.stage_on_left());
+    let stage_first = rtl ^ stage_on_left;
     let stage_w = 72.0;
-    let (selector_rect, stage_rect) = if rtl {
+    let (selector_rect, stage_rect) = if stage_first {
         let stage_rect = Rect::from_min_max(
             content.min,
             Pos2::new(content.left() + stage_w, content.bottom()),
         );
+        let (gap, trailing_margin) = if rtl {
+            (metrics::SPACE / 2.0, metrics::SPACE / 2.0)
+        } else {
+            (metrics::SPACE, 0.0)
+        };
+        let selector_left = (stage_rect.right() + gap).min(content.right());
+        let selector_right = (content.right() - trailing_margin).max(selector_left);
         let selector_rect = Rect::from_min_max(
-            Pos2::new(stage_rect.right() + metrics::SPACE, content.top()),
-            content.right_bottom(),
+            Pos2::new(selector_left, content.top()),
+            Pos2::new(selector_right, content.bottom()),
         );
         (selector_rect, stage_rect)
     } else {
+        let stage_left = (content.right() - stage_w).max(content.left());
         let selector_rect = Rect::from_min_max(
             content.min,
-            Pos2::new(content.right() - stage_w - metrics::SPACE, content.bottom()),
+            Pos2::new((stage_left - metrics::SPACE).max(content.left()), content.bottom()),
         );
         let stage_rect = Rect::from_min_max(
-            Pos2::new(content.right() - stage_w, content.top()),
+            Pos2::new(stage_left, content.top()),
             content.right_bottom(),
         );
         (selector_rect, stage_rect)
@@ -134,6 +134,18 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
         selector_rect.min + egui::vec2(1.0, 1.0),
         Pos2::new(selector_rect.right() - 1.0, selector_rect.bottom() + 1.0),
     );
+    let drop_hovered = !state.modals.any_modal_open()
+        && crate::drop_zones::DropZones::file_drag_hovering(ui.ctx(), selector_rect);
+    let drop_t = crate::drop_zones::DropZones::zone_highlight_factor(
+        ui.ctx(),
+        crate::drop_zones::DropZone::SpriteList,
+        drop_hovered,
+    );
+    let selector_bg = if drop_t > 0.005 {
+        theme.ui_secondary.lerp_to_gamma(theme.drop_highlight, drop_t)
+    } else {
+        theme.ui_secondary
+    };
     painter.rect_filled(
         inner,
         CornerRadius {
@@ -142,14 +154,12 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
             sw: 0,
             se: 0,
         },
-        theme.ui_secondary,
+        selector_bg,
     );
 
-    let info_rect = Rect::from_min_size(
-        inner.min,
-        egui::vec2(inner.width(), sprite_info::HEIGHT.min(inner.height())),
-    );
-    sprite_info::show(ui, info_rect, editing.as_ref(), rt, theme);
+    let info_h = sprite_info::height(ui.ctx(), info_size).min(inner.height());
+    let info_rect = Rect::from_min_size(inner.min, egui::vec2(inner.width(), info_h));
+    sprite_info::show(ui, info_rect, editing.as_ref(), rt, theme, info_size);
 
     let list_rect = Rect::from_min_max(Pos2::new(inner.left(), info_rect.bottom()), inner.max);
     let mut drop_targets = Vec::with_capacity(sprite_indices.len() + 1);
@@ -351,20 +361,32 @@ pub fn show_watermark(ui: &egui::Ui, state: &AppState, panel: egui::Rect) {
         )
     };
     let image = egui::Image::new(source);
-    if let Ok(egui::load::TexturePoll::Ready { texture }) =
-        image.load_for_size(ui.ctx(), bounds.size())
-    {
-        let scale = (bounds.width() / texture.size.x).min(bounds.height() / texture.size.y).min(1.0);
-        let rect = if rtl {
-            egui::Rect::from_min_size(bounds.left_top(), texture.size * scale)
-        } else {
-            egui::Rect::from_min_size(
-                bounds.right_top() - egui::vec2(texture.size.x * scale, 0.0),
-                texture.size * scale,
-            )
-        };
-        egui::Image::new(egui::ImageSource::Texture(texture))
-            .tint(egui::Color32::from_white_alpha(89))
-            .paint_at(ui, rect);
+    match image.load_for_size(ui.ctx(), bounds.size()) {
+        Ok(egui::load::TexturePoll::Ready { texture }) => {
+            let costume = target.costumes.get(target.current_costume);
+            let intrinsic = costume
+                .and_then(|c| c.size)
+                .map(|[w, h]| {
+                    let res = costume.map_or(1.0, |c| c.bitmap_resolution.max(1.0) as f32);
+                    egui::vec2((w as f32 / res).max(1.0), (h as f32 / res).max(1.0))
+                })
+                .unwrap_or(texture.size);
+            let scale = (bounds.width() / intrinsic.x)
+                .min(bounds.height() / intrinsic.y)
+                .min(1.0);
+            let size = intrinsic * scale;
+            let rect = if rtl {
+                egui::Rect::from_min_size(bounds.left_top(), size)
+            } else {
+                egui::Rect::from_min_size(bounds.right_top() - egui::vec2(size.x, 0.0), size)
+            };
+            egui::Image::new(egui::ImageSource::Texture(texture))
+                .tint(egui::Color32::from_white_alpha(89))
+                .paint_at(ui, rect);
+        }
+        Ok(egui::load::TexturePoll::Pending { .. }) => {
+            ui.ctx().request_repaint();
+        }
+        Err(_) => {}
     }
 }

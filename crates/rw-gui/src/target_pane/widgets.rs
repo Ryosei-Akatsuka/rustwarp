@@ -155,23 +155,41 @@ pub fn paint_image_contained(ui: &Ui, rect: Rect, source: ImageSource<'static>) 
 
 /// 指定 `painter` のクリップ領域内で縦横比を保ったまま `rect` に収める。
 pub fn paint_image_contained_in(painter: &Painter, rect: Rect, source: ImageSource<'static>) {
+    paint_image_contained_with_shadow(painter, rect, source, false);
+}
+
+/// 選択・ホバー時の 0 0 2px rgba(0,0,0,0.15) シルエットドロップシャドウ付き描画。
+pub fn paint_image_contained_with_shadow(
+    painter: &Painter,
+    rect: Rect,
+    source: ImageSource<'static>,
+    shadow: bool,
+) {
     let image = egui::Image::new(source);
-    if let Ok(egui::load::TexturePoll::Ready { texture }) =
-        image.load_for_size(painter.ctx(), rect.size())
-    {
-        if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
-            return;
+    match image.load_for_size(painter.ctx(), rect.size()) {
+        Ok(egui::load::TexturePoll::Ready { texture }) => {
+            if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
+                return;
+            }
+            let scale = (rect.width() / texture.size.x)
+                .min(rect.height() / texture.size.y)
+                .min(1.0);
+            let dst = Rect::from_center_size(rect.center(), texture.size * scale);
+            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+            if shadow {
+                painter.image(
+                    texture.id,
+                    dst.expand(1.0),
+                    uv,
+                    Color32::from_rgba_unmultiplied(0, 0, 0, 38),
+                );
+            }
+            painter.image(texture.id, dst, uv, Color32::WHITE);
         }
-        let scale = (rect.width() / texture.size.x)
-            .min(rect.height() / texture.size.y)
-            .min(1.0);
-        let dst = Rect::from_center_size(rect.center(), texture.size * scale);
-        painter.image(
-            texture.id,
-            dst,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        Ok(egui::load::TexturePoll::Pending { .. }) => {
+            painter.ctx().request_repaint();
+        }
+        Err(_) => {}
     }
 }
 
@@ -183,15 +201,19 @@ pub fn paint_icon(ui: &Ui, rect: Rect, source: ImageSource<'static>) {
 /// 指定 `painter` のクリップ領域内で枠にぴったり描く。
 pub fn paint_icon_in(painter: &Painter, rect: Rect, source: ImageSource<'static>) {
     let image = egui::Image::new(source);
-    if let Ok(egui::load::TexturePoll::Ready { texture }) =
-        image.load_for_size(painter.ctx(), rect.size())
-    {
-        painter.image(
-            texture.id,
-            rect,
-            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-            Color32::WHITE,
-        );
+    match image.load_for_size(painter.ctx(), rect.size()) {
+        Ok(egui::load::TexturePoll::Ready { texture }) => {
+            painter.image(
+                texture.id,
+                rect,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        Ok(egui::load::TexturePoll::Pending { .. }) => {
+            painter.ctx().request_repaint();
+        }
+        Err(_) => {}
     }
 }
 
@@ -224,8 +246,17 @@ impl InputStyle {
 pub struct InputEvents {
     /// Enter かフォーカス喪失で確定した文字列。
     pub submitted: Option<String>,
+    pub entered: bool,
+    pub escaped: bool,
     pub focus_gained: bool,
     pub clicked: bool,
+}
+
+#[derive(Clone, Default)]
+struct BufferedState {
+    value: String,
+    dirty: bool,
+    last_display: String,
 }
 
 /// フォーカスが外れるか Enter で `submitted` を返す入力欄。
@@ -243,27 +274,39 @@ pub fn buffered_input(
     disabled: bool,
     theme: &Theme,
 ) -> InputEvents {
-    let had_focus = ui.memory(|m| m.has_focus(id));
-    let mut buffer = ui
-        .data_mut(|d| d.get_temp::<String>(id))
-        .unwrap_or_else(|| display.to_owned());
-    if !had_focus {
-        buffer = if disabled {
-            String::new()
-        } else {
-            display.to_owned()
-        };
+    let currently_focused = ui.memory(|m| m.has_focus(id));
+    let was_focused = ui.memory(|m| m.has_focus(id) || m.had_focus_last_frame(id));
+    let expected_display = if disabled { "" } else { display };
+    let mut state = ui
+        .data_mut(|d| d.get_temp::<BufferedState>(id))
+        .unwrap_or_else(|| BufferedState {
+            value: expected_display.to_owned(),
+            dirty: false,
+            last_display: expected_display.to_owned(),
+        });
+    if !was_focused {
+        if state.last_display != expected_display {
+            if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), id) {
+                edit_state.clear_undoer();
+                egui::TextEdit::store_state(ui.ctx(), id, edit_state);
+            }
+        }
+        state.value = expected_display.to_owned();
+        state.last_display = expected_display.to_owned();
+        state.dirty = false;
     }
 
-    let mut stepped = false;
-    if !disabled
-        && had_focus
-        && let Some(settings) = rw_addons::Addons::settings_for(ui.ctx())
-        && settings.step_number(ui, &mut buffer)
-    {
-        stepped = true;
+    // Escape はバッファを元に戻し、フォーカスを維持する（Reference TurboWarp 準拠）。
+    // TextEdit が Escape を受けてフォーカスを外す前にキーを消費する。
+    let escaped = !disabled
+        && currently_focused
+        && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape));
+    if escaped {
+        state.value = expected_display.to_owned();
+        state.dirty = false;
         if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), id) {
-            let len = buffer.chars().count();
+            edit_state.clear_undoer();
+            let len = state.value.chars().count();
             edit_state
                 .cursor
                 .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(
@@ -274,9 +317,32 @@ pub fn buffered_input(
         ui.ctx().request_repaint();
     }
 
-    let mut input = TextInput::singleline(&mut buffer, theme);
+    let mut stepped = false;
+    if !disabled
+        && currently_focused
+        && !escaped
+        && let Some(settings) = rw_addons::Addons::settings_for(ui.ctx())
+        && settings.step_number(ui, &mut state.value)
+    {
+        stepped = true;
+        state.dirty = true;
+        if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), id) {
+            let len = state.value.chars().count();
+            edit_state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(
+                    len,
+                ))));
+            egui::TextEdit::store_state(ui.ctx(), id, edit_state);
+        }
+        ui.ctx().request_repaint();
+    }
+
+    let mut input = TextInput::singleline(&mut state.value, theme);
     if style.centered {
         input = input.small();
+    } else if rw_i18n::is_rtl() {
+        input = input.right_aligned(true);
     }
     let response = ui.put(
         rect,
@@ -287,6 +353,13 @@ pub fn buffered_input(
             .interactive(!disabled),
     );
 
+    if response.changed() {
+        if state.value.contains(['\r', '\n']) {
+            state.value.retain(|c| c != '\r' && c != '\n');
+        }
+        state.dirty = true;
+    }
+
     // 入力欄の余白（丸い端）をクリックしてもフォーカスする。
     if !disabled
         && ui.rect_contains_pointer(rect)
@@ -296,29 +369,33 @@ pub fn buffered_input(
         response.request_focus();
     }
 
-    let entered = response.has_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-    if entered {
+    let key_enter = ui.input(|i| i.key_pressed(Key::Enter));
+    let entered = !disabled && (response.has_focus() || response.lost_focus()) && key_enter;
+    if entered && response.has_focus() {
         response.surrender_focus();
     }
-    let lost = response.lost_focus() && !entered;
-    let submitted = if !disabled && (entered || lost || stepped) {
-        Some(buffer.clone())
-    } else {
-        None
-    };
-    if submitted.is_some() && !stepped {
-        buffer = if disabled {
-            String::new()
-        } else {
-            display.to_owned()
-        };
+    let blurred = response.lost_focus();
+    let mut submitted = None;
+    if !disabled && !escaped && (entered || blurred || stepped) && state.dirty {
+        submitted = Some(state.value.clone());
+        state.dirty = false;
+        if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), id) {
+            edit_state.clear_undoer();
+            egui::TextEdit::store_state(ui.ctx(), id, edit_state);
+        }
     }
-    ui.data_mut(|d| d.insert_temp(id, buffer));
+    if submitted.is_some() && !stepped {
+        state.value = expected_display.to_owned();
+        state.last_display = state.value.clone();
+    }
+    ui.data_mut(|d| d.insert_temp(id, state));
 
     InputEvents {
         focus_gained: response.gained_focus(),
         clicked: response.clicked(),
         submitted,
+        entered,
+        escaped,
     }
 }
 
@@ -415,22 +492,31 @@ pub fn toggle_buttons(
         if response.hovered() && !disabled {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        if button.selected {
-            let last = i + 1 == buttons.len();
-            painter.rect_filled(
+        let last = i + 1 == buttons.len();
+        let corner_radius = CornerRadius {
+            nw: if i == 0 { 4 } else { 0 },
+            sw: if i == 0 { 4 } else { 0 },
+            ne: if last { 4 } else { 0 },
+            se: if last { 4 } else { 0 },
+        };
+        if !disabled && response.is_pointer_button_down_on() {
+            painter.rect_filled(b.shrink(1.0), corner_radius, looks_transparent(theme));
+        } else if button.selected {
+            painter.rect_filled(b.shrink(1.0), corner_radius, looks_light_transparent(theme));
+        }
+        if !disabled && response.has_focus() {
+            painter.rect_stroke(
                 b.shrink(1.0),
-                CornerRadius {
-                    nw: if i == 0 { 4 } else { 0 },
-                    sw: if i == 0 { 4 } else { 0 },
-                    ne: if last { 4 } else { 0 },
-                    se: if last { 4 } else { 0 },
-                },
-                looks_light_transparent(theme),
+                corner_radius,
+                Stroke::new(1.5, theme.looks_secondary),
+                StrokeKind::Inside,
             );
         }
         let icon_rect = Rect::from_center_size(b.center(), Vec2::splat(icon_size));
         paint_icon(ui, icon_rect, button.icon.clone());
-        if response.clicked() && !disabled {
+        let key_activated = response.has_focus()
+            && ui.input(|input| input.key_pressed(Key::Space) || input.key_pressed(Key::Enter));
+        if (response.clicked() || key_activated) && !disabled {
             clicked = Some(i);
         }
     }
@@ -462,6 +548,17 @@ impl ContextMenuItem {
                 args_json: String::new(),
             },
             local_action: Some(action.into()),
+        }
+    }
+
+    pub fn local_dangerous(
+        label: impl Into<String>,
+        bordered: bool,
+        action: impl Into<String>,
+    ) -> Self {
+        Self {
+            dangerous: true,
+            ..Self::local(label, bordered, action)
         }
     }
 }
@@ -508,6 +605,14 @@ pub fn show_context_menu(
     }
 }
 
+/// ローカルアクション専用のコンテキストメニューを描く（Backpack など Runtime を持たない呼び出し側向け）。
+pub fn show_context_menu_local(ui: &Ui, id: egui::Id, theme: &Theme) -> Option<String> {
+    match show_context_menu_inner(ui, id, theme, None) {
+        Some(MenuResult::Local(action)) => Some(action),
+        _ => None,
+    }
+}
+
 /// 開いていればメニューを描く。通常コマンドは送信し、ローカルアクションはそのまま返す。
 pub fn show_context_menu_ext(
     ui: &Ui,
@@ -515,21 +620,42 @@ pub fn show_context_menu_ext(
     theme: &Theme,
     rt: &mut dyn Runtime,
 ) -> Option<MenuResult> {
+    show_context_menu_inner(ui, id, theme, Some(rt))
+}
+
+fn show_context_menu_inner(
+    ui: &Ui,
+    id: egui::Id,
+    theme: &Theme,
+    rt: Option<&mut dyn Runtime>,
+) -> Option<MenuResult> {
     let menu = ui.data(|d| d.get_temp::<OpenContextMenu>(id))?;
     let ctx = ui.ctx().clone();
     let mut selected: Option<MenuResult> = None;
     let rtl = rw_i18n::is_rtl();
+    // `.context-menu { min-width: 130px; }`, `.sa-folders-contextmenu-item { max-width: 250px; }`.
+    let text_width = menu
+        .items
+        .iter()
+        .map(|item| text::measure(&ctx, &item.label, TextStyle::gui(13.6)).x)
+        .fold(0.0_f32, f32::max);
+    let width = (text_width + 24.0).clamp(130.0, 250.0);
+    let est_height = menu.items.len() as f32 * 32.0 + 10.0;
+    let screen = ctx.content_rect();
+    let clamped_x = menu
+        .pos
+        .x
+        .min((screen.right() - width - 4.0).max(screen.left() + 4.0))
+        .max(screen.left() + 4.0);
+    let clamped_y = if menu.pos.y + est_height + 4.0 > screen.bottom() {
+        (menu.pos.y - est_height - 4.0).max(screen.top() + 4.0)
+    } else {
+        menu.pos.y.max(screen.top() + 4.0)
+    };
     let area = egui::Area::new(id.with("area"))
         .order(egui::Order::Foreground)
-        .fixed_pos(menu.pos)
+        .fixed_pos(Pos2::new(clamped_x.round(), clamped_y.round()))
         .show(&ctx, |ui| {
-            // `.context-menu { min-width: 130px; }`, `.sa-folders-contextmenu-item { max-width: 250px; }`.
-            let text_width = menu
-                .items
-                .iter()
-                .map(|item| text::measure(ui.ctx(), &item.label, TextStyle::gui(13.6)).x)
-                .fold(0.0_f32, f32::max);
-            let width = (text_width + 24.0).clamp(130.0, 250.0);
             ui.set_min_width(width);
             egui::Frame::NONE
                 .fill(theme.ui_white)
@@ -568,7 +694,7 @@ pub fn show_context_menu_ext(
                             ui.painter().rect_filled(rect, 0.0, bg);
                         }
                         let color = if response.hovered() {
-                            theme.ui_white
+                            Color32::WHITE
                         } else {
                             theme.text_primary
                         };
@@ -599,7 +725,7 @@ pub fn show_context_menu_ext(
     let menu_rect = area.response.rect;
     let pass = ctx.cumulative_pass_nr();
     if let Some(result) = selected {
-        if let MenuResult::Command(command) = &result {
+        if let (MenuResult::Command(command), Some(rt)) = (&result, rt) {
             rt.send(command.clone());
         }
         ui.data_mut(|d| d.remove::<OpenContextMenu>(id));
@@ -641,46 +767,147 @@ pub fn draw_tooltip(ui: &Ui, rect: Rect, text: &str, place: TooltipPlace, theme:
         egui::Order::Tooltip,
         egui::Id::unique(("rw_tooltip", rect.left() as i32, rect.top() as i32)),
     ));
-    let layout = text::layout(&ctx, text, TextStyle::gui(12.0).bold(), Overflow::Visible);
-    let padding = Vec2::new(8.0, 5.0);
+    let layout = text::layout(&ctx, text, TextStyle::gui(13.0), Overflow::Visible);
+    let padding = Vec2::new(21.0, 8.0);
     let size = layout.size + padding * 2.0;
-    let arrow = 8.0;
-    let gap = 8.0;
-    let body = match place {
+    let arrow = 8.0_f32;
+    let gap = 10.0_f32;
+    let mut body = match place {
         TooltipPlace::Left => Rect::from_min_size(
-            Pos2::new(
-                rect.left() - gap - arrow - size.x,
-                rect.center().y - size.y / 2.0,
-            ),
+            Pos2::new(rect.left() - gap - size.x, rect.center().y - size.y / 2.0),
             size,
         ),
         TooltipPlace::Right => Rect::from_min_size(
-            Pos2::new(rect.right() + gap + arrow, rect.center().y - size.y / 2.0),
+            Pos2::new(rect.right() + gap, rect.center().y - size.y / 2.0),
             size,
         ),
     };
+    let screen = ctx.content_rect().shrink(4.0);
+    if body.left() < screen.left() {
+        body = body.translate(Vec2::new(screen.left() - body.left(), 0.0));
+    }
+    if body.right() > screen.right() {
+        body = body.translate(Vec2::new(screen.right() - body.right(), 0.0));
+    }
+    if body.top() < screen.top() {
+        body = body.translate(Vec2::new(0.0, screen.top() - body.top()));
+    }
+    if body.bottom() > screen.bottom() {
+        body = body.translate(Vec2::new(0.0, screen.bottom() - body.bottom()));
+    }
     let bg = extensions_primary(theme);
-    painter.rect(
-        body,
-        4.0,
+    let border = Color32::from_black_alpha(26);
+    let shadow = egui::epaint::Shadow {
+        offset: [0, 0],
+        blur: 8,
+        spread: 0,
+        color: Color32::from_black_alpha(64),
+    };
+    painter.add(shadow.as_shape(body, CornerRadius::same(4)));
+
+    // 矢印（端の中央にアンカーした 8x8 の 45 度回転正方形）
+    let arrow_y = rect
+        .center()
+        .y
+        .clamp(body.top() + 8.0, (body.bottom() - 8.0).max(body.top() + 8.0));
+    let center = match place {
+        TooltipPlace::Left => Pos2::new(body.right(), arrow_y),
+        TooltipPlace::Right => Pos2::new(body.left(), arrow_y),
+    };
+    let r = arrow * 0.5 * std::f32::consts::SQRT_2;
+    let diamond = |radius: f32| {
+        vec![
+            Pos2::new(center.x - radius, center.y),
+            Pos2::new(center.x, center.y - radius),
+            Pos2::new(center.x + radius, center.y),
+            Pos2::new(center.x, center.y + radius),
+        ]
+    };
+    painter.add(egui::Shape::convex_polygon(
+        diamond(r),
         bg,
-        Stroke::new(1.0, Color32::from_rgba_unmultiplied(0, 0, 0, 25)),
+        Stroke::new(1.0, border),
+    ));
+    painter.rect(body, 4.0, bg, Stroke::new(1.0, border), StrokeKind::Inside);
+    // 境界線の継ぎ目を隠すため内側のひし形を塗り直す。
+    painter.add(egui::Shape::convex_polygon(
+        diamond((r - 1.0).max(1.0)),
+        bg,
+        Stroke::NONE,
+    ));
+    layout.paint(&painter, body.min + padding, Color32::WHITE);
+}
+
+// ---------------------------------------------------------------------------
+// トップレベル DragLayer（`components/drag-layer/drag-layer.css`）
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+pub struct DragPreview {
+    pub source: Option<ImageSource<'static>>,
+    pub label: String,
+    pub tint: Option<Color32>,
+}
+
+fn drag_preview_id() -> egui::Id {
+    egui::Id::unique("rw-drag-layer-preview")
+}
+
+pub fn set_drag_preview(ctx: &egui::Context, preview: DragPreview) {
+    ctx.data_mut(|d| d.insert_temp(drag_preview_id(), preview));
+}
+
+pub fn clear_drag_preview(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.remove::<DragPreview>(drag_preview_id()));
+}
+
+/// パネルのクリップ外で最前面にドラッグ中のサムネイルを描く。
+pub fn show_drag_layer(ctx: &egui::Context, theme: &Theme) {
+    if !ctx.input(|i| i.pointer.primary_down()) {
+        clear_drag_preview(ctx);
+        return;
+    }
+    let Some(preview) = ctx.data(|d| d.get_temp::<DragPreview>(drag_preview_id())) else {
+        return;
+    };
+    let Some(pos) = ctx.input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
+    else {
+        return;
+    };
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("rw-drag-layer"),
+    ));
+    let card = Rect::from_center_size(pos, Vec2::splat(64.0));
+    let shadow = egui::epaint::Shadow {
+        offset: [5, 5],
+        blur: 5,
+        spread: 0,
+        color: Color32::from_black_alpha(38),
+    };
+    painter.add(shadow.as_shape(card, CornerRadius::same(8)));
+    painter.rect_filled(card, CornerRadius::same(8), theme.ui_white);
+    if let Some(tint) = preview.tint {
+        painter.rect_filled(card, CornerRadius::same(8), tint);
+    }
+    if let Some(source) = preview.source {
+        paint_image_contained_in(&painter, card.shrink(4.0), source);
+    } else if !preview.label.is_empty() {
+        draw_text_truncated(
+            &painter,
+            card.shrink(6.0),
+            &preview.label,
+            10.0,
+            theme.text_primary,
+            false,
+        );
+    }
+    painter.rect_stroke(
+        card,
+        CornerRadius::same(8),
+        Stroke::new(2.0, theme.looks_secondary),
         StrokeKind::Inside,
     );
-    // 矢印（45 度回した四角）
-    let center = match place {
-        TooltipPlace::Left => Pos2::new(body.right() + arrow / 2.0, body.center().y),
-        TooltipPlace::Right => Pos2::new(body.left() - arrow / 2.0, body.center().y),
-    };
-    let mut square = Vec::with_capacity(4);
-    let r = arrow / 2.0 * std::f32::consts::SQRT_2;
-    // 単純なひし形で近似する。
-    square.push(Pos2::new(center.x - r * 0.7, center.y));
-    square.push(Pos2::new(center.x, center.y - r * 0.7));
-    square.push(Pos2::new(center.x + r * 0.7, center.y));
-    square.push(Pos2::new(center.x, center.y + r * 0.7));
-    painter.add(egui::Shape::convex_polygon(square, bg, Stroke::NONE));
-    layout.paint(&painter, body.min + padding, theme.ui_white);
 }
 
 // ---------------------------------------------------------------------------

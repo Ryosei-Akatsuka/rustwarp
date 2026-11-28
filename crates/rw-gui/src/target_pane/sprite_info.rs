@@ -4,23 +4,33 @@
 //! 回転スタイルのボタン。入力欄は scratch-gui の `BufferedInput` と同じく
 //! Enter / フォーカス喪失で `postSpriteInfo` / `renameSprite` を送る。
 
-use egui::{Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
+use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, Vec2};
 use rw_bridge::Runtime;
 use rw_core::Target;
-use rw_theme::Theme;
+use rw_theme::{
+    Theme,
+    text::{self, TextStyle},
+};
 
 use super::widgets::{
     self, InputStyle, TOGGLE_SIZE, ToggleButton, black_transparent, buffered_input, draw_label,
-    grayscale, json_string, label_width, looks_transparent, raw, rounded, toggle_buttons,
+    draw_text, grayscale, json_string, label_width, looks_transparent, raw, rounded,
+    toggle_buttons,
 };
 
 const PADDING: f32 = 12.0;
 const ROW_GAP: f32 = 8.0;
 const ICON_WRAPPER: f32 = 34.0;
 const LABEL_GAP: f32 = 8.0;
+const LABEL_ABOVE_GAP: f32 = 4.0;
 
-/// スプライト情報の高さ（padding 12 + row 34 + gap 8 + row 34 + padding 12 + border 1）。
-pub const HEIGHT: f32 = 101.0;
+/// ステージの表示サイズに応じた SpriteInfo のレイアウト種別。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpriteInfoSize {
+    Small,
+    Constrained,
+    Full,
+}
 
 const ALL_AROUND: &str = "all around";
 const LEFT_RIGHT: &str = "left-right";
@@ -33,7 +43,61 @@ struct PopoverState {
     live_direction: Option<f64>,
 }
 
-pub fn show(ui: &mut Ui, rect: Rect, target: Option<&Target>, rt: &mut dyn Runtime, theme: &Theme) {
+/// `reference/scratch-gui/src/lib/locale-utils.js:6-18` のワイドロケール一覧。
+fn is_wide_locale() -> bool {
+    let code = rw_i18n::locale_code();
+    matches!(
+        code.to_ascii_lowercase().as_str(),
+        "ab" | "ca" | "de" | "el" | "it" | "ja" | "ja-hira" | "ko" | "hu" | "ru" | "vi"
+    )
+}
+
+fn label_height(ctx: &egui::Context) -> f32 {
+    text::measure(ctx, "Mg", TextStyle::gui(10.0).bold())
+        .y
+        .ceil()
+}
+
+fn row_heights(ctx: &egui::Context, info_size: SpriteInfoSize) -> (f32, f32) {
+    let label_above = is_wide_locale() && info_size != SpriteInfoSize::Small;
+    match info_size {
+        SpriteInfoSize::Small => (32.0, 32.0),
+        SpriteInfoSize::Constrained => {
+            if label_above {
+                let lh = label_height(ctx);
+                (lh + LABEL_ABOVE_GAP + 32.0, lh + LABEL_ABOVE_GAP + 34.0)
+            } else {
+                (32.0, 34.0)
+            }
+        }
+        SpriteInfoSize::Full => {
+            if label_above {
+                let lh = label_height(ctx);
+                (
+                    (lh + LABEL_ABOVE_GAP + 32.0).max(34.0),
+                    lh + LABEL_ABOVE_GAP + 34.0,
+                )
+            } else {
+                (34.0, 34.0)
+            }
+        }
+    }
+}
+
+/// スプライト情報カードの動的高さ（padding 12×2 + row1 + gap 8 + row2 + border 1）。
+pub fn height(ctx: &egui::Context, info_size: SpriteInfoSize) -> f32 {
+    let (r1, r2) = row_heights(ctx, info_size);
+    PADDING * 2.0 + r1 + ROW_GAP + r2 + 1.0
+}
+
+pub fn show(
+    ui: &mut Ui,
+    rect: Rect,
+    target: Option<&Target>,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+    info_size: SpriteInfoSize,
+) {
     let painter = ui.painter().with_clip_rect(rect);
 
     // 背景: 上だけ角丸、下に 1px の境界線。
@@ -62,10 +126,11 @@ pub fn show(ui: &mut Ui, rect: Rect, target: Option<&Target>, rt: &mut dyn Runti
     if content.width() <= 0.0 {
         return;
     }
-    let row1 = Rect::from_min_size(content.min, Vec2::new(content.width(), 34.0));
+    let (row1_h, row2_h) = row_heights(ui.ctx(), info_size);
+    let row1 = Rect::from_min_size(content.min, Vec2::new(content.width(), row1_h));
     let row2 = Rect::from_min_size(
         Pos2::new(content.left(), row1.bottom() + ROW_GAP),
-        Vec2::new(content.width(), 34.0),
+        Vec2::new(content.width(), row2_h),
     );
 
     let disabled = target.is_none();
@@ -85,16 +150,48 @@ pub fn show(ui: &mut Ui, rect: Rect, target: Option<&Target>, rt: &mut dyn Runti
             }
         }
     }
-    row_primary(ui, row1, target, disabled, id, rt, theme);
-    row_secondary(ui, row2, target, disabled, id, rt, theme);
+
+    if info_size == SpriteInfoSize::Small {
+        show_small(ui, row1, row2, target, disabled, id, rt, theme);
+        return;
+    }
+
+    let label_above = is_wide_locale();
+    let show_xy_icons = info_size == SpriteInfoSize::Full;
+    let show_visibility_label = info_size == SpriteInfoSize::Full;
+
+    row_primary(
+        ui,
+        row1,
+        target,
+        disabled,
+        id,
+        rt,
+        theme,
+        show_xy_icons,
+        label_above,
+    );
+    row_secondary(
+        ui,
+        row2,
+        target,
+        disabled,
+        id,
+        rt,
+        theme,
+        show_visibility_label,
+        label_above,
+    );
 
     // 向きのポップオーバー（スプライト情報の外側に描くので、最後に描く）。
     popover(ui, target, disabled, theme, rt);
 }
 
-fn row_primary(
+#[allow(clippy::too_many_arguments)]
+fn show_small(
     ui: &mut Ui,
-    row: Rect,
+    row1: Rect,
+    row2: Rect,
     target: Option<&Target>,
     disabled: bool,
     id: &str,
@@ -102,50 +199,63 @@ fn row_primary(
     theme: &Theme,
 ) {
     let rtl = rw_i18n::is_rtl();
-    let painter = ui.painter().with_clip_rect(row);
-    let name_label = rw_i18n::t("gui.SpriteInfo.sprite", "Sprite");
-    let name_label_w = label_width(ui, &name_label, false);
-    let x_icon_w = ICON_WRAPPER;
-    let x_label_w = label_width(ui, "x", false) + LABEL_GAP;
-    let y_icon_w = ICON_WRAPPER;
-    let y_label_w = label_width(ui, "y", false) + LABEL_GAP;
-    let x_group_w = x_icon_w + x_label_w + InputStyle::SMALL.width;
-    let y_group_w = y_icon_w + y_label_w + InputStyle::SMALL.width;
-    let name_group_w = name_label_w + LABEL_GAP + InputStyle::NORMAL.width;
-    let total = name_group_w + x_group_w + y_group_w;
-    let gap = ((row.width() - total) / 2.0).max(0.0);
-
-    // 名前
+    let name_w = InputStyle::NORMAL.width.min(row1.width());
     let name_rect = if rtl {
-        draw_label(
-            &painter,
-            row.right(),
-            row.center().y,
-            &name_label,
-            theme,
-            false,
-        );
         Rect::from_min_size(
-            Pos2::new(
-                row.right() - name_label_w - LABEL_GAP - InputStyle::NORMAL.width,
-                row.center().y - 16.0,
-            ),
-            Vec2::new(InputStyle::NORMAL.width, 32.0),
+            Pos2::new(row1.right() - name_w, row1.top()),
+            Vec2::new(name_w, 32.0),
         )
     } else {
-        draw_label(
-            &painter,
-            row.left() + name_label_w,
-            row.center().y,
-            &name_label,
-            theme,
-            false,
-        );
-        Rect::from_min_size(
-            Pos2::new(row.left() + name_label_w + LABEL_GAP, row.center().y - 16.0),
-            Vec2::new(InputStyle::NORMAL.width, 32.0),
-        )
+        Rect::from_min_size(row1.min, Vec2::new(name_w, 32.0))
     };
+    sprite_name_input(ui, name_rect, target, disabled, id, rt, theme);
+
+    let painter = ui.painter().with_clip_rect(row2);
+    let x_label_w = label_width(ui, "x", false) + LABEL_GAP;
+    let y_label_w = label_width(ui, "y", false) + LABEL_GAP;
+    let x_group_w = x_label_w + InputStyle::SMALL.width;
+    let y_group_w = y_label_w + InputStyle::SMALL.width;
+
+    let (x_left, y_left) = if rtl {
+        (row2.right() - x_group_w, row2.left())
+    } else {
+        (row2.left(), row2.right() - y_group_w)
+    };
+    position_field(
+        ui,
+        &painter,
+        Rect::from_min_size(Pos2::new(x_left, row2.top()), Vec2::new(x_group_w, 32.0)),
+        None,
+        "x",
+        target.map(|t| t.x).unwrap_or(0.0),
+        disabled,
+        ("sprite_x", id),
+        rt,
+        theme,
+    );
+    position_field(
+        ui,
+        &painter,
+        Rect::from_min_size(Pos2::new(y_left, row2.top()), Vec2::new(y_group_w, 32.0)),
+        None,
+        "y",
+        target.map(|t| t.y).unwrap_or(0.0),
+        disabled,
+        ("sprite_y", id),
+        rt,
+        theme,
+    );
+}
+
+fn sprite_name_input(
+    ui: &mut Ui,
+    name_rect: Rect,
+    target: Option<&Target>,
+    disabled: bool,
+    id: &str,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+) {
     let folders_enabled = rw_addons::Addons::settings_for(ui.ctx())
         .as_deref()
         .is_some_and(|settings| settings.enabled("folders"));
@@ -187,18 +297,138 @@ fn row_primary(
             ));
         }
     }
+}
 
-    // x / y（ステージが small 以外のときアイコン付き）
+fn draw_above_label(
+    painter: &egui::Painter,
+    input_rect: Rect,
+    text: &str,
+    theme: &Theme,
+    secondary: bool,
+    rtl: bool,
+) {
+    let color = if secondary {
+        Color32::from_rgba_unmultiplied(
+            theme.text_primary.r(),
+            theme.text_primary.g(),
+            theme.text_primary.b(),
+            204,
+        )
+    } else {
+        theme.text_primary
+    };
+    let (pos, align) = if rtl {
+        (
+            Pos2::new(input_rect.right(), input_rect.top() - LABEL_ABOVE_GAP),
+            Align2::RIGHT_BOTTOM,
+        )
+    } else {
+        (
+            Pos2::new(input_rect.left(), input_rect.top() - LABEL_ABOVE_GAP),
+            Align2::LEFT_BOTTOM,
+        )
+    };
+    draw_text(painter, pos, align, text, 10.0, color, !secondary);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn row_primary(
+    ui: &mut Ui,
+    row: Rect,
+    target: Option<&Target>,
+    disabled: bool,
+    id: &str,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+    show_xy_icons: bool,
+    label_above: bool,
+) {
+    let rtl = rw_i18n::is_rtl();
+    let painter = ui.painter().with_clip_rect(row);
+    let name_label = rw_i18n::t("gui.SpriteInfo.sprite", "Sprite");
+    let name_label_w = label_width(ui, &name_label, false);
+    let icon_w = if show_xy_icons { ICON_WRAPPER } else { 0.0 };
+    let x_label_w = label_width(ui, "x", false) + LABEL_GAP;
+    let y_label_w = label_width(ui, "y", false) + LABEL_GAP;
+    let x_group_w = icon_w + x_label_w + InputStyle::SMALL.width;
+    let y_group_w = icon_w + y_label_w + InputStyle::SMALL.width;
+
+    let name_input_w = if label_above {
+        let avail = (row.width() - x_group_w - y_group_w - 8.0).max(48.0);
+        InputStyle::NORMAL.width.min(avail)
+    } else {
+        let avail = (row.width() - name_label_w - LABEL_GAP - x_group_w - y_group_w - 8.0)
+            .max(48.0);
+        InputStyle::NORMAL.width.min(avail)
+    };
+    let name_group_w = if label_above {
+        name_input_w.max(name_label_w)
+    } else {
+        name_label_w + LABEL_GAP + name_input_w
+    };
+    let total = name_group_w + x_group_w + y_group_w;
+    let gap = ((row.width() - total) / 2.0).max(0.0);
+
+    // 名前
+    let name_rect = if label_above {
+        let field = if rtl {
+            Rect::from_min_size(
+                Pos2::new(row.right() - name_input_w, row.bottom() - 32.0),
+                Vec2::new(name_input_w, 32.0),
+            )
+        } else {
+            Rect::from_min_size(
+                Pos2::new(row.left(), row.bottom() - 32.0),
+                Vec2::new(name_input_w, 32.0),
+            )
+        };
+        draw_above_label(&painter, field, &name_label, theme, false, rtl);
+        field
+    } else if rtl {
+        draw_label(
+            &painter,
+            row.right(),
+            row.center().y,
+            &name_label,
+            theme,
+            false,
+        );
+        Rect::from_min_size(
+            Pos2::new(
+                row.right() - name_label_w - LABEL_GAP - name_input_w,
+                row.center().y - 16.0,
+            ),
+            Vec2::new(name_input_w, 32.0),
+        )
+    } else {
+        draw_label(
+            &painter,
+            row.left() + name_label_w,
+            row.center().y,
+            &name_label,
+            theme,
+            false,
+        );
+        Rect::from_min_size(
+            Pos2::new(row.left() + name_label_w + LABEL_GAP, row.center().y - 16.0),
+            Vec2::new(name_input_w, 32.0),
+        )
+    };
+    sprite_name_input(ui, name_rect, target, disabled, id, rt, theme);
+
+    // x / y（Full のときアイコン付き、Constrained のときアイコン無し）
     let (x_left, y_left) = if rtl {
         (row.right() - name_group_w - gap - x_group_w, row.left())
     } else {
         (row.left() + name_group_w + gap, row.right() - y_group_w)
     };
+    let pos_h = if show_xy_icons { 34.0 } else { 32.0 };
+    let pos_top = row.center().y - pos_h * 0.5;
     position_field(
         ui,
         &painter,
-        Rect::from_min_size(Pos2::new(x_left, row.top()), Vec2::new(x_group_w, 34.0)),
-        "icon--x.svg",
+        Rect::from_min_size(Pos2::new(x_left, pos_top), Vec2::new(x_group_w, pos_h)),
+        show_xy_icons.then_some("icon--x.svg"),
         "x",
         target.map(|t| t.x).unwrap_or(0.0),
         disabled,
@@ -209,8 +439,8 @@ fn row_primary(
     position_field(
         ui,
         &painter,
-        Rect::from_min_size(Pos2::new(y_left, row.top()), Vec2::new(y_group_w, 34.0)),
-        "icon--y.svg",
+        Rect::from_min_size(Pos2::new(y_left, pos_top), Vec2::new(y_group_w, pos_h)),
+        show_xy_icons.then_some("icon--y.svg"),
         "y",
         target.map(|t| t.y).unwrap_or(0.0),
         disabled,
@@ -225,7 +455,7 @@ fn position_field(
     ui: &mut Ui,
     painter: &egui::Painter,
     rect: Rect,
-    icon_path: &'static str,
+    icon_path: Option<&'static str>,
     label: &str,
     value: f64,
     disabled: bool,
@@ -235,13 +465,16 @@ fn position_field(
 ) {
     let rtl = rw_i18n::is_rtl();
     let label_w = label_width(ui, label, false);
+    let icon_w = if icon_path.is_some() { ICON_WRAPPER } else { 0.0 };
     // `.icon-wrapper` 34x34 + 8px パディング、アイコンは 18x18。
     let (icon_box, label_right, field) = if rtl {
-        let icon_box = Rect::from_min_size(
-            Pos2::new(rect.right() - ICON_WRAPPER, rect.top()),
-            Vec2::splat(ICON_WRAPPER),
-        );
-        let label_right = icon_box.left();
+        let icon_box = icon_path.map(|_| {
+            Rect::from_min_size(
+                Pos2::new(rect.right() - ICON_WRAPPER, rect.top()),
+                Vec2::splat(ICON_WRAPPER),
+            )
+        });
+        let label_right = rect.right() - icon_w;
         let field = Rect::from_min_size(
             Pos2::new(
                 label_right - label_w - LABEL_GAP - InputStyle::SMALL.width,
@@ -251,26 +484,28 @@ fn position_field(
         );
         (icon_box, label_right, field)
     } else {
-        let icon_box = Rect::from_min_size(rect.min, Vec2::splat(ICON_WRAPPER));
-        let label_right = icon_box.right() + label_w;
+        let icon_box = icon_path.map(|_| Rect::from_min_size(rect.min, Vec2::splat(ICON_WRAPPER)));
+        let label_right = rect.left() + icon_w + label_w;
         let field = Rect::from_min_size(
             Pos2::new(label_right + LABEL_GAP, rect.center().y - 16.0),
             Vec2::new(InputStyle::SMALL.width, 32.0),
         );
         (icon_box, label_right, field)
     };
-    let icon_rect = Rect::from_center_size(icon_box.center(), Vec2::splat(18.0));
-    match icon_path {
-        "icon--x.svg" => widgets::paint_icon(
-            ui,
-            icon_rect,
-            rw_theme::gui_asset!("components/sprite-info/icon--x.svg"),
-        ),
-        _ => widgets::paint_icon(
-            ui,
-            icon_rect,
-            rw_theme::gui_asset!("components/sprite-info/icon--y.svg"),
-        ),
+    if let (Some(icon_path), Some(icon_box)) = (icon_path, icon_box) {
+        let icon_rect = Rect::from_center_size(icon_box.center(), Vec2::splat(18.0));
+        match icon_path {
+            "icon--x.svg" => widgets::paint_icon(
+                ui,
+                icon_rect,
+                rw_theme::gui_asset!("components/sprite-info/icon--x.svg"),
+            ),
+            _ => widgets::paint_icon(
+                ui,
+                icon_rect,
+                rw_theme::gui_asset!("components/sprite-info/icon--y.svg"),
+            ),
+        }
     }
     draw_label(painter, label_right, rect.center().y, label, theme, false);
     let events = buffered_input(
@@ -289,11 +524,13 @@ fn position_field(
     );
     if let Some(text) = events.submitted
         && let Ok(v) = text.trim().parse::<f64>()
+        && v.is_finite()
     {
         rt.send(raw("postSpriteInfo", format!("{{\"{}\":{}}}", label, v)));
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn row_secondary(
     ui: &mut Ui,
     row: Rect,
@@ -302,6 +539,8 @@ fn row_secondary(
     id: &str,
     rt: &mut dyn Runtime,
     theme: &Theme,
+    show_visibility_label: bool,
+    label_above: bool,
 ) {
     let rtl = rw_i18n::is_rtl();
     let painter = ui.painter().with_clip_rect(row);
@@ -310,26 +549,78 @@ fn row_secondary(
     let size_label = rw_i18n::t("gui.SpriteInfo.size", "Size");
     let direction_label = rw_i18n::t("gui.SpriteInfo.direction", "Direction");
 
-    let show_lw = label_width(ui, &show_label, true);
+    let show_lw = if show_visibility_label {
+        label_width(ui, &show_label, true)
+    } else {
+        0.0
+    };
     let size_lw = label_width(ui, &size_label, true);
     let dir_lw = label_width(ui, &direction_label, true);
 
     let toggle_w = TOGGLE_SIZE * 2.0;
-    let show_w = show_lw + LABEL_GAP + toggle_w;
-    let size_w = size_lw + LABEL_GAP + InputStyle::LARGER.width;
-    let direction_w = dir_lw + LABEL_GAP + InputStyle::LARGER.width;
+    let show_w = if !show_visibility_label {
+        toggle_w
+    } else if label_above {
+        toggle_w.max(show_lw)
+    } else {
+        show_lw + LABEL_GAP + toggle_w
+    };
+    let size_w = if label_above {
+        InputStyle::LARGER.width.max(size_lw)
+    } else {
+        size_lw + LABEL_GAP + InputStyle::LARGER.width
+    };
+    let direction_w = if label_above {
+        InputStyle::LARGER.width.max(dir_lw)
+    } else {
+        dir_lw + LABEL_GAP + InputStyle::LARGER.width
+    };
     let total = show_w + size_w + direction_w;
     let gap = ((row.width() - total) / 2.0).max(0.0);
 
+    let toggle_top = if label_above {
+        row.bottom() - TOGGLE_SIZE
+    } else {
+        row.center().y - TOGGLE_SIZE * 0.5
+    };
+    let input_top = if label_above {
+        row.bottom() - 33.0
+    } else {
+        row.center().y - 16.0
+    };
+
     // 表示 / 非表示
-    let toggles = if rtl {
+    let toggles = if !show_visibility_label {
+        if rtl {
+            Rect::from_min_size(
+                Pos2::new(row.right() - toggle_w, toggle_top),
+                Vec2::new(toggle_w, TOGGLE_SIZE),
+            )
+        } else {
+            Rect::from_min_size(
+                Pos2::new(row.left(), toggle_top),
+                Vec2::new(toggle_w, TOGGLE_SIZE),
+            )
+        }
+    } else if label_above {
+        let toggles = if rtl {
+            Rect::from_min_size(
+                Pos2::new(row.right() - toggle_w, toggle_top),
+                Vec2::new(toggle_w, TOGGLE_SIZE),
+            )
+        } else {
+            Rect::from_min_size(
+                Pos2::new(row.left(), toggle_top),
+                Vec2::new(toggle_w, TOGGLE_SIZE),
+            )
+        };
+        draw_above_label(&painter, toggles, &show_label, theme, true, rtl);
+        toggles
+    } else if rtl {
         let show_right = row.right();
         draw_label(&painter, show_right, row.center().y, &show_label, theme, true);
         Rect::from_min_size(
-            Pos2::new(
-                show_right - show_lw - LABEL_GAP - toggle_w,
-                row.center().y - 17.0,
-            ),
+            Pos2::new(show_right - show_lw - LABEL_GAP - toggle_w, toggle_top),
             Vec2::new(toggle_w, TOGGLE_SIZE),
         )
     } else {
@@ -343,7 +634,7 @@ fn row_secondary(
             true,
         );
         Rect::from_min_size(
-            Pos2::new(show_x + show_lw + LABEL_GAP, row.center().y - 17.0),
+            Pos2::new(show_x + show_lw + LABEL_GAP, toggle_top),
             Vec2::new(toggle_w, TOGGLE_SIZE),
         )
     };
@@ -390,13 +681,29 @@ fn row_secondary(
     }
 
     // サイズ
-    let size_field = if rtl {
+    let size_field = if label_above {
+        let field = if rtl {
+            let size_right = row.right() - show_w - gap;
+            Rect::from_min_size(
+                Pos2::new(size_right - InputStyle::LARGER.width, input_top),
+                Vec2::new(InputStyle::LARGER.width, 32.0),
+            )
+        } else {
+            let size_x = row.left() + show_w + gap;
+            Rect::from_min_size(
+                Pos2::new(size_x, input_top),
+                Vec2::new(InputStyle::LARGER.width, 32.0),
+            )
+        };
+        draw_above_label(&painter, field, &size_label, theme, true, rtl);
+        field
+    } else if rtl {
         let size_right = row.right() - show_w - gap;
         draw_label(&painter, size_right, row.center().y, &size_label, theme, true);
         Rect::from_min_size(
             Pos2::new(
                 size_right - size_lw - LABEL_GAP - InputStyle::LARGER.width,
-                row.center().y - 16.0,
+                input_top,
             ),
             Vec2::new(InputStyle::LARGER.width, 32.0),
         )
@@ -411,7 +718,7 @@ fn row_secondary(
             true,
         );
         Rect::from_min_size(
-            Pos2::new(size_x + size_lw + LABEL_GAP, row.center().y - 16.0),
+            Pos2::new(size_x + size_lw + LABEL_GAP, input_top),
             Vec2::new(InputStyle::LARGER.width, 32.0),
         )
     };
@@ -432,12 +739,27 @@ fn row_secondary(
     );
     if let Some(text) = events.submitted
         && let Ok(v) = text.trim().parse::<f64>()
+        && v.is_finite()
     {
         rt.send(raw("postSpriteInfo", format!("{{\"size\":{v}}}")));
     }
 
     // 向き
-    let direction_field = if rtl {
+    let direction_field = if label_above {
+        let field = if rtl {
+            Rect::from_min_size(
+                Pos2::new(row.left(), input_top),
+                Vec2::new(InputStyle::LARGER.width, 32.0),
+            )
+        } else {
+            Rect::from_min_size(
+                Pos2::new(row.right() - InputStyle::LARGER.width, input_top),
+                Vec2::new(InputStyle::LARGER.width, 32.0),
+            )
+        };
+        draw_above_label(&painter, field, &direction_label, theme, true, rtl);
+        field
+    } else if rtl {
         let direction_right = row.left() + direction_w;
         draw_label(
             &painter,
@@ -448,7 +770,7 @@ fn row_secondary(
             true,
         );
         Rect::from_min_size(
-            Pos2::new(row.left(), row.center().y - 16.0),
+            Pos2::new(row.left(), input_top),
             Vec2::new(InputStyle::LARGER.width, 32.0),
         )
     } else {
@@ -462,7 +784,7 @@ fn row_secondary(
             true,
         );
         Rect::from_min_size(
-            Pos2::new(direction_x + dir_lw + LABEL_GAP, row.center().y - 16.0),
+            Pos2::new(direction_x + dir_lw + LABEL_GAP, input_top),
             Vec2::new(InputStyle::LARGER.width, 32.0),
         )
     };
@@ -484,10 +806,18 @@ fn row_secondary(
     );
     if let Some(text) = events.submitted
         && let Ok(v) = text.trim().parse::<f64>()
+        && v.is_finite()
     {
         rt.send(raw("postSpriteInfo", format!("{{\"direction\":{v}}}")));
     }
-    if (events.focus_gained || events.clicked) && !disabled {
+    if events.entered || events.escaped {
+        if let Some(mut state) = ui.data_mut(|d| d.get_temp::<PopoverState>(popover_id)) {
+            state.open = false;
+            state.drag_offset = None;
+            state.live_direction = None;
+            ui.data_mut(|d| d.insert_temp(popover_id, state));
+        }
+    } else if (events.focus_gained || events.clicked) && !disabled {
         let mut state = ui
             .data_mut(|d| d.get_temp::<PopoverState>(popover_id))
             .unwrap_or_default();
@@ -628,7 +958,7 @@ fn popover(
     if ctx.input(|i| i.pointer.any_click()) && !inside {
         close = true;
     }
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)) {
         close = true;
     }
     if close {
@@ -733,7 +1063,11 @@ fn load_texture(ui: &Ui, source: egui::ImageSource<'static>) -> Option<egui::loa
     let image = egui::Image::new(source);
     match image.load_for_size(ui.ctx(), Vec2::splat(40.0)) {
         Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture),
-        _ => None,
+        Ok(egui::load::TexturePoll::Pending { .. }) => {
+            ui.ctx().request_repaint();
+            None
+        }
+        Err(_) => None,
     }
 }
 

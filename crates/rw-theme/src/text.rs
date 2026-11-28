@@ -17,9 +17,23 @@
 //! # }).drop_without_applying_deltas();
 //! ```
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use egui::{
     Align2, Color32, Context, Painter, Pos2, Response, Sense, Ui, Vec2, Widget, pos2, vec2,
 };
+
+static RTL: AtomicBool = AtomicBool::new(false);
+
+/// Set the current UI text direction (`true` for RTL locales such as Arabic/Hebrew).
+pub fn set_rtl(rtl: bool) {
+    RTL.store(rtl, Ordering::Relaxed);
+}
+
+/// Whether the current UI text direction is right-to-left.
+pub fn is_rtl() -> bool {
+    RTL.load(Ordering::Relaxed)
+}
 use unicode_linebreak::{BreakOpportunity, linebreaks};
 use unicode_segmentation::UnicodeSegmentation as _;
 

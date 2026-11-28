@@ -2,7 +2,10 @@
 //!
 //! ステージ（背景）のタイル。背景サムネイル、背景数、「背景を選ぶ」ボタン。
 
-use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{
+    Align2, Color32, CornerRadius, DragAndDrop, PointerButton, Pos2, Rect, Sense, Stroke,
+    StrokeKind, Ui, Vec2,
+};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command};
 use rw_theme::Theme;
@@ -22,10 +25,17 @@ pub fn show(
 ) {
     let id = ui.make_persistent_id("stage_selector");
     let response = ui.interact(rect, id, Sense::click());
-    let hovered = response.hovered();
+    let hovered = response.hovered() || ui.rect_contains_pointer(rect);
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
+
+    let dragging_asset = DragAndDrop::payload::<crate::backpack::AssetSource>(ui.ctx());
+    let asset_drop_hover = dragging_asset.is_some()
+        && ui
+            .ctx()
+            .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
+            .is_some_and(|p| rect.contains(p));
 
     // 選択リング（box-shadow 0 0 0 4px）
     if selected {
@@ -41,7 +51,7 @@ pub fn show(
         );
     }
 
-    let border = if selected || hovered {
+    let border = if selected || hovered || asset_drop_hover {
         theme.looks_secondary
     } else {
         theme.ui_black_transparent
@@ -90,14 +100,13 @@ pub fn show(
         ],
         Stroke::new(1.0, theme.ui_black_transparent),
     );
-    draw_text(
+    widgets::draw_text_truncated(
         &painter,
-        header.center(),
-        Align2::CENTER_CENTER,
+        header.shrink2(Vec2::new(2.0, 0.0)),
         &rw_i18n::t("gui.stageSelector.stage", "Stage"),
         10.0,
         if selected {
-            theme.ui_white
+            Color32::WHITE
         } else {
             theme.text_primary
         },
@@ -124,12 +133,24 @@ pub fn show(
         Stroke::new(1.0, theme.ui_black_transparent),
         StrokeKind::Inside,
     );
+    // `inset 0 0 4px rgba(0, 0, 0, 0.15)` (`stage-selector.css:92`)
+    for (inset, alpha) in [(1.0_f32, 38_u8), (2.0, 20), (3.0, 10)] {
+        painter.rect_stroke(
+            thumb_box.shrink(inset),
+            (4.0 - inset).max(1.0),
+            Stroke::new(1.0, Color32::from_black_alpha(alpha)),
+            StrokeKind::Inside,
+        );
+    }
     y = thumb_box.bottom() + 12.0;
 
-    draw_text(
+    let backdrops_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 2.0, y),
+        Vec2::new((rect.width() - 4.0).max(1.0), 12.0),
+    );
+    widgets::draw_text_truncated(
         &painter,
-        Pos2::new(rect.center().x, y),
-        Align2::CENTER_TOP,
+        backdrops_rect,
         &rw_i18n::t("gui.stageSelector.backdrops", "Backdrops"),
         9.6,
         theme.text_primary,
@@ -212,6 +233,49 @@ pub fn show(
                 Stroke::new(2.0, theme.looks_secondary),
                 StrokeKind::Outside,
             );
+        }
+    }
+
+    if asset_drop_hover {
+        painter.rect_filled(
+            rect,
+            CornerRadius {
+                nw: radius as u8,
+                ne: radius as u8,
+                sw: 0,
+                se: 0,
+            },
+            theme.drop_highlight.gamma_multiply(0.35),
+        );
+        ui.painter().rect_stroke(
+            rect.expand(1.0),
+            CornerRadius {
+                nw: (radius + 1.0) as u8,
+                ne: (radius + 1.0) as u8,
+                sw: 0,
+                se: 0,
+            },
+            Stroke::new(2.0, theme.looks_secondary),
+            StrokeKind::Outside,
+        );
+        if ui.ctx().input(|i| i.pointer.button_released(PointerButton::Primary))
+            && let Some(asset) = dragging_asset
+            && let Some(stage_id) = stage_id.as_deref()
+        {
+            let method = match asset.kind {
+                crate::backpack::Kind::Costume => Some("shareCostumeToTarget"),
+                crate::backpack::Kind::Sound => Some("shareSoundToTarget"),
+                _ => None,
+            };
+            if let Some(method) = method {
+                rt.send(raw(
+                    method,
+                    serde_json::json!([asset.index, stage_id]).to_string(),
+                ));
+                DragAndDrop::clear_payload(ui.ctx());
+                widgets::clear_drag_preview(ui.ctx());
+                ui.ctx().request_repaint();
+            }
         }
     }
 
