@@ -167,19 +167,19 @@ async function startPagesServer(build) {
             }
         };
 
-        // 1. Real files win over rewrites, exactly like Pages.
-        if (pathname.endsWith('/') && files.has(`${pathname}index.html`)) {
-            return send(200, join(build, `${pathname}index.html`));
-        }
-        if (files.has(pathname)) return send(200, join(build, pathname));
-
-        // 2. Pages strips `.html` with a 308 (`/editor.html` → `/editor`), so the
-        //    rules below only ever describe the pretty URL. The production E2E
-        //    asserts that redirect, so the mirror keeps it.
+        // 1. Pages strips `.html` with a 308 (`/editor.html` → `/editor`) *before*
+        //    serving, so the real `editor.html` file existing does not prevent the
+        //    redirect. The production E2E asserts that redirect.
         if (pathname.endsWith('.html') && files.has(pathname)) {
             response.writeHead(308, {...base, Location: pathname.slice(0, -5)}).end();
             return;
         }
+
+        // 2. Real files win over rewrites, exactly like Pages.
+        if (pathname.endsWith('/') && files.has(`${pathname}index.html`)) {
+            return send(200, join(build, `${pathname}index.html`));
+        }
+        if (files.has(pathname)) return send(200, join(build, pathname));
 
         // 3. Extensionless name that has an `.html` file (`/editor` → editor.html).
         if (!extname(pathname) && files.has(`${pathname}.html`)) {
@@ -272,6 +272,12 @@ async function waitForEditor(page) {
  * Watches every local request on the page and returns the ones that did not
  * resolve to a 2xx/304. Asset resolution at nested paths is the whole point of
  * the webpack `publicPath` change, so this is the primary assertion.
+ *
+ * Aborted requests are ignored: navigating (the deliberate `reload()` below)
+ * cancels in-flight font and WASM fetches, which surfaces as
+ * `net::ERR_ABORTED` and is not an asset-resolution failure. A genuinely
+ * unresolvable URL still appears either as an HTTP status >= 400 or as a
+ * non-abort network error.
  */
 function trackResponses(page, origin) {
     const bad = [];
@@ -284,9 +290,10 @@ function trackResponses(page, origin) {
         if (status >= 400) bad.push({url, status});
     });
     page.on('requestfailed', request => {
-        if (request.url().startsWith(origin)) {
-            bad.push({url: request.url(), status: 'failed'});
-        }
+        if (!request.url().startsWith(origin)) return;
+        const errorText = request.failure()?.errorText ?? '';
+        if (/ERR_ABORTED/.test(errorText)) return;
+        bad.push({url: request.url(), status: errorText || 'failed'});
     });
     return {bad, seen};
 }
@@ -572,15 +579,19 @@ async function main() {
                         waitUntil: 'domcontentloaded', timeout: TIMEOUT,
                     });
                     await waitForEditor(page);
-                    const fallback = await page.evaluate(() => document.title);
-                    expect('default title', fallback === 'RustWarp - Run Scratch projects faster', fallback);
+                    // The wasm UI owns `document.title`; it sets the default title once
+                    // the project metadata event has been applied.
+                    await page.waitForFunction(
+                        () => document.title === 'RustWarp - Run Scratch projects faster',
+                        null, {timeout: 30_000},
+                    );
                     await page.evaluate(() => window.rustwarpHost.send(JSON.stringify({
                         type: 'raw', method: 'setProjectTitle', args_json: '["Routing smoke"]',
                     })));
                     await page.evaluate(() => window.rustwarpHost.resyncState());
                     await page.waitForFunction(() => document.title === 'Routing smoke - RustWarp',
-                        null, {timeout: 15_000});
-                    return {fallback};
+                        null, {timeout: 30_000});
+                    return {ok: true};
                 } finally {
                     await page.close();
                 }

@@ -501,6 +501,17 @@ export function createHost(editorCanvas) {
             }
         }
     };
+    /**
+     * Publishes the current mode to Rust. `applyBrowserRoute` (popstate/hashchange)
+     * and the JS-initiated commands below both use it, so the wasm UI's `player_only`
+     * and `fullscreen` always agree with `location.pathname`.
+     */
+    const emitRouteChanged = () => emit('routeChanged', {
+        player_only: playerOnly,
+        fullscreen: isFullscreenState,
+        project_id: projectId,
+    });
+
     const RTL_LOCALES = new Set(['ar', 'ckb', 'fa', 'he', 'ug', 'ur']);
     const syncDocumentDir = locale => {
         const base = String(locale || 'en').split('-')[0].toLowerCase();
@@ -912,6 +923,11 @@ export function createHost(editorCanvas) {
                 editor.markEnteredEditor();
             }
             if (changedMode) {
+                // Rust owns the mode; echo the change back so its `player_only` /
+                // `fullscreen` state matches the URL this pushed. `routeChanged` is the
+                // single channel (scratch-gui routes the same transitions through Redux),
+                // and it is idempotent when Rust initiated the change itself.
+                emitRouteChanged();
                 syncHistoryUrl();
             }
         },
@@ -923,6 +939,7 @@ export function createHost(editorCanvas) {
             inEditor = !nextPlayer;
             isFullscreenState = nextFs;
             if (changed) {
+                emitRouteChanged();
                 syncHistoryUrl();
             }
         },
@@ -1581,11 +1598,7 @@ export function createHost(editorCanvas) {
                     vm.setCompilerOptions({warpTimer: inEditor || forcedWarpTimer});
                     window.rustwarpHost?.addons?.setEditorMode?.(inEditor);
                     if (inEditor) editor.markEnteredEditor();
-                    emit('routeChanged', {
-                        player_only: route.playerOnly,
-                        fullscreen: route.fullscreen,
-                        project_id: route.projectId,
-                    });
+                    emitRouteChanged();
                 } finally {
                     applyingPopstate = false;
                 }
