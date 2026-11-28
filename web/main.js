@@ -128,6 +128,33 @@ function installKeyboardGuards(canvas, isAddonsPage) {
             forwardToCanvas();
         }
     }, {capture: true});
+
+    // eframe 0.37's web dragover/drop listeners do not emit PointerMoved, leaving egui's
+    // hover_pos/latest_pos stale during OS file drags. Record live CSS-px canvas coordinates
+    // in capture phase so RustWarpApp::raw_input_hook injects PointerMoved before UI layout.
+    if (!isAddonsPage) {
+        window.__rwDragPointer = {active: false, x: 0, y: 0};
+        const updateDragPos = (event, active) => {
+            const rect = canvas.getBoundingClientRect();
+            window.__rwDragPointer = {
+                active,
+                x: event.clientX - rect.left,
+                y: event.clientY - rect.top,
+            };
+        };
+        canvas.addEventListener('dragover', event => {
+            if (event.dataTransfer?.types?.includes('Files')) {
+                updateDragPos(event, true);
+                event.dataTransfer.dropEffect = 'copy';
+            }
+        }, {capture: true});
+        canvas.addEventListener('dragleave', () => {
+            window.__rwDragPointer.active = false;
+        }, {capture: true});
+        canvas.addEventListener('drop', event => {
+            updateDragPos(event, true);
+        }, {capture: true});
+    }
 }
 
 async function main() {

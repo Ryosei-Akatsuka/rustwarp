@@ -16,6 +16,7 @@ import {createStorage, defaultProject, extractProjectIdFromLocation, initialProj
 import {connectStage} from './stage.js';
 import {VideoProvider} from './video-provider.js';
 import {concatBinaryFrames, frameProjectSaved} from './workspace-binary.js';
+import {fixOrderOfItemsInFolders, getFolderFromName, setFolderOfName} from './addons/runtime.js';
 
 function escapeAttr(s) {
     return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -409,10 +410,11 @@ export function createHost(editorCanvas) {
     }
 
     const assets = assetMethods(vm);
+    const actions = assetActions(vm, assets, enqueue, editor.rememberDeletion);
     const audio = audioMethods(vm, emit, assets.addSound);
     const raw = {
         ...assets,
-        ...assetActions(vm, assets, enqueue, editor.rememberDeletion),
+        ...actions,
         ...audio,
         ...editor.raw,
         loadProjectFile: () => file.click(),
@@ -480,6 +482,136 @@ export function createHost(editorCanvas) {
         reorderCostume: (...args) => vm.reorderCostume(...args),
         reorderSound: (...args) => vm.reorderSound(...args),
         setVariableValue: (...args) => vm.setVariableValue(...args),
+        applyFolderReorder: spec => {
+            if (!spec || typeof spec !== 'object') return;
+            const {kind, targetId, movingIndices, insertIndex, newFolder, updateFolder} = spec;
+            if (!Array.isArray(movingIndices) || movingIndices.length === 0) return;
+            const movingSet = new Set(movingIndices);
+            if (kind === 'sprite') {
+                const stages = vm.runtime.targets.filter(t => t.isStage);
+                const sprites = vm.runtime.targets.filter(t => !t.isStage);
+                const moving = [];
+                const remaining = [];
+                for (let i = 0; i < sprites.length; i++) {
+                    if (movingSet.has(i)) moving.push(sprites[i]);
+                    else remaining.push(sprites[i]);
+                }
+                const at = Math.max(0, Math.min(insertIndex | 0, remaining.length));
+                remaining.splice(at, 0, ...moving);
+                vm.runtime.targets = [...stages, ...remaining];
+                if (updateFolder) {
+                    for (const t of moving) {
+                        const nextName = setFolderOfName(t.getName(), newFolder || null, true);
+                        vm.renameSprite(t.id, nextName);
+                    }
+                }
+                vm.emitTargetsUpdate();
+                vm.emitWorkspaceUpdate();
+                vm.runtime.emitProjectChanged();
+            } else if (kind === 'costume' || kind === 'sound') {
+                const target = getTarget(vm, targetId);
+                const list = kind === 'costume' ? target.sprite.costumes : target.sprite.sounds;
+                const currentCostume = kind === 'costume' ? list[target.currentCostume] : null;
+                const moving = [];
+                const remaining = [];
+                for (let i = 0; i < list.length; i++) {
+                    if (movingSet.has(i)) moving.push(list[i]);
+                    else remaining.push(list[i]);
+                }
+                const at = Math.max(0, Math.min(insertIndex | 0, remaining.length));
+                remaining.splice(at, 0, ...moving);
+                if (kind === 'costume') {
+                    target.sprite.costumes = remaining;
+                } else {
+                    target.sprite.sounds = remaining;
+                }
+                if (updateFolder) {
+                    for (const item of moving) {
+                        item.name = setFolderOfName(item.name, newFolder || null, false);
+                    }
+                }
+                if (kind === 'costume' && currentCostume) {
+                    const nextIdx = target.sprite.costumes.indexOf(currentCostume);
+                    if (nextIdx !== -1) target.currentCostume = nextIdx;
+                }
+                vm.emitTargetsUpdate();
+                vm.runtime.emitProjectChanged();
+            }
+        },
+        renameFolder: (kind, targetId, oldFolder, newFolder) => {
+            if (!oldFolder) return;
+            const nextFolder = newFolder ? String(newFolder) : null;
+            if (kind === 'sprite') {
+                const stages = vm.runtime.targets.filter(t => t.isStage);
+                const sprites = vm.runtime.targets.filter(t => !t.isStage);
+                for (const t of sprites) {
+                    if (getFolderFromName(t.getName()) === oldFolder) {
+                        vm.renameSprite(t.id, setFolderOfName(t.getName(), nextFolder, true));
+                    }
+                }
+                vm.runtime.targets = [
+                    ...stages,
+                    ...fixOrderOfItemsInFolders(vm.runtime.targets.filter(t => !t.isStage), t => t.getName()),
+                ];
+                vm.emitTargetsUpdate();
+                vm.emitWorkspaceUpdate();
+                vm.runtime.emitProjectChanged();
+            } else if (kind === 'costume' || kind === 'sound') {
+                const target = getTarget(vm, targetId);
+                const list = kind === 'costume' ? target.sprite.costumes : target.sprite.sounds;
+                const currentCostume = kind === 'costume' ? list[target.currentCostume] : null;
+                for (const item of list) {
+                    if (getFolderFromName(item.name) === oldFolder) {
+                        item.name = setFolderOfName(item.name, nextFolder, false);
+                    }
+                }
+                const fixed = fixOrderOfItemsInFolders(list, item => item.name);
+                if (kind === 'costume') {
+                    target.sprite.costumes = fixed;
+                    if (currentCostume) {
+                        const nextIdx = target.sprite.costumes.indexOf(currentCostume);
+                        if (nextIdx !== -1) target.currentCostume = nextIdx;
+                    }
+                } else {
+                    target.sprite.sounds = fixed;
+                }
+                vm.emitTargetsUpdate();
+                vm.runtime.emitProjectChanged();
+            }
+        },
+        setItemFolder: (kind, targetId, itemKey, newFolder) => {
+            const nextFolder = newFolder ? String(newFolder) : null;
+            if (kind === 'sprite') {
+                const target = vm.runtime.getTargetById(String(itemKey));
+                if (!target || target.isStage) return;
+                vm.renameSprite(target.id, setFolderOfName(target.getName(), nextFolder, true));
+                const stages = vm.runtime.targets.filter(t => t.isStage);
+                const sprites = vm.runtime.targets.filter(t => !t.isStage);
+                vm.runtime.targets = [...stages, ...fixOrderOfItemsInFolders(sprites, t => t.getName())];
+                vm.emitTargetsUpdate();
+                vm.emitWorkspaceUpdate();
+                vm.runtime.emitProjectChanged();
+            } else if (kind === 'costume' || kind === 'sound') {
+                const target = getTarget(vm, targetId);
+                const list = kind === 'costume' ? target.sprite.costumes : target.sprite.sounds;
+                const idx = Number(itemKey);
+                if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) return;
+                const currentCostume = kind === 'costume' ? list[target.currentCostume] : null;
+                list[idx].name = setFolderOfName(list[idx].name, nextFolder, false);
+                const fixed = fixOrderOfItemsInFolders(list, item => item.name);
+                if (kind === 'costume') {
+                    target.sprite.costumes = fixed;
+                    if (currentCostume) {
+                        const nextIdx = target.sprite.costumes.indexOf(currentCostume);
+                        if (nextIdx !== -1) target.currentCostume = nextIdx;
+                    }
+                } else {
+                    target.sprite.sounds = fixed;
+                }
+                vm.emitTargetsUpdate();
+                vm.runtime.emitProjectChanged();
+            }
+        },
     };
 
     const rawObjects = {
@@ -574,6 +706,10 @@ export function createHost(editorCanvas) {
         },
         notify() {
             onEvents?.();
+        },
+        dropFiles(zone, files, options) {
+            return actions.dropFiles(zone, files, options, async file =>
+                loadProject(await file.arrayBuffer(), file.name.replace(/\.sb[23]?$/i, '')));
         },
     };
 

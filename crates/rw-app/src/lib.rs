@@ -465,6 +465,30 @@ impl eframe::App for RustWarpApp {
                 vec2(width as f32, height as f32) / pixels_per_point,
             ));
         }
+
+        // eframe 0.37 omits PointerMoved during web dragover/drop; inject live coordinates
+        // captured by web/main.js so drop-zone hit-testing & highlights track the cursor.
+        if !input.hovered_files.is_empty() || !input.dropped_files.is_empty() {
+            if let Ok(dp) = js_sys::Reflect::get(&window, &"__rwDragPointer".into())
+                && !dp.is_undefined()
+                && !dp.is_null()
+            {
+                let x = js_sys::Reflect::get(&dp, &"x".into())
+                    .ok()
+                    .and_then(|v| v.as_f64());
+                let y = js_sys::Reflect::get(&dp, &"y".into())
+                    .ok()
+                    .and_then(|v| v.as_f64());
+                if let (Some(x), Some(y)) = (x, y) {
+                    let zoom = ctx.zoom_factor().max(0.001);
+                    let pos = pos2(x as f32 / zoom, y as f32 / zoom);
+                    input.events.push(egui::Event::PointerMoved(pos));
+                }
+                if !input.dropped_files.is_empty() {
+                    let _ = js_sys::Reflect::set(&dp, &"active".into(), &false.into());
+                }
+            }
+        }
     }
 
     fn persist_egui_memory(&self) -> bool {
@@ -547,6 +571,10 @@ impl eframe::App for RustWarpApp {
             // オーバーレイが全面を覆うので見えない）。同じ widget ID の重複も避ける。
             show_fullscreen(ui, state, rt, &theme, viewport, &mut self.addons);
         } else {
+            rw_gui::drop_zones::DropZones::clear(&ctx);
+            rw_gui::drop_zones::DropZones::update(&ctx, |zones| {
+                zones.editor_root = Some(viewport);
+            });
             let rtl = rw_i18n::is_rtl();
             let stage_hidden = self.addons.stage_hidden();
             let stage_radius = self.addons.active().stage_radius(STAGE_RADIUS as f32);
@@ -659,6 +687,7 @@ impl eframe::App for RustWarpApp {
                                     .max_rect(editor)
                                     .layout(egui::Layout::top_down(Align::Min)),
                             );
+                            self.sound.set_folders_enabled(self.addons.active().enabled("folders"));
                             self.sound.show(&mut child, state, rt, &theme);
                         }
                     }
@@ -683,8 +712,9 @@ impl eframe::App for RustWarpApp {
                     })
                 };
                 if let Some(area) = find_area {
+                    let allow_find = !state.modals.blocks_input();
                     let items = if tools.find_is_open() { self.blocks.find_items(state) } else { Vec::new() };
-                    let choice = component_ui(ui, area, |ui| tools.show_find(ui, settings, &items));
+                    let choice = component_ui(ui, area, |ui| tools.show_find_gated(ui, settings, &items, allow_find));
                     location = choice.or(location);
                 }
             }
@@ -744,6 +774,22 @@ impl eframe::App for RustWarpApp {
             }
         }
 
+        if !state.modals.any_modal_open() {
+            let drop_enabled = self.addons.active().enabled("drag-drop");
+            let zones = rw_gui::drop_zones::DropZones::get(&ctx);
+            let (has_hovered, dropped, pointer) = ctx.input(|input| {
+                (
+                    !input.raw.hovered_files.is_empty(),
+                    input.raw.dropped_files.clone(),
+                    input.pointer.latest_pos(),
+                )
+            });
+            zones.paint_highlights(&ctx, drop_enabled && has_hovered, pointer, &theme);
+            if drop_enabled && !dropped.is_empty() {
+                handle_file_drops(&zones, &dropped, pointer, self.addons.active(), rt);
+            }
+        }
+
         rw_gui::modals::show(&ctx, state, rt, &theme);
         if let Some(request) = state.addon_settings.take() {
             let addon = match &request {
@@ -779,6 +825,114 @@ fn effective_fullscreen_background(state: &AppState, theme: &Theme) -> Color32 {
     } else {
         theme.fullscreen_background
     }
+}
+
+fn dropped_file_meta(file: &egui::DroppedFileHandle) -> (String, String) {
+    let name = file
+        .path()
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    #[cfg(target_arch = "wasm32")]
+    let mime = file.web_file().map(|wf| wf.type_()).unwrap_or_default();
+    #[cfg(not(target_arch = "wasm32"))]
+    let mime = String::new();
+    (name, mime)
+}
+
+fn handle_file_drops(
+    zones: &rw_gui::drop_zones::DropZones,
+    dropped: &[egui::DroppedFileHandle],
+    pointer: Option<egui::Pos2>,
+    settings: &rw_addons::SettingsStore,
+    rt: &mut dyn Runtime,
+) {
+    use rw_addons::stage::FileDrop;
+    use rw_gui::drop_zones::DropZone;
+
+    let zone = pointer
+        .and_then(|pos| zones.hit(pos))
+        .map_or(DropZone::EditorRoot, |(z, _)| z);
+
+    // Priority check: .sb/.sb2/.sb3 anywhere loads the project.
+    if let Some(project_file) = dropped.iter().find(|f| {
+        let (name, mime) = dropped_file_meta(f);
+        settings.file_drop(&name, &mime) == Some(FileDrop::Project)
+    }) {
+        #[cfg(target_arch = "wasm32")]
+        if let Some(web_file) = project_file.web_file() {
+            call_host_drop_files("project", std::slice::from_ref(web_file), false, "fit");
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Ok(bytes) = project_file.bytes() {
+            rt.send(rw_core::Command::LoadProject { bytes });
+            return;
+        }
+        let _ = rt;
+    }
+
+    let (zone_name, want): (&str, fn(FileDrop) -> bool) = match zone {
+        DropZone::SpriteList => ("sprite", |k| {
+            matches!(k, FileDrop::Sprite | FileDrop::Image { .. })
+        }),
+        DropZone::StageSelector => ("stage", |k| matches!(k, FileDrop::Image { .. })),
+        DropZone::CostumesList => ("costume", |k| matches!(k, FileDrop::Image { .. })),
+        DropZone::SoundsList => ("sound", |k| matches!(k, FileDrop::Sound)),
+        DropZone::EditorRoot => return,
+    };
+
+    let hd = settings.enabled("better-img-uploads")
+        && settings.bool_setting("drag-drop", "use-hd-upload");
+    let fitting = settings.hd_upload_fitting();
+
+    #[cfg(target_arch = "wasm32")]
+    {
+        let files: Vec<web_sys::File> = dropped
+            .iter()
+            .filter(|f| {
+                let (name, mime) = dropped_file_meta(f);
+                settings.file_drop(&name, &mime).is_some_and(want)
+            })
+            .filter_map(|f| f.web_file().cloned())
+            .collect();
+        if !files.is_empty() {
+            call_host_drop_files(zone_name, &files, hd, fitting);
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (zone_name, want, hd, fitting, rt);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn call_host_drop_files(zone: &str, files: &[web_sys::File], hd: bool, hd_fitting: &str) {
+    use wasm_bindgen::JsCast;
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(host) = js_sys::Reflect::get(&window, &"rustwarpHost".into()) else {
+        return;
+    };
+    let Ok(drop_fn) = js_sys::Reflect::get(&host, &"dropFiles".into()) else {
+        return;
+    };
+    let Some(drop_fn) = drop_fn.dyn_ref::<js_sys::Function>() else {
+        return;
+    };
+    let arr = js_sys::Array::new();
+    for file in files {
+        arr.push(file);
+    }
+    let opts = js_sys::Object::new();
+    let _ = js_sys::Reflect::set(&opts, &"hd".into(), &wasm_bindgen::JsValue::from_bool(hd));
+    let _ = js_sys::Reflect::set(
+        &opts,
+        &"hdFitting".into(),
+        &wasm_bindgen::JsValue::from_str(hd_fitting),
+    );
+    let _ = drop_fn.call3(&host, &wasm_bindgen::JsValue::from_str(zone), &arr, &opts);
 }
 
 /// `containers/green-flag-overlay.jsx` + `components/stage/stage.css`:

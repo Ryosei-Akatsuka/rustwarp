@@ -1,4 +1,4 @@
-// Upload and surprise actions follow TurboWarp scratch-gui's sprite, costume and sound tabs (GPL-3.0).
+// Upload, drag-drop, and surprise actions follow TurboWarp scratch-gui's sprite, costume and sound tabs (GPL-3.0).
 import sprites from '../crates/rw-gui/src/modals/data/sprites.json';
 import costumes from '../crates/rw-gui/src/modals/data/costumes.json';
 import backdrops from '../crates/rw-gui/src/modals/data/backdrops.json';
@@ -8,6 +8,118 @@ import {download, withExtension} from './download.js';
 
 const random = list => list[Math.floor(Math.random() * list.length)];
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2" viewBox="0 0 2 2"></svg>';
+
+function splitFilename(filename) {
+    const dot = filename.lastIndexOf('.');
+    const name = dot > 0 ? filename.slice(0, dot) : filename;
+    const format = dot > 0 ? filename.slice(dot + 1).toLowerCase() : '';
+    return {name, format};
+}
+
+async function canvasToPngBytes(canvas) {
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+    if (!blob) throw new Error('Unable to encode uploaded image');
+    return new Uint8Array(await blob.arrayBuffer());
+}
+
+async function decodeGifFrames(file) {
+    const arrayBuffer = await file.arrayBuffer();
+    if (typeof ImageDecoder !== 'undefined') {
+        let decoder = null;
+        try {
+            const supported = await ImageDecoder.isTypeSupported('image/gif');
+            if (supported) {
+                decoder = new ImageDecoder({data: arrayBuffer, type: 'image/gif'});
+                await decoder.tracks.ready;
+                const count = Math.max(1, decoder.tracks.selectedTrack?.frameCount || 1);
+                const frames = [];
+                const canvas = document.createElement('canvas');
+                const ctx = canvas.getContext('2d');
+                for (let i = 0; i < count; i++) {
+                    const {image} = await decoder.decode({frameIndex: i});
+                    try {
+                        const width = image.displayWidth || image.codedWidth;
+                        const height = image.displayHeight || image.codedHeight;
+                        if (canvas.width !== width || canvas.height !== height) {
+                            canvas.width = width;
+                            canvas.height = height;
+                        }
+                        ctx.clearRect(0, 0, width, height);
+                        ctx.drawImage(image, 0, 0, width, height);
+                        frames.push({
+                            bytes: await canvasToPngBytes(canvas),
+                            width,
+                            height,
+                        });
+                    } finally {
+                        image.close();
+                    }
+                }
+                if (frames.length > 0) return frames;
+            }
+        } catch {
+            // Fall through to single-frame bitmap decode.
+        } finally {
+            decoder?.close?.();
+        }
+    }
+    const bitmap = await createImageBitmap(new Blob([arrayBuffer], {type: 'image/gif'}));
+    const canvas = document.createElement('canvas');
+    try {
+        canvas.width = bitmap.width;
+        canvas.height = bitmap.height;
+        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+        return [{bytes: await canvasToPngBytes(canvas), width: canvas.width, height: canvas.height}];
+    } finally {
+        bitmap.close();
+    }
+}
+
+// Exact port of better-img-uploads/userscript.js:112-238 HD SVG wrapping against 480x360.
+async function wrapHdSvg(file, fitting = 'fit') {
+    const bitmap = await createImageBitmap(file);
+    const canvas = document.createElement('canvas');
+    let naturalW;
+    let naturalH;
+    let dataUrl;
+    try {
+        naturalW = bitmap.width;
+        naturalH = bitmap.height;
+        canvas.width = naturalW;
+        canvas.height = naturalH;
+        canvas.getContext('2d').drawImage(bitmap, 0, 0);
+        dataUrl = canvas.toDataURL('image/png');
+    } finally {
+        bitmap.close();
+    }
+
+    const stageW = 480;
+    const stageH = 360;
+    let width = naturalW;
+    let height = naturalH;
+    let scale = 1;
+    if (fitting === 'fit') {
+        if (naturalW > stageW || naturalH > stageH) {
+            scale = Math.min(stageW / naturalW, stageH / naturalH);
+            width = naturalW * scale;
+            height = naturalH * scale;
+        }
+    } else if (fitting === 'fill') {
+        scale = Math.max(stageW / naturalW, stageH / naturalH);
+        width = naturalW * scale;
+        height = naturalH * scale;
+    }
+    const offsetX = 240 - width / 2;
+    const offsetY = 180 - height / 2;
+    const svg = `<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${width}" height="${height}" viewBox="0,0,${width},${height}"><g transform="translate(${-offsetX},${-offsetY})"><g data-paper-data="{&quot;isPaintingLayer&quot;:true}" fill="none" fill-rule="nonzero" stroke="none" stroke-width="0.5" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10" stroke-dasharray="" stroke-dashoffset="0" style="mix-blend-mode: normal"><image x="${offsetX / scale}" y="${offsetY / scale}" transform="scale(${scale},${scale})" width="${naturalW}" height="${naturalH}" xlink:href="${dataUrl}"/></g></g></svg>`;
+    return {
+        bytes: new TextEncoder().encode(svg),
+        dataFormat: 'svg',
+        bitmapResolution: 1,
+        rotationCenterX: width / 2,
+        rotationCenterY: height / 2,
+    };
+}
 
 export function assetActions(vm, assets, enqueue, rememberDeletion) {
     const blank = name => ({name, dataFormat: 'svg', rotationCenterX: 1, rotationCenterY: 1,
@@ -32,6 +144,63 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
                 rotationCenterX: 1, rotationCenterY: 1}]});
     }
 
+    async function importImageAsCostumes(file, name, format, options = {}) {
+        const isSvg = format === 'svg' || file.type === 'image/svg+xml';
+        if (isSvg) {
+            const bytes = new Uint8Array(await file.arrayBuffer());
+            return [{name, dataFormat: 'svg', bitmapResolution: 1, bytes}];
+        }
+        const isGif = format === 'gif' || file.type === 'image/gif';
+        if (isGif) {
+            const frames = await decodeGifFrames(file);
+            return frames.map((frame, i) => ({
+                name: i === 0 ? name : `${name}${i + 1}`,
+                dataFormat: 'png',
+                bitmapResolution: 1,
+                rotationCenterX: frame.width / 2,
+                rotationCenterY: frame.height / 2,
+                bytes: frame.bytes,
+            }));
+        }
+        if (options.hd && (/^(png|jpe?g|bmp)$/i.test(format) || /^image\/(png|jpeg|bmp)$/i.test(file.type))) {
+            const wrapped = await wrapHdSvg(file, options.hdFitting || 'fit');
+            return [{name, ...wrapped}];
+        }
+        const bitmap = await createImageBitmap(file);
+        const canvas = document.createElement('canvas');
+        try {
+            canvas.width = bitmap.width;
+            canvas.height = bitmap.height;
+            canvas.getContext('2d').drawImage(bitmap, 0, 0);
+            const bytes = await canvasToPngBytes(canvas);
+            return [{
+                name,
+                dataFormat: 'png',
+                bitmapResolution: 1,
+                rotationCenterX: canvas.width / 2,
+                rotationCenterY: canvas.height / 2,
+                bytes,
+            }];
+        } finally {
+            bitmap.close();
+        }
+    }
+
+    async function importSoundFile(file, name, format, target) {
+        const arrayBuffer = await file.arrayBuffer();
+        const audioContext = vm.runtime.audioEngine?.audioContext;
+        if ((format === 'mp3' || format === 'wav') && audioContext) {
+            // Verify the audio decodes cleanly, then pass raw bytes through without re-encoding.
+            await audioContext.decodeAudioData(arrayBuffer.slice(0));
+            await assets.addSound({name, dataFormat: format, bytes: new Uint8Array(arrayBuffer)}, target);
+            return;
+        }
+        const buffer = await audioContext.decodeAudioData(arrayBuffer);
+        const channels = Array.from({length: buffer.numberOfChannels}, (_, channel) =>
+            Array.from(buffer.getChannelData(channel)));
+        await assets.addSound({name, sampleRate: buffer.sampleRate, channels}, target);
+    }
+
     function picker(kind, accept, handler) {
         const input = document.createElement('input');
         input.type = 'file';
@@ -42,9 +211,7 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
             const files = Array.from(input.files);
             enqueue(async () => {
                 for (const file of files) {
-                    const dot = file.name.lastIndexOf('.');
-                    const name = dot > 0 ? file.name.slice(0, dot) : file.name;
-                    const format = file.name.slice(dot + 1).toLowerCase();
+                    const {name, format} = splitFilename(file.name);
                     await handler(file, name, format, target);
                 }
             }, `Upload ${kind.toLowerCase()}`);
@@ -52,26 +219,78 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
         input.click();
     }
 
-    async function loadImage(kind, file, name, format, target) {
-        if (format === 'svg') {
-            const bytes = new Uint8Array(await file.arrayBuffer());
-            await addImage(kind, `${name}.svg`, {name, dataFormat: 'svg', bitmapResolution: 1, bytes}, target);
+    async function loadImage(kind, file, name, format, target, options = {}) {
+        const list = await importImageAsCostumes(file, name, format, options);
+        for (const desc of list) {
+            await addImage(kind, `${desc.name}.${desc.dataFormat}`, desc, target);
+        }
+    }
+
+    function dropFiles(zone, files, options = {}, loadProjectFile) {
+        const list = Array.from(files || []);
+        if (list.length === 0) return;
+        if (zone === 'project') {
+            const file = list[0];
+            if (file && loadProjectFile) {
+                return enqueue(() => loadProjectFile(file), 'Drop project file');
+            }
             return;
         }
-        const bitmap = await createImageBitmap(file);
-        const canvas = document.createElement('canvas');
-        try {
-            canvas.width = bitmap.width;
-            canvas.height = bitmap.height;
-            canvas.getContext('2d').drawImage(bitmap, 0, 0);
-        } finally {
-            bitmap.close();
-        }
-        const blob = await new Promise(resolve => canvas.toBlob(resolve));
-        if (!blob) throw new Error('Unable to encode uploaded image');
-        await addImage(kind, `${name}.png`, {name, dataFormat: 'png', bitmapResolution: 1,
-            rotationCenterX: canvas.width / 2, rotationCenterY: canvas.height / 2,
-            bytes: new Uint8Array(await blob.arrayBuffer())}, target);
+        const editingId = vm.editingTarget?.id;
+        return enqueue(async () => {
+            for (const file of list) {
+                const {name, format} = splitFilename(file.name);
+                if (zone === 'sprite') {
+                    if (/^sprite[23]?$/.test(format) || /scratch.*sprite/i.test(file.type)) {
+                        await vm.addSprite(await file.arrayBuffer());
+                    } else {
+                        const storage = vm.runtime.storage;
+                        const descriptors = await importImageAsCostumes(file, name, format, options);
+                        const builtCostumes = descriptors.map(desc => {
+                            const assetType = desc.dataFormat === 'svg'
+                                ? storage.AssetType.ImageVector
+                                : storage.AssetType.ImageBitmap;
+                            const asset = storage.createAsset(assetType, desc.dataFormat, desc.bytes, null, true);
+                            storage.cache(assetType, desc.dataFormat, asset.data, asset.assetId);
+                            return {
+                                name: desc.name,
+                                assetId: asset.assetId,
+                                md5ext: `${asset.assetId}.${desc.dataFormat}`,
+                                dataFormat: desc.dataFormat,
+                                bitmapResolution: desc.bitmapResolution ?? 1,
+                                rotationCenterX: desc.rotationCenterX,
+                                rotationCenterY: desc.rotationCenterY,
+                            };
+                        });
+                        await addSprite({
+                            name: name || 'Sprite',
+                            isStage: false,
+                            visible: true,
+                            size: 100,
+                            direction: 90,
+                            draggable: false,
+                            rotationStyle: 'all around',
+                            currentCostume: 0,
+                            blocks: {},
+                            variables: {},
+                            lists: {},
+                            broadcasts: {},
+                            comments: {},
+                            sounds: [],
+                            costumes: builtCostumes,
+                        });
+                    }
+                } else if (zone === 'stage') {
+                    const stageId = vm.runtime.getTargetForStage()?.id;
+                    await loadImage('Backdrop', file, name, format, stageId, options);
+                } else if (zone === 'costume') {
+                    const isStage = vm.editingTarget?.isStage;
+                    await loadImage(isStage ? 'Backdrop' : 'Costume', file, name, format, editingId, options);
+                } else if (zone === 'sound') {
+                    await importSoundFile(file, name, format, editingId);
+                }
+            }
+        }, `Drop ${zone}`);
     }
 
     function exportAsset(kind, index, id) {
@@ -84,6 +303,7 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
     }
 
     return {
+        dropFiles,
         exportSprite: async id => download(await vm.exportSprite(id), withExtension(getTarget(vm, id).getName(), '.sprite3')),
         exportCostume: (index, id) => exportAsset('costume', index, id),
         exportSound: (index, id) => exportAsset('sound', index, id),
@@ -94,12 +314,7 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
             vm.addSprite(await file.arrayBuffer())),
         uploadCostume: () => picker('Costume', 'image/*', (...args) => loadImage('Costume', ...args)),
         uploadBackdrop: () => picker('Backdrop', 'image/*', (...args) => loadImage('Backdrop', ...args)),
-        uploadSound: () => picker('Sound', 'audio/*', async (file, name, format, target) => {
-            const buffer = await vm.runtime.audioEngine.audioContext.decodeAudioData(await file.arrayBuffer());
-            const channels = Array.from({length: buffer.numberOfChannels}, (_, channel) =>
-                Array.from(buffer.getChannelData(channel)));
-            await assets.addSound({name, sampleRate: buffer.sampleRate, channels}, target);
-        }),
+        uploadSound: () => picker('Sound', 'audio/*', importSoundFile),
         surpriseSprite: () => addSprite(random(sprites)),
         surpriseCostume: () => {
             const item = random(costumes);

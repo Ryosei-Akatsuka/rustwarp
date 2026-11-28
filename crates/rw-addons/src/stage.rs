@@ -37,7 +37,9 @@ pub enum AddAsset {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileDrop {
-    Image { high_resolution: bool },
+    Project,
+    Sprite,
+    Image { high_resolution: bool, is_gif: bool },
     Sound,
     Text,
 }
@@ -88,18 +90,34 @@ impl SettingsStore {
             .rsplit_once('.')
             .map_or("", |(_, ext)| ext)
             .to_ascii_lowercase();
-        if mime.starts_with("image/")
+        let mime_lower = mime.to_ascii_lowercase();
+        if matches!(extension.as_str(), "sb" | "sb2" | "sb3")
+            || mime_lower == "application/x.scratch.sb3"
+            || mime_lower == "application/x-scratch-project"
+        {
+            return Some(FileDrop::Project);
+        }
+        if matches!(extension.as_str(), "sprite" | "sprite2" | "sprite3")
+            || mime_lower == "application/x.scratch.sprite3"
+            || mime_lower == "application/x-scratch-sprite"
+            || mime_lower == "application/x-scratch2-sprite"
+            || mime_lower == "application/x-scratch3-sprite"
+        {
+            return Some(FileDrop::Sprite);
+        }
+        if mime_lower.starts_with("image/")
             || matches!(
                 extension.as_str(),
-                "svg" | "png" | "jpeg" | "jpg" | "bmp" | "gif" | "webp" | "sprite2" | "sprite3"
+                "svg" | "png" | "jpeg" | "jpg" | "bmp" | "gif" | "webp"
             )
         {
             return Some(FileDrop::Image {
                 high_resolution: self.enabled("better-img-uploads")
                     && self.bool_setting("drag-drop", "use-hd-upload"),
+                is_gif: extension == "gif" || mime_lower == "image/gif",
             });
         }
-        if mime.starts_with("audio/")
+        if mime_lower.starts_with("audio/")
             || matches!(
                 extension.as_str(),
                 "wav" | "mp3" | "ogg" | "flac" | "m4a" | "aac"
@@ -107,10 +125,14 @@ impl SettingsStore {
         {
             return Some(FileDrop::Sound);
         }
-        if mime.starts_with("text/") || matches!(extension.as_str(), "txt" | "csv" | "tsv") {
+        if mime_lower.starts_with("text/") || matches!(extension.as_str(), "txt" | "csv" | "tsv") {
             return Some(FileDrop::Text);
         }
         None
+    }
+
+    pub fn hd_upload_fitting(&self) -> &str {
+        self.string_setting("better-img-uploads", "fitting")
     }
 }
 

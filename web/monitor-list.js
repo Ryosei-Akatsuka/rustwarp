@@ -2,6 +2,18 @@
 import Papa from 'papaparse';
 import {download} from './download.js';
 
+export function parseListText(text, onValues, reportError) {
+    try {
+        const {data: rows} = Papa.parse(text);
+        const columns = rows[0]?.length ?? 1;
+        const column = columns > 1 ? parseInt(window.prompt(`Which column should be used (1-${columns})?`), 10) : NaN;
+        onValues(Number.isNaN(column) ? text.replace(/\r/g, '').split('\n') :
+            rows.map(row => row[column - 1]).filter(value => typeof value === 'string'));
+    } catch (error) {
+        reportError(error, 'Import list');
+    }
+}
+
 export function importList(onValues, reportError) {
     const input = document.createElement('input');
     input.type = 'file';
@@ -9,11 +21,7 @@ export function importList(onValues, reportError) {
     input.onchange = async () => {
         try {
             const text = await input.files[0].text();
-            const {data: rows} = Papa.parse(text);
-            const columns = rows[0]?.length ?? 1;
-            const column = columns > 1 ? parseInt(window.prompt(`Which column should be used (1-${columns})?`), 10) : NaN;
-            onValues(Number.isNaN(column) ? text.replace(/\r/g, '').split('\n') :
-                rows.map(row => row[column - 1]).filter(value => typeof value === 'string'));
+            parseListText(text, onValues, reportError);
         } catch (error) {
             reportError(error, 'Import list');
         }

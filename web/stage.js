@@ -1,6 +1,7 @@
 // Drag timing, offsets and drop behavior follow TurboWarp scratch-gui's stage
 // container (Copyright Scratch Foundation and TurboWarp contributors, GPL-3.0).
 import {connectMonitors} from './monitors.js';
+import {animateDrop} from './dom-drop.js';
 
 const DRAG_THRESHOLD = 3;
 const DRAG_DELAY = 400;
@@ -231,6 +232,42 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
         event.preventDefault();
         question.hidden = true;
         vm.runtime.emit('ANSWER', answer.value);
+    });
+
+    // drag-drop addon: text file drop into ask-and-wait #answer input.
+    answer.addEventListener('dragover', event => {
+        if (!window.rustwarpHost?.addons?.isEnabled?.('drag-drop')) return;
+        if (!event.dataTransfer?.types?.includes('Files')) return;
+        event.preventDefault();
+        event.stopPropagation();
+        event.dataTransfer.dropEffect = 'copy';
+        animateDrop([answer], true);
+    });
+    answer.addEventListener('dragleave', () => {
+        animateDrop([answer], false);
+    });
+    answer.addEventListener('drop', async event => {
+        if (!window.rustwarpHost?.addons?.isEnabled?.('drag-drop')) return;
+        if (!event.dataTransfer?.files?.length) return;
+        event.preventDefault();
+        event.stopPropagation();
+        animateDrop([answer], false);
+        try {
+            const parts = [];
+            for (const file of Array.from(event.dataTransfer.files)) {
+                const rawText = await file.text();
+                parts.push(rawText.replace(/[\r\n]+$/, '').replace(/\r?\n|\r/g, ' '));
+            }
+            const inserted = parts.join(' ');
+            const start = answer.selectionStart ?? answer.value.length;
+            const end = answer.selectionEnd ?? answer.value.length;
+            answer.value = answer.value.slice(0, start) + inserted + answer.value.slice(end);
+            answer.selectionStart = start;
+            answer.selectionEnd = start + inserted.length;
+            answer.dispatchEvent(new Event('input', {bubbles: true}));
+        } catch (error) {
+            reportError(error, 'Drop answer text');
+        }
     });
 
     let lastDpr = window.devicePixelRatio || 1;

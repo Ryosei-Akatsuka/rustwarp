@@ -1,5 +1,6 @@
 // Monitor actions and geometry follow TurboWarp scratch-gui (GPL-3.0).
-import {exportList, importList} from './monitor-list.js';
+import {exportList, importList, parseListText} from './monitor-list.js';
+import {animateDrop} from './dom-drop.js';
 
 const COLORS = {
     motion: '#4c97ff',
@@ -194,6 +195,39 @@ export function connectMonitors(vm, container, reportError) {
         container.append(element);
         const view = {element, label, value, slider, footer, monitor};
         connectPointer(view);
+        if (monitor.mode === 'list') {
+            element.addEventListener('dragover', event => {
+                if (!window.rustwarpHost?.addons?.isEnabled?.('drag-drop')) return;
+                if (!event.dataTransfer?.types?.includes('Files')) return;
+                event.preventDefault();
+                event.stopPropagation();
+                event.dataTransfer.dropEffect = 'copy';
+                animateDrop([element, value], true);
+            });
+            element.addEventListener('dragleave', event => {
+                if (event.relatedTarget && element.contains(event.relatedTarget)) return;
+                animateDrop([element, value], false);
+            });
+            element.addEventListener('drop', async event => {
+                if (!window.rustwarpHost?.addons?.isEnabled?.('drag-drop')) return;
+                const file = event.dataTransfer?.files?.[0];
+                if (!file) return;
+                event.preventDefault();
+                event.stopPropagation();
+                animateDrop([element, value], false);
+                try {
+                    const text = await file.text();
+                    parseListText(text, values => {
+                        const owner = target(view.monitor);
+                        if (owner && vm.setVariableValue(owner.id, view.monitor.id, values)) {
+                            vm.runtime.emitProjectChanged();
+                        }
+                    }, reportError);
+                } catch (error) {
+                    reportError(error, 'Import list');
+                }
+            });
+        }
         return view;
     }
 
