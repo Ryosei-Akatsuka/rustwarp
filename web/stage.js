@@ -13,8 +13,6 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
     const dragPreview = document.getElementById('drag-preview');
     const question = document.getElementById('question');
     const answer = document.getElementById('answer');
-    const monitors = connectMonitors(vm, document.getElementById('monitors'), reportError);
-    overlays.prepend(renderer.overlayContainer);
 
     let rect;
     let monitorRecords = [];
@@ -23,7 +21,103 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
     let drag;
     let eyedropper = false;
     let paintEyedropper = false;
+    let modalBlocked = false;
+    let popupBlocked = false;
+    let popupRects = [];
     const pressedKeys = new Map();
+    const downButtons = new Set();
+
+    const dismissPopups = () => {
+        if (popupBlocked) emit('dismissPopups');
+    };
+    const monitors = connectMonitors(vm, document.getElementById('monitors'), reportError, dismissPopups);
+    overlays.prepend(renderer.overlayContainer);
+
+    const stageMenu = document.createElement('div');
+    stageMenu.className = 'monitor-menu';
+    stageMenu.hidden = true;
+    stageMenu.setAttribute('role', 'menu');
+    const saveImageBtn = document.createElement('button');
+    saveImageBtn.type = 'button';
+    saveImageBtn.textContent = 'Save image as...';
+    saveImageBtn.setAttribute('role', 'menuitem');
+    saveImageBtn.onclick = () => {
+        closeStageMenu();
+        renderer.requestSnapshot(dataUrl => {
+            const a = document.createElement('a');
+            a.href = dataUrl;
+            a.download = 'stage.png';
+            a.click();
+        });
+    };
+    stageMenu.append(saveImageBtn);
+    document.body.append(stageMenu);
+
+    function closeStageMenu() {
+        stageMenu.hidden = true;
+    }
+
+    function openStageMenu(clientX, clientY) {
+        stageMenu.hidden = false;
+        stageMenu.style.left = `${Math.max(0, Math.min(clientX, innerWidth - stageMenu.offsetWidth))}px`;
+        stageMenu.style.top = `${Math.max(0, Math.min(clientY, innerHeight - stageMenu.offsetHeight - 2))}px`;
+    }
+
+    document.addEventListener('pointerdown', event => {
+        if (!stageMenu.hidden && !stageMenu.contains(event.target)) closeStageMenu();
+    }, true);
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape') closeStageMenu();
+    });
+    window.addEventListener('resize', closeStageMenu);
+
+    function pointInPopupRects(clientX, clientY) {
+        for (let i = 0; i < popupRects.length; i++) {
+            const r = popupRects[i];
+            if (clientX >= r[0] && clientX <= r[0] + r[2] &&
+                clientY >= r[1] && clientY <= r[1] + r[3]) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function anyPopupIntersectsStage() {
+        if (!rect || popupRects.length === 0) return false;
+        const [sx, sy, sw, sh] = rect;
+        const sr = sx + sw;
+        const sb = sy + sh;
+        for (let i = 0; i < popupRects.length; i++) {
+            const [px, py, pw, ph] = popupRects[i];
+            if (pw > 0 && ph > 0 && px < sr && px + pw > sx && py < sb && py + ph > sy) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    function syncOverlayClasses() {
+        overlays.classList.toggle('modal-blocked', modalBlocked);
+        overlays.classList.toggle('popup-over-stage', !modalBlocked && anyPopupIntersectsStage());
+    }
+
+    function releaseAllKeys() {
+        for (const key of pressedKeys.values()) vm.postIOData('keyboard', {...key, isDown: false});
+        pressedKeys.clear();
+    }
+
+    function releaseAllButtons(point) {
+        if (downButtons.size === 0) return;
+        for (const button of Array.from(downButtons)) {
+            vm.postIOData('mouse', {
+                ...(point || {}),
+                isDown: false,
+                button,
+                wasDragged: false,
+            });
+        }
+        downButtons.clear();
+    }
 
     function coordinates(event) {
         if (!rect) return null;
@@ -105,13 +199,33 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
             drag = null;
             renderer.draw();
         }
+        downButtons.delete(press.button);
         vm.postIOData('mouse', {
-            ...point,
+            ...(point || {}),
             isDown: false,
             button: press.button,
             wasDragged: wasDragged || canceled,
         });
         press = null;
+    }
+
+    function syncChordedButtons(event, point) {
+        if (event.pointerType !== 'mouse' || downButtons.size === 0 || typeof event.buttons !== 'number') return;
+        for (const [mask, button] of [[1, 0], [4, 1], [2, 2]]) {
+            const isHeld = Boolean(event.buttons & mask);
+            const wasHeld = downButtons.has(button);
+            if (isHeld && !wasHeld) {
+                downButtons.add(button);
+                vm.postIOData('mouse', {...point, isDown: true, button});
+            } else if (!isHeld && wasHeld) {
+                if (press?.button === button && press?.id === event.pointerId) {
+                    finishPress(point, false);
+                } else {
+                    downButtons.delete(button);
+                    vm.postIOData('mouse', {...point, isDown: false, button, wasDragged: false});
+                }
+            }
+        }
     }
 
     function sampleColor(x, y, selected = false) {
@@ -126,7 +240,10 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
 
     function setEyedropper(enabled) {
         eyedropper = enabled;
-        if (enabled) finishPress(press?.point, true);
+        if (enabled) {
+            finishPress(press?.point, true);
+            releaseAllButtons(press?.point);
+        }
         editorCanvas.classList.toggle('stage-eyedropper', enabled);
         if (!enabled) emit('stageEyedropperEnded');
     }
@@ -134,6 +251,26 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
     function setPaintEyedropper(enabled) {
         paintEyedropper = Boolean(enabled);
         if (paintEyedropper) finishPress(press?.point, true);
+    }
+
+    function setInputBlocked(nextModal, nextPopup, rects = []) {
+        const becameModal = nextModal && !modalBlocked;
+        const becamePopup = nextPopup && !popupBlocked;
+        modalBlocked = nextModal;
+        popupBlocked = nextPopup;
+        popupRects = Array.isArray(rects) ? rects : [];
+        syncOverlayClasses();
+        if (becameModal) {
+            finishPress(press?.point, true);
+            releaseAllButtons(press?.point);
+            releaseAllKeys();
+            monitors.closeMenu();
+            closeStageMenu();
+            if (eyedropper) setEyedropper(false);
+        } else if (becamePopup) {
+            monitors.closeMenu();
+            closeStageMenu();
+        }
     }
 
     document.addEventListener('pointerdown', event => {
@@ -148,12 +285,15 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
             return;
         }
         if (paintEyedropper && inside(point)) return;
-        if (press || event.target !== editorCanvas || !inside(point)) return;
-        press = {point, id: event.pointerId, button: event.button};
-        if (event.button === 0) {
+        if (modalBlocked || popupBlocked || event.target !== editorCanvas || !inside(point)) return;
+        if (!press && event.button === 0) {
+            press = {point, id: event.pointerId, button: 0};
             press.timer = setTimeout(() => beginDrag(point), DRAG_DELAY);
         }
-        vm.postIOData('mouse', {...point, isDown: true, button: event.button});
+        if (!downButtons.has(event.button)) {
+            downButtons.add(event.button);
+            vm.postIOData('mouse', {...point, isDown: true, button: event.button});
+        }
     }, true);
 
     document.addEventListener('pointermove', event => {
@@ -162,7 +302,10 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
             sampleColor(event.clientX, event.clientY);
             return;
         }
-        if (!point || (press ? event.pointerId !== press.id : !inside(point))) return;
+        if (modalBlocked || !point) return;
+        if (press && event.pointerId !== press.id) return;
+        if (!press && pointInPopupRects(event.clientX, event.clientY)) return;
+        syncChordedButtons(event, point);
         if (press?.button === 0 && !drag &&
                 Math.hypot(point.x - press.point.x, point.y - press.point.y) > DRAG_THRESHOLD) {
             clearTimeout(press.timer);
@@ -174,26 +317,45 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
     }, true);
 
     document.addEventListener('pointerup', event => {
-        if (press?.id === event.pointerId) finishPress(coordinates(event));
+        const point = coordinates(event);
+        if (press?.id === event.pointerId && event.button === 0) {
+            finishPress(point, false);
+        } else if (downButtons.has(event.button)) {
+            downButtons.delete(event.button);
+            vm.postIOData('mouse', {
+                ...(point || {}),
+                isDown: false,
+                button: event.button,
+                wasDragged: false,
+            });
+        }
     }, true);
     document.addEventListener('pointercancel', event => {
-        if (press?.id === event.pointerId) finishPress(coordinates(event), true);
+        const point = coordinates(event);
+        if (press?.id === event.pointerId) finishPress(point, true);
+        releaseAllButtons(point);
     }, true);
     document.addEventListener('dblclick', event => {
-        if (!editorDragStyle || event.target !== editorCanvas) return;
+        if (modalBlocked || popupBlocked || !editorDragStyle || event.target !== editorCanvas) return;
         const point = coordinates(event);
         const target = inside(point) && targetAt(point);
         if (target) vm.setEditingTarget(target.id);
     }, true);
     document.addEventListener('wheel', event => {
+        if (modalBlocked || popupBlocked || pointInPopupRects(event.clientX, event.clientY)) return;
         if (event.target === editorCanvas && inside(coordinates(event))) {
             vm.postIOData('mouseWheel', {deltaX: event.deltaX, deltaY: event.deltaY});
         }
     }, {capture: true, passive: true});
     document.addEventListener('contextmenu', event => {
-        if (inside(coordinates(event)) && vm.runtime.ioDevices.mouse.usesRightClickDown) {
-            event.preventDefault();
-        }
+        if (modalBlocked || popupBlocked) return;
+        const point = coordinates(event);
+        if (!inside(point) || event.target !== editorCanvas) return;
+        event.preventDefault();
+        if (vm.runtime.ioDevices.mouse.usesRightClickDown) return;
+        monitors.closeMenu();
+        dismissPopups();
+        openStageMenu(event.clientX, event.clientY);
     }, true);
 
     document.addEventListener('keydown', event => {
@@ -201,6 +363,7 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
             setEyedropper(false);
             return;
         }
+        if (modalBlocked) return;
         if (!rect || event.isComposing ||
             ![document, document.body, editorCanvas].includes(event.target)) return;
         const {keyCode} = event;
@@ -223,22 +386,32 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
 
     window.addEventListener('blur', () => {
         finishPress(press?.point, true);
-        for (const key of pressedKeys.values()) vm.postIOData('keyboard', {...key, isDown: false});
-        pressedKeys.clear();
+        releaseAllButtons(press?.point);
+        releaseAllKeys();
     });
+
+    question.addEventListener('pointerdown', () => {
+        dismissPopups();
+    }, true);
 
     vm.runtime.on('QUESTION', text => {
         question.hidden = text === null;
+        answer.value = '';
         if (text !== null) {
             question.querySelector('label').textContent = text;
-            answer.value = '';
             if (rect) answer.focus();
+        } else if (document.activeElement === answer) {
+            answer.blur();
+            editorCanvas.focus({preventScroll: true});
         }
     });
     question.addEventListener('submit', event => {
         event.preventDefault();
+        const value = answer.value;
+        answer.value = '';
         question.hidden = true;
-        vm.runtime.emit('ANSWER', answer.value);
+        editorCanvas.focus({preventScroll: true});
+        vm.runtime.emit('ANSWER', value);
     });
 
     // drag-drop addon: text file drop into ask-and-wait #answer input.
@@ -287,7 +460,21 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
             renderer.draw();
         }
     };
+    let dprMedia = null;
+    const onDprChange = () => {
+        syncDpr();
+        watchDpr();
+    };
+    const watchDpr = () => {
+        dprMedia?.removeEventListener?.('change', onDprChange);
+        const dpr = window.devicePixelRatio || 1;
+        if (typeof window.matchMedia === 'function') {
+            dprMedia = window.matchMedia(`(resolution: ${dpr}dppx)`);
+            dprMedia.addEventListener?.('change', onDprChange, {once: true});
+        }
+    };
     window.addEventListener('resize', syncDpr);
+    watchDpr();
 
     function resizeMonitors() {
         if (!rect) return;
@@ -302,11 +489,15 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
         setEyedropper,
         setPaintEyedropper,
         sampleColor,
+        setInputBlocked,
         updateMonitors(records) {
             monitorRecords = records;
             if (rect) monitors.update(records);
         },
-        finishPress: () => finishPress(press?.point, true),
+        finishPress: () => {
+            finishPress(press?.point, true);
+            releaseAllButtons(press?.point);
+        },
         setEditorDragStyle: value => {
             editorDragStyle = value;
             monitors.setDraggable(value);
@@ -319,11 +510,14 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
             if (!dprChanged && (next ? next.every((value, index) => value === rect?.[index]) : !rect)) return;
             if (!next) {
                 finishPress(press?.point, true);
+                releaseAllButtons(press?.point);
+                closeStageMenu();
                 if (eyedropper) setEyedropper(false);
             }
             const previous = rect;
             rect = next;
             stage.hidden = overlays.hidden = !rect;
+            syncOverlayClasses();
             if (!rect) return;
             const [left, top, width, height] = rect;
             const style = {left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`};

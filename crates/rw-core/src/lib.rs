@@ -22,9 +22,9 @@ pub enum EditorTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum StageSizeMode {
     Small,
-    #[default]
     Large,
     /// ステージを原寸で表示する（`STAGE_SIZE_MODES.full`）
+    #[default]
     Full,
     /// 幅が足りないときに `Full` が解決される表示サイズ。トグルからは選ばない
     Constrained,
@@ -151,6 +151,7 @@ pub enum Command {
 pub enum Event {
     ProjectLoaded,
     ProjectChanged,
+    DismissPopups,
     CostumeFontsChanged { fonts: Vec<CostumeFont> },
     ProjectMetadata { title: String, project_id: Option<String> },
     UsernameChanged { username: String },

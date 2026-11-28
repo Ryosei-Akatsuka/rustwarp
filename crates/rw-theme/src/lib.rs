@@ -33,6 +33,54 @@ pub use css::{REM, filters, metrics, shadows, typography, z_index};
 pub use input::TextInput;
 pub use theme::{Accent, EditorDarkModeColors, LinearGradient, Mode, Theme};
 
+fn fg_popup_rects_id() -> egui::Id {
+    egui::Id::unique("rw_fg_popup_rects")
+}
+
+fn dismiss_popups_id() -> egui::Id {
+    egui::Id::unique("rw_dismiss_popups")
+}
+
+/// Reset per-frame foreground popup rects and latch any popup-dismiss signal.
+pub fn begin_frame_popups(ctx: &egui::Context, dismiss: bool) {
+    ctx.data_mut(|data| {
+        data.insert_temp(fg_popup_rects_id(), Vec::<egui::Rect>::new());
+        data.insert_temp(dismiss_popups_id(), dismiss);
+    });
+}
+
+/// Record a visible foreground popup / floating window rect so DOM stage overlays drop behind it
+/// and stage pointer events are suppressed while it is open.
+pub fn register_foreground_popup(ctx: &egui::Context, rect: egui::Rect) {
+    if !rect.is_positive() {
+        return;
+    }
+    ctx.data_mut(|data| {
+        let rects = data.get_temp_mut_or_default::<Vec<egui::Rect>>(fg_popup_rects_id());
+        rects.push(rect);
+    });
+}
+
+/// Read all foreground popup rects registered during the current frame as `[x, y, w, h]`.
+pub fn foreground_popups(ctx: &egui::Context) -> Vec<[f32; 4]> {
+    ctx.data(|data| {
+        data.get_temp::<Vec<egui::Rect>>(fg_popup_rects_id())
+            .map(|rects| {
+                rects
+                    .into_iter()
+                    .map(|r| [r.min.x, r.min.y, r.width(), r.height()])
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// True for the current frame when an external event (DOM stage click or viewport resize)
+/// requested that open egui popups/menus close.
+pub fn popups_dismissed(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(dismiss_popups_id()).unwrap_or(false))
+}
+
 /// `assets/gui/` 以下の画像を埋め込んで egui の ImageSource にする。
 /// パスは scratch-gui の `src/` からの相対パスと同じ（例: `"components/menu-bar/tw-advanced.svg"`）。
 /// SVG の読み込みは rw-app が `egui_extras::install_image_loaders` で有効にしている。

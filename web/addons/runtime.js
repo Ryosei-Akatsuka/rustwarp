@@ -77,12 +77,78 @@ export function installEditorRuntime(vm, host) {
     const logs = [];
     const broadcastUndo = new Map();
     let nextBroadcastUndo = 0;
+    let debuggerAddon = null;
+    let timers = Object.create(null);
+    let lastTimerLabel = null;
+    const renderTimes = [];
+    const perfFps = [];
+    const perfClones = [];
+    let lastPerfUpdate = performance.now();
+    let pauseStartTime = null;
+
+    function resetPerf() {
+        renderTimes.length = 0;
+        perfFps.length = 0;
+        perfClones.length = 0;
+        lastPerfUpdate = performance.now();
+        pauseStartTime = null;
+    }
+
+    function clearTimers() {
+        timers = Object.create(null);
+        lastTimerLabel = null;
+    }
+
+    function startTimer(label, targetId, targetName, blockId) {
+        const raw = Object.is(label, -0) ? "-0" : String(label ?? "");
+        const isEmpty = raw === "";
+        const key = isEmpty ? "__empty_timer__" : raw;
+        const now = performance.now();
+        if (lastTimerLabel !== null && debuggerAddon?.settings.get("auto_stop_timing")) {
+            stopTimer(lastTimerLabel, now);
+            lastTimerLabel = null;
+        }
+        if (timers[key]) {
+            timers[key].startTime = now;
+            timers[key].callCount += 1;
+            timers[key].isActive = true;
+        } else {
+            timers[key] = {
+                startTime: now,
+                totalTime: 0,
+                callCount: 1,
+                target: targetId || "",
+                targetName: targetName || "",
+                block: blockId || "",
+                idx: Object.keys(timers).length,
+                isActive: true,
+                displayLabel: isEmpty ? "" : raw,
+            };
+        }
+        lastTimerLabel = key;
+    }
+
+    function stopTimer(label, now = performance.now()) {
+        const raw = Object.is(label, -0) ? "-0" : String(label ?? "");
+        const key = raw === "" ? "__empty_timer__" : raw;
+        const entry = timers[key];
+        if (entry && entry.isActive) {
+            entry.totalTime += now - entry.startTime;
+            entry.isActive = false;
+        }
+        if (key === lastTimerLabel) lastTimerLabel = null;
+    }
 
     runtime.on("PROJECT_LOADED", () => {
+        if (pauseReady && pause.isPaused()) pause.setPaused(false);
         generation++;
         broadcastUndo.clear();
         logs.length = 0;
+        clearTimers();
+        resetPerf();
         executingBlocks = [];
+        lastPollSig = null;
+        host?.notify?.();
     });
     globalThis.document?.addEventListener("fullscreenchange", () => {
         if (ownedFullscreen && !document.fullscreenElement) {
@@ -139,7 +205,15 @@ export function installEditorRuntime(vm, host) {
     }
 
     function invoke(method, json) {
-        const args = JSON.parse(json);
+        let args = {};
+        if (typeof json === "string" && json.length > 0) {
+            try {
+                args = JSON.parse(json) ?? {};
+            } catch (error) {
+                console.error(`[RustWarp] Invalid addon invoke payload for ${method}:`, error);
+                return false;
+            }
+        }
         switch (method) {
         case "togglePause":
             if (pauseReady) {
@@ -214,14 +288,41 @@ export function installEditorRuntime(vm, host) {
         }
         case "clearDebugger":
             logs.length = 0;
+            lastPollSig = null;
+            host?.notify?.();
             break;
+        case "clearDebuggerTimers":
+            clearTimers();
+            lastPollSig = null;
+            host?.notify?.();
+            break;
+        case "exportDebuggerLogs": {
+            const text = logs.map(entry => {
+                const prefix = `[${entry.kind}]${entry.targetName ? ` (${entry.targetName})` : ""}`;
+                const repeat = entry.count > 1 ? ` (x${entry.count})` : "";
+                return `${prefix} ${entry.message}${repeat}`;
+            }).join("\n");
+            if (typeof Blob !== "undefined" && typeof URL !== "undefined" && globalThis.document) {
+                const url = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = "logs.txt";
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+            }
+            return true;
+        }
         case "resetGamepad":
             gamepad?.resetControls();
             if (gamepadComment?.()) storeGamepad(gamepad.gamepads.get(args.id), true);
+            lastPollSig = null;
+            host?.notify?.();
             break;
         case "clearGamepad":
             gamepad?.clearControls();
             if (gamepadComment?.()) storeGamepad(gamepad.gamepads.get(args.id), true);
+            lastPollSig = null;
+            host?.notify?.();
             break;
         case "setGamepadMapping": {
             const controller = gamepad?.gamepads.get(args.id);
@@ -230,10 +331,14 @@ export function installEditorRuntime(vm, host) {
             if (!mappings[args.index]) return false;
             mappings[args.index] = args.mapping;
             if (gamepadComment?.()) storeGamepad(controller, true);
+            lastPollSig = null;
+            host?.notify?.();
             return true;
         }
         case "storeGamepad":
             storeGamepad?.(gamepad?.gamepads.get(args.id), args.enabled);
+            lastPollSig = null;
+            host?.notify?.();
             break;
         case "setCurrentFolder":
             if (args.kind === "sprite") {
@@ -247,8 +352,62 @@ export function installEditorRuntime(vm, host) {
 
     let lastPollSig = null;
 
+    function buildDebuggerThreads() {
+        if (!debuggerAddon || debuggerAddon.self.disabled) return [];
+        const runningThread = pauseReady ? pause.getRunningThread() : null;
+        const out = [];
+        for (let i = 0; i < runtime.threads.length; i++) {
+            const thread = runtime.threads[i];
+            if (!thread || thread.updateMonitor) continue;
+            const target = thread.target;
+            const original = target && !target.isOriginal ? target.sprite?.clones?.[0] : target;
+            const targetId = original?.id || target?.id || "";
+            const targetName = target
+                ? (target.isOriginal ? target.getName() : `Clone of ${target.getName()}`)
+                : "";
+            const stack = [];
+            if (!thread.isCompiled && Array.isArray(thread.stack)) {
+                const blocks = target?.blocks?._blocks;
+                for (let j = thread.stack.length - 1; j >= 0; j--) {
+                    const blockId = thread.stack[j];
+                    if (!blockId) continue;
+                    const blk = blocks?.[blockId];
+                    stack.push({
+                        block: blockId,
+                        label: blk?.opcode || blockId,
+                    });
+                }
+            }
+            out.push({
+                id: i + 1,
+                target: targetId,
+                targetName,
+                isCompiled: Boolean(thread.isCompiled),
+                running: thread === runningThread,
+                stack,
+            });
+        }
+        return out;
+    }
+
+    function buildDebuggerTimers() {
+        const now = performance.now();
+        return Object.values(timers)
+            .sort((a, b) => a.idx - b.idx)
+            .map(entry => ({
+                label: entry.displayLabel,
+                totalTime: entry.isActive ? entry.totalTime + (now - entry.startTime) : entry.totalTime,
+                callCount: entry.callCount,
+                isActive: entry.isActive,
+                target: entry.target,
+                targetName: entry.targetName,
+                block: entry.block,
+            }));
+    }
+
     function buildStatePayload() {
         const mouse = runtime.ioDevices.mouse;
+        const maxFps = runtime.frameLoop?.framerate || (runtime.currentStepTime ? Math.round(1000 / runtime.currentStepTime) : 30);
         return JSON.stringify({
             generation,
             paused: pauseReady && pause.isPaused(),
@@ -260,6 +419,14 @@ export function installEditorRuntime(vm, host) {
             maxClones: Number.isFinite(runtime.runtimeOptions.maxClones) ? runtime.runtimeOptions.maxClones : null,
             mouse: [mouse.getScratchX() || 0, mouse.getScratchY() || 0],
             debugger: logs,
+            debuggerState: {
+                compilerEnabled: Boolean(runtime.compilerOptions?.enabled),
+                threads: buildDebuggerThreads(),
+                perfFps,
+                perfClones,
+                maxFps: maxFps || 30,
+                timers: buildDebuggerTimers(),
+            },
             gamepad: {
                 connected, cursor, stored: Boolean(gamepadComment?.()),
                 controllers: [...(gamepad?.gamepads || [])].map(([id, controller]) => ({
@@ -285,8 +452,11 @@ export function installEditorRuntime(vm, host) {
         const gpCount = gamepad?.gamepads?.size || 0;
         const execLen = executingBlocks.length;
         const execSig = execLen > 0 ? executingBlocks.join(',') : '';
-        const sig = `${generation}|${paused}|${vol}|${clones}|${blockCount}|${execLen}:${execSig}|${fullscreenExit}|${maxClones}|${mx},${my}|${logs.length}|${connected}|${cursor}|${stored}|${gpCount}`;
-        if (sig === lastPollSig && gpCount === 0 && logs.length === 0 && execLen === 0) {
+        const debuggerActive = Boolean(debuggerAddon && !debuggerAddon.self.disabled);
+        const timerCount = Object.keys(timers).length;
+        const compilerEnabled = Boolean(runtime.compilerOptions?.enabled);
+        const sig = `${generation}|${paused}|${vol}|${clones}|${blockCount}|${execLen}:${execSig}|${fullscreenExit}|${maxClones}|${mx},${my}|${logs.length}|${timerCount}|${perfFps.length}|${compilerEnabled}|${connected}|${cursor}|${stored}|${gpCount}`;
+        if (sig === lastPollSig && gpCount === 0 && logs.length === 0 && execLen === 0 && !debuggerActive) {
             return null;
         }
         lastPollSig = sig;
@@ -312,8 +482,8 @@ export function installEditorRuntime(vm, host) {
             gamepadComment = getComment;
             storeGamepad = storeMappings;
         },
-        setGamepadConnected(value) { connected = value; },
-        setCursor(value) { cursor = value; },
+        setGamepadConnected(value) { connected = value; lastPollSig = null; host?.notify?.(); },
+        setCursor(value) { cursor = value; host?.notify?.(); },
         enableBlockCount(addon) {
             let updateTimer;
             const update = () => {
@@ -387,7 +557,47 @@ export function installEditorRuntime(vm, host) {
             addon.self.addEventListener("disabled", () => { executingBlocks = []; });
         },
         enableDebugger(addon) {
+            debuggerAddon = addon;
             preparePause(addon);
+
+            const resolveThreadMeta = thread => {
+                const target = thread?.target;
+                const original = target && !target.isOriginal ? target.sprite?.clones?.[0] : target;
+                const targetId = original?.id || target?.id || "";
+                const targetName = target
+                    ? (target.isOriginal ? target.getName() : `Clone of ${target.getName()}`)
+                    : "";
+                const block = thread?.peekStack?.() || "";
+                return { targetId, targetName, block };
+            };
+
+            const pushLog = (kind, message, thread, internal = false) => {
+                const { targetId, targetName, block } = resolveThreadMeta(thread);
+                const msg = Object.is(message, -0) ? "-0" : String(message ?? "");
+                const prev = logs.length > 0 ? logs[logs.length - 1] : null;
+                if (prev &&
+                    prev.kind === kind &&
+                    prev.message === msg &&
+                    prev.target === targetId &&
+                    prev.block === block &&
+                    prev.internal === internal) {
+                    prev.count = (prev.count || 1) + 1;
+                } else {
+                    if (logs.length >= 1000) logs.shift();
+                    logs.push({
+                        kind,
+                        message: msg,
+                        target: targetId,
+                        targetName,
+                        block,
+                        internal,
+                        count: 1,
+                    });
+                }
+                lastPollSig = null;
+                host?.notify?.();
+            };
+
             const register = (procedureCode, kind) => {
                 const args = kind === "breakpoint" ? [] : ["content"];
                 vm.addAddonBlock({
@@ -396,14 +606,7 @@ export function installEditorRuntime(vm, host) {
                     argumentDefaults: args.map(() => ""),
                     callback(values, util) {
                         if (addon.self.disabled) return;
-                        const thread = util.thread;
-                        if (logs.length >= 1000) logs.shift();
-                        logs.push({
-                            kind,
-                            message: String(values.content ?? ""),
-                            target: thread.target?.id || "",
-                            block: thread.peekStack() || "",
-                        });
+                        pushLog(kind, kind === "breakpoint" ? "" : values.content, util.thread, false);
                         if (kind === "breakpoint") pause.setPaused(true);
                     },
                 });
@@ -412,9 +615,8 @@ export function installEditorRuntime(vm, host) {
                 procedureCode: "sa-pause",
                 hidden: true,
                 callback(_args, util) {
-                    if (!host.playerOnly) {
-                        const thread = util.thread;
-                        logs.push({ kind: "breakpoint", message: "", target: thread.target?.id || "", block: thread.peekStack() || "" });
+                    if (!addon.self.disabled && !host.playerOnly) {
+                        pushLog("breakpoint", "", util.thread, false);
                         pause.setPaused(true);
                     }
                 },
@@ -423,6 +625,150 @@ export function installEditorRuntime(vm, host) {
             register("\u200B\u200Blog\u200B\u200B %s", "log");
             register("\u200B\u200Bwarn\u200B\u200B %s", "warn");
             register("\u200B\u200Berror\u200B\u200B %s", "error");
+            vm.addAddonBlock({
+                procedureCode: "\u200B\u200Bstart timer\u200B\u200B %s",
+                arguments: ["timer"],
+                argumentDefaults: ["timer"],
+                callback(values, util) {
+                    if (addon.self.disabled) return;
+                    const { targetId, targetName, block } = resolveThreadMeta(util.thread);
+                    startTimer(values.timer, targetId, targetName, block);
+                    lastPollSig = null;
+                    host?.notify?.();
+                },
+            });
+            vm.addAddonBlock({
+                procedureCode: "\u200B\u200Bstop timer\u200B\u200B %s",
+                arguments: ["timer"],
+                argumentDefaults: ["timer"],
+                callback(values) {
+                    if (addon.self.disabled) return;
+                    stopTimer(values.timer);
+                    lastPollSig = null;
+                    host?.notify?.();
+                },
+            });
+
+            // 1. log_clear_greenflag, 2. log_greenflag, & timer reset on green flag
+            const origGreenFlag = runtime.greenFlag;
+            runtime.greenFlag = function (...args) {
+                if (!addon.self.disabled) {
+                    if (addon.settings.get("log_clear_greenflag")) {
+                        logs.length = 0;
+                    }
+                    clearTimers();
+                    if (addon.settings.get("log_greenflag")) {
+                        pushLog("log", "Green flag clicked", null, true);
+                    } else {
+                        lastPollSig = null;
+                        host?.notify?.();
+                    }
+                }
+                return origGreenFlag.apply(this, args);
+            };
+
+            // 3. log_clone_create & 4. log_failed_clone_creation
+            const sampleTarget = runtime.targets[0];
+            const TargetProto = sampleTarget ? sampleTarget.constructor?.prototype : null;
+            if (TargetProto && typeof TargetProto.makeClone === "function" && !TargetProto._rwDebuggerClonePatched) {
+                TargetProto._rwDebuggerClonePatched = true;
+                const origMakeClone = TargetProto.makeClone;
+                TargetProto.makeClone = function (...args) {
+                    const clone = origMakeClone.apply(this, args);
+                    if (!addon.self.disabled) {
+                        const thread = runtime.sequencer?.activeThread || null;
+                        if (clone) {
+                            if (addon.settings.get("log_clone_create")) {
+                                pushLog("log", `Created clone of ${this.getName()}`, thread, true);
+                            }
+                        } else if (addon.settings.get("log_failed_clone_creation")) {
+                            pushLog("warn", `Failed to create clone of ${this.getName()} (clone limit reached)`, thread, true);
+                        }
+                    }
+                    return clone;
+                };
+            }
+
+            // 5. log_broadcasts
+            const origStartHats = runtime.startHats;
+            runtime.startHats = function (hat, optMatchFields, ...rest) {
+                if (!addon.self.disabled &&
+                    hat === "event_whenbroadcastreceived" &&
+                    addon.settings.get("log_broadcasts")) {
+                    const broadcast = optMatchFields?.BROADCAST_OPTION ?? "";
+                    const thread = runtime.sequencer?.activeThread || null;
+                    pushLog("log", `Broadcast "${broadcast}"`, thread, true);
+                }
+                return origStartHats.call(this, hat, optMatchFields, ...rest);
+            };
+
+            // 6. log_max_list_length
+            const wrapListAdd = primName => {
+                const orig = runtime._primitives?.[primName];
+                if (typeof orig !== "function") return;
+                runtime._primitives[primName] = function (args, util) {
+                    if (!addon.self.disabled && addon.settings.get("log_max_list_length")) {
+                        const list = util?.target?.lookupOrCreateList?.(args.LIST.id, args.LIST.name);
+                        if (list && Array.isArray(list.value) && list.value.length >= 200000) {
+                            pushLog("warn", `List "${list.name}" reached maximum length (200000)`, util.thread, true);
+                        }
+                    }
+                    return orig.call(this, args, util);
+                };
+            };
+            wrapListAdd("data_addtolist");
+            wrapListAdd("data_insertatlist");
+
+            // 7. log_invalid_cloud_data
+            const origSetVar = runtime._primitives?.data_setvariableto;
+            if (typeof origSetVar === "function") {
+                runtime._primitives.data_setvariableto = function (args, util) {
+                    if (!addon.self.disabled && addon.settings.get("log_invalid_cloud_data")) {
+                        const variable = util?.target?.lookupOrCreateVariable?.(args.VARIABLE.id, args.VARIABLE.name);
+                        if (variable && variable.isCloud) {
+                            const raw = String(args.VALUE ?? "");
+                            if (Number.isNaN(Number(raw)) || raw.length > 256) {
+                                pushLog("warn", `Invalid cloud variable value for "${variable.name}"`, util.thread, true);
+                            }
+                        }
+                    }
+                    return origSetVar.call(this, args, util);
+                };
+            }
+
+            // Performance sampling with pause-duration compensation
+            pause.onPauseChanged(isPaused => {
+                if (isPaused) {
+                    pauseStartTime = performance.now();
+                } else if (pauseStartTime !== null) {
+                    const pausedFor = performance.now() - pauseStartTime;
+                    pauseStartTime = null;
+                    lastPerfUpdate += pausedFor;
+                    for (let i = 0; i < renderTimes.length; i++) renderTimes[i] += pausedFor;
+                }
+                lastPollSig = null;
+                host?.notify?.();
+            });
+
+            const origStep = runtime._step;
+            runtime._step = function (...args) {
+                const result = origStep.apply(this, args);
+                if (!addon.self.disabled && !pause.isPaused()) {
+                    const now = performance.now();
+                    renderTimes.push(now);
+                    while (renderTimes.length > 0 && renderTimes[0] <= now - 1000) {
+                        renderTimes.shift();
+                    }
+                    if (now - lastPerfUpdate >= 1000) {
+                        lastPerfUpdate = now;
+                        perfFps.push(renderTimes.length);
+                        if (perfFps.length > 20) perfFps.shift();
+                        perfClones.push(runtime._cloneCounter || 0);
+                        if (perfClones.length > 20) perfClones.shift();
+                    }
+                }
+                return result;
+            };
         },
         enableFolders(addon) {
             foldersAddon = addon;

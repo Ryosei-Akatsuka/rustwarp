@@ -111,7 +111,7 @@ export const setPaused = (_paused) => {
   // Don't check didChange as new threads could've started that we need to pause.
   if (paused) {
     audioContextStateChange = audioContextStateChange.then(() => {
-      return vm.runtime.audioEngine?.audioContext?.suspend();
+      return vm.runtime.audioEngine?.audioContext?.suspend?.();
     });
     if (!vm.runtime.ioDevices.clock._paused) {
       vm.runtime.ioDevices.clock.pause();
@@ -128,7 +128,7 @@ export const setPaused = (_paused) => {
   // Only run unpausing logic when pause state changed to avoid unnecessary work
   if (!paused && didChange) {
     audioContextStateChange = audioContextStateChange.then(() => {
-      return vm.runtime.audioEngine?.audioContext?.resume();
+      return vm.runtime.audioEngine?.audioContext?.resume?.();
     });
     vm.runtime.ioDevices.clock.resume();
     for (const thread of vm.runtime.threads) {

@@ -76,9 +76,36 @@ function installKeyboardGuards(canvas, isAddonsPage) {
         return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable;
     };
 
+    let forwardingEscape = false;
+
     document.addEventListener('keydown', event => {
         const active = document.activeElement;
         if (isRealDomInput(active)) return;
+
+        if (!forwardingEscape && !event.ctrlKey && !event.metaKey && !event.altKey && event.key === 'Escape') {
+            const hasOpenDomPopup = Boolean(
+                document.querySelector('dialog[open], .monitor-menu:not([hidden])')
+            );
+            if (!hasOpenDomPopup && active !== canvas) {
+                canvas.focus({preventScroll: true});
+                if (event.target !== canvas) {
+                    forwardingEscape = true;
+                    try {
+                        canvas.dispatchEvent(new KeyboardEvent('keydown', {
+                            key: 'Escape',
+                            code: 'Escape',
+                            keyCode: 27,
+                            which: 27,
+                            bubbles: true,
+                            cancelable: true,
+                        }));
+                        window.rustwarpHost?.notify?.();
+                    } finally {
+                        forwardingEscape = false;
+                    }
+                }
+            }
+        }
 
         const mod = event.ctrlKey || event.metaKey;
         const key = (event.key || '').toLowerCase();
@@ -164,6 +191,137 @@ function installKeyboardGuards(canvas, isAddonsPage) {
     }
 }
 
+function installDragReleaseGuards(canvas) {
+    let downButtons = 0;
+    let activeTouch = false;
+    let lastX = 0;
+    let lastY = 0;
+    let lastPointerId = 1;
+    let lastTouchId = 0;
+    let synthesizing = false;
+
+    const release = (fromTouch = false) => {
+        if (synthesizing || (!downButtons && !activeTouch && !fromTouch)) return;
+        const prevButtons = downButtons || (activeTouch || fromTouch ? 1 : 0);
+        const hadTouch = activeTouch || fromTouch;
+        downButtons = 0;
+        activeTouch = false;
+        synthesizing = true;
+        try {
+            if (hadTouch && typeof TouchEvent === 'function') {
+                try {
+                    let init = {bubbles: true, cancelable: true};
+                    if (typeof Touch === 'function') {
+                        const touch = new Touch({
+                            identifier: lastTouchId,
+                            target: canvas,
+                            clientX: lastX,
+                            clientY: lastY,
+                            pageX: lastX + window.scrollX,
+                            pageY: lastY + window.scrollY,
+                        });
+                        init = {...init, touches: [], targetTouches: [], changedTouches: [touch]};
+                    }
+                    canvas.dispatchEvent(new TouchEvent('touchend', init));
+                } catch {
+                    // Some browsers disallow synthetic TouchEvent construction.
+                }
+            }
+            for (const [mask, button] of [[1, 0], [4, 1], [2, 2]]) {
+                if (!(prevButtons & mask)) continue;
+                const common = {
+                    bubbles: true,
+                    cancelable: true,
+                    clientX: lastX,
+                    clientY: lastY,
+                    button,
+                    buttons: 0,
+                };
+                if (typeof PointerEvent === 'function') {
+                    canvas.dispatchEvent(new PointerEvent('pointerup', {
+                        ...common,
+                        pointerId: lastPointerId,
+                        isPrimary: true,
+                    }));
+                }
+                canvas.dispatchEvent(new MouseEvent('mouseup', common));
+            }
+            window.rustwarpHost?.notify?.();
+        } finally {
+            synthesizing = false;
+        }
+    };
+
+    canvas.addEventListener('pointerdown', e => {
+        if (synthesizing) return;
+        downButtons |= e.buttons || (1 << (e.button === 1 ? 2 : e.button === 2 ? 1 : 0));
+        lastX = e.clientX;
+        lastY = e.clientY;
+        lastPointerId = e.pointerId;
+    }, true);
+    canvas.addEventListener('mousedown', e => {
+        if (synthesizing) return;
+        downButtons |= e.buttons || (1 << (e.button === 1 ? 2 : e.button === 2 ? 1 : 0));
+        lastX = e.clientX;
+        lastY = e.clientY;
+    }, true);
+    canvas.addEventListener('touchstart', e => {
+        if (synthesizing) return;
+        activeTouch = true;
+        downButtons |= 1;
+        const t = e.touches?.[0];
+        if (t) {
+            lastX = t.clientX;
+            lastY = t.clientY;
+            lastTouchId = t.identifier ?? 0;
+        }
+    }, {capture: true, passive: true});
+    window.addEventListener('touchmove', e => {
+        if (synthesizing) return;
+        const t = e.touches?.[0];
+        if (t) {
+            lastX = t.clientX;
+            lastY = t.clientY;
+            lastTouchId = t.identifier ?? 0;
+        }
+    }, {capture: true, passive: true});
+    window.addEventListener('touchend', e => {
+        if (!synthesizing && (!e.touches || e.touches.length === 0)) {
+            activeTouch = false;
+            downButtons = 0;
+        }
+    }, {capture: true, passive: true});
+    const onTouchCancel = () => {
+        if (synthesizing) return;
+        release(true);
+    };
+    canvas.addEventListener('touchcancel', onTouchCancel, true);
+    window.addEventListener('touchcancel', onTouchCancel, true);
+    window.addEventListener('pointermove', e => {
+        if (synthesizing) return;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        if (downButtons && !activeTouch && e.buttons === 0) release();
+    }, true);
+    window.addEventListener('mousemove', e => {
+        if (synthesizing) return;
+        lastX = e.clientX;
+        lastY = e.clientY;
+        if (downButtons && !activeTouch && e.buttons === 0) release();
+    }, true);
+    window.addEventListener('pointerup', e => {
+        if (!synthesizing) downButtons = e.buttons ?? 0;
+    }, true);
+    window.addEventListener('mouseup', e => {
+        if (!synthesizing) downButtons = e.buttons ?? 0;
+    }, true);
+    window.addEventListener('pointercancel', () => release(), true);
+    window.addEventListener('blur', () => release());
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) release();
+    });
+}
+
 async function main() {
     const stylesheet = document.createElement('style');
     stylesheet.textContent = css;
@@ -194,6 +352,7 @@ async function main() {
 
     const canvas = document.getElementById('rustwarp-canvas');
     installKeyboardGuards(canvas, isAddonsPage);
+    installDragReleaseGuards(canvas);
     canvas.addEventListener('webglcontextlost', event => {
         event.preventDefault();
         console.warn('[RustWarp] UI WebGL context lost');
