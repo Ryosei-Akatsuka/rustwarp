@@ -381,3 +381,55 @@ The branch still loads costume fonts in the background. Installing a font
 now requests a repaint only when the costume editor is visible. In the
 repaint trial the loopback build reached Editor Ready 55.9 ms sooner
 cold and 37.0 ms sooner warm than live TurboWarp on the same runner.
+
+## 8. Web startup Wave 2 (both Cold and Warm faster than TurboWarp)
+
+[PR #85](https://github.com/rbstxt/rustwarp/pull/85) attacked the phases that
+the Wave 1 profile left at the top of the budget: the first egui frame, the
+costume-font preload that ran during it, and the decoded costume fonts linked
+into the Wasm payload. The PR-mode benchmark
+([run 46181123122](https://github.com/rbstxt/rustwarp/actions/runs/46181123122),
+build `ba73c3b`) measures the CI build on loopback against live TurboWarp with
+the same eight interleaved cold/warm pairs described in §7.
+
+| Target | Cache | Editor Ready (ms) | FCP (ms) | Transfer (KiB) |
+| --- | --- | ---: | ---: | ---: |
+| RustWarp loopback | cold | **1245.3** [1212.0, 1268.4] | 1233.1 [1196.0, 1256.2] | 6641.0 |
+| RustWarp loopback | warm | **697.9** [688.2, 769.0] | 673.1 [665.6, 682.7] | 0.0 |
+| TurboWarp production | cold | 1372.7 [1322.2, 1389.1] | 803.4 [770.4, 821.3] | 2115.5 |
+| TurboWarp production | warm | 771.9 [765.5, 776.7] | 453.5 [443.2, 457.1] | 2.2 |
+
+- **Cold: −127.4 ms** (RustWarp 1245.3 ms vs TurboWarp 1372.7 ms).
+- **Warm: −74.0 ms** (RustWarp 697.9 ms vs TurboWarp 771.9 ms).
+
+The preceding production run (`46163994184`, deployed `integration`) measured
+1480.6 ms cold / 851.6 ms warm for RustWarp and 1282.8 ms / 702.2 ms for
+TurboWarp, i.e. +197.8 ms cold and +149.4 ms warm. The changes below flip both
+signs.
+
+| Change | Effect |
+| --- | --- |
+| Costume fonts load when the Costumes tab appears, or from an idle fallback 2.5 s after Editor Ready (pixel tests keep the eager path) | Removes seven `.ttf` fetches and their parse/registration work from startup; cold transfer −528 KiB and no main-thread contention during the first frames |
+| Stop linking the decoded costume SFNT tables (egui's native text engine only) into the web build; the web still registers the WOFF2 faces for Canvas2D | Wasm 15.94 MB → 14.93 MB raw; cold transfer 7161 KiB → 6641 KiB |
+| Request a repaint while the eframe app is created | The first animation frame scheduled by the resize observer now runs the egui pass instead of only rescheduling; first-pass delay 444 ms → 24.7 ms cold / 2.1 ms warm |
+| Draw the stage once at the end of the initial project load (which overlaps the Wasm fetch), and send a provisional stage rect at app creation in light mode | The stage's first draw and composite no longer land after the first UI frame. The Editor Ready condition passes at 640.2 ms cold / 272.4 ms warm instead of 1237.6 / 672.6 |
+| `egui_wgpu::SurfaceConfig::LOW_LATENCY` (one frame of latency instead of two) | Shortens the first present and the two-frame Editor Ready sample |
+
+The first egui pass itself is now 198.9 ms cold / 58.3 ms warm (menu bar
+95.0 / 15.3, blocks 36.2 / 17.6, target pane 16.8 / 13.5, tabs 5.2 / 3.0).
+The remaining cold-only cost inside the pass is first-call Wasm compilation
+for SVG decoding and Canvas2D text. `first-paint-pipelines` and
+`first-paint-prepare` are ~1 ms; the block renderer's cost is the software
+GPU present (`first-paint-present` 341.1 ms cold / 335.1 ms warm), which is a
+property of the headless SwiftShader runner and is paid by every editor.
+
+`?perf=1` now also reports the first-pass spans (`first-pass-total`,
+`first-pass-menu-bar`, `first-pass-blocks`, `first-pass-tabs`,
+`first-pass-stage-header`, `first-pass-target-pane`, `first-pass-delay`) and
+the paint-callback spans (`first-paint-gpu`, `first-paint-pipelines`,
+`first-paint-text`, `first-paint-prepare`, `first-paint-present`), plus
+`editor-condition` and `editor-condition-to-ready`.
+
+The comparison above uses the loopback build because the deploy workflow
+publishes only `integration`. Production cold/warm with Cloudflare delivery
+will be re-measured by the scheduled benchmark after the merge.
