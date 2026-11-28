@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Run against the CI Web job's web-dist artifact. See docs/perf.md.
-import {readFile, readdir, stat} from 'node:fs/promises';
+import {mkdtemp, readFile, readdir, rm} from 'node:fs/promises';
 import {createServer} from 'node:http';
 import {createRequire} from 'node:module';
+import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {brotliCompressSync, constants} from 'node:zlib';
@@ -14,15 +15,19 @@ if (!artifact) {
 
 const scenarios = {
     gzip: {query: '&wasm=gzip'},
+    optimized: {},
     'raw-late': {query: '&wasm=raw-late'},
-    raw: {},
-    'http-gzip': {gzip: true},
+    'raw-late-overlap': {query: '&wasm=raw-late&overlap=1'},
+    raw: {query: '&wasm=raw-early'},
+    'raw-overlap': {query: '&wasm=raw-early&overlap=1'},
+    'http-gzip': {gzip: true, query: '&wasm=raw-late'},
     'compile-early': {query: '&wasm=compile-early'},
     overlap: {query: '&wasm=compile-early&overlap=1'},
-    identity: {identity: true},
+    'gzip-overlap': {query: '&wasm=gzip&overlap=1'},
+    identity: {identity: true, query: '&wasm=raw-late'},
     turbo: {reference: 'https://turbowarp.org/editor'},
     'gzip-split': {query: '&wasm=gzip&split=1'},
-    'raw-split': {query: '&split=1'},
+    'raw-split': {query: '&wasm=raw-late&split=1'},
 };
 const types = {
     html: 'text/html; charset=utf-8',
@@ -52,14 +57,14 @@ async function readArtifact(directory, prefix = '/') {
             const bytes = await readFile(path);
             const extension = entry.name.split('.').at(-1);
             const br = compressible.has(extension)
-                ? brotliCompressSync(bytes, {params: {[constants.BROTLI_PARAM_QUALITY]: 5}})
+                ? brotliCompressSync(bytes, {params: {[constants.BROTLI_PARAM_QUALITY]: 3}})
                 : null;
             const immutable = /\.[a-f0-9]{8,}\.|^\/[a-f0-9]{16,}\.|^\/static\/fonts\//.test(url);
             files.set(url, {
                 bytes, br,
                 type: types[extension] || 'application/octet-stream',
                 cache: immutable ? 'public, max-age=31536000, immutable' : 'no-cache',
-                etag: `"${(await stat(path)).size.toString(16)}-${entry.name}"`,
+                etag: `"${bytes.length.toString(16)}-${entry.name}"`,
             });
         }
     }
@@ -67,6 +72,7 @@ async function readArtifact(directory, prefix = '/') {
 }
 
 async function serve(files, scenario) {
+    const wasmGzip = [...files].find(([url]) => url.endsWith('.wasm.gz'))?.[1];
     const server = createServer((request, response) => {
         const pathname = new URL(request.url, 'http://localhost').pathname;
         const file = files.get(pathname) || files.get(pathname + '.html') ||
@@ -76,8 +82,7 @@ async function serve(files, scenario) {
             return;
         }
         const wasm = file.type === 'application/wasm';
-        const gzip = wasm && scenario.gzip && /\bgzip\b/.test(request.headers['accept-encoding'] || '') &&
-            [...files].find(([url]) => url.endsWith('.wasm.gz'))?.[1];
+        const gzip = wasm && scenario.gzip && /\bgzip\b/.test(request.headers['accept-encoding'] || '') && wasmGzip;
         const br = !gzip && file.br && !(scenario.identity && wasm) &&
             /\bbr\b/.test(request.headers['accept-encoding'] || '');
         const body = gzip ? gzip.bytes : br ? file.br : file.bytes;
@@ -154,47 +159,141 @@ function summarize(visits) {
     };
 }
 
+async function traceWasm(cdp) {
+    await cdp.send('Tracing.start', {
+        traceConfig: {includedCategories: ['disabled-by-default-devtools.timeline']},
+        transferMode: 'ReturnAsStream',
+    });
+    return async () => {
+        const complete = new Promise(resolve => cdp.once('Tracing.tracingComplete', resolve));
+        await cdp.send('Tracing.end');
+        const {stream} = await complete;
+        const chunks = [];
+        try {
+            let read;
+            do {
+                read = await cdp.send('IO.read', {handle: stream});
+                chunks.push(read.data);
+            } while (!read.eof);
+        } finally {
+            await cdp.send('IO.close', {handle: stream});
+        }
+        const counts = {};
+        for (const {name} of JSON.parse(chunks.join('')).traceEvents) {
+            if (name.startsWith('v8.wasm.') && !name.startsWith('v8.wasm.compileConsume')) {
+                counts[name] = (counts[name] || 0) + 1;
+            }
+        }
+        return counts;
+    };
+}
+
+async function diagnose(context, page) {
+    const cdp = await context.newCDPSession(page);
+    const wasm = new Map();
+    await cdp.send('Network.enable');
+    cdp.on('Network.responseReceived', ({requestId, response}) => {
+        if (/\.wasm(?:\.gz)?$/.test(response.url)) {
+            const {url, fromDiskCache, fromServiceWorker} = response;
+            wasm.set(requestId, {url, fromDiskCache, fromServiceWorker});
+        }
+    });
+    cdp.on('Network.loadingFinished', ({requestId, encodedDataLength}) => {
+        const response = wasm.get(requestId);
+        if (response) response.encodedDataLength = encodedDataLength;
+    });
+    return async () => {
+        wasm.clear();
+        const finishTrace = process.env.RUSTWARP_PERF_TRACE === '1' ? await traceWasm(cdp) : null;
+        return async sample => Object.assign(sample, {
+            responses: [...wasm.values()],
+            ...(finishTrace && {trace: await finishTrace()}),
+        });
+    };
+}
+
+async function probeModuleStorage(page) {
+    return page.evaluate(async () => {
+        const module = await WebAssembly.compile(Uint8Array.of(0, 97, 115, 109, 1, 0, 0, 0));
+        const clone = structuredClone(module) instanceof WebAssembly.Module;
+        const indexedDBResult = await new Promise((resolve, reject) => {
+            const request = indexedDB.open('rustwarp-wasm-perf-probe', 1);
+            request.onupgradeneeded = () => request.result.createObjectStore('modules');
+            request.onerror = () => reject(request.error);
+            request.onsuccess = () => {
+                const db = request.result;
+                const transaction = db.transaction('modules', 'readwrite');
+                let failure;
+                try {
+                    transaction.objectStore('modules').put(module, 'probe');
+                } catch (error) {
+                    failure = `${error.name}: ${error.message}`;
+                }
+                transaction.oncomplete = transaction.onabort = () => {
+                    db.close();
+                    resolve(failure || transaction.error?.name || 'stored');
+                };
+            };
+        });
+        return {clone, indexedDB: indexedDBResult};
+    });
+}
+
 const require = createRequire(new URL('../../tools/pixeldiff/package.json', import.meta.url));
 const {chromium} = require(process.env.PLAYWRIGHT_MODULE || 'playwright');
 const files = await readArtifact(resolve(artifact));
-const browser = await chromium.launch({
+const launchOptions = {
     channel: 'chromium',
     executablePath: process.env.CHROMIUM_PATH,
     headless: true,
     args: ['--enable-unsafe-swiftshader', '--enable-unsafe-webgpu'],
-});
+};
+const contextOptions = {
+    viewport: {width: 1280, height: 720}, deviceScaleFactor: 1, locale: 'en-US',
+};
+const persistent = process.env.RUSTWARP_PERF_PERSISTENT === '1';
+const browser = persistent ? null : await chromium.launch(launchOptions);
+const activeScenarios = [];
 try {
-    const result = {chromium: browser.version(), scenarios: {}};
+    const result = {chromium: browser?.version(), persistent, scenarios: {}};
     for (const name of requested.length ? requested : Object.keys(scenarios)) {
         const scenario = scenarios[name];
         if (!scenario) throw new Error(`Unknown scenario: ${name}`);
         const server = scenario.reference ? null : await serve(files, scenario);
         const url = scenario.reference || `http://localhost:${server.address().port}/editor?perf=1${scenario.query || ''}`;
-        const cold = [];
-        const warm = [];
-        try {
-            for (let i = 0; i < 5; i++) {
-                const context = await browser.newContext({
-                    viewport: {width: 1280, height: 720}, deviceScaleFactor: 1, locale: 'en-US',
-                });
-                try {
-                    const page = await context.newPage();
-                    page.on('pageerror', error => console.error(error));
-                    const reference = Boolean(scenario.reference);
-                    cold.push(await visit(page, url, false, reference));
-                    await delay(800);
-                    warm.push(await visit(page, url, true, reference));
-                } finally {
-                    await context.close();
-                }
+        activeScenarios.push({name, server, url, reference: Boolean(scenario.reference), cold: [], warm: []});
+    }
+    for (let i = 0; i < 5; i++) {
+        for (const {name, url, reference, cold, warm} of activeScenarios) {
+            const directory = persistent && await mkdtemp(join(tmpdir(), 'rustwarp-startup-profile-'));
+            let context;
+            try {
+                context = directory
+                    ? await chromium.launchPersistentContext(directory, {...launchOptions, ...contextOptions})
+                    : await browser.newContext(contextOptions);
+                const page = context.pages()[0] || await context.newPage();
+                result.chromium ??= await page.evaluate(() => navigator.userAgent.match(/Chrome\/([\d.]+)/)?.[1]);
+                page.on('pageerror', error => console.error(error));
+                const startDiagnostics = await diagnose(context, page);
+                const coldDiagnostics = await startDiagnostics();
+                const coldSample = await visit(page, url, false, reference);
+                await delay(800);
+                cold.push(await coldDiagnostics(coldSample));
+                if (!reference && !result.moduleStorage) result.moduleStorage = await probeModuleStorage(page);
+                const warmDiagnostics = await startDiagnostics();
+                warm.push(await warmDiagnostics(await visit(page, url, true, reference)));
+                console.error(`${name} ${i + 1}/5: ${cold.at(-1).ready.toFixed(1)} ms cold, ${warm.at(-1).ready.toFixed(1)} ms warm`);
+            } finally {
+                await context?.close();
+                if (directory) await rm(directory, {recursive: true, force: true});
             }
-            result.scenarios[name] = {cold: summarize(cold), warm: summarize(warm), samples: {cold, warm}};
-            console.error(`${name}: ${result.scenarios[name].cold.ready.toFixed(1)} ms cold, ${result.scenarios[name].warm.ready.toFixed(1)} ms warm`);
-        } finally {
-            server?.close();
         }
+    }
+    for (const {name, cold, warm} of activeScenarios) {
+        result.scenarios[name] = {cold: summarize(cold), warm: summarize(warm), samples: {cold, warm}};
     }
     console.log(JSON.stringify(result, null, 2));
 } finally {
-    await browser.close();
+    for (const {server} of activeScenarios) server?.close();
+    await browser?.close();
 }

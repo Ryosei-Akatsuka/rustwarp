@@ -12,6 +12,7 @@ import wasmGzUrl from './pkg/rw_app_bg.wasm.gz';
 import wasmUrl from './pkg/rw_app_bg.wasm';
 import {createHost} from './host.js';
 import Renderer from 'scratch-render';
+import {parseRouteFromLocation} from './projects.js';
 import {
     checkInvalidEmbed,
     probeEnvironment,
@@ -27,7 +28,9 @@ const startupParams = new URLSearchParams(location.search);
 const profileStartup = startupParams.get('perf') === '1';
 const wasmMode = profileStartup ? startupParams.get('wasm') : null;
 const splitWasmPhases = profileStartup && startupParams.get('split') === '1';
-const overlapStartup = profileStartup && startupParams.get('overlap') === '1';
+const overlapStartup = profileStartup && startupParams.has('overlap')
+    ? startupParams.get('overlap') === '1'
+    : wasmMode === null;
 const mark = name => {
     if (profileStartup) performance.mark(`rustwarp:${name}`);
 };
@@ -40,6 +43,9 @@ const measure = (name, start, end) => {
 };
 mark('bundle-ready');
 measure('navigation-to-bundle', 0, 'bundle-ready');
+if (profileStartup && performance.getEntriesByName('rustwarp:html').length) {
+    measure('html-to-bundle', 'html', 'bundle-ready');
+}
 if (profileStartup && performance.getEntriesByName('rustwarp:bundle-start').length) {
     measure('bundle-evaluation', 'bundle-start', 'bundle-ready');
 }
@@ -98,11 +104,11 @@ async function loadWasmStreaming() {
     }
     // Early preloading is optional. wasm-bindgen can also fall back to arrayBuffer
     // when the browser lacks instantiateStreaming or the host has the wrong MIME type.
-    const response = window.__rustwarpWasmResponse;
-    delete window.__rustwarpWasmResponse;
-    if (response && wasmMode === 'compile-early' && typeof WebAssembly.compileStreaming === 'function') {
+    let source = window.__rustwarpWasmSource;
+    delete window.__rustwarpWasmSource;
+    if (source && wasmMode === 'compile-early' && typeof WebAssembly.compileStreaming === 'function') {
         try {
-            const compiled = await response;
+            const compiled = await source;
             measure('wasm-compile-stream', 'wasm-headers', 'wasm-compile-end');
             mark('wasm-instantiate-start');
             await init({module_or_path: compiled});
@@ -113,9 +119,17 @@ async function loadWasmStreaming() {
             return;
         } catch (error) {
             console.warn('[RustWarp] Early .wasm compile failed; trying standard initialization', error);
+            source = null;
         }
     }
-    await initializeWasm(wasmMode === 'compile-early' ? fetch(wasmUrl) : response || fetch(wasmUrl), wasmUrl);
+    await initializeWasm(source || fetch(wasmUrl), wasmUrl);
+}
+
+function canLoadDefaultProjectEarly() {
+    const {playerOnly, fullscreen, projectId} = parseRouteFromLocation();
+    return !playerOnly && !fullscreen && !projectId &&
+        !startupParams.has('project_url') && startupParams.get('pixeltest') !== '1' &&
+        window.rustwarpExternalAssets?.initialLocale === 'en';
 }
 
 function observeEditorReady() {
@@ -131,8 +145,10 @@ function observeEditorReady() {
                     measure('editor-ready', 0, 'editor-ready');
                     resolve();
                 }));
-            } else {
+            } else if (performance.now() < 60_000) {
                 requestAnimationFrame(check);
+            } else {
+                resolve();
             }
         };
         requestAnimationFrame(check);
@@ -837,7 +853,7 @@ async function main() {
         return;
     }
 
-    // Feed the early fetch to instantiateStreaming while JS initializes the VM/host.
+    // Stream-compile the HTTP response while JS initializes the VM/host.
     const wasmReady = loadWasmStreaming();
     registerServiceWorker();
 
@@ -893,6 +909,8 @@ async function main() {
                 requestAnimationFrame(() => {
                     mark('first-egui-frame');
                     measure('ui-start-to-first-frame', 'ui-start', 'first-egui-frame');
+                    measure('first-egui-frame', 'ui-start-return', 'first-egui-frame');
+                    delete window.__rustwarpStartupMark;
                 });
             }
         };
@@ -917,7 +935,9 @@ async function main() {
         mark('initial-project-end');
         measure('initial-project-load', 'initial-project-start', 'initial-project-end');
     };
-    const projectReady = overlapStartup ? loadInitialProject() : null;
+    // The host queues VM events until egui connects. Keep localized and remote
+    // projects behind the initial UI and VM locale setup.
+    const projectReady = overlapStartup && canLoadDefaultProjectEarly() ? loadInitialProject() : null;
     await wasmReady;
     mark('locale-install-start');
     await window.rustwarpExternalAssets?.ensureInitialLocaleLoaded?.(wasmAssetsApi);

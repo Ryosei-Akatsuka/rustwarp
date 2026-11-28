@@ -16,8 +16,8 @@ import wasmUrl from './pkg/rw_app_bg.wasm';
     const searchParams = new URLSearchParams(location.search);
     const perf = searchParams.get('perf') === '1';
     const wasmMode = perf ? searchParams.get('wasm') : null;
-    if (typeof WebAssembly !== 'undefined' && typeof WebAssembly.instantiateStreaming === 'function' &&
-        wasmMode !== 'gzip' && wasmMode !== 'raw-late') {
+    if ((wasmMode === 'raw-early' || wasmMode === 'compile-early') &&
+        typeof WebAssembly !== 'undefined' && typeof WebAssembly.instantiateStreaming === 'function') {
         // Keep the original response so Chromium can associate compiled code with its URL.
         const response = fetch(wasmUrl);
         let startupWasm = response;
@@ -32,7 +32,7 @@ import wasmUrl from './pkg/rw_app_bg.wasm';
             });
         }
         startupWasm.catch(() => {}); // main.js handles a failed fetch when it consumes the promise.
-        window.__rustwarpWasmResponse = startupWasm;
+        window.__rustwarpWasmSource = startupWasm;
     }
     if (location.pathname.endsWith('/addons.html')) return;
 
