@@ -10,7 +10,9 @@ use egui::{
 use rw_theme::text::{self, Overflow, TextStyle};
 use rw_theme::Theme;
 
-use super::widgets::{self, black_transparent, draw_text, draw_text_truncated, looks_transparent};
+use super::widgets::{
+    self, black_transparent, draw_text, draw_text_truncated_on, looks_transparent,
+};
 
 pub struct ItemOptions<'a> {
     pub name: &'a str,
@@ -27,6 +29,11 @@ pub struct ItemOptions<'a> {
     pub collage: Option<[Option<ImageSource<'static>>; 4]>,
     /// Optional hover fill override (e.g., Backpack keeps `$ui-primary` on hover).
     pub hover_fill: Option<Color32>,
+    /// Opaque colour behind an idle (unselected, un-hovered) tile, i.e. the pane the card is
+    /// transparent over: `$ui-secondary` for the sprite list
+    /// (`reference/scratch-gui/src/components/sprite-selector/sprite-selector.css:10`).
+    /// `None` keeps the label on the grayscale text painter.
+    pub pane_background: Option<Color32>,
 }
 
 pub struct ItemResponse {
@@ -270,39 +277,55 @@ pub(crate) fn draw_with_thumbnail_limit(
         Pos2::new(info_area.left() + padding, info_area.top() + padding),
         Pos2::new(info_area.right() - padding, info_area.bottom() - padding),
     );
+    // `.sprite-info` is HTML on an opaque fill in the reference, so Blink paints the label with LCD
+    // coverage: `$looks-secondary` for the selected footer (`sprite-selector-item.css:90-93`), the
+    // `$ui-white` card fill for hovered tiles (css:25-34) and the pane's `$ui-secondary` behind the
+    // transparent idle card (sprite-selector.css:10). Folder tiles add a translucent hue tint, so
+    // their blended fill is not one of these colours and stays on the grayscale painter.
+    let label_background = if options.background_tint.is_some() {
+        None
+    } else {
+        colors
+            .info_bg
+            .or_else(|| (colors.fill.a() == u8::MAX).then_some(colors.fill))
+            .or(options.pane_background)
+    };
     if let Some(details) = options.details {
         let name_line = Rect::from_min_max(
             name_rect.min,
             Pos2::new(name_rect.right(), name_rect.top() + 12.0),
         );
-        draw_text_truncated(
+        draw_text_truncated_on(
             painter,
             name_line,
             options.name,
             10.0,
             colors.label_color,
             false,
+            label_background,
         );
         let detail_line = Rect::from_min_max(
             Pos2::new(name_rect.left(), name_line.bottom() + 2.0),
             Pos2::new(name_rect.right(), name_line.bottom() + 12.0),
         );
-        draw_text_truncated(
+        draw_text_truncated_on(
             painter,
             detail_line,
             details,
             8.0,
             colors.detail_color,
             false,
+            label_background,
         );
     } else {
-        draw_text_truncated(
+        draw_text_truncated_on(
             painter,
             name_rect,
             options.name,
             10.0,
             colors.label_color,
             false,
+            label_background,
         );
     }
 
@@ -461,6 +484,7 @@ mod tests {
                 background_tint: None,
                 collage: None,
                 hover_fill: None,
+                pane_background: None,
             };
             let _ = draw(
                 ui,

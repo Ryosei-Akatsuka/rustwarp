@@ -553,6 +553,7 @@ impl Backpack {
                                 background_tint: None,
                                 collage: None,
                                 hover_fill: Some(theme.ui_primary),
+                                pane_background: None,
                             };
                             let response = selector_item::draw_with_thumbnail_limit(
                                 ui,

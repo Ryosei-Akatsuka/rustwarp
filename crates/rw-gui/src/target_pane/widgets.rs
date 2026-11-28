@@ -110,6 +110,25 @@ pub fn draw_text_truncated(
     color: Color32,
     bold: bool,
 ) {
+    draw_text_truncated_on(painter, rect, value, size, color, bold, None);
+}
+
+/// `draw_text_truncated` for a label that sits on a known opaque fill.
+///
+/// The reference draws these labels as HTML on an opaque panel (`.sprite-info`, `label.css`,
+/// `input.css`), so Blink paints them with LCD (subpixel) coverage. Passing the panel colour
+/// routes the run through `text::paint_opaque` and reproduces the coloured glyph fringes; it
+/// falls back to the grayscale painter when the tile cannot be built (native, zoomed-in workspace
+/// where the reference also drops LCD).
+pub fn draw_text_truncated_on(
+    painter: &Painter,
+    rect: Rect,
+    value: &str,
+    size: f32,
+    color: Color32,
+    bold: bool,
+    background: Option<Color32>,
+) {
     let style = TextStyle::gui(size);
     let layout = text::layout(
         painter.ctx(),
@@ -117,12 +136,27 @@ pub fn draw_text_truncated(
         if bold { style.bold() } else { style },
         Overflow::Ellipsis(rect.width()),
     );
-    let x = (rect.center().x - layout.size.x / 2.0).max(rect.left());
-    layout.paint(
-        painter,
-        Pos2::new(x, rect.center().y - layout.size.y / 2.0),
-        color,
+    let position = Pos2::new(
+        (rect.center().x - layout.size.x / 2.0).max(rect.left()),
+        rect.center().y - layout.size.y / 2.0,
     );
+    #[cfg(target_arch = "wasm32")]
+    if let Some(background) = background
+        && text::paint_opaque(
+            painter.ctx(),
+            painter,
+            Rect::from_min_size(position, layout.size),
+            &layout,
+            color,
+            background,
+        )
+        .is_some()
+    {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = background;
+    layout.paint(painter, position, color);
 }
 
 // ---------------------------------------------------------------------------
