@@ -775,7 +775,11 @@ impl eframe::App for RustWarpApp {
         if state.tab != EditorTab::Sounds || state.fullscreen {
             self.sound.hide();
         }
-        if state.tab != EditorTab::Costumes || state.fullscreen || state.player_only || state.embedded {
+        let show_paint = state.tab == EditorTab::Costumes
+            && !state.fullscreen && !state.player_only && !state.embedded;
+        #[cfg(target_arch = "wasm32")]
+        web_assets::set_paint_visible(show_paint);
+        if !show_paint {
             self.paint.hide(rt);
         }
 

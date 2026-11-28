@@ -11,10 +11,12 @@
 //! - [`monitors`] — Stage monitor collision-avoidance auto-placement layout engine.
 //! - [`restore_points`] — Automatic/manual restore points retention, eviction, and metadata
 //!   serialization.
+//! - [`restore_store`] — On-disk restore point metadata/archive/thumbnail storage.
 
 pub mod monitors;
 pub mod platform;
 pub mod restore_points;
+pub mod restore_store;
 pub mod sb3;
 pub mod security;
 
@@ -27,6 +29,7 @@ pub use restore_points::{
     DEFAULT_INTERVAL_MS, RestorePointConfig, RestorePointEntry, RestorePointInput,
     RestorePointKind, RestorePointManager,
 };
+pub use restore_store::RestoreStore;
 pub use sb3::{
     AssetLoadPlan, Sb3Error, Sb3Project, ZipCompression, plan_initial_asset_priority,
 };

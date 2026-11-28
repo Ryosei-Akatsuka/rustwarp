@@ -16,7 +16,8 @@ import wasmUrl from './pkg/rw_app_bg.wasm';
     const searchParams = new URLSearchParams(location.search);
     const perf = searchParams.get('perf') === '1';
     const wasmMode = perf ? searchParams.get('wasm') : null;
-    if ((wasmMode === null || wasmMode === 'raw-early' || wasmMode === 'compile-early') &&
+    if (!window.__rustwarpWasmSource &&
+        (wasmMode === null || wasmMode === 'raw-early' || wasmMode === 'compile-early') &&
         typeof WebAssembly !== 'undefined' && typeof WebAssembly.instantiateStreaming === 'function') {
         // Keep the original response so Chromium can associate compiled code with its URL.
         const compile = wasmMode === 'compile-early' && typeof WebAssembly.compileStreaming === 'function';
