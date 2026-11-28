@@ -1178,15 +1178,8 @@ mod tests {
 
     #[test]
     fn sprite_info_height_tracks_measured_labels_without_hardcoded_ja_overshoot() {
+        let _locale = crate::target_pane::locale_test_guard();
         let ctx = egui::Context::default();
-        let prev = rw_i18n::locale();
-        struct Restore(rw_i18n::Locale);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                rw_i18n::init_locale(self.0);
-            }
-        }
-        let _restore = Restore(prev);
 
         let mut h_en = 0.0;
         let mut h_ja = 0.0;
@@ -1222,6 +1215,7 @@ mod tests {
 
     #[test]
     fn small_stage_sprite_info_is_97px_and_hides_show_and_direction() {
+        let _locale = crate::target_pane::locale_test_guard();
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);

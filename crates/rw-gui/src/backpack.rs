@@ -972,6 +972,7 @@ mod tests {
 
     #[test]
     fn collapsed_backpack_layout_tracks_measured_text_height_and_paints_border() {
+        let _locale = crate::target_pane::locale_test_guard();
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);

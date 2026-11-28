@@ -1837,6 +1837,7 @@ mod tests {
 
     #[test]
     fn save_status_renders_on_1280px_menu_bar_when_dirty_and_triggers_smart_save() {
+        let _locale = crate::target_pane::locale_test_guard();
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -1902,6 +1903,7 @@ mod tests {
 
     #[test]
     fn see_project_page_button_rect_and_click_toggle_player_mode() {
+        let _locale = crate::target_pane::locale_test_guard();
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -1967,6 +1969,7 @@ mod tests {
 
     #[test]
     fn player_mode_renders_author_info_and_hides_restore_in_edit_menu() {
+        let _locale = crate::target_pane::locale_test_guard();
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2022,6 +2025,7 @@ mod tests {
 
     #[test]
     fn editor_project_title_selects_all_on_focus_and_clean_blur_does_not_commit() {
+        let _locale = crate::target_pane::locale_test_guard();
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2066,6 +2070,7 @@ mod tests {
 
     #[test]
     fn title_input_uses_full_192px_width_and_padding_box_clip() {
+        let _locale = crate::target_pane::locale_test_guard();
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);

@@ -347,6 +347,7 @@ mod tests {
 
     #[test]
     fn stage_selector_places_header_thumbnail_and_backdrops_labels() {
+        let _locale = crate::target_pane::locale_test_guard();
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
