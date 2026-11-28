@@ -814,7 +814,10 @@ impl Editor {
                     ));
                 }
             }
-            let editor_rect = category_rect.union(workspace);
+            let editor_rect = category_rect
+                .union(workspace)
+                .union(flyout)
+                .union(outer);
             if editor_rect.is_positive() {
                 let origin = view.point(drag.at);
                 let shadow_painter =

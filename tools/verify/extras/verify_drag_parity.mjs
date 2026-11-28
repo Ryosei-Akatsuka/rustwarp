@@ -557,7 +557,7 @@ async function runScenario(page, kind, url) {
     const afterDelete = await vmSnapshot(page);
 
     // ---- click without drag: the second block toggles its whole stack ----
-    const clickAt = screen(80 + 14, 468 + 18);
+    const clickAt = screen(80 + 14, 500);
     await page.mouse.click(clickAt.x, clickAt.y);
     await page.waitForFunction(() => {
         const vm = window.__dragVm;
@@ -673,7 +673,7 @@ async function main() {
 
                 report.checks.push(passLine(
                     'insertion marker visible mid-drag',
-                    reference.markerMid >= 150 && rustwarp.markerMid >= 150 && markerRatio >= 0.5,
+                    reference.markerMid >= 400 && rustwarp.markerMid >= 400 && markerRatio >= 0.5,
                     `reference=${reference.markerMid}px rustwarp=${rustwarp.markerMid}px ratio=${markerRatio.toFixed(2)}`
                 ));
                 report.checks.push(passLine(
