@@ -30,9 +30,14 @@ try {
         locale: 'en-US',
         permissions: ['microphone'],
     });
-    page.setDefaultTimeout(10000);
+    // CI runners compile the 18 MB wasm on software WebGL, so they need a longer boot window.
+    page.setDefaultTimeout(Number(process.env.SMOKE_TIMEOUT_MS ?? 10000));
     const exceptions = [];
     page.on('pageerror', error => exceptions.push(error.message));
+    if (process.env.SMOKE_LOG_CONSOLE) {
+        page.on('console', message => console.log(`[page:${message.type()}] ${message.text()}`));
+        page.on('pageerror', error => console.log(`[pageerror] ${error.stack ?? error.message}`));
+    }
 
     // Keep the smoke test independent of Scratch's asset CDN.
     await page.route('https://assets.scratch.mit.edu/**', async route => {
