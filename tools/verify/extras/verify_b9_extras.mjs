@@ -1030,6 +1030,10 @@ async function checkG2DirtyBeforeunloadSaveStatusDocTitle(baseUrl, browser) {
         const docTitleAfterSet = await page.evaluate(() => document.title);
 
         // 3. Mutate sprite to mark project dirty
+        // Capture clean menu bar + clear Canvas2D text telemetry BEFORE mutating so the first dirty
+        // frame (before rw-theme caches glyph textures/measurements) is captured without opening File.
+        const beforeDirtyBarPng = await capturePng(page);
+        await clearTelemetry(page);
         await page.evaluate(() => {
             const vm = window.vm;
             const s = vm.editingTarget || vm.runtime.targets.find(t => !t.isStage);
@@ -1055,16 +1059,12 @@ async function checkG2DirtyBeforeunloadSaveStatusDocTitle(baseUrl, browser) {
             (dirtyBeforeUnload.defaultPrevented || Boolean(dirtyBeforeUnload.onbeforeunloadReturn));
 
         // 4. Check TWSaveStatus ("Save to your computer") indicator on menu bar (without opening File menu!)
-        await clearTelemetry(page);
-        // Trigger a clean repaint by moving mouse to neutral workspace area
-        await page.mouse.move(400, 300);
-        await waitForFrames(page, 6);
-        await page.waitForTimeout(150);
-        await capturePng(page, 'g2_dirty_menubar');
+        const dirtyBarPng = await capturePng(page, 'g2_dirty_menubar');
+        const dirtyBarDiff = diffRegion(beforeDirtyBarPng, dirtyBarPng, { x: 1050, y: 0, w: 230, h: 48 });
         const dirtyBarStrings = await getAllTelemetryStrings(page);
-        const saveStatusVisible = dirtyBarStrings.some(s =>
-            /save to your computer|save now|save as/i.test(s)
-        );
+        const saveStatusVisible =
+            dirtyBarStrings.some(s => /save to your computer|save now|save as/i.test(s)) &&
+            dirtyBarDiff.changed >= 20;
 
         // 5. Check document.title synced to "MyGame - TurboWarp"
         const docTitleSynced = docTitleAfterSet === 'MyGame - TurboWarp';

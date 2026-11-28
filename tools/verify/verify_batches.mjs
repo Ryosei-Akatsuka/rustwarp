@@ -169,8 +169,11 @@ async function runBatch1(baseUrl, browser) {
                 const allCyclesClean = cycleResults.every(
                     c => !c.hasVm && c.consoleErrors === 0 && c.pageErrors === 0 && c.favicon404s === 0
                 );
-                // Healthy FPS after 5 cycles: at least 20 fps (or >= 60% of baseline if software GL caps lower, minimum 12 fps)
-                const minFpsThreshold = Math.max(12, Math.min(20, baselineFps.fps * 0.6));
+                // Healthy FPS after 5 cycles: software GL (SwiftShader baseline < 15 fps) allows >= 50% (floor 4 fps);
+                // hardware GL keeps the 12-20 fps floor.
+                const minFpsThreshold = baselineFps.fps < 15
+                    ? Math.max(4, baselineFps.fps * 0.5)
+                    : Math.max(12, Math.min(20, baselineFps.fps * 0.6));
                 webglDetails = {
                     mainContextType,
                     baselineFps: Number(baselineFps.fps.toFixed(1)),
@@ -2729,7 +2732,7 @@ async function runBatch5(baseUrl, browser) {
                 smallStageActive &&
                 Boolean(askMetrics.question) &&
                 askMetrics.question.top >= askMetrics.stage.top - 1 &&
-                askMetrics.question.height <= askMetrics.stage.h + 1;
+                askMetrics.question.h <= askMetrics.stage.h + 1;
 
             const pass =
                 monitorInspect.hasOrangePill &&
@@ -3246,13 +3249,14 @@ async function runBatch6(baseUrl, browser) {
                 const dynDiff = diffRegion(wsPng, dynDdPng, { x: 310, y: 220, w: 340, h: 260 });
                 dynDdBbox = dynDiff.bbox;
                 if (dynDdBbox && dynDdBbox.h >= 60) {
-                    // Type "BetaDyn" or click 2nd item (below search input)
+                    // Searchable dropdown places the searchbar at the top of the popup;
+                    // filter for "BetaDyn" then commit via ArrowDown + Enter (works both with
+                    // searchable dropdowns enabled and disabled).
                     await page.keyboard.type('BetaDyn');
                     await waitForFrames(page, 6);
-                    await page.mouse.click(
-                        Math.round(dynDdBbox.x + dynDdBbox.w / 2),
-                        Math.round(dynDdBbox.y + 42)
-                    );
+                    await page.keyboard.press('ArrowDown');
+                    await waitForFrames(page, 2);
+                    await page.keyboard.press('Enter');
                     await waitForFrames(page, 6);
                     await page.waitForTimeout(150);
                 }
@@ -4233,10 +4237,10 @@ async function runBatch9(baseUrl, browser) {
             await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
-            // (E) Click "See Project Page" button (x=595, y=24) -> toggles into Player mode
+            // (E) Click "See Project Page" button (x=767, y=24; follows 192px title input at x~491..683) -> toggles into Player mode
             const stageBeforePlayer = await page.locator('#stage').boundingBox();
             await clearTextTelemetry(page);
-            await page.mouse.click(595, 24);
+            await page.mouse.click(767, 24);
             await waitForFrames(page, 12);
             await page.waitForTimeout(350);
             await capturePng(page, shot('b9_see_project_page'));
