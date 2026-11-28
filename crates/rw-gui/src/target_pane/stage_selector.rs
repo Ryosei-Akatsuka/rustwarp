@@ -462,11 +462,26 @@ mod tests {
             "backdrop should be centred in the content box, got {fitted:?}"
         );
 
-        // A portrait costume is width-limited instead.
+        // A wide portrait (100x400) is still height-limited: 46/400 < 62/100.
         let tall = fitted_thumbnail_rect(content, Vec2::new(100.0, 400.0));
         assert!(
-            (tall.width() - 62.0).abs() < 1e-3,
-            "portrait should be width-limited, got {tall:?}"
+            (tall.height() - 46.0).abs() < 1e-3,
+            "tall costume should be height-limited, got {tall:?}"
+        );
+        assert!(
+            (tall.width() - 46.0 * 100.0 / 400.0).abs() < 1e-3,
+            "tall costume should keep its ratio (11.5px wide), got {tall:?}"
+        );
+
+        // A very wide costume is width-limited instead (62/800 < 46/100).
+        let wide = fitted_thumbnail_rect(content, Vec2::new(800.0, 100.0));
+        assert!(
+            (wide.width() - 62.0).abs() < 1e-3,
+            "wide costume should be width-limited, got {wide:?}"
+        );
+        assert!(
+            (wide.height() - 62.0 * 100.0 / 800.0).abs() < 1e-3,
+            "wide costume should keep its ratio (7.75px tall), got {wide:?}"
         );
 
         // Square backdrops are height-limited (46 < 62).
