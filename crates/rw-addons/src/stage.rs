@@ -655,6 +655,9 @@ impl Addons {
             let resp = egui::Window::new("Debugger")
                 .default_pos(pos2(100.0, 96.0))
                 .default_size(vec2(540.0, 400.0))
+                // Keep the CSS box size so the window never grows into the Gamepad window below it.
+                // scratch-gui addons/debugger/style.css:37-41 (width: 540px, height: 25rem = 400px)
+                .max_size(vec2(540.0, 400.0))
                 .min_size(vec2(300.0, 200.0))
                 .resizable(true)
                 .open(&mut open)
@@ -723,7 +726,7 @@ impl Addons {
                             ui.separator();
                             egui::ScrollArea::vertical()
                                 .id_salt("debugger_logs_scroll")
-                                .max_height(260.0)
+                                .max_height(ui.available_height().max(96.0))
                                 .show(ui, |ui| {
                                     if self.runtime.debugger.is_empty() {
                                         ui.weak("No logs yet.");
@@ -814,7 +817,7 @@ impl Addons {
                             ui.separator();
                             egui::ScrollArea::vertical()
                                 .id_salt("debugger_threads_scroll")
-                                .max_height(260.0)
+                                .max_height(ui.available_height().max(96.0))
                                 .show(ui, |ui| {
                                     if self.runtime.debugger_state.threads.is_empty() {
                                         ui.weak("No running threads.");
@@ -894,7 +897,7 @@ impl Addons {
                                 .sum();
                             egui::ScrollArea::vertical()
                                 .id_salt("debugger_timing_scroll")
-                                .max_height(260.0)
+                                .max_height(ui.available_height().max(96.0))
                                 .show(ui, |ui| {
                                     if self.runtime.debugger_state.timers.is_empty() {
                                         ui.weak("No timers recorded.");
@@ -1549,7 +1552,74 @@ mod tests {
             !dbg_rect.intersects(gp_rect),
             "Debugger {dbg_rect:?} and Gamepad {gp_rect:?} windows must not overlap after layout settles"
         );
+        // scratch-gui addons/debugger/style.css:37-41 caps the Debugger at 540x400; the Gamepad
+        // window must start below it so opening it never paints over the Debugger.
+        assert!(
+            dbg_rect.height() <= 400.5,
+            "Debugger must stay inside its 400px CSS height, got {dbg_rect:?}"
+        );
+        assert!(
+            gp_rect.top() >= dbg_rect.bottom() + 8.0,
+            "Gamepad {gp_rect:?} must start below Debugger {dbg_rect:?}"
+        );
         assert!(dbg_rect.right() <= 780.0 && dbg_rect.bottom() <= 720.0);
         assert!(gp_rect.right() <= 780.0 && gp_rect.bottom() <= 720.0);
+    }
+
+    #[test]
+    fn debugger_keeps_css_height_with_compiler_banner_and_many_logs() {
+        let mut addons = Addons::default();
+        addons.settings_mut().set_enabled("debugger", Some(true)).unwrap();
+        addons.settings_mut().set_enabled("gamepad", Some(true)).unwrap();
+        addons.active = Arc::new(addons.desired.active_copy());
+        addons.stage.debugger = true;
+        addons.stage.gamepad = true;
+        // Reproduce the browser state: compiler warning banner + a full log list (the content that
+        // used to grow the window from 400px to ~512px and paint over the Gamepad window).
+        addons.runtime.debugger_state.compiler_enabled = true;
+        addons.runtime.debugger = (0..40)
+            .map(|i| crate::runtime::DebuggerEntry {
+                kind: "log".into(),
+                message: format!("debugger log line {i}"),
+                target: String::new(),
+                target_name: String::new(),
+                block: String::new(),
+                count: 1,
+                internal: false,
+            })
+            .collect();
+
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        let mut state = AppState::default();
+        let mut popups = Vec::new();
+        for _ in 0..4 {
+            rw_theme::begin_frame_popups(&ctx, false);
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    addons.show_stage_dialogs(ui.ctx(), &mut state, &theme);
+                    popups = rw_theme::foreground_popups(ui.ctx())
+                        .into_iter()
+                        .map(|[x, y, w, h]| Rect::from_min_size(pos2(x, y), vec2(w, h)))
+                        .collect();
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert_eq!(popups.len(), 2, "expected Debugger and Gamepad, got {popups:?}");
+        let dbg_rect = popups[0];
+        let gp_rect = popups[1];
+        assert!(
+            dbg_rect.height() <= 400.5,
+            "Debugger must clip its log list to the 400px CSS height, got {dbg_rect:?}"
+        );
+        assert!(
+            !dbg_rect.intersects(gp_rect),
+            "Debugger {dbg_rect:?} must not be covered by Gamepad {gp_rect:?}"
+        );
     }
 }

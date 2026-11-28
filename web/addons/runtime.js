@@ -801,7 +801,9 @@ export function installEditorRuntime(vm, host) {
             if (!delta) return false;
             const len = costumes.length;
             const cur = Number.isInteger(target.currentCostume) ? target.currentCostume : 0;
-            const next = ((cur + delta) % len + len) % len;
+            // DevTools.js:615-622 clicks the previous/next costume item; there is no wrap-around.
+            const next = cur + delta;
+            if (next < 0 || next >= len) return false;
             target.setCostume(next);
             vm.emitTargetsUpdate();
             host?.notify?.();

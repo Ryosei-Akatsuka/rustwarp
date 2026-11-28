@@ -1928,6 +1928,8 @@ async function checkEditorDevtools(baseUrl, browser) {
                     name: `dextra_costume_${i}`,
                 });
             }
+            // addCostume selects the new costume; start the shortcut check from costume 0.
+            window.vm.editingTarget.setCostume(0);
             window.vm.emitTargetsUpdate();
         });
         await waitForFrames(page, 8);
