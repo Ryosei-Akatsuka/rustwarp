@@ -1563,6 +1563,9 @@ fn procedures_changed(before: &Workspace, after: &Workspace) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) static LOCALE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1585,6 +1588,10 @@ mod tests {
 
     #[test]
     fn flyout_drag_creates_a_vm_block_and_undo_deletes_it() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -1781,6 +1788,10 @@ mod tests {
 
     #[test]
     fn wheel_during_drag_drops_block_instead_of_reverting() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2016,9 +2027,9 @@ mod tests {
 
     #[test]
     fn blocks_editor_full_i18n_and_live_locale_switching() {
-        use std::sync::Mutex;
-        static LOCALE_LOCK: Mutex<()> = Mutex::new(());
-        let _guard = LOCALE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let prev_locale = rw_i18n::locale();
 
         let _restore = {
@@ -2307,5 +2318,6 @@ mod tests {
         assert_eq!(category_name(&editor, "myBlocks"), "My Blocks");
         assert!(flyout_buttons(&editor).contains(&"Make a Variable".to_owned()));
         assert!(flyout_text_values(&editor).contains(&"Hello!".to_owned()));
+        rw_i18n::set_locale_code("en");
     }
 }

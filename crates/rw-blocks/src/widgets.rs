@@ -2192,100 +2192,235 @@ impl Editor {
             .fade_in(false)
             .constrain(true)
             .show(ui.ctx(), |ui| {
+                let shadow_slot = dropdown.then(|| ui.painter().add(egui::Shape::Noop));
                 if dropdown {
                     ui.multiply_opacity(progress);
-                    // Scratch Blocks uses a 16 px square rotated by 45 degrees with 12 px edge padding.
-                    let half_diagonal = 8.0 * std::f32::consts::SQRT_2;
-                    let pad = 12.0 + half_diagonal;
-                    let x = edit.anchor.center().x.clamp(
-                        anchor.x + pad,
-                        (anchor.x + size.x - pad).max(anchor.x + pad),
-                    );
-                    let edge = anchor.y + if above { size.y } else { 0.0 };
-                    let direction = if above { 1.0 } else { -1.0 };
-                    let points = vec![
-                        pos2(x - half_diagonal, edge),
-                        pos2(x, edge + direction * half_diagonal),
-                        pos2(x + half_diagonal, edge),
-                        pos2(x, edge - direction),
-                    ];
-                    ui.painter().add(egui::Shape::convex_polygon(
-                        points,
-                        dd_fill,
-                        Stroke::new(1.0, dd_border),
-                    ));
                     ui.visuals_mut().override_text_color = Some(dd_text);
                 }
-                style.show(ui, |ui| {
+                let frame_resp = style.show(ui, |ui| {
                     let mut enter_committed = false;
                     if menu {
+                        let rtl = rw_i18n::is_rtl();
+                        let item_style = TextStyle::gui(13.0).bold();
+                        let hover_bg = {
+                            let c = palette.get("menuHover");
+                            if c.a() == 0 {
+                                Color32::from_black_alpha(51)
+                            } else {
+                                c
+                            }
+                        };
                         let all_options = edit.cached_options.as_deref().unwrap_or(&[]);
+                        let search_enabled = settings
+                            .as_deref()
+                            .is_some_and(|s| s.enabled("editor-searchable-dropdowns"))
+                            && all_options.len() > 1;
+
+                        // Build localized variable/list/broadcast action rows (hidden while searching,
+                        // matching upstream editor-searchable-dropdowns SCRATCH_ITEMS_TO_HIDE).
+                        enum VarAction {
+                            NewBroadcast,
+                            RenameVariable(Id),
+                            DeleteVariable(Id),
+                        }
+                        let mut var_actions: Vec<(String, VarAction)> = Vec::new();
+                        if arg.kind == "field_variable" && edit.search.is_empty() {
+                            let kind = toolbox::variable_kind(arg);
+                            if kind == "broadcast_msg" {
+                                var_actions.push((
+                                    definitions::block_msg_or(
+                                        "NEW_BROADCAST_MESSAGE",
+                                        "New message",
+                                    )
+                                    .into_owned(),
+                                    VarAction::NewBroadcast,
+                                ));
+                                if self.workspace.variables.contains_key(&edit.value)
+                                    && settings
+                                        .as_deref()
+                                        .is_some_and(|s| s.enabled("rename-broadcasts"))
+                                {
+                                    var_actions.push((
+                                        rw_i18n::addon_msg_or(
+                                            "rename-broadcasts/RENAME_BROADCAST",
+                                            "Rename message",
+                                        )
+                                        .to_owned(),
+                                        VarAction::RenameVariable(edit.value.clone()),
+                                    ));
+                                }
+                            } else if let Some(var) = self.workspace.variables.get(&edit.value) {
+                                let (rename_label, delete_label) = if kind == "list" {
+                                    (
+                                        definitions::block_msg_or("RENAME_LIST", "Rename list")
+                                            .into_owned(),
+                                        definitions::block_msg_or(
+                                            "DELETE_LIST",
+                                            "Delete the \"%1\" list",
+                                        )
+                                        .replace("%1", &var.name),
+                                    )
+                                } else {
+                                    (
+                                        definitions::block_msg_or(
+                                            "RENAME_VARIABLE",
+                                            "Rename variable",
+                                        )
+                                        .into_owned(),
+                                        definitions::block_msg_or(
+                                            "DELETE_VARIABLE",
+                                            "Delete the \"%1\" variable",
+                                        )
+                                        .replace("%1", &var.name),
+                                    )
+                                };
+                                var_actions.push((
+                                    rename_label,
+                                    VarAction::RenameVariable(edit.value.clone()),
+                                ));
+                                var_actions.push((
+                                    delete_label,
+                                    VarAction::DeleteVariable(edit.value.clone()),
+                                ));
+                            }
+                        }
+
+                        // Compute menu width matching `.blocklyDropDownDiv .goog-menuitem`
+                        // (`padding: 4px 7em 4px 28px`, bold 13px) so localized action items like
+                        // `リスト「! List」を削除する` render in full without ellipsis truncation.
                         let max_label_w = all_options
                             .iter()
                             .take(64)
-                            .map(|(label, _)| {
-                                rw_theme::text::measure(ui.ctx(), label, TextStyle::gui(13.0)).x
-                            })
+                            .map(|(label, _)| label.as_str())
+                            .chain(var_actions.iter().map(|(label, _)| label.as_str()))
+                            .map(|label| rw_theme::text::measure(ui.ctx(), label, item_style).x.ceil())
                             .fold(0.0_f32, f32::max);
+                        let max_allowed_w = (bounds.width() - 16.0).clamp(150.0, 360.0);
                         let min_menu_w = edit
                             .anchor
                             .width()
-                            .max(max_label_w + 44.0)
-                            .clamp(150.0, 260.0);
+                            .max(
+                                max_label_w
+                                    + dropdown_ui::ITEM_PAD_LEFT
+                                    + dropdown_ui::MENU_RIGHT_PAD,
+                            )
+                            .clamp(150.0, max_allowed_w);
                         ui.set_width(min_menu_w);
-                        let filtered: Option<Vec<(String, String)>> = if let Some(settings) = settings
-                            .as_deref()
-                            .filter(|settings| settings.enabled("editor-searchable-dropdowns"))
-                            && all_options.len() > 1
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+
+                        // Consume ArrowDown / ArrowUp before TextEdit so search input never eats them.
+                        let nav = ui.input_mut(|input| {
+                            if input.consume_key(egui::Modifiers::NONE, Key::ArrowDown) {
+                                Some(1_isize)
+                            } else if input.consume_key(egui::Modifiers::NONE, Key::ArrowUp) {
+                                Some(-1_isize)
+                            } else {
+                                None
+                            }
+                        });
+
+                        let filtered: Option<Vec<(String, String)>> = if search_enabled
+                            && let Some(settings) = settings.as_deref()
                         {
-                            let field_bg = palette.get("textField");
-                            let field_fg = if field_bg.r() > 128 {
-                                Color32::from_gray(24)
-                            } else {
-                                palette.get("textFieldText")
-                            };
-                            let hint_fg = if field_bg.r() > 128 {
-                                Color32::from_gray(165)
-                            } else {
-                                Color32::from_gray(150)
-                            };
-                            let search_resp = ui
-                                .scope(|ui| {
-                                    ui.visuals_mut().override_text_color = None;
-                                    ui.visuals_mut().extreme_bg_color = field_bg;
+                            let search_id = ui.make_persistent_id((
+                                "rw_dropdown_search",
+                                &edit.block,
+                                &edit.field.arg.name,
+                            ));
+                            let search_focused = ui.memory(|m| m.has_focus(search_id))
+                                || (edit.fresh && arg.kind != "field_numberdropdown");
+                            let prev_hover_key = search_id.with("hovered");
+                            let prev_hovered = ui
+                                .ctx()
+                                .data(|d| d.get_temp::<bool>(prev_hover_key))
+                                .unwrap_or(false);
+                            let (search_bg, search_fg, search_border) =
+                                dropdown_ui::search_colors(
+                                    dd_fill,
+                                    dd_text,
+                                    search_focused,
+                                    prev_hovered,
+                                );
+                            let search_frame = Frame::new()
+                                .fill(search_bg)
+                                .stroke(Stroke::new(1.0, search_border))
+                                .corner_radius(4)
+                                .inner_margin(Margin::symmetric(8, 7));
+                            let search_inner_w = (min_menu_w - 16.0).max(40.0);
+                            let search_box = search_frame.show(ui, |ui| {
+                                ui.set_width(search_inner_w);
+                                ui.scope(|ui| {
+                                    let visuals = ui.visuals_mut();
+                                    visuals.override_text_color = None;
+                                    visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
+                                    visuals.extreme_bg_color = Color32::TRANSPARENT;
+                                    visuals.selection.stroke = Stroke::NONE;
+                                    visuals.selection.bg_fill =
+                                        Color32::from_rgb(0x4C, 0x97, 0xFF).gamma_multiply(0.35);
+                                    visuals.text_cursor.stroke = Stroke::new(1.5, search_fg);
                                     ui.add(
                                         egui::TextEdit::singleline(&mut edit.search)
-                                            .desired_width(min_menu_w)
-                                            .text_color(field_fg)
-                                            .hint_text(egui::RichText::new("Search").color(hint_fg)),
+                                            .id(search_id)
+                                            .frame(Frame::NONE)
+                                            .return_key(None)
+                                            .desired_width(search_inner_w)
+                                            .font(item_style.egui_id())
+                                            .text_color(search_fg),
                                     )
                                 })
-                                .inner;
+                                .inner
+                            });
+                            let search_resp = search_box.inner;
+                            let hovered_now = ui.rect_contains_pointer(search_box.response.rect);
+                            if hovered_now != prev_hovered {
+                                ui.ctx()
+                                    .data_mut(|d| d.insert_temp(prev_hover_key, hovered_now));
+                            }
+                            if hovered_now
+                                && ui.input(|i| i.pointer.button_pressed(PointerButton::Primary))
+                            {
+                                search_resp.request_focus();
+                            }
                             if edit.fresh && arg.kind != "field_numberdropdown" {
                                 search_resp.request_focus();
                             }
                             if search_resp.changed() {
                                 edit.highlighted = Some(0);
                             }
-                            if edit.search.is_empty() {
+                            let trimmed = edit.search.trim();
+                            if trimmed.is_empty() {
                                 None
                             } else {
-                                Some(
-                                    settings
-                                        .filter_dropdown(
-                                            &edit.search,
-                                            all_options
-                                                .iter()
-                                                .map(|(label, value)| (value.clone(), label.clone())),
-                                        )
-                                        .into_iter()
-                                        .map(|(value, label)| (label, value))
-                                        .collect(),
-                                )
+                                let mut matched: Vec<(String, String)> = settings
+                                    .filter_dropdown(
+                                        trimmed,
+                                        all_options
+                                            .iter()
+                                            .map(|(label, value)| (value.clone(), label.clone())),
+                                    )
+                                    .into_iter()
+                                    .map(|(value, label)| (label, value))
+                                    .collect();
+                                let q_lower = trimmed.to_lowercase();
+                                matched.sort_by_key(|(label, _)| {
+                                    let l = label.to_lowercase();
+                                    if l == q_lower {
+                                        0_u8
+                                    } else if l.starts_with(&q_lower) {
+                                        1_u8
+                                    } else {
+                                        2_u8
+                                    }
+                                });
+                                Some(matched)
                             }
                         } else {
                             None
                         };
+
+                        if !edit.search.is_empty() {
+                            var_actions.clear();
+                        }
                         let visible_options = filtered.as_deref().unwrap_or(all_options);
                         if visible_options.is_empty() {
                             edit.highlighted = None;
@@ -2298,15 +2433,6 @@ impl Editor {
                         // Keyboard navigation (ArrowDown / ArrowUp / Enter) across dropdown options.
                         let mut scroll_to_highlighted = false;
                         if !visible_options.is_empty() {
-                            let nav = ui.input_mut(|input| {
-                                if input.consume_key(egui::Modifiers::NONE, Key::ArrowDown) {
-                                    Some(1_isize)
-                                } else if input.consume_key(egui::Modifiers::NONE, Key::ArrowUp) {
-                                    Some(-1_isize)
-                                } else {
-                                    None
-                                }
-                            });
                             if let Some(dir) = nav {
                                 let len = visible_options.len() as isize;
                                 let start = edit.highlighted.or_else(|| {
@@ -2346,7 +2472,21 @@ impl Editor {
                             }
                         }
 
-                        let row_h = 26.0;
+                        let total_rows = visible_options.len() + var_actions.len();
+                        let available_content_h = (bounds.height() - 48.0)
+                            .clamp(dropdown_ui::ROW_H, dropdown_ui::CONTENT_MAX_H);
+                        let max_items_h = if search_enabled {
+                            (available_content_h - dropdown_ui::SEARCH_RESERVE_H)
+                                .max(dropdown_ui::ROW_H)
+                        } else {
+                            available_content_h
+                        };
+                        let (viewport_h, needs_scroll) =
+                            dropdown_ui::viewport_height(total_rows, max_items_h);
+                        let check_color = dropdown_ui::checkmark_color(dd_fill, dd_text);
+
+                        let mut pending_var_action: Option<VarAction> = None;
+                        let mut hovered_var_action = false;
                         let mut render_option =
                             |ui: &mut egui::Ui,
                              idx: usize,
@@ -2357,9 +2497,8 @@ impl Editor {
                                     && value == definitions::CALLBACK_OPTION_VALUE;
                                 let is_active = !record && edit.value == value;
                                 let is_highlighted = edit.highlighted == Some(idx);
-                                let row_w = min_menu_w;
                                 let (rect, resp) = ui.allocate_exact_size(
-                                    vec2(row_w, row_h),
+                                    vec2(min_menu_w, dropdown_ui::ROW_H),
                                     Sense::click(),
                                 );
                                 if scroll_to_highlighted && is_highlighted {
@@ -2369,28 +2508,22 @@ impl Editor {
                                     edit.highlighted = Some(idx);
                                 }
                                 if resp.hovered() || is_highlighted {
-                                    ui.painter().rect_filled(
-                                        rect,
-                                        0.0,
-                                        Color32::from_black_alpha(51),
-                                    );
+                                    ui.painter().rect_filled(rect, 0.0, hover_bg);
                                 }
                                 if is_active {
-                                    render::paint_text(
+                                    dropdown_ui::paint_checkmark(
                                         ui.painter(),
-                                        pos2(rect.left() + 12.0, rect.center().y),
-                                        Align2::CENTER_CENTER,
-                                        "✓",
-                                        TextStyle::gui(13.0).bold(),
-                                        dd_text,
+                                        rect,
+                                        rtl,
+                                        check_color,
                                     );
                                 }
-                                render::paint_text(
-                                    ui.painter(),
-                                    pos2(rect.left() + 24.0, rect.center().y),
-                                    Align2::LEFT_CENTER,
+                                dropdown_ui::paint_item_label(
+                                    ui,
+                                    rect,
                                     label,
-                                    TextStyle::gui(13.0),
+                                    item_style,
+                                    rtl,
                                     dd_text,
                                 );
                                 if resp.clicked() {
@@ -2402,76 +2535,129 @@ impl Editor {
                                     }
                                 }
                             };
-                        let mut render_var_actions = |ui: &mut egui::Ui, close: &mut bool| {
-                            if arg.kind == "field_variable" {
-                                let kind = toolbox::variable_kind(arg);
-                                let item = if kind == "list" { "list" } else { "variable" };
-                                if kind == "broadcast_msg" {
-                                    if ui.button("New message").clicked() {
-                                        action = Some(Dialog::Variable {
-                                            request: None,
-                                            kind: kind.into(),
-                                            id: None,
-                                            value: String::new(),
-                                            cloud: false,
-                                            local: false,
-                                            target_block: (!edit.from_flyout).then(|| {
-                                                (edit.block.clone(), arg.name.clone())
-                                            }),
+                        let mut render_var_row =
+                            |ui: &mut egui::Ui, label: &str, kind_action: &VarAction| {
+                                let (rect, resp) = ui.allocate_exact_size(
+                                    vec2(min_menu_w, dropdown_ui::ROW_H),
+                                    Sense::click(),
+                                );
+                                if resp.hovered() {
+                                    hovered_var_action = true;
+                                    ui.painter().rect_filled(rect, 0.0, hover_bg);
+                                }
+                                dropdown_ui::paint_item_label(
+                                    ui,
+                                    rect,
+                                    label,
+                                    item_style,
+                                    rtl,
+                                    dd_text,
+                                );
+                                if resp.clicked() {
+                                    pending_var_action = Some(match kind_action {
+                                        VarAction::NewBroadcast => VarAction::NewBroadcast,
+                                        VarAction::RenameVariable(id) => {
+                                            VarAction::RenameVariable(id.clone())
+                                        }
+                                        VarAction::DeleteVariable(id) => {
+                                            VarAction::DeleteVariable(id.clone())
+                                        }
+                                    });
+                                }
+                            };
+
+                        if total_rows > 0 {
+                            if !needs_scroll {
+                                for (idx, (label, value)) in visible_options.iter().enumerate() {
+                                    render_option(ui, idx, label, value, &mut close);
+                                }
+                                for (label, var_act) in &var_actions {
+                                    render_var_row(ui, label, var_act);
+                                }
+                            } else {
+                                ui.scope(|ui| {
+                                    ui.spacing_mut().scroll = egui::style::ScrollStyle::floating();
+                                    let scroll = egui::ScrollArea::vertical()
+                                        .id_salt((
+                                            "rw_dropdown_scroll",
+                                            &edit.block,
+                                            &edit.field.arg.name,
+                                        ))
+                                        .min_scrolled_height(viewport_h)
+                                        .max_height(viewport_h)
+                                        .auto_shrink([false, false]);
+                                    if total_rows > 64 && !scroll_to_highlighted {
+                                        scroll.show_rows(
+                                            ui,
+                                            dropdown_ui::ROW_H,
+                                            total_rows,
+                                            |ui, range| {
+                                                ui.set_min_width(min_menu_w);
+                                                ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                                for row_idx in range {
+                                                    if let Some((label, value)) =
+                                                        visible_options.get(row_idx)
+                                                    {
+                                                        render_option(
+                                                            ui,
+                                                            row_idx,
+                                                            label,
+                                                            value,
+                                                            &mut close,
+                                                        );
+                                                    } else if let Some((label, var_act)) =
+                                                        var_actions
+                                                            .get(row_idx - visible_options.len())
+                                                    {
+                                                        render_var_row(ui, label, var_act);
+                                                    }
+                                                }
+                                            },
+                                        );
+                                    } else {
+                                        scroll.show(ui, |ui| {
+                                            ui.set_min_width(min_menu_w);
+                                            ui.spacing_mut().item_spacing = Vec2::ZERO;
+                                            for (idx, (label, value)) in
+                                                visible_options.iter().enumerate()
+                                            {
+                                                render_option(ui, idx, label, value, &mut close);
+                                            }
+                                            for (label, var_act) in &var_actions {
+                                                render_var_row(ui, label, var_act);
+                                            }
                                         });
                                     }
-                                    if self.workspace.variables.contains_key(&edit.value)
-                                        && settings.as_deref().is_some_and(|settings| settings.enabled("rename-broadcasts"))
-                                        && ui.button("Rename message").clicked()
-                                    {
-                                        self.rename_dialog(edit.value.clone());
-                                        *close = true;
-                                    }
-                                } else if self.workspace.variables.contains_key(&edit.value) {
-                                    if ui.button(format!("Rename {item}")).clicked() {
-                                        self.rename_dialog(edit.value.clone());
-                                        *close = true;
-                                    }
-                                    if ui.button(format!("Delete {item}")).clicked() {
-                                        action =
-                                            Some(Dialog::DeleteVariable(edit.value.clone()));
-                                    }
+                                });
+                            }
+                        }
+                        if hovered_var_action {
+                            edit.highlighted = None;
+                        }
+
+                        if let Some(var_act) = pending_var_action {
+                            match var_act {
+                                VarAction::NewBroadcast => {
+                                    action = Some(Dialog::Variable {
+                                        request: None,
+                                        kind: "broadcast_msg".into(),
+                                        id: None,
+                                        value: String::new(),
+                                        cloud: false,
+                                        local: false,
+                                        target_block: (!edit.from_flyout).then(|| {
+                                            (edit.block.clone(), arg.name.clone())
+                                        }),
+                                    });
+                                }
+                                VarAction::RenameVariable(id) => {
+                                    self.rename_dialog(id);
+                                    close = true;
+                                }
+                                VarAction::DeleteVariable(id) => {
+                                    action = Some(Dialog::DeleteVariable(id));
                                 }
                             }
-                        };
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        if visible_options.len() > 24 && !scroll_to_highlighted {
-                            egui::ScrollArea::vertical()
-                                .max_height(240.0)
-                                .auto_shrink([false, true])
-                                .show_rows(ui, row_h, visible_options.len(), |ui, range| {
-                                    ui.set_min_width(min_menu_w);
-                                    for (offset, (label, value)) in
-                                        visible_options[range.clone()].iter().enumerate()
-                                    {
-                                        render_option(
-                                            ui,
-                                            range.start + offset,
-                                            label,
-                                            value,
-                                            &mut close,
-                                        );
-                                    }
-                                });
-                            render_var_actions(ui, &mut close);
-                        } else {
-                            egui::ScrollArea::vertical()
-                                .max_height(240.0)
-                                .auto_shrink([false, true])
-                                .show(ui, |ui| {
-                                    ui.set_min_width(min_menu_w);
-                                    for (idx, (label, value)) in
-                                        visible_options.iter().enumerate()
-                                    {
-                                        render_option(ui, idx, label, value, &mut close);
-                                    }
-                                    render_var_actions(ui, &mut close);
-                                });
                         }
                     }
                     let _ = enter_committed;
@@ -2558,7 +2744,28 @@ impl Editor {
                             );
                         }
                     }
-                })
+                });
+                if dropdown {
+                    let box_rect = frame_resp.response.rect;
+                    if let Some(slot) = shadow_slot {
+                        ui.painter().set(
+                            slot,
+                            dropdown_ui::shadow_shape(
+                                box_rect,
+                                palette.get("dropDownShadow"),
+                                progress,
+                            ),
+                        );
+                    }
+                    dropdown_ui::paint_arrow(
+                        ui.painter(),
+                        box_rect,
+                        edit.anchor.center().x,
+                        above,
+                        dd_fill,
+                        dd_border,
+                    );
+                }
             });
         edit.popup_size = Some(area.response.rect.size());
         let dropdown_rect = Some(area.response.rect);
@@ -4078,6 +4285,331 @@ fn blend_srgb(fg: Color32, alpha: f32, bg: Color32) -> Color32 {
     Color32::from_rgb(mix(fg.r(), bg.r()), mix(fg.g(), bg.g()), mix(fg.b(), bg.b()))
 }
 
+/// Scratch-blocks `.blocklyDropDownDiv`, `.blocklyDropDownArrow`, `.goog-menuitem`, and
+/// TurboWarp `editor-searchable-dropdowns` (`.u-dropdown-searchbar`) styling & geometry helpers.
+mod dropdown_ui {
+    use egui::Shape;
+
+    use super::{Color32, Painter, Pos2, Rect, Stroke, TextStyle, blend_srgb, pos2};
+
+    /// `.blocklyDropDownDiv .goog-menuitem`: `min-height: 24px` + `padding: 4px 0` (content-box).
+    pub(super) const ROW_H: f32 = 32.0;
+    /// `.blocklyDropDownContent`: `max-height: 300px`.
+    pub(super) const CONTENT_MAX_H: f32 = 300.0;
+    /// Vertical height reserved for `.u-dropdown-searchbar` (13px bold + 7px×2 padding + 2px border).
+    pub(super) const SEARCH_RESERVE_H: f32 = 34.0;
+    /// `.blocklyDropDownDiv .goog-menuitem` left padding (`28px` for checkmark column).
+    pub(super) const ITEM_PAD_LEFT: f32 = 28.0;
+    /// `.blocklyDropDownDiv .goog-menu-noaccel .goog-menuitem` minimum right padding (`20px`).
+    pub(super) const ITEM_PAD_RIGHT: f32 = 20.0;
+    /// Extra right padding for dropdown auto-sizing matching `.goog-menuitem` (`padding-right: 7em`)
+    /// so localized rows like `リスト「! List」を削除する` fit comfortably without truncation.
+    pub(super) const MENU_RIGHT_PAD: f32 = 56.0;
+    /// `.blocklyDropDownDiv .goog-menuitem` top padding (`4px`).
+    const ITEM_PAD_TOP: f32 = 4.0;
+    /// `Blockly.DropDownDiv.ARROW_SIZE = 16`.
+    const ARROW_SIZE: f32 = 16.0;
+    /// `Blockly.DropDownDiv.ARROW_HORIZONTAL_PADDING = 12`.
+    const ARROW_HORIZONTAL_PADDING: f32 = 12.0;
+    /// `.arrowTop { border-top-left-radius: 4px; }` / `.arrowBottom { border-bottom-right-radius: 4px; }`.
+    const ARROW_TIP_RADIUS: f32 = 4.0;
+
+    fn fill_luma(c: Color32) -> f32 {
+        0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b())
+    }
+
+    /// Compute the exact items viewport height (never clipping the bottom-most visible row when
+    /// scrolled to the top, and never collapsing to egui's 64px `min_scrolled_size`).
+    pub(super) fn viewport_height(total_rows: usize, max_items_h: f32) -> (f32, bool) {
+        if total_rows == 0 {
+            return (0.0, false);
+        }
+        let content_h = total_rows as f32 * ROW_H;
+        if content_h <= max_items_h {
+            (content_h, false)
+        } else {
+            let visible_rows = (max_items_h / ROW_H).floor().max(1.0);
+            (visible_rows * ROW_H, true)
+        }
+    }
+
+    /// Resolve `.u-dropdown-searchbar` `(background, text, border)` colors matching
+    /// TurboWarp's `editor-searchable-dropdowns/userscript.css` across Light/Dark GUI and
+    /// Three/Dark/HighContrast/color-on-white block palettes.
+    pub(super) fn search_colors(
+        dd_fill: Color32,
+        dd_text: Color32,
+        focused: bool,
+        hovered: bool,
+    ) -> (Color32, Color32, Color32) {
+        let luma = fill_luma(dd_fill);
+        if luma > 220.0 {
+            // Color-on-white / white dropdown surface (`color_on_white.css`)
+            let fg = Color32::from_rgb(0x57, 0x5E, 0x75);
+            let border = Color32::from_black_alpha(38);
+            let bg = if focused {
+                blend_srgb(Color32::BLACK, 0.08, dd_fill)
+            } else if hovered {
+                blend_srgb(Color32::BLACK, 0.05, dd_fill)
+            } else {
+                blend_srgb(Color32::BLACK, 0.03, dd_fill)
+            };
+            return (bg, fg, border);
+        }
+        let border = if luma < 60.0 {
+            // Dark block palette (`color_on_black.css`: `rgba(255, 255, 255, 0.15)`)
+            Color32::from_white_alpha(38)
+        } else {
+            // Standard `userscript.css`: `hsla(0, 0%, 0%, 0.15)`
+            Color32::from_black_alpha(38)
+        };
+        if focused {
+            // `.u-dropdown-searchbar:focus { background-color: white; color: black; }`
+            (Color32::WHITE, Color32::BLACK, border)
+        } else {
+            let white_alpha = if hovered { 0.50 } else { 0.25 };
+            let bg = blend_srgb(Color32::WHITE, white_alpha, dd_fill);
+            let dark_text = dd_text.r() < 128 && dd_text.g() < 128 && dd_text.b() < 128;
+            let fg = if dark_text { dd_text } else { Color32::WHITE };
+            (bg, fg, border)
+        }
+    }
+
+    /// Resolve `.goog-option-selected .goog-menuitem-checkbox` checkmark color:
+    /// `scratch-blocks/media/sprites.png` (`-48px -16px`) renders a dark (`#000000`) checkmark on
+    /// Three/HighContrast/colored dropdowns, while Dark blocks invert to light for legibility.
+    pub(super) fn checkmark_color(dd_fill: Color32, dd_text: Color32) -> Color32 {
+        if fill_luma(dd_fill) < 60.0 {
+            dd_text
+        } else {
+            Color32::BLACK
+        }
+    }
+
+    /// 3-pass soft drop shadow approximating `.blocklyDropDownDiv`'s
+    /// `box-shadow: 0px 0px 8px 1px dropDownShadow` (`rgba(0, 0, 0, .3)`).
+    pub(super) fn shadow_shape(box_rect: Rect, shadow_color: Color32, opacity: f32) -> Shape {
+        let base_alpha = if shadow_color.a() > 0 {
+            f32::from(shadow_color.a()) / 255.0
+        } else {
+            0.3
+        };
+        let rgb = Color32::from_rgb(shadow_color.r(), shadow_color.g(), shadow_color.b());
+        let passes = [(6.5_f32, 0.16_f32), (3.5, 0.28), (1.5, 0.42)];
+        let shapes = passes
+            .into_iter()
+            .map(|(expand, factor)| {
+                let alpha = (base_alpha * factor * opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
+                Shape::rect_filled(
+                    box_rect.expand(expand),
+                    4.0 + expand * 0.5,
+                    Color32::from_rgba_unmultiplied(rgb.r(), rgb.g(), rgb.b(), alpha),
+                )
+            })
+            .collect();
+        Shape::Vec(shapes)
+    }
+
+    /// Compute the outer border polyline (from left foot around the 4px rounded tip to right foot)
+    /// and the seamless interior-overlapping fill polygon for `.blocklyDropDownArrow`.
+    pub(super) fn arrow_geometry(
+        box_rect: Rect,
+        target_x: f32,
+        above: bool,
+    ) -> (Vec<Pos2>, Vec<Pos2>) {
+        let half = ARROW_SIZE * 0.5;
+        let half_diag = half * std::f32::consts::SQRT_2;
+        let min_pad = ARROW_HORIZONTAL_PADDING + half;
+        let cx = if box_rect.width() <= min_pad * 2.0 {
+            box_rect.center().x
+        } else {
+            target_x.clamp(box_rect.left() + min_pad, box_rect.right() - min_pad)
+        };
+        let edge_y = if above {
+            box_rect.bottom()
+        } else {
+            box_rect.top()
+        };
+        let dir = if above { 1.0_f32 } else { -1.0_f32 };
+        // Align arrow base to the center of the box's 1px inside border so the stroke joins cleanly.
+        let base_y = edge_y - dir * 0.5;
+        let inside_y = edge_y - dir * 2.0;
+
+        // Rotate points of the 16x16 square `[-8, 8] x [-8, 8]` with a 4px rounded corner at `(-8, -8)`
+        // by +45 degrees so `(-8, 8) -> (-half_diag, 0)`, `(-8, -8) -> (0, -half_diag)`, `(8, -8) -> (+half_diag, 0)`.
+        let rotate = |lx: f32, ly: f32| -> Pos2 {
+            let rx = (lx - ly) * std::f32::consts::FRAC_1_SQRT_2;
+            let protrude = -(lx + ly) * std::f32::consts::FRAC_1_SQRT_2;
+            pos2(cx + rx, base_y + dir * protrude)
+        };
+
+        let mut border_pts = Vec::with_capacity(9);
+        border_pts.push(pos2(cx - half_diag, base_y));
+        let arc_center = -half + ARROW_TIP_RADIUS;
+        const SEGMENTS: usize = 6;
+        for step in 0..=SEGMENTS {
+            let angle =
+                std::f32::consts::PI + (std::f32::consts::FRAC_PI_2 * step as f32 / SEGMENTS as f32);
+            let lx = arc_center + ARROW_TIP_RADIUS * angle.cos();
+            let ly = arc_center + ARROW_TIP_RADIUS * angle.sin();
+            border_pts.push(rotate(lx, ly));
+        }
+        border_pts.push(pos2(cx + half_diag, base_y));
+
+        let mut fill_pts = Vec::with_capacity(border_pts.len() + 2);
+        fill_pts.push(pos2(cx - half_diag, inside_y));
+        fill_pts.extend_from_slice(&border_pts);
+        fill_pts.push(pos2(cx + half_diag, inside_y));
+
+        (fill_pts, border_pts)
+    }
+
+    /// Paint `.blocklyDropDownArrow` seamlessly over the dropdown's border edge.
+    pub(super) fn paint_arrow(
+        painter: &Painter,
+        box_rect: Rect,
+        target_x: f32,
+        above: bool,
+        fill: Color32,
+        border: Color32,
+    ) {
+        let (fill_pts, border_pts) = arrow_geometry(box_rect, target_x, above);
+        painter.add(Shape::convex_polygon(fill_pts, fill, Stroke::NONE));
+        painter.add(Shape::line(border_pts, Stroke::new(1.0, border)));
+    }
+
+    /// Paint the crisp checkmark matching `scratch-blocks/media/sprites.png` (`-48px -16px`, 16x16 box)
+    /// aligned to `padding-top: 4px` in the 28px leading gutter (`margin-left: -24px` -> `left: 4px`).
+    pub(super) fn paint_checkmark(painter: &Painter, row_rect: Rect, rtl: bool, color: Color32) {
+        let box_x = if rtl {
+            row_rect.right() - 20.0
+        } else {
+            row_rect.left() + 4.0
+        };
+        let box_y = row_rect.top() + ITEM_PAD_TOP;
+        let pts = vec![
+            pos2(box_x + 4.0, box_y + 8.5),
+            pos2(box_x + 6.5, box_y + 11.5),
+            pos2(box_x + 12.0, box_y + 4.0),
+        ];
+        painter.add(Shape::line(pts, Stroke::new(1.75, color)));
+    }
+
+    /// Paint a `.blocklyDropDownDiv .goog-menuitem` label with exact `4px` top padding,
+    /// `28px` / `20px` horizontal padding (mirrored in RTL), and ellipsis overflow.
+    pub(super) fn paint_item_label(
+        ui: &egui::Ui,
+        row_rect: Rect,
+        label: &str,
+        style: TextStyle,
+        rtl: bool,
+        color: Color32,
+    ) {
+        let avail_w = (row_rect.width() - ITEM_PAD_LEFT - ITEM_PAD_RIGHT).max(1.0);
+        let laid = rw_theme::text::layout(
+            ui.ctx(),
+            label,
+            style,
+            rw_theme::text::Overflow::Ellipsis(avail_w),
+        );
+        let x = if rtl {
+            row_rect.right() - ITEM_PAD_LEFT - laid.size.x
+        } else {
+            row_rect.left() + ITEM_PAD_LEFT
+        };
+        let y = row_rect.top() + ITEM_PAD_TOP;
+        laid.paint(ui.painter(), pos2(x, y), color);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn viewport_height_never_clips_or_collapses() {
+            // 3 items: must show all 3 rows (96px), never collapse to egui's 64px default
+            assert_eq!(viewport_height(3, 266.0), (96.0, false));
+            // 0 items: no empty scroll area
+            assert_eq!(viewport_height(0, 266.0), (0.0, false));
+            // 20 items inside 266px: snaps to exact integer multiple (8 * 32 = 256px)
+            let (h, scrollable) = viewport_height(20, 266.0);
+            assert!(scrollable);
+            assert_eq!(h, 256.0);
+            assert_eq!(h % ROW_H, 0.0);
+            // 20 items without search bar (300px): snaps to 9 * 32 = 288px
+            let (h_no_search, scrollable_no_search) = viewport_height(20, CONTENT_MAX_H);
+            assert!(scrollable_no_search);
+            assert_eq!(h_no_search, 288.0);
+        }
+
+        #[test]
+        fn search_and_checkmark_colors_match_turbowarp_palettes() {
+            // Three (orange list block #FF661A, white text): focused is ALWAYS white bg + black text
+            let orange = Color32::from_rgb(0xFF, 0x66, 0x1A);
+            let (bg, fg, border) = search_colors(orange, Color32::WHITE, true, false);
+            assert_eq!(bg, Color32::WHITE);
+            assert_eq!(fg, Color32::BLACK);
+            assert_eq!(border, Color32::from_black_alpha(38));
+            // Checkmark on Three matches dark `sprites.png` checkmark
+            assert_eq!(checkmark_color(orange, Color32::WHITE), Color32::BLACK);
+
+            // Resting unfocused is 25% white over orange (never black!)
+            let (bg_rest, fg_rest, _) = search_colors(orange, Color32::WHITE, false, false);
+            assert!(bg_rest.r() == 255 && bg_rest.g() > orange.g() && bg_rest.b() > orange.b());
+            assert_eq!(fg_rest, Color32::WHITE);
+
+            // Hovered unfocused is 50% white over orange (lighter than resting)
+            let (bg_hov, _, _) = search_colors(orange, Color32::WHITE, false, true);
+            assert!(bg_hov.g() > bg_rest.g());
+
+            // Dark blocks (#331405): focused is white bg + black text, light subtle border, light checkmark
+            let dark_orange = Color32::from_rgb(0x33, 0x14, 0x05);
+            let dark_text = Color32::from_rgba_unmultiplied(255, 255, 255, 179);
+            let (bg_d, fg_d, border_d) = search_colors(dark_orange, dark_text, true, false);
+            assert_eq!(bg_d, Color32::WHITE);
+            assert_eq!(fg_d, Color32::BLACK);
+            assert_eq!(border_d, Color32::from_white_alpha(38));
+            assert_eq!(checkmark_color(dark_orange, dark_text), dark_text);
+
+            // HighContrast (#FF9966, black text): resting preserves dark text + dark checkmark
+            let hc_orange = Color32::from_rgb(0xFF, 0x99, 0x66);
+            let (_, fg_hc, _) = search_colors(hc_orange, Color32::BLACK, false, false);
+            assert_eq!(fg_hc, Color32::BLACK);
+            assert_eq!(checkmark_color(hc_orange, Color32::BLACK), Color32::BLACK);
+
+            // Color-on-white (#FFFFFF): dark #575E75 text on subtle tinted bg
+            let (bg_w, fg_w, _) = search_colors(Color32::WHITE, Color32::BLACK, true, false);
+            assert_eq!(fg_w, Color32::from_rgb(0x57, 0x5E, 0x75));
+            assert!(bg_w.r() < 255);
+        }
+
+        #[test]
+        fn arrow_geometry_protrudes_cleanly_and_covers_border() {
+            let box_rect = Rect::from_min_size(pos2(100.0, 200.0), egui::vec2(180.0, 140.0));
+            // Arrow at top (below block)
+            let (fill_top, border_top) = arrow_geometry(box_rect, 190.0, false);
+            let min_y = border_top
+                .iter()
+                .map(|p| p.y)
+                .fold(f32::INFINITY, f32::min);
+            // Rounded 4px tip protrudes ~9.66px above top border
+            assert!(min_y < box_rect.top() - 8.5 && min_y > box_rect.top() - 11.5);
+            // Fill overlaps inside box to erase horizontal border seam
+            assert!(fill_top.first().unwrap().y > box_rect.top() + 1.0);
+            assert!(fill_top.last().unwrap().y > box_rect.top() + 1.0);
+
+            // Arrow at bottom (above block)
+            let (fill_bot, border_bot) = arrow_geometry(box_rect, 190.0, true);
+            let max_y = border_bot
+                .iter()
+                .map(|p| p.y)
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(max_y > box_rect.bottom() + 8.5 && max_y < box_rect.bottom() + 11.5);
+            assert!(fill_bot.first().unwrap().y < box_rect.bottom() - 1.0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4159,6 +4691,10 @@ mod tests {
 
     #[test]
     fn inline_field_editing_commit_escape_tab_and_cjk_ime() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
         let ctx = Context::default();
         let theme = Theme {
             mode: rw_theme::Mode::Dark,
