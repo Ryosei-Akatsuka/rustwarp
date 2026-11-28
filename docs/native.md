@@ -1,6 +1,10 @@
-# RustWarp Pure Native Edition
+# RustWarp Native Edition & Unified Architecture
 
-RustWarp's Pure Native Edition runs the full TurboWarp editor and project runtime as a standalone native executable — **no WebView, no Electron, no CEF**. The UI renders natively via `egui` + `eframe` + `wgpu`, and Scratch/TurboWarp project logic runs inside **embedded V8 with full JIT** (Sparkplug, Maglev, and TurboFan) executing TurboWarp's unmodified `scratch-vm` and its JS compiler.
+RustWarp runs the TurboWarp-compatible Scratch editor and project runtime as a standalone native desktop application — **no WebView, no Electron, no CEF** — built from the **same single shared Rust core** that powers the Web (`wasm32-unknown-unknown`) build. See [`docs/architecture.md`](./architecture.md) for the full unified Web + Native topology, platform trait boundaries, and Web rollout plan.
+
+- **UI & Stage Rendering**: `egui 0.37` + `eframe` + `wgpu 30` (shared across Web and Native via `crates/rw-stage-render`).
+- **Scratch Runtime**: Embedded **V8 with full JIT** (Ignition, Sparkplug, Maglev, TurboFan) via `crates/rw-native-runtime`, executing TurboWarp's unmodified `scratch-vm` and its JS compiler.
+- **Native Releases**: Automated 3-OS CI build matrix (macOS arm64, Linux x86_64, Windows x86_64) and tag-triggered GitHub Releases via [`.github/workflows/native-release.yml`](../.github/workflows/native-release.yml).
 
 ---
 
@@ -8,107 +12,52 @@ RustWarp's Pure Native Edition runs the full TurboWarp editor and project runtim
 
 | Stage | Scope | Crate / Deliverable | Status |
 |---|---|---|---|
-| **Stage 1** | Embedded V8 JIT + TurboWarp `scratch-vm` + browser shims + `rw_bridge::Runtime` + real `.sb3` execution & benchmarks | `crates/rw-native-runtime` | **Complete** |
-| **Stage 2** | Native `wgpu` port of `scratch-render` (skins, drawables, Scratch graphic effects, pen layer, silhouette/touching/color queries) | `crates/rw-stage-render` | Planned |
-| **Stage 3** | Native SVG/bitmap skin rasterization (`resvg` / `tiny-skia` / `rustybuzz` / `libjpeg-turbo`) & Audio engine (`cpal` / `symphonia` with Blink-compatible resampling & panning) | `crates/rw-stage-render`, `crates/rw-audio` | Planned |
-| **Stage 4** | Native replacement for `web/` host glue (file dialogs, restore points, native WebSocket cloud variables, security manager) & 6 built-in Scratch extensions | `crates/rw-native-runtime`, `crates/rw-app` | Planned |
-| **Stage 5** | 3-OS release pipeline (macOS arm64/x64, Linux x64/arm64, Windows x64) in GitHub Actions | `.github/workflows/` | Planned |
+| **Stage 1** | Embedded V8 JIT + TurboWarp `scratch-vm` + browser shims + `rw_bridge::Runtime` + real `.sb3` execution & benchmarks (6 tests, 18.89 ms `compute-1M` median) | `crates/rw-native-runtime` | **Complete** |
+| **Stage 2A** | Unified dual-target (`wasm32` + Native) `wgpu 30` port of `scratch-render` (skins, drawables, all 7 Scratch graphic effect WGSL shaders, pen layer, convex hull bounds, fencing, touching/color queries; 17 tests) | `crates/rw-stage-render` | **Complete** |
+| **Stage 2B** | Wire `rw-stage-render` into V8 `HeadlessRenderer` bindings & `rw-app`'s `egui_wgpu` viewport texture, plus `?renderer=rust` Web rollout | `crates/rw-native-runtime`, `crates/rw-app`, `web/` | Planned |
+| **Stage 3A** | Native audio engine (`cpal` + `symphonia` + Blink-compatible DSP/resampling/panning) | `crates/rw-native-audio` | **In Progress** |
+| **Stage 3B** | Unified host core (`rw-host-core`): project lifecycle, native file dialogs, restore points, WebSocket cloud variables, security manager, native text/speech-bubble rasterization | `crates/rw-host-core`, `crates/rw-app` | Planned |
+| **Stage 4** | Native Scratch built-in extensions (`pen`, `music`, `videoSensing`, `text2speech`, `translate`, `makeymakey`) | `crates/rw-native-runtime`, `crates/rw-app` | Planned |
+| **Stage 5** | 3-OS native CI build matrix (macOS arm64, Linux x86_64, Windows x86_64), ad-hoc signed `RustWarp.app`, `SHA256SUMS.txt`, and tag-triggered GitHub Releases | `.github/workflows/native-release.yml` | **Complete** |
 
 ---
 
-## Architecture
+## Unified Web + Native Core
 
-### Stage 1 (Implemented)
-
-```
-┌──────────────────────────────────────────────────────────────────────┐
-│ RustWarp Native Process                                              │
-│                                                                      │
-│  rw-gui / rw-blocks / tests / CLI                                    │
-│        │  rw_core::Command / Vec<rw_core::Event>                     │
-│        ▼                                                             │
-│  crates/rw-native-runtime (NativeRuntime: impl rw_bridge::Runtime)   │
-│  ├── v8_platform.rs : Process-wide V8 default platform (JIT enabled) │
-│  ├── isolate.rs     : v8::OwnedIsolate + zero-copy ArrayBuffer load  │
-│  │                    + Rust callbacks (__rw_now_ms, __rw_emit,      │
-│  │                      UTF-8, Base64, PRNG, timer hooks, console)   │
-│  ├── timers.rs      : Monotonic setTimeout/setInterval/rAF queue     │
-│  ├── sb3.rs         : Pure-Rust ZIP (.sb3) builder & disk loader     │
-│  └── Embedded V8 Isolate                                             │
-│      ├── js/shims.js              (Web globals + headless stubs)     │
-│      ├── js/scratch-vm.bundle.js.gz (TurboWarp scratch-vm + storage) │
-│      └── js/host.js               (Command dispatch & Event bridge)  │
-└──────────────────────────────────────────────────────────────────────┘
-```
-
-### Target Full Native Stack (Stages 2–5)
+As detailed in [`docs/architecture.md`](./architecture.md), RustWarp keeps one shared Rust implementation of the editor UI, stage renderer, WGSL shaders, pen SDFs, bounding/fencing math, and color/silhouette sensing across both Web and Native targets. Only the 6 platform-specific edges sit behind thin trait/adapter boundaries:
 
 ```
-┌──────────────────────────────────────────────────────────────────────┐
-│ Single Native Binary (no WebView / Electron / CEF)                   │
-│                                                                      │
-│  eframe + egui + wgpu (UI & shared GPU device)                       │
-│    ├── rw-gui / rw-blocks / rw-paint / rw-sound / rw-addons          │
-│    ├── rw-stage-render (Stage 2: wgpu Scratch renderer, shared GPU)  │
-│    ├── rw-audio        (Stage 3: cpal + symphonia + Blink DSP)       │
-│    └── rw-native-runtime (Stage 1: V8 JIT + TurboWarp scratch-vm)    │
-│          └── Native FFI bindings replacing HeadlessRenderer / Audio  │
-└──────────────────────────────────────────────────────────────────────┘
+┌─────────────────────────────────────────────────────────────────────────┐
+│                       Shared Rust Core (wasm32 + Native)                │
+│                                                                         │
+│  rw-app (egui 0.37 + eframe + wgpu 30)                                  │
+│    ├─ rw-gui / rw-blocks / rw-paint / rw-sound / rw-addons              │
+│    ├─ rw-stage-render  ──► shared wgpu::Device & wgpu::Queue            │
+│    └─ rw-host-core     ──► unified project & bridge lifecycle (planned) │
+└───────────────────────────────┬─────────────────────────────────────────┘
+                                │ thin platform traits
+         ┌──────────────────────┴──────────────────────┐
+         ▼                                             ▼
+   Web (`wasm32-unknown-unknown`)               Native (macOS / Linux / Win)
+   - Browser JS engine + scratch-vm             - crates/rw-native-runtime (V8 JIT)
+   - Browser SVG / Canvas2D / Web Audio         - resvg / tiny-skia + rw-native-audio
 ```
 
 ---
 
-## Stage 1 Details (`crates/rw-native-runtime`)
+## Completed Milestones
 
-### Engine Choice: `v8` (`rusty_v8` 152.2.0)
+### Stage 1 — Embedded V8 JIT Runtime (`crates/rw-native-runtime`)
 
-We embed V8 directly via the `v8` crate (`152.2.0`) rather than QuickJS (no JIT) or `deno_core` (adds Tokio + 150+ crates):
+- **Engine**: Direct `v8` (`rusty_v8` `152.2.0`) embedding with prebuilt static `librusty_v8.a` archives (no C++ build on developer machines or CI) and zero `wasm32` bundle impact (`[target.'cfg(not(target_arch = "wasm32"))'.dependencies]`).
+- **Zero-copy `.sb3` loading**: `Command::LoadProject { bytes }` moves `Vec<u8>` directly into a V8 `ArrayBuffer` backing store.
+- **Browser shims (`js/shims.js`)**: `performance.now`, monotonic timers (`setTimeout`/`setInterval`/`requestAnimationFrame`/`queueMicrotask`), Rust-backed `TextEncoder`/`TextDecoder`, `atob`/`btoa`, `crypto.getRandomValues`/`randomUUID`, `console`, `Event`/`EventTarget`, `URL`/`URLSearchParams`, and `HeadlessRenderer` / `HeadlessAudioEngine` / `HeadlessBitmapAdapter` seams.
+- **Bundled `scratch-vm`**: `crates/rw-native-runtime/js/scratch-vm.bundle.js.gz` (748 KiB gzipped) built from the exact TurboWarp `scratch-vm` + `@turbowarp/scratch-storage` versions in `web/package.json`.
+- **Tests**: 6 unit & integration tests covering shims, `.sb3` movement + math, 1M-iteration JIT loop, commands/input, and `.sb3` save/reload.
 
-- **Full V8 JIT enabled**: TurboWarp's JS compiler compiles Scratch scripts into JavaScript functions at runtime; V8 tiers them up through Ignition → Sparkplug → Maglev → TurboFan.
-- **Prebuilt static archives**: `v8` automatically downloads prebuilt `librusty_v8.a` binaries for macOS (arm64/x86_64), Linux (x86_64/arm64), and Windows (x86_64) — **no from-source C++ V8 build** on developer machines or CI.
-- **Zero `wasm32` impact**: `v8` is gated behind `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` and `rw-app` does not depend on `rw-native-runtime` on `wasm32-unknown-unknown`, keeping the web `.wasm` bundle completely untouched.
-- **Zero-copy `.sb3` ingestion**: `Command::LoadProject { bytes }` transfers `Vec<u8>` directly into a V8 `ArrayBuffer` backing store (`v8::ArrayBuffer::new_backing_store_from_vec`) with no JSON array serialization.
+#### Stage 1 Benchmark Results (Embedded V8 vs Node.js V8)
 
-### Browser Shims (`js/shims.js`)
-
-Minimal globals required by TurboWarp's `scratch-vm` and `@turbowarp/scratch-storage`:
-
-- `performance.now()` (Rust `Instant`-backed monotonic clock)
-- `setTimeout` / `clearTimeout` / `setInterval` / `clearInterval` / `requestAnimationFrame` / `cancelAnimationFrame` / `queueMicrotask`
-- `TextEncoder` / `TextDecoder` (Rust UTF-8 backed)
-- `atob` / `btoa` (Rust `base64` backed)
-- `crypto.getRandomValues` / `crypto.randomUUID` (Rust PRNG backed)
-- `console` (routed to Rust `log` crate)
-- `Event` / `CustomEvent` / `EventTarget`
-- `URL` / `URLSearchParams`
-- Minimal `window` / `self` / `navigator` / `location` / `document` stubs
-- `HeadlessRenderer`, `HeadlessAudioEngine`, and `HeadlessBitmapAdapter` stubs (the exact FFI seam for Stages 2 & 3)
-
-### `scratch-vm` Bundle (`js/scratch-vm.bundle.js.gz`)
-
-- Built from the exact TurboWarp `scratch-vm` + `@turbowarp/scratch-storage` versions pinned in `web/package.json`.
-- Stored compressed as `crates/rw-native-runtime/js/scratch-vm.bundle.js.gz` (**748 KiB** gzipped; 1.74 MiB uncompressed) and decompressed once per isolate via `flate2`.
-- Reproducible bundler scripts live in `crates/rw-native-runtime/scripts/`:
-  ```sh
-  NODE_PATH=web/node_modules web/node_modules/.bin/webpack \
-    --config crates/rw-native-runtime/scripts/webpack.config.cjs
-  gzip -9 -c crates/rw-native-runtime/js/scratch-vm.bundle.js \
-    > crates/rw-native-runtime/js/scratch-vm.bundle.js.gz
-  rm crates/rw-native-runtime/js/scratch-vm.bundle.js
-  ```
-
-### `rw_bridge::Runtime` Parity
-
-`NativeRuntime` implements `rw_bridge::Runtime`:
-
-- `send(&mut self, cmd: Command)` handles `GreenFlag`, `StopAll`, `LoadProject`, `SaveProject`, `SetEditingTarget`, `SetTurboMode`, `SetFramerate`, `SetInterpolation`, `SetHighQualityPen`, `SetStageSize`, `GetToolbox`, and `Command::Raw` (`renameSprite`, `postSpriteInfo`, `setTargetPosition`, `keyDown`, `keyUp`, `postIOData`, `setCompilerOptions`, `setRuntimeOptions`, `setVariableValue`, `precompile`).
-- `poll(&mut self) -> Vec<Event>` pumps V8 microtasks + due timers and drains `rw_core::Event` items (`ProjectLoaded`, `TargetsUpdate`, `RunningChanged`, `MonitorsUpdate`, `WorkspaceUpdate`, `ToolboxUpdate`, `TurboModeChanged`, `FramerateChanged`, `StageSizeChanged`, `RuntimeOptionsChanged`, `CompilerOptionsChanged`, `ProjectChanged`, `ProjectSaved`, `CompileError`, etc.).
-
----
-
-## Stage 1 Benchmark Results (Embedded V8 vs Node.js V8)
-
-Measured on macOS (Apple Silicon) running the **identical** bundled TurboWarp `scratch-vm` (`compilerOptions.enabled = true`, `warpTimer = false`):
+Measured on macOS (Apple Silicon) running the identical bundled TurboWarp `scratch-vm` (`compilerOptions.enabled = true`, `warpTimer = false`):
 
 - **RustWarp Native (`NativeRuntime`)**: `v8` crate `152.2.0` (`dev` profile with `opt-level = 1`, dependencies `opt-level = 2`).
 - **Node.js Baseline (Chrome V8)**: `Node.js v26.0.0` (`V8 14.6.202.33-node.19`).
@@ -121,27 +70,114 @@ Measured on macOS (Apple Silicon) running the **identical** bundled TurboWarp `s
 | **`compute-1M` median (5 runs)** | **18.89 ms** (**52.94 M iter/s**) | 21.24 ms (47.08 M iter/s) | **~12% faster** than Node.js V8 baseline; exact `acc = 1500000500000` |
 | **`compute-1M` best (min)** | **16.74 ms** (59.7 M iter/s) | 19.38 ms (51.6 M iter/s) | Full V8 TurboFan JIT throughput |
 
-### Reproducing Benchmarks & Running Real `.sb3` Files
+### Stage 2A — Unified `wgpu 30` Stage Renderer (`crates/rw-stage-render`)
+
+- Dual-target (`wasm32-unknown-unknown` + Native) port of TurboWarp's `scratch-render` using `wgpu 30` and borrowing `egui`'s shared `wgpu::Device` & `wgpu::Queue`.
+- Implements batched per-frame command queues (`StageRenderer::apply_batch`), layer-group ordering, bitmap/SVG/pen skins (`resvg` gated to native targets only so `wasm32` stays lean), WGSL shaders for all 7 Scratch graphic effects (`color`, `fisheye`, `whirl`, `pixelate`, `mosaic`, `brightness`, `ghost`), convex hull bounds, sprite fencing, picking, and exact Scratch color-touching tolerances.
+- Verified with **17 unit tests** (including WGSL validation via `naga`).
+
+### Stage 3A — Native Audio Engine (`crates/rw-native-audio`, In Progress)
+
+- Native audio playback, decoding, and effects pipeline built on `cpal` + `symphonia` to replace `HeadlessAudioEngine` on desktop while Web continues using the browser Web Audio API.
+
+### Stage 5 — 3-OS Native CI Matrix & GitHub Releases (`.github/workflows/native-release.yml`)
+
+- **Pull requests to `integration`** touching `.github/workflows/native-release.yml`, `crates/rw-native-*/**`, `crates/rw-stage-render/**`, or `crates/rw-app/**` run the 3-OS build & test matrix automatically.
+- **Manual dispatch (`workflow_dispatch`)** builds all 3 OS archives as workflow artifacts (with an optional `create_release` input, defaulting to `false`).
+- **Version tags (`v*`)** build all 3 targets, generate `SHA256SUMS.txt`, and publish a GitHub Release with:
+  - `rustwarp-macos-arm64.tar.gz` — ad-hoc signed `RustWarp.app` bundle (`CFBundleIdentifier: com.1zworks.rustwarp`, verified via `codesign --verify --deep --strict`)
+  - `rustwarp-linux-x86_64.tar.gz` — `rustwarp` binary + `LICENSE` + `README.md`
+  - `rustwarp-windows-x86_64.zip` — `rustwarp.exe` + `LICENSE` + `README.md`
+  - `SHA256SUMS.txt` — SHA-256 checksums for all archives
+
+---
+
+## Local Build & Test Commands
+
+All commands assume Rust `1.100.0` (matching `.github/workflows/ci.yml`).
+
+### macOS (Apple Silicon / Intel)
 
 ```sh
-# Unit + integration tests (6 tests: shims, movement+math .sb3, 1M JIT loop, commands/input, .sb3 save/reload)
-CARGO_BUILD_JOBS=1 cargo test -p rw-native-runtime
+# Test native runtime (6 tests) and stage renderer (17 tests)
+cargo test --locked -p rw-stage-render -p rw-native-runtime
 
-# Built-in benchmarks (embedded V8)
-CARGO_BUILD_JOBS=1 cargo run -p rw-native-runtime --example bench
+# Run V8 JIT benchmarks (or pass a real .sb3 file and step count)
+cargo run --locked -p rw-native-runtime --example bench
+cargo run --locked -p rw-native-runtime --example bench -- /path/to/project.sb3 180
 
-# Run any real .sb3 project from disk for N steps (default 180)
-CARGO_BUILD_JOBS=1 cargo run -p rw-native-runtime --example bench -- /path/to/project.sb3 180
-
-# Node.js V8 baseline comparison
+# Compare against Node.js V8 baseline
 node crates/rw-native-runtime/scripts/bench-node.mjs
+
+# Build and launch the native desktop editor
+cargo build --release --locked -p rw-app
+./target/release/rustwarp
+```
+
+### Linux (Ubuntu / Debian x86_64)
+
+Install system development libraries for `eframe 0.37` (`x11`/`wayland`), `wgpu 30`, `rfd` (GTK3), and ALSA audio:
+
+```sh
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends \
+  libxkbcommon-dev libwayland-dev \
+  libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+  libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
+  libvulkan-dev libgl1-mesa-dev \
+  libgtk-3-dev libasound2-dev pkg-config
+```
+
+Then run tests and build:
+
+```sh
+# Test native runtime and stage renderer
+cargo test --locked -p rw-stage-render -p rw-native-runtime
+
+# Build the native desktop editor
+cargo build --release --locked -p rw-app
+./target/release/rustwarp
+```
+
+### Windows (x86_64 MSVC)
+
+Using PowerShell with the Rust MSVC toolchain and Visual Studio C++ Build Tools installed:
+
+```powershell
+# Test native runtime and stage renderer
+cargo test --locked -p rw-stage-render -p rw-native-runtime
+
+# Build and launch the native desktop editor
+cargo build --release --locked -p rw-app
+.\target\release\rustwarp.exe
+```
+
+### Rebuilding the Embedded `scratch-vm` Bundle
+
+```sh
+NODE_PATH=web/node_modules web/node_modules/.bin/webpack \
+  --config crates/rw-native-runtime/scripts/webpack.config.cjs
+gzip -9 -c crates/rw-native-runtime/js/scratch-vm.bundle.js \
+  > crates/rw-native-runtime/js/scratch-vm.bundle.js.gz
+rm crates/rw-native-runtime/js/scratch-vm.bundle.js
 ```
 
 ---
 
-## Next Steps: Stage 2 (`crates/rw-stage-render`)
+## Remaining Native Checklist
 
-1. Replace `HeadlessRenderer` methods in `js/shims.js` with synchronous/batched Rust V8 bindings (`__rw_render_*`) writing into a native `StageRenderer` backed by `wgpu`.
-2. Port `scratch-render`'s drawable/skin table, layer-group ordering, transformation matrices, and WGSL fragment shaders for all 7 Scratch graphic effects (`color`, `fisheye`, `whirl`, `pixelate`, `mosaic`, `brightness`, `ghost`).
-3. Implement GPU/CPU silhouette rasterization for `isTouchingDrawables`, `isTouchingColor`, `colorTouchingColor`, `getTightBoundingBox`, and `pick`.
-4. Composite the stage render target directly into `rw-app`'s `eframe`/`wgpu` viewport texture via `egui_wgpu::Callback` — eliminating the DOM `<canvas>` layer entirely.
+- [ ] **Stage 2B — V8 + `wgpu` Stage Wire-Up**:
+  - Replace `HeadlessRenderer` methods in `crates/rw-native-runtime/js/shims.js` with batched Rust V8 bindings (`__rw_render_*`) driving `rw_stage_render::StageRenderer`.
+  - Composite `GpuStageRenderer::render_to_view` directly into `rw-app`'s `eframe`/`wgpu` viewport texture.
+  - Roll out `?renderer=rust` on Web and validate pixeldiff parity against `scratch-render`.
+- [ ] **Stage 3A — Complete `crates/rw-native-audio`**: Wire native `cpal` + `symphonia` playback and sound effects into `NativeRuntime`'s `HeadlessAudioEngine` seam.
+- [ ] **Stage 3B — Unified `crates/rw-host-core`**:
+  - Unify project load/save lifecycle, native file dialogs, restore points, WebSocket cloud variables, and TurboWarp security manager across Web and Native.
+  - Add native text/speech-bubble rasterization (`rustybuzz` + `tiny-skia`) behind `rw-stage-render`'s `TextRasterizer` trait.
+- [ ] **Stage 4 — Native Built-in Scratch Extensions**:
+  - [ ] Pen (`pen`)
+  - [ ] Music (`music` — SoundFont / synthesizer playback via `rw-native-audio`)
+  - [ ] Video Sensing (`videoSensing` — native camera capture + motion detection)
+  - [ ] Text to Speech (`text2speech`)
+  - [ ] Translate (`translate`)
+  - [ ] Makey Makey (`makeymakey`)

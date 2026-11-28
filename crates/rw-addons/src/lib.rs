@@ -231,17 +231,46 @@ impl Addons {
             .publish(&self.desired, &self.active, broadcast);
     }
 
+    /// Apply a remote addon-settings snapshot received from `BroadcastChannel` or `storage`.
+    /// Closes any open addon popups/overlays immediately when the snapshot disables that addon,
+    /// even if the addon manifest does not set `dynamicDisable: true` (e.g. `debugger`).
+    pub(crate) fn sync_remote_snapshot(&mut self, snapshot: &serde_json::Map<String, Value>) {
+        let disabled_in_snapshot = |id: &str| {
+            snapshot
+                .get(id)
+                .and_then(|value| value.get("enabled"))
+                .and_then(Value::as_bool)
+                == Some(false)
+        };
+        if disabled_in_snapshot("hide-stage") {
+            self.stage.hide = false;
+        }
+        if disabled_in_snapshot("debugger") {
+            self.stage.debugger = false;
+        }
+        if disabled_in_snapshot("gamepad") {
+            self.stage.gamepad = false;
+            self.stage.capturing_gamepad_key = None;
+        }
+        if disabled_in_snapshot("mediarecorder") {
+            self.stage.media_recorder_modal = None;
+        }
+        Arc::make_mut(&mut self.active).apply_remote(snapshot);
+        if let Some(stored) = self.platform.stored() {
+            self.desired = stored;
+        } else {
+            self.desired.apply_remote(snapshot);
+        }
+        self.dirty.clear();
+    }
+
     /// Lightweight per-frame synchronization for standalone `addons.html` (no VM/runtime polling).
     pub fn before_frame_settings(&mut self, ctx: &egui::Context) {
         self.platform.bind_context(ctx);
         self.commit_settings();
         for snapshot in self.platform.receive() {
             if let Some(snapshot) = snapshot.as_object() {
-                Arc::make_mut(&mut self.active).apply_remote(snapshot);
-                if let Some(stored) = self.platform.stored() {
-                    self.desired = stored;
-                }
-                self.dirty.clear();
+                self.sync_remote_snapshot(snapshot);
             }
         }
     }
@@ -253,18 +282,23 @@ impl Addons {
         _: &mut dyn Runtime,
     ) {
         self.before_frame_settings(ctx);
-        if !self.active.enabled("hide-stage") {
+        if !self.active.enabled("hide-stage") || !self.desired.enabled("hide-stage") {
             self.stage.hide = false;
         }
-        if !self.active.enabled("debugger") {
+        if !self.active.enabled("debugger") || !self.desired.enabled("debugger") {
             self.stage.debugger = false;
         }
-        if !self.active.enabled("gamepad") {
+        if !self.active.enabled("gamepad") || !self.desired.enabled("gamepad") {
             self.stage.gamepad = false;
             self.stage.capturing_gamepad_key = None;
         }
-        if !self.active.enabled("mediarecorder") {
+        if !self.active.enabled("mediarecorder") || !self.desired.enabled("mediarecorder") {
             self.stage.media_recorder_modal = None;
+        }
+        // scratch-gui addons/tw-disable-cloud-variables/userscript.js:2-5
+        if self.active.enabled("tw-disable-cloud-variables") {
+            state.cloud_variables_enabled = false;
+            state.can_use_cloud_variables = false;
         }
         if ctx
             .data_mut(|data| {
@@ -330,8 +364,13 @@ impl Addons {
         if active_running_poll || gamepad_poll || mouse_pos_poll {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
+        // scratch-gui addons/block-count/_manifest_entry.js:3 (`editorOnly: true`)
+        // scratch-gui addons/block-count/blockcount.js:30 (`reduxCondition: state => !state.scratchGui.mode.isPlayerOnly`)
+        let block_count = (!state.player_only && !state.embedded)
+            .then(|| self.block_count())
+            .flatten();
         ctx.data_mut(|data| {
-            data.insert_temp(egui::Id::unique("rw-addon-block-count"), self.block_count())
+            data.insert_temp(egui::Id::unique("rw-addon-block-count"), block_count)
         });
         #[cfg(not(target_arch = "wasm32"))]
         let wants_input = ctx.text_edit_focused();
@@ -375,5 +414,94 @@ impl Addons {
             "browserFullscreen",
             &serde_json::json!({ "enabled": enabled }),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rw_bridge::NullRuntime;
+    use serde_json::json;
+
+    #[test]
+    fn block_count_hidden_in_player_only_and_embedded_modes() {
+        let mut addons = Addons::default();
+        addons.settings_mut().force_enabled("block-count");
+        Arc::make_mut(&mut addons.active).force_enabled("block-count");
+        addons.runtime.block_count = 42;
+
+        let ctx = egui::Context::default();
+        let mut rt = NullRuntime::default();
+
+        // Editor mode exposes block count
+        let mut editor_state = AppState::default();
+        addons.before_frame(&ctx, &mut editor_state, &mut rt);
+        assert_eq!(Addons::block_count_for(&ctx), Some(42));
+
+        // ?player=1 hides block count (block-count is editorOnly)
+        let mut player_state = AppState {
+            player_only: true,
+            ..AppState::default()
+        };
+        addons.before_frame(&ctx, &mut player_state, &mut rt);
+        assert_eq!(Addons::block_count_for(&ctx), None);
+
+        // ?embed hides block count as well
+        let mut embed_state = AppState {
+            embedded: true,
+            ..AppState::default()
+        };
+        addons.before_frame(&ctx, &mut embed_state, &mut rt);
+        assert_eq!(Addons::block_count_for(&ctx), None);
+    }
+
+    #[test]
+    fn tw_disable_cloud_variables_clears_cloud_flags_in_before_frame() {
+        let mut addons = Addons::default();
+        addons
+            .settings_mut()
+            .force_enabled("tw-disable-cloud-variables");
+        Arc::make_mut(&mut addons.active).force_enabled("tw-disable-cloud-variables");
+
+        let ctx = egui::Context::default();
+        let mut rt = NullRuntime::default();
+        let mut state = AppState {
+            cloud_variables_enabled: true,
+            can_use_cloud_variables: true,
+            ..AppState::default()
+        };
+        addons.before_frame(&ctx, &mut state, &mut rt);
+        assert!(!state.cloud_variables_enabled);
+        assert!(!state.can_use_cloud_variables);
+    }
+
+    #[test]
+    fn remote_disable_clears_debugger_and_gamepad_popup_state_without_residue() {
+        let mut addons = Addons::default();
+        addons.settings_mut().set_enabled("debugger", Some(true)).unwrap();
+        addons.settings_mut().set_enabled("gamepad", Some(true)).unwrap();
+        addons.active = Arc::new(addons.desired.active_copy());
+        addons.stage.debugger = true;
+        addons.stage.gamepad = true;
+        addons.stage.capturing_gamepad_key = Some((false, 0, true));
+
+        // Remote snapshot disables both (debugger lacks dynamicDisable, gamepad has dynamicDisable)
+        let off = json!({
+            "debugger": { "enabled": false },
+            "gamepad": { "enabled": false },
+        });
+        addons.sync_remote_snapshot(off.as_object().unwrap());
+        assert!(!addons.stage.debugger, "debugger popup must close on remote disable");
+        assert!(!addons.stage.gamepad, "gamepad popup must close on remote disable");
+        assert!(addons.stage.capturing_gamepad_key.is_none());
+
+        // Re-enabling both via remote snapshot must not resurrect previously closed popups
+        let on = json!({
+            "debugger": { "enabled": true },
+            "gamepad": { "enabled": true },
+        });
+        addons.sync_remote_snapshot(on.as_object().unwrap());
+        assert!(!addons.stage.debugger);
+        assert!(!addons.stage.gamepad);
     }
 }

@@ -390,19 +390,223 @@
     g.dispatchEvent = winEvents.dispatchEvent.bind(winEvents);
 
     // -------------------------------------------------------------------------
-    // Headless RenderWebGL stub (Stage 1 — replaced by rw-stage-render in Stage 2)
+    // Minimal ImageData polyfill (used by scratch-vm video IO and bitmap skins)
     // -------------------------------------------------------------------------
-    class HeadlessRenderer {
-        constructor() {
-            this._nextDrawableId = 1;
-            this._nextSkinId = 1;
-            this._drawables = new Map();
-            this._skins = new Map();
-            this._listeners = new Map();
-            this._nativeSize = [480, 360];
-            this.useHighQualityRender = false;
-            this.canvas = {width: 480, height: 360};
+    if (typeof g.ImageData !== 'function') {
+        class ImageData {
+            constructor(a, b, c) {
+                if (typeof a === 'number') {
+                    this.width = a | 0;
+                    this.height = b | 0;
+                    this.data = new Uint8ClampedArray(this.width * this.height * 4);
+                } else if (ArrayBuffer.isView(a)) {
+                    this.data = a instanceof Uint8ClampedArray
+                        ? a
+                        : new Uint8ClampedArray(a.buffer, a.byteOffset, a.byteLength);
+                    this.width = b | 0;
+                    this.height = c !== undefined ? (c | 0) : Math.floor(this.data.length / (4 * Math.max(1, this.width)));
+                } else {
+                    throw new TypeError('Invalid ImageData constructor arguments');
+                }
+            }
         }
+        g.ImageData = ImageData;
+    }
+
+    // -------------------------------------------------------------------------
+    // Rust-backed StageRenderer (rw-stage-render via __rw_stage_* V8 callbacks)
+    // -------------------------------------------------------------------------
+    const FLAT_OP = {
+        UPDATE_POSITION: 1,
+        UPDATE_DIRECTION: 2,
+        UPDATE_SCALE: 3,
+        UPDATE_DIRECTION_SCALE: 4,
+        UPDATE_EFFECT: 5,
+        CLEAR_EFFECTS: 6,
+        UPDATE_VISIBLE: 7,
+        UPDATE_SKIN_ID: 8,
+        SET_DRAWABLE_ORDER: 9,
+        PEN_CLEAR: 10,
+        PEN_POINT: 11,
+        PEN_LINE: 12,
+        PEN_STAMP: 13,
+    };
+
+    const EFFECT_INDEX = {
+        color: 0,
+        fisheye: 1,
+        whirl: 2,
+        pixelate: 3,
+        mosaic: 4,
+        brightness: 5,
+        ghost: 6,
+    };
+
+    const GROUP_INDEX = {
+        background: 0,
+        video: 1,
+        pen: 2,
+        sprite: 3,
+    };
+
+    const EFFECT_NAMES = ['color', 'fisheye', 'whirl', 'pixelate', 'mosaic', 'brightness', 'ghost'];
+
+    function parseRotationCenter(centerOrX, optCenterY) {
+        if (Array.isArray(centerOrX) && centerOrX.length >= 2) {
+            return [true, Number(centerOrX[0]) || 0, Number(centerOrX[1]) || 0];
+        }
+        if (typeof centerOrX === 'number' && Number.isFinite(centerOrX) &&
+            typeof optCenterY === 'number' && Number.isFinite(optCenterY)) {
+            return [true, centerOrX, optCenterY];
+        }
+        return [false, 0, 0];
+    }
+
+    function parseBitmapArgs(a0, a1, a2, a3, a4, a5) {
+        // Direct RGBA overload: (rgbaView, width, height, resolution, centerX, centerY)
+        if (ArrayBuffer.isView(a0) && typeof a1 === 'number' && typeof a2 === 'number') {
+            const bytes = new Uint8Array(a0.buffer, a0.byteOffset, a0.byteLength);
+            const width = a1 >>> 0;
+            const height = a2 >>> 0;
+            const resolution = typeof a3 === 'number' && a3 > 0 ? (a3 >>> 0) : 1;
+            const [hasCenter, cx, cy] = parseRotationCenter(a4, a5);
+            return {bytes, width, height, resolution, hasCenter, cx, cy};
+        }
+        // Standard scratch-render overload: (imageData, costumeResolution, rotationCenter)
+        const resolution = typeof a1 === 'number' && a1 > 0 ? (a1 >>> 0) : 1;
+        const [hasCenter, cx, cy] = parseRotationCenter(a2, a3);
+        if (a0 && ArrayBuffer.isView(a0.data) && typeof a0.width === 'number' && typeof a0.height === 'number') {
+            const bytes = new Uint8Array(a0.data.buffer, a0.data.byteOffset, a0.data.byteLength);
+            return {bytes, width: a0.width >>> 0, height: a0.height >>> 0, resolution, hasCenter, cx, cy};
+        }
+        return {bytes: new Uint8Array(4), width: 1, height: 1, resolution, hasCenter, cx, cy};
+    }
+
+    function parsePenAttrs(attrs) {
+        const c = attrs && Array.isArray(attrs.color4f) ? attrs.color4f : [0, 0, 1, 1];
+        const diameter = attrs && Number.isFinite(attrs.diameter) ? attrs.diameter : 1;
+        return [
+            Number(c[0]) || 0,
+            Number(c[1]) || 0,
+            Number(c[2]) || 0,
+            c[3] !== undefined ? Number(c[3]) : 1,
+            diameter,
+        ];
+    }
+
+    class RustStageRenderer {
+        constructor() {
+            this._listeners = new Map();
+            this._batchBuf = new Float32Array(256);
+            this._batchLen = 0;
+            this._offscreenTouching = false;
+            this.useHighQualityRender = false;
+            this.canvas = {width: 480, height: 360, clientWidth: 480, clientHeight: 360};
+            this._allDrawables = Object.create(null);
+        }
+
+        get offscreenTouching() {
+            return this._offscreenTouching;
+        }
+
+        set offscreenTouching(value) {
+            this._offscreenTouching = Boolean(value);
+            g.__rw_stage_set_offscreen_touching(this._offscreenTouching);
+        }
+
+        _ensureBatch(extra) {
+            const needed = this._batchLen + extra;
+            if (needed <= this._batchBuf.length) return;
+            let cap = this._batchBuf.length;
+            while (cap < needed) cap *= 2;
+            const next = new Float32Array(cap);
+            next.set(this._batchBuf.subarray(0, this._batchLen));
+            this._batchBuf = next;
+        }
+
+        flushBatch() {
+            if (this._batchLen === 0) return 0;
+            const slice = this._batchBuf.subarray(0, this._batchLen);
+            this._batchLen = 0;
+            return g.__rw_stage_apply_batch(slice);
+        }
+
+        applyBatch(commands) {
+            if (commands instanceof Float32Array) {
+                this.flushBatch();
+                return g.__rw_stage_apply_batch(commands);
+            }
+            if (!Array.isArray(commands)) return 0;
+            for (let i = 0; i < commands.length; i++) {
+                const cmd = commands[i];
+                if (!cmd) continue;
+                switch (cmd.op || cmd.type) {
+                case 'position':
+                case 'updatePosition':
+                    this.updateDrawablePosition(cmd.drawableId, cmd.position);
+                    break;
+                case 'direction':
+                case 'updateDirection':
+                    this.updateDrawableDirection(cmd.drawableId, cmd.direction);
+                    break;
+                case 'scale':
+                case 'updateScale':
+                    this.updateDrawableScale(cmd.drawableId, cmd.scale);
+                    break;
+                case 'directionScale':
+                case 'updateDirectionScale':
+                    this.updateDrawableDirectionScale(cmd.drawableId, cmd.direction, cmd.scale);
+                    break;
+                case 'effect':
+                case 'updateEffect':
+                    this.updateDrawableEffect(cmd.drawableId, cmd.effect, cmd.value);
+                    break;
+                case 'clearEffects':
+                    this._ensureBatch(2);
+                    this._batchBuf[this._batchLen++] = FLAT_OP.CLEAR_EFFECTS;
+                    this._batchBuf[this._batchLen++] = cmd.drawableId;
+                    break;
+                case 'visible':
+                case 'updateVisible':
+                    this.updateDrawableVisible(cmd.drawableId, cmd.visible);
+                    break;
+                case 'skinId':
+                case 'updateSkinId':
+                    this.updateDrawableSkinId(cmd.drawableId, cmd.skinId);
+                    break;
+                case 'properties':
+                case 'updateProperties':
+                    this.updateDrawableProperties(cmd.drawableId, cmd.properties || cmd.props);
+                    break;
+                case 'order':
+                case 'setDrawableOrder':
+                    this._ensureBatch(6);
+                    this._batchBuf[this._batchLen++] = FLAT_OP.SET_DRAWABLE_ORDER;
+                    this._batchBuf[this._batchLen++] = cmd.drawableId;
+                    this._batchBuf[this._batchLen++] = cmd.order;
+                    this._batchBuf[this._batchLen++] = GROUP_INDEX[cmd.group] ?? 3;
+                    this._batchBuf[this._batchLen++] = cmd.isRelative ? 1 : 0;
+                    this._batchBuf[this._batchLen++] = cmd.minInGroup !== undefined && cmd.minInGroup !== null ? cmd.minInGroup : -1;
+                    break;
+                case 'penClear':
+                    this.penClear(cmd.penSkinId);
+                    break;
+                case 'penPoint':
+                    this.penPoint(cmd.penSkinId, cmd.attrs, cmd.x, cmd.y);
+                    break;
+                case 'penLine':
+                    this.penLine(cmd.penSkinId, cmd.attrs, cmd.x0, cmd.y0, cmd.x1, cmd.y1);
+                    break;
+                case 'penStamp':
+                    this.penStamp(cmd.penSkinId, cmd.drawableId);
+                    break;
+                default:
+                    break;
+                }
+            }
+            return this.flushBatch();
+        }
+
         on(event, fn) {
             let set = this._listeners.get(event);
             if (!set) { set = new Set(); this._listeners.set(event, set); }
@@ -414,120 +618,299 @@
             if (!set) return;
             for (const fn of set) fn(...args);
         }
-        setLayerGroupOrdering() {}
-        setPrivateSkinAccess() {}
+
+        setLayerGroupOrdering(groupOrdering) {
+            this.flushBatch();
+            if (Array.isArray(groupOrdering)) {
+                g.__rw_stage_set_layer_group_ordering(groupOrdering);
+            }
+        }
+        setPrivateSkinAccess(allow) {
+            g.__rw_stage_set_private_skin_access(Boolean(allow));
+        }
         setUseHighQualityRender(enabled) {
             this.useHighQualityRender = Boolean(enabled);
+            g.__rw_stage_set_use_high_quality_render(this.useHighQualityRender);
             this.emit('UseHighQualityRenderChanged', this.useHighQualityRender);
         }
-        setStageSize(xLeft, xRight, yBottom, yTop) {
-            this._nativeSize = [xRight - xLeft, yTop - yBottom];
+        setBackgroundColor(r, gCol, b, a = 1) {
+            g.__rw_stage_set_background_color(r, gCol, b, a);
         }
-        getNativeSize() { return this._nativeSize; }
-        resize(w, h) { this.canvas.width = w; this.canvas.height = h; }
-        draw() {}
+        setStageSize(xLeft, xRight, yBottom, yTop) {
+            this.flushBatch();
+            g.__rw_stage_set_stage_size(xLeft, xRight, yBottom, yTop);
+            const w = Math.abs(xRight - xLeft);
+            const h = Math.abs(yTop - yBottom);
+            this.canvas.width = w;
+            this.canvas.height = h;
+            this.canvas.clientWidth = w;
+            this.canvas.clientHeight = h;
+        }
+        getNativeSize() {
+            return g.__rw_stage_get_native_size();
+        }
+        resize(w, h) {
+            this.canvas.width = w;
+            this.canvas.height = h;
+            this.canvas.clientWidth = w;
+            this.canvas.clientHeight = h;
+        }
+        draw() {
+            this.flushBatch();
+            g.__rw_stage_draw();
+        }
+
+        // Lifecycle
         createDrawable(group) {
-            const id = this._nextDrawableId++;
-            this._drawables.set(id, {
-                id,
-                group,
-                position: [0, 0],
-                direction: 90,
-                scale: [100, 100],
-                visible: true,
-                skinId: null,
-                effects: {},
-            });
+            this.flushBatch();
+            const id = g.__rw_stage_create_drawable(String(group || 'sprite'));
+            if (id >= 0) {
+                this._allDrawables[id] = {id, group: String(group || 'sprite')};
+            }
             return id;
         }
-        destroyDrawable(id) { this._drawables.delete(id); }
-        updateDrawableProperties(id, props) {
-            const d = this._drawables.get(id);
-            if (!d || !props) return;
-            if (props.position) d.position = props.position;
-            if (props.direction !== undefined) d.direction = props.direction;
-            if (props.scale) d.scale = props.scale;
-            if (props.visible !== undefined) d.visible = props.visible;
-            if (props.skinId !== undefined) d.skinId = props.skinId;
+        destroyDrawable(id, group) {
+            this.flushBatch();
+            const gName = group || this._allDrawables[id]?.group || 'sprite';
+            delete this._allDrawables[id];
+            return g.__rw_stage_destroy_drawable(id, gName);
         }
+        markDrawableAsNoninteractive(id) {
+            g.__rw_stage_mark_drawable_noninteractive(id);
+        }
+        updateDrawableOrder(id, order, group, optIsRelative, optMin) {
+            return this.setDrawableOrder(id, order, group, optIsRelative, optMin);
+        }
+        setDrawableOrder(id, order, group, optIsRelative = false, optMin = -1) {
+            this.flushBatch();
+            const minVal = optMin === undefined || optMin === null ? -1 : Number(optMin);
+            return g.__rw_stage_set_drawable_order(
+                id,
+                Number(order),
+                String(group || this._allDrawables[id]?.group || 'sprite'),
+                Boolean(optIsRelative),
+                minVal,
+            );
+        }
+        getDrawableOrder(id) {
+            this.flushBatch();
+            return g.__rw_stage_get_drawable_order(id);
+        }
+
+        // Properties (queued into flat Float32Array batch)
         updateDrawableSkinId(id, skinId) {
-            const d = this._drawables.get(id);
-            if (d) d.skinId = skinId;
+            if (skinId === null || skinId === undefined) return;
+            this._ensureBatch(3);
+            this._batchBuf[this._batchLen++] = FLAT_OP.UPDATE_SKIN_ID;
+            this._batchBuf[this._batchLen++] = id;
+            this._batchBuf[this._batchLen++] = skinId;
         }
         updateDrawablePosition(id, position) {
-            const d = this._drawables.get(id);
-            if (d) d.position = position;
+            if (!position) return;
+            this._ensureBatch(4);
+            this._batchBuf[this._batchLen++] = FLAT_OP.UPDATE_POSITION;
+            this._batchBuf[this._batchLen++] = id;
+            this._batchBuf[this._batchLen++] = Number(position[0]) || 0;
+            this._batchBuf[this._batchLen++] = Number(position[1]) || 0;
+        }
+        updateDrawableDirection(id, direction) {
+            this._ensureBatch(3);
+            this._batchBuf[this._batchLen++] = FLAT_OP.UPDATE_DIRECTION;
+            this._batchBuf[this._batchLen++] = id;
+            this._batchBuf[this._batchLen++] = Number(direction);
+        }
+        updateDrawableScale(id, scale) {
+            if (!scale) return;
+            this._ensureBatch(4);
+            this._batchBuf[this._batchLen++] = FLAT_OP.UPDATE_SCALE;
+            this._batchBuf[this._batchLen++] = id;
+            this._batchBuf[this._batchLen++] = Number(scale[0]);
+            this._batchBuf[this._batchLen++] = Number(scale[1]);
         }
         updateDrawableDirectionScale(id, direction, scale) {
-            const d = this._drawables.get(id);
-            if (d) { d.direction = direction; d.scale = scale; }
+            if (!scale) return;
+            this._ensureBatch(5);
+            this._batchBuf[this._batchLen++] = FLAT_OP.UPDATE_DIRECTION_SCALE;
+            this._batchBuf[this._batchLen++] = id;
+            this._batchBuf[this._batchLen++] = Number(direction);
+            this._batchBuf[this._batchLen++] = Number(scale[0]);
+            this._batchBuf[this._batchLen++] = Number(scale[1]);
         }
         updateDrawableVisible(id, visible) {
-            const d = this._drawables.get(id);
-            if (d) d.visible = visible;
+            this._ensureBatch(3);
+            this._batchBuf[this._batchLen++] = FLAT_OP.UPDATE_VISIBLE;
+            this._batchBuf[this._batchLen++] = id;
+            this._batchBuf[this._batchLen++] = visible ? 1 : 0;
         }
         updateDrawableEffect(id, effectName, value) {
-            const d = this._drawables.get(id);
-            if (d) d.effects[effectName] = value;
+            const idx = EFFECT_INDEX[String(effectName).toLowerCase()];
+            if (idx === undefined) return;
+            this._ensureBatch(4);
+            this._batchBuf[this._batchLen++] = FLAT_OP.UPDATE_EFFECT;
+            this._batchBuf[this._batchLen++] = id;
+            this._batchBuf[this._batchLen++] = idx;
+            this._batchBuf[this._batchLen++] = Number(value) || 0;
         }
-        updateDrawableOrder() { return 0; }
-        setDrawableOrder() { return 0; }
-        getDrawableOrder() { return 0; }
-        createSVGSkin(_svg, rotationCenter = [0, 0]) {
-            const id = this._nextSkinId++;
-            this._skins.set(id, {size: [100, 100], rotationCenter});
-            return id;
+        updateDrawableProperties(id, props) {
+            if (!props) return;
+            if (props.skinId !== undefined) this.updateDrawableSkinId(id, props.skinId);
+            if (props.position !== undefined) this.updateDrawablePosition(id, props.position);
+            if (props.direction !== undefined && props.scale !== undefined) {
+                this.updateDrawableDirectionScale(id, props.direction, props.scale);
+            } else {
+                if (props.direction !== undefined) this.updateDrawableDirection(id, props.direction);
+                if (props.scale !== undefined) this.updateDrawableScale(id, props.scale);
+            }
+            if (props.visible !== undefined) this.updateDrawableVisible(id, props.visible);
+            for (let i = 0; i < EFFECT_NAMES.length; i++) {
+                const name = EFFECT_NAMES[i];
+                if (props[name] !== undefined) {
+                    this.updateDrawableEffect(id, name, props[name]);
+                }
+            }
         }
-        updateSVGSkin(id, _svg, rotationCenter) {
-            const s = this._skins.get(id);
-            if (s && rotationCenter) s.rotationCenter = rotationCenter;
+
+        // Skins
+        createSVGSkin(svgString, centerOrX, optCenterY) {
+            const [hasCenter, cx, cy] = parseRotationCenter(centerOrX, optCenterY);
+            return g.__rw_stage_create_svg_skin(String(svgString), hasCenter, cx, cy);
         }
-        createBitmapSkin(_imageData, _bitmapResolution = 1, rotationCenter = [0, 0]) {
-            const id = this._nextSkinId++;
-            this._skins.set(id, {size: [100, 100], rotationCenter});
-            return id;
+        updateSVGSkin(skinId, svgString, centerOrX, optCenterY) {
+            this.flushBatch();
+            const [hasCenter, cx, cy] = parseRotationCenter(centerOrX, optCenterY);
+            g.__rw_stage_update_svg_skin(skinId, String(svgString), hasCenter, cx, cy);
         }
-        updateBitmapSkin(id, _imageData, _bitmapResolution, rotationCenter) {
-            const s = this._skins.get(id);
-            if (s && rotationCenter) s.rotationCenter = rotationCenter;
+        createBitmapSkin(a0, a1, a2, a3, a4, a5) {
+            const p = parseBitmapArgs(a0, a1, a2, a3, a4, a5);
+            return g.__rw_stage_create_bitmap_skin(
+                p.bytes, p.width, p.height, p.resolution, p.hasCenter, p.cx, p.cy,
+            );
+        }
+        updateBitmapSkin(skinId, a0, a1, a2, a3, a4, a5) {
+            this.flushBatch();
+            const p = parseBitmapArgs(a0, a1, a2, a3, a4, a5);
+            g.__rw_stage_update_bitmap_skin(
+                skinId, p.bytes, p.width, p.height, p.resolution, p.hasCenter, p.cx, p.cy,
+            );
         }
         createTextSkin() {
-            const id = this._nextSkinId++;
-            this._skins.set(id, {size: [100, 32], rotationCenter: [50, 16]});
-            return id;
+            // Stage 3 will replace with rustybuzz + tiny-skia TextBubbleSkin.
+            return g.__rw_stage_create_bitmap_skin(new Uint8Array(4), 1, 1, 1, false, 0, 0);
         }
         updateTextSkin() {}
         createPenSkin() {
-            const id = this._nextSkinId++;
-            this._skins.set(id, {size: this._nativeSize.slice(), rotationCenter: [this._nativeSize[0] / 2, this._nativeSize[1] / 2]});
-            return id;
+            return g.__rw_stage_create_pen_skin();
         }
-        destroySkin(id) { this._skins.delete(id); }
-        getSkinSize(id) { return this._skins.get(id)?.size ?? [0, 0]; }
-        getSkinRotationCenter(id) { return this._skins.get(id)?.rotationCenter ?? [0, 0]; }
+        destroySkin(id) {
+            this.flushBatch();
+            g.__rw_stage_destroy_skin(id);
+        }
+        markSkinAsPrivate(id) {
+            g.__rw_stage_mark_skin_private(id);
+        }
+        getSkinSize(id) {
+            return g.__rw_stage_get_skin_size(id);
+        }
+        getCurrentSkinSize(drawableId) {
+            this.flushBatch();
+            return g.__rw_stage_get_current_skin_size(drawableId);
+        }
+        getSkinRotationCenter(id) {
+            return g.__rw_stage_get_skin_rotation_center(id);
+        }
+
+        // Pen operations (queued in order with sprite transforms!)
+        penClear(penSkinId) {
+            this._ensureBatch(2);
+            this._batchBuf[this._batchLen++] = FLAT_OP.PEN_CLEAR;
+            this._batchBuf[this._batchLen++] = penSkinId;
+        }
+        penPoint(penSkinId, attrs, x, y) {
+            const [r, gr, b, a, diameter] = parsePenAttrs(attrs);
+            this._ensureBatch(9);
+            this._batchBuf[this._batchLen++] = FLAT_OP.PEN_POINT;
+            this._batchBuf[this._batchLen++] = penSkinId;
+            this._batchBuf[this._batchLen++] = r;
+            this._batchBuf[this._batchLen++] = gr;
+            this._batchBuf[this._batchLen++] = b;
+            this._batchBuf[this._batchLen++] = a;
+            this._batchBuf[this._batchLen++] = diameter;
+            this._batchBuf[this._batchLen++] = Number(x) || 0;
+            this._batchBuf[this._batchLen++] = Number(y) || 0;
+        }
+        penLine(penSkinId, attrs, x0, y0, x1, y1) {
+            const [r, gr, b, a, diameter] = parsePenAttrs(attrs);
+            this._ensureBatch(11);
+            this._batchBuf[this._batchLen++] = FLAT_OP.PEN_LINE;
+            this._batchBuf[this._batchLen++] = penSkinId;
+            this._batchBuf[this._batchLen++] = r;
+            this._batchBuf[this._batchLen++] = gr;
+            this._batchBuf[this._batchLen++] = b;
+            this._batchBuf[this._batchLen++] = a;
+            this._batchBuf[this._batchLen++] = diameter;
+            this._batchBuf[this._batchLen++] = Number(x0) || 0;
+            this._batchBuf[this._batchLen++] = Number(y0) || 0;
+            this._batchBuf[this._batchLen++] = Number(x1) || 0;
+            this._batchBuf[this._batchLen++] = Number(y1) || 0;
+        }
+        penStamp(penSkinId, drawableId) {
+            this._ensureBatch(3);
+            this._batchBuf[this._batchLen++] = FLAT_OP.PEN_STAMP;
+            this._batchBuf[this._batchLen++] = penSkinId;
+            this._batchBuf[this._batchLen++] = drawableId;
+        }
+
+        // Synchronous Queries (always flush pending batch first)
         getBounds(id) {
-            const d = this._drawables.get(id);
-            const [x, y] = d ? d.position : [0, 0];
-            return {left: x - 1, right: x + 1, top: y + 1, bottom: y - 1};
+            this.flushBatch();
+            return g.__rw_stage_get_bounds(id);
         }
-        getBoundsForBubble(id) { return this.getBounds(id); }
-        getTightBoundingBox(id) { return this.getBounds(id); }
-        getFencedPositionOfDrawable(_id, position) {
-            const halfW = this._nativeSize[0] / 2;
-            const halfH = this._nativeSize[1] / 2;
-            return [
-                Math.max(-halfW, Math.min(halfW, position[0])),
-                Math.max(-halfH, Math.min(halfH, position[1])),
-            ];
+        getBoundsForBubble(id) {
+            this.flushBatch();
+            return g.__rw_stage_get_bounds_for_bubble(id);
         }
-        isTouchingDrawables() { return false; }
-        isTouchingColor() { return false; }
-        colorTouchingColor() { return false; }
-        pick() { return -1; }
-        penClear() {}
-        penPoint() {}
-        penLine() {}
-        penStamp() {}
+        getTightBoundingBox(id) {
+            return this.getBounds(id);
+        }
+        getFencedPositionOfDrawable(id, position) {
+            this.flushBatch();
+            const x = Array.isArray(position) ? Number(position[0]) : 0;
+            const y = Array.isArray(position) ? Number(position[1]) : 0;
+            return g.__rw_stage_get_fenced_position(id, x, y);
+        }
+        getFencePosition(id, position) {
+            return this.getFencedPositionOfDrawable(id, position);
+        }
+        isTouchingDrawables(id, candidateIds) {
+            this.flushBatch();
+            return g.__rw_stage_is_touching_drawables(id, candidateIds ?? null);
+        }
+        isTouchingColor(id, rgb, optMaskRgb) {
+            this.flushBatch();
+            const r = rgb ? (Number(rgb[0]) || 0) : 0;
+            const gr = rgb ? (Number(rgb[1]) || 0) : 0;
+            const b = rgb ? (Number(rgb[2]) || 0) : 0;
+            const hasMask = Array.isArray(optMaskRgb) && optMaskRgb.length >= 3;
+            const mr = hasMask ? (Number(optMaskRgb[0]) || 0) : 0;
+            const mg = hasMask ? (Number(optMaskRgb[1]) || 0) : 0;
+            const mb = hasMask ? (Number(optMaskRgb[2]) || 0) : 0;
+            return g.__rw_stage_is_touching_color(id, r, gr, b, hasMask, mr, mg, mb);
+        }
+        colorTouchingColor(id, rgb, maskRgb) {
+            return this.isTouchingColor(id, rgb, maskRgb);
+        }
+        drawableTouching(id, centerX, centerY, touchWidth = 1, touchHeight = 1) {
+            this.flushBatch();
+            const cw = this.canvas.clientWidth || this.canvas.width || 480;
+            const ch = this.canvas.clientHeight || this.canvas.height || 360;
+            return g.__rw_stage_drawable_touching(id, cw, ch, centerX, centerY, touchWidth, touchHeight);
+        }
+        pick(centerX, centerY, touchWidth = 1, touchHeight = 1, candidateIds = null) {
+            this.flushBatch();
+            const cw = this.canvas.clientWidth || this.canvas.width || 480;
+            const ch = this.canvas.clientHeight || this.canvas.height || 360;
+            return g.__rw_stage_pick(cw, ch, centerX, centerY, touchWidth, touchHeight, candidateIds ?? null);
+        }
     }
 
     // -------------------------------------------------------------------------
@@ -581,7 +964,8 @@
         convertResolution1To2(data) { return Promise.resolve(data); }
     }
 
-    g.__rw_HeadlessRenderer = HeadlessRenderer;
+    g.__rw_RustStageRenderer = RustStageRenderer;
+    g.__rw_HeadlessRenderer = RustStageRenderer;
     g.__rw_HeadlessAudioEngine = HeadlessAudioEngine;
     g.__rw_HeadlessBitmapAdapter = HeadlessBitmapAdapter;
 })(globalThis);

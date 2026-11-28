@@ -256,6 +256,7 @@ pub struct InputEvents {
 struct BufferedState {
     value: String,
     dirty: bool,
+    was_focused: bool,
     last_display: String,
 }
 
@@ -275,16 +276,18 @@ pub fn buffered_input(
     theme: &Theme,
 ) -> InputEvents {
     let currently_focused = ui.memory(|m| m.has_focus(id));
-    let was_focused = ui.memory(|m| m.has_focus(id) || m.had_focus_last_frame(id));
+    let had_focus_last = ui.memory(|m| m.had_focus_last_frame(id));
     let expected_display = if disabled { "" } else { display };
     let mut state = ui
         .data_mut(|d| d.get_temp::<BufferedState>(id))
         .unwrap_or_else(|| BufferedState {
             value: expected_display.to_owned(),
             dirty: false,
+            was_focused: false,
             last_display: expected_display.to_owned(),
         });
-    if !was_focused {
+    let preserve_buffer = currently_focused || had_focus_last || state.was_focused;
+    if !preserve_buffer {
         if state.last_display != expected_display {
             if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), id) {
                 edit_state.clear_undoer();
@@ -338,6 +341,14 @@ pub fn buffered_input(
         ui.ctx().request_repaint();
     }
 
+    let clicked_outside = !disabled
+        && currently_focused
+        && ui.input(|i| i.pointer.primary_pressed())
+        && !ui.rect_contains_pointer(rect);
+    let tab_blur = !disabled
+        && currently_focused
+        && ui.input(|i| i.key_pressed(Key::Tab));
+
     let mut input = TextInput::singleline(&mut state.value, theme);
     if style.centered {
         input = input.small();
@@ -371,10 +382,13 @@ pub fn buffered_input(
 
     let key_enter = ui.input(|i| i.key_pressed(Key::Enter));
     let entered = !disabled && (response.has_focus() || response.lost_focus()) && key_enter;
-    if entered && response.has_focus() {
+    if (entered || clicked_outside) && response.has_focus() {
         response.surrender_focus();
     }
-    let blurred = response.lost_focus();
+    let blurred = response.lost_focus()
+        || clicked_outside
+        || tab_blur
+        || (state.was_focused && !response.has_focus());
     let mut submitted = None;
     if !disabled && !escaped && (entered || blurred || stepped) && state.dirty {
         submitted = Some(state.value.clone());
@@ -388,6 +402,7 @@ pub fn buffered_input(
         state.value = expected_display.to_owned();
         state.last_display = state.value.clone();
     }
+    state.was_focused = response.has_focus() && !entered && !clicked_outside && !tab_blur;
     ui.data_mut(|d| d.insert_temp(id, state));
 
     InputEvents {
@@ -923,6 +938,189 @@ pub fn show_drag_layer(ctx: &egui::Context, theme: &Theme) {
 }
 
 // ---------------------------------------------------------------------------
+// WP-3B: Block-drag target feedback (`raised` / `wiggle` / `#7fff1e` `receivedBlocks` glow)
+// Reference:
+// - scratch-gui components/sprite-selector/sprite-selector.css:58-60, 88-122
+// - scratch-gui components/stage-selector/stage-selector.css:102-119
+// ---------------------------------------------------------------------------
+
+/// `#7fff1e` (`rgb(127, 255, 30)`) from `sprite-selector.css:119-120` & `stage-selector.css:116-117`.
+pub const RECEIVED_BLOCKS_GLOW_COLOR: Color32 = Color32::from_rgb(0x7F, 0xFF, 0x1E);
+/// `animation: glowing 250ms` (`sprite-selector.css:115`, `stage-selector.css:112`).
+const RECEIVED_BLOCKS_GLOW_SECS: f64 = 0.25;
+/// `animation-duration: 500ms` (`sprite-selector.css:100`).
+const WIGGLE_DURATION_SECS: f64 = 0.50;
+
+#[derive(Clone, Default)]
+struct TargetDropFeedback {
+    received_glow: Option<(String, f64)>,
+    wiggle_target: Option<(String, f64)>,
+    was_dragging_block: bool,
+    last_drag_pointer: Option<Pos2>,
+}
+
+fn drop_feedback_id() -> egui::Id {
+    egui::Id::unique("rw_target_drop_feedback")
+}
+
+/// Trigger the 250ms `#7fff1e` `receivedBlocks` glow on `target_id`.
+pub fn trigger_received_blocks_glow(ctx: &egui::Context, target_id: &str) {
+    let now = ctx.input(|i| i.time);
+    ctx.data_mut(|d| {
+        let mut fb = d
+            .get_temp::<TargetDropFeedback>(drop_feedback_id())
+            .unwrap_or_default();
+        fb.received_glow = Some((target_id.to_owned(), now));
+        d.insert_temp(drop_feedback_id(), fb);
+    });
+    ctx.request_repaint();
+}
+
+/// Detect a block drop onto a target tile from the transition `dragging_block: true -> false`
+/// using the target hit rects registered on the previous frame (matching `rw-blocks/src/input.rs:654-670`),
+/// so the `#7fff1e` glow starts immediately on the drop frame with zero round-trip latency.
+pub fn track_block_drag_drop(ctx: &egui::Context, state: &rw_core::AppState) {
+    let now = ctx.input(|i| i.time);
+    let pointer = ctx.input(|i| {
+        i.pointer
+            .interact_pos()
+            .or_else(|| i.pointer.hover_pos())
+            .or_else(|| i.pointer.latest_pos())
+    });
+    let mut triggered = false;
+    ctx.data_mut(|d| {
+        let mut fb = d
+            .get_temp::<TargetDropFeedback>(drop_feedback_id())
+            .unwrap_or_default();
+        if state.dragging_block {
+            fb.was_dragging_block = true;
+            if pointer.is_some() {
+                fb.last_drag_pointer = pointer;
+            }
+        } else if fb.was_dragging_block {
+            fb.was_dragging_block = false;
+            if let Some(p) = pointer.or(fb.last_drag_pointer)
+                && let Some((dest_id, _)) = state.block_drop_targets.iter().find(|(id, rect)| {
+                    Some(id.as_str()) != state.editing_target.as_deref()
+                        && Rect::from_min_max(
+                            Pos2::new(rect[0], rect[1]),
+                            Pos2::new(rect[2], rect[3]),
+                        )
+                        .contains(p)
+                })
+            {
+                fb.received_glow = Some((dest_id.clone(), now));
+                triggered = true;
+            }
+            fb.last_drag_pointer = None;
+            fb.wiggle_target = None;
+        }
+        d.insert_temp(drop_feedback_id(), fb);
+    });
+    if triggered {
+        ctx.request_repaint();
+    }
+}
+
+/// Returns the current `[0.0, 1.0]` glow opacity for `target_id` during the 250ms `glowing` animation
+/// (`sprite-selector.css:114-122`, `stage-selector.css:111-119`).
+pub fn received_blocks_glow_alpha(ctx: &egui::Context, target_id: &str) -> Option<f32> {
+    let now = ctx.input(|i| i.time);
+    let fb = ctx.data(|d| d.get_temp::<TargetDropFeedback>(drop_feedback_id()))?;
+    let (id, started_at) = fb.received_glow?;
+    if id != target_id {
+        return None;
+    }
+    let elapsed = (now - started_at).max(0.0);
+    if elapsed >= RECEIVED_BLOCKS_GLOW_SECS {
+        ctx.data_mut(|d| {
+            if let Some(mut fb) = d.get_temp::<TargetDropFeedback>(drop_feedback_id()) {
+                fb.received_glow = None;
+                d.insert_temp(drop_feedback_id(), fb);
+            }
+        });
+        return None;
+    }
+    ctx.request_repaint();
+    // `@keyframes glowing { 10% { box-shadow: 0 0 10px #7fff1e; } 90% { ... } 100% { none; } }`
+    let frac = (elapsed / RECEIVED_BLOCKS_GLOW_SECS) as f32;
+    let alpha = if frac < 0.10 {
+        0.6 + 0.4 * (frac / 0.10)
+    } else if frac <= 0.90 {
+        1.0
+    } else {
+        ((1.0 - frac) / 0.10).clamp(0.0, 1.0)
+    };
+    Some(alpha)
+}
+
+/// Paints `box-shadow: 0 0 10px #7fff1e` (`sprite-selector.css:119-120`, `stage-selector.css:116-117`).
+pub fn paint_received_blocks_glow(
+    painter: &Painter,
+    rect: Rect,
+    corner_radius: CornerRadius,
+    alpha: f32,
+) {
+    let color = RECEIVED_BLOCKS_GLOW_COLOR.gamma_multiply(alpha);
+    let shadow = egui::epaint::Shadow {
+        offset: [0, 0],
+        blur: 10,
+        spread: 0,
+        color,
+    };
+    painter.add(shadow.as_shape(rect, corner_radius));
+    painter.rect_stroke(
+        rect.expand(1.5),
+        corner_radius,
+        Stroke::new(2.0, color),
+        StrokeKind::Outside,
+    );
+}
+
+/// Computes the hovered `raised` tile rect (`transform: scale(1.05)` + 500ms `wiggle`,
+/// `sprite-selector.css:93-112`, `stage-selector.css:107-109`).
+pub fn raised_hover_rect(ctx: &egui::Context, target_id: &str, rect: Rect, hovered: bool) -> Rect {
+    if !hovered {
+        return rect;
+    }
+    let now = ctx.input(|i| i.time);
+    let mut started_at = now;
+    ctx.data_mut(|d| {
+        let mut fb = d
+            .get_temp::<TargetDropFeedback>(drop_feedback_id())
+            .unwrap_or_default();
+        match &fb.wiggle_target {
+            Some((id, t)) if id == target_id => started_at = *t,
+            _ => {
+                fb.wiggle_target = Some((target_id.to_owned(), now));
+                started_at = now;
+                d.insert_temp(drop_feedback_id(), fb);
+            }
+        }
+    });
+    let elapsed = (now - started_at).max(0.0);
+    let scaled = Rect::from_center_size(rect.center(), rect.size() * 1.05);
+    if elapsed < WIGGLE_DURATION_SECS {
+        ctx.request_repaint();
+        // `@keyframes wiggle`: 0%: +3deg, 25%: -3deg, 50%: +5deg, 75%: -2deg, 100%: 0deg
+        let t = (elapsed / WIGGLE_DURATION_SECS) as f32;
+        let deg = if t < 0.25 {
+            3.0 + (-3.0 - 3.0) * (t / 0.25)
+        } else if t < 0.50 {
+            -3.0 + (5.0 - (-3.0)) * ((t - 0.25) / 0.25)
+        } else if t < 0.75 {
+            5.0 + (-2.0 - 5.0) * ((t - 0.50) / 0.25)
+        } else {
+            -2.0 * (1.0 - (t - 0.75) / 0.25)
+        };
+        let dx = (deg / 5.0) * 2.0;
+        scaled.translate(Vec2::new(dx, 0.0))
+    } else {
+        scaled
+    }
+}
+
+// ---------------------------------------------------------------------------
 // ユーティリティ
 // ---------------------------------------------------------------------------
 
@@ -981,5 +1179,176 @@ mod tests {
         assert_eq!(rounded(89.5), "90");
         assert_eq!(rounded(-89.5), "-90");
         assert_eq!(rounded(90.4), "90");
+    }
+
+    #[test]
+    fn buffered_input_commits_on_click_outside_and_shift_tab() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let id = egui::Id::unique("test_buffered_x");
+        let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(48.0, 32.0));
+
+        let run = |input: egui::RawInput, display: &str| -> InputEvents {
+            let mut ev = None;
+            ctx.run_ui(input, |ui| {
+                ev = Some(buffered_input(
+                    ui,
+                    id,
+                    rect,
+                    display,
+                    "x",
+                    InputStyle::SMALL,
+                    false,
+                    &theme,
+                ));
+            })
+            .drop_without_applying_deltas();
+            ev.unwrap()
+        };
+
+        // 1. Focus input and type "42".
+        let mut focus_in = egui::RawInput::default();
+        focus_in.events.push(egui::Event::PointerMoved(rect.center()));
+        focus_in.events.push(egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        run(focus_in, "0");
+        let mut up_in = egui::RawInput::default();
+        up_in.events.push(egui::Event::PointerMoved(rect.center()));
+        up_in.events.push(egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        run(up_in, "0");
+        let mut type_42 = egui::RawInput::default();
+        type_42.events.push(egui::Event::Key {
+            key: Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        type_42.events.push(egui::Event::Text("42".into()));
+        run(type_42, "0");
+
+        // Click outside at (450, 300) without pressing Enter -> must submit "42".
+        let outside = Pos2::new(450.0, 300.0);
+        let mut click_out = egui::RawInput::default();
+        click_out.events.push(egui::Event::PointerMoved(outside));
+        click_out.events.push(egui::Event::PointerButton {
+            pos: outside,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        let ev1 = run(click_out, "0");
+        let ev2 = run(egui::RawInput::default(), "0");
+        assert_eq!(
+            ev1.submitted.or(ev2.submitted).as_deref(),
+            Some("42"),
+            "buffered_input must commit on click-outside blur"
+        );
+
+        // 2. Focus again, type "-33", press Shift+Tab -> must submit "-33".
+        let mut focus_in2 = egui::RawInput::default();
+        focus_in2.events.push(egui::Event::PointerMoved(rect.center()));
+        focus_in2.events.push(egui::Event::PointerButton {
+            pos: rect.center(),
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        run(focus_in2, "0");
+        let mut type_neg = egui::RawInput::default();
+        type_neg.events.push(egui::Event::Key {
+            key: Key::Backspace,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        type_neg.events.push(egui::Event::Text("-33".into()));
+        run(type_neg, "0");
+
+        let mut shift_tab = egui::RawInput::default();
+        shift_tab.events.push(egui::Event::Key {
+            key: Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::SHIFT,
+        });
+        let ev3 = run(shift_tab, "0");
+        let ev4 = run(egui::RawInput::default(), "0");
+        assert_eq!(
+            ev3.submitted.or(ev4.submitted).as_deref(),
+            Some("-33"),
+            "buffered_input must commit on Shift+Tab"
+        );
+    }
+
+    #[test]
+    fn received_blocks_glow_triggers_on_block_drop_and_fades_after_250ms() {
+        let ctx = egui::Context::default();
+        let mut state = rw_core::AppState {
+            editing_target: Some("sprite1".into()),
+            dragging_block: true,
+            block_drop_targets: vec![
+                ("sprite1".into(), [799.0, 572.0, 869.0, 636.0]),
+                ("sprite2".into(), [877.0, 572.0, 947.0, 636.0]),
+            ],
+            ..Default::default()
+        };
+        let mut drag_in = egui::RawInput {
+            time: Some(1.0),
+            ..Default::default()
+        };
+        drag_in
+            .events
+            .push(egui::Event::PointerMoved(Pos2::new(912.0, 604.0)));
+        ctx.run_ui(drag_in, |ui| {
+            track_block_drag_drop(ui.ctx(), &state);
+        })
+        .drop_without_applying_deltas();
+
+        // Release drag over sprite2.
+        state.dragging_block = false;
+        let mut drop_in = egui::RawInput {
+            time: Some(1.05),
+            ..Default::default()
+        };
+        drop_in
+            .events
+            .push(egui::Event::PointerMoved(Pos2::new(912.0, 604.0)));
+        let mut alpha_on_drop = None;
+        ctx.run_ui(drop_in, |ui| {
+            track_block_drag_drop(ui.ctx(), &state);
+            alpha_on_drop = received_blocks_glow_alpha(ui.ctx(), "sprite2");
+        })
+        .drop_without_applying_deltas();
+        assert!(
+            alpha_on_drop.is_some_and(|a| a > 0.5),
+            "expected immediate #7fff1e glow on drop frame, got {alpha_on_drop:?}"
+        );
+
+        // After 260ms, glow must fade out.
+        let mut alpha_after = None;
+        ctx.run_ui(
+            egui::RawInput {
+                time: Some(1.31),
+                ..Default::default()
+            },
+            |ui| {
+                alpha_after = received_blocks_glow_alpha(ui.ctx(), "sprite2");
+            },
+        )
+        .drop_without_applying_deltas();
+        assert_eq!(alpha_after, None, "glow must finish after 250ms");
     }
 }

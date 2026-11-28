@@ -332,6 +332,10 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
             emit('unknownPlatformClose', {id});
         }
         platformCallbacks.clear();
+        emit('hasCloudVariablesChanged', {has_cloud_variables: false});
+    });
+    runtime.on('HAS_CLOUD_DATA_UPDATE', has => {
+        emit('hasCloudVariablesChanged', {has_cloud_variables: Boolean(has)});
     });
     vm.on('PROJECT_RUN_START', () => emit('runningChanged', {running: true}));
     vm.on('PROJECT_RUN_STOP', () => {
@@ -378,6 +382,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
         lastTargetsSignature = null;
         lastVisibleMonitorsKey = null;
         flushPendingTargets();
+        emit('hasCloudVariablesChanged', {has_cloud_variables: Boolean(runtime.hasCloudData?.())});
     });
     vm.on('MONITORS_UPDATE', monitorMap => {
         const monitors = monitorMap.values().map(monitor => ({...monitor}));

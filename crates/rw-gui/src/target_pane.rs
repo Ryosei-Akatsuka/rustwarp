@@ -63,6 +63,8 @@ pub fn show(
     if full.width() <= 1.0 || full.height() <= 1.0 {
         return;
     }
+    // WP-3B: Detect block drop onto previous frame's target tiles before rebuilding `block_drop_targets`.
+    widgets::track_block_drag_drop(ui.ctx(), state);
     ui.painter().rect_filled(full, 0.0, theme.ui_primary);
 
     thumbnails::request_visible(ui.ctx(), state, rt);

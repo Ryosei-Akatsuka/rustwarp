@@ -10,6 +10,7 @@ macro_rules! icon {
             concat!("bytes://addon-paint/", $name, ".svg"),
             include_bytes!(concat!("../assets/paint/", $name, ".svg")).as_slice(),
         )
+        // scratch-gui addons/onion-skinning/style.css:54 (width/height ~1rem = 16px inside 1.95rem button)
         .fit_to_exact_size(vec2(16.0, 16.0))
     };
 }
@@ -95,6 +96,7 @@ impl PaintSnapState {
     fn from_settings(settings: &SettingsStore) -> Self {
         let a = "paint-snap";
         let thresh = settings.number_setting(a, "threshold");
+        // scratch-gui addons/paint-snap/_manifest_entry.js (`threshold`: min 4, max 100, default 10; `guide-color`: #ff0000)
         Self {
             enabled: settings.bool_setting(a, "enable-default"),
             threshold: if thresh.is_finite() && thresh >= 4.0 {
@@ -172,6 +174,7 @@ impl PaintAddons {
             } else {
                 theme.text_primary
             };
+            // scratch-gui addons/onion-skinning/style.css:30-31 (width/height: 1.95rem = 31.2px)
             let mut toggle = Button::image(icon!("snap").tint(color)).min_size(vec2(31.2, 31.2));
             if snap.enabled {
                 toggle = toggle.fill(theme.looks_secondary);
@@ -186,7 +189,7 @@ impl PaintAddons {
             let setup = ui
                 .add(
                     Button::image(icon!("settings").tint(theme.text_primary))
-                        .min_size(vec2(31.2, 31.2)),
+                        .min_size(vec2(31.2, 31.2)), // scratch-gui addons/onion-skinning/style.css:30-31 (1.95rem)
                 )
                 .on_hover_text(rw_i18n::addon_msg_or(
                     "paint-snap/settings",
@@ -196,6 +199,7 @@ impl PaintAddons {
                 .align(egui::RectAlign::TOP)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .show(|ui| {
+                    // scratch-gui addons/paint-snap/userstyle.css:23-24 (`min-width: 15em` ≈ 210px at 14px)
                     ui.set_min_width(210.0);
                     ui.horizontal(|ui| {
                         ui.label(rw_i18n::addon_msg_or(
@@ -273,6 +277,7 @@ impl PaintAddons {
             } else {
                 theme.text_primary
             };
+            // scratch-gui addons/onion-skinning/style.css:30-31 (width/height: 1.95rem = 31.2px)
             let mut toggle = Button::image(icon!("toggle").tint(color)).min_size(vec2(31.2, 31.2));
             if onion.show {
                 toggle = toggle.fill(theme.looks_secondary);
@@ -286,6 +291,7 @@ impl PaintAddons {
                 .clicked()
             {
                 onion.show = !onion.show;
+                // scratch-gui addons/onion-skinning/userscript.js: default fallback when enabling with 0
                 if onion.show {
                     if onion.previous == 0 && onion.next == 0 {
                         onion.previous = 1;
@@ -298,7 +304,7 @@ impl PaintAddons {
             let setup = ui
                 .add(
                     Button::image(icon!("settings").tint(theme.text_primary))
-                        .min_size(vec2(31.2, 31.2)),
+                        .min_size(vec2(31.2, 31.2)), // scratch-gui addons/onion-skinning/style.css:30-31 (1.95rem)
                 )
                 .on_hover_text(rw_i18n::addon_msg_or(
                     "onion-skinning/settings",

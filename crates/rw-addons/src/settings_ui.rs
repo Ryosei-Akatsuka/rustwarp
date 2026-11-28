@@ -93,6 +93,7 @@ struct Colors<'a> {
 
 impl<'a> Colors<'a> {
     fn new(theme: &'a Theme) -> Self {
+        // scratch-gui addons/settings/settings.css:2-21,294 (light/dark palette & 0 2px 5px rgba(0,0,0,0.15) shadow)
         let dark = theme.mode == Mode::Dark;
         Self {
             theme,
@@ -155,6 +156,7 @@ impl SettingsPage {
         let colors = Colors::new(theme);
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0, colors.page);
+        // scratch-gui addons/settings/settings.css:35-49,179,185-190 (max-width: 1280px, gutter 20px / 5px <= 700px, header 54px)
         let gutter = if area.width() <= 700.0 { 5.0 } else { 20.0 };
         let width = (area.width() - gutter * 2.0).clamp(0.0, 1280.0);
         let left = area.center().x - width * 0.5;
@@ -239,9 +241,22 @@ impl SettingsPage {
         colors: &Colors<'_>,
         platform: &Platform,
     ) -> bool {
+        // scratch-gui addons/settings/settings.css:192-235 (search bar 203x38, radius 4px, focus halo 3px)
         let search = Rect::from_min_size(pos2(left, rect.min.y + 8.0), vec2(203.0, 38.0));
         let tip = self.locale.label("search");
         let search_id = ui.make_persistent_id("addon-search");
+        // Surrender search focus on pointerdown outside the search box so eframe's DOM text_agent
+        // blurs before pointerup and never races with 1st-click buttons (e.g. Import filechooser).
+        if ui.memory(|memory| memory.has_focus(search_id))
+            && ui.input(|i| {
+                i.pointer.any_pressed()
+                    && i.pointer
+                        .press_origin()
+                        .is_some_and(|p| !search.contains(p))
+            })
+        {
+            ui.memory_mut(|memory| memory.surrender_focus(search_id));
+        }
         let holder = ui.interact(search, search_id.with("box"), Sense::hover());
         if ui.memory(|memory| memory.has_focus(search_id)) {
             ui.painter()
@@ -303,6 +318,7 @@ impl SettingsPage {
         if !response.has_focus()
             && self.dialog.is_none()
             && self.error.is_none()
+            && self.open_color_popup.is_none()
             && !ui.ctx().text_edit_focused()
         {
             let typed: String = ui.input(|input| {
@@ -445,6 +461,7 @@ impl SettingsPage {
                 .locale
                 .label(key)
                 .replace("{number}", &group.len().to_string());
+            // scratch-gui addons/settings/settings.css:145-177 (group header height 24px, icon 24px, font 13.33px, gap 10px)
             let (rect, response) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
             if response.clicked() {
@@ -500,6 +517,7 @@ impl SettingsPage {
         colors: &Colors<'_>,
     ) {
         ui.push_id(&addon.id, |ui| {
+            // scratch-gui addons/settings/settings.css:288-356 (card radius 5px, header 50px, switch 40x22, icon 16px, title 14px)
             Frame::new()
                 .fill(if dirty.contains(&addon.id) {
                     colors.theme.ui_tertiary
@@ -611,6 +629,7 @@ impl SettingsPage {
     }
 
     fn tags(&self, ui: &Ui, addon: &Manifest, mut x: f32, header: Rect, right: f32) -> f32 {
+        // scratch-gui addons/settings/settings.css:358-401 (tag palette, height 22px, radius 4px, hidden <= 550px)
         for (tag, key, fill, border, text) in [
             (
                 "recommended",
@@ -663,6 +682,7 @@ impl SettingsPage {
         store: &mut SettingsStore,
         colors: &Colors<'_>,
     ) {
+        // scratch-gui addons/settings/settings.css:403-432 (details margin 0 20px 10px, description 14px)
         Frame::new()
             .inner_margin(Margin {
                 left: 20,
@@ -830,6 +850,7 @@ impl SettingsPage {
             .unwrap_or(&setting.default)
             .clone();
         let mut update = None;
+        // scratch-gui addons/settings/settings.css:420-470 (setting margin 10px, min-height 35px, label 12px uppercase bold, select 35px radius 4px)
         Frame::new()
             .inner_margin(Margin {
                 left: 10,
@@ -896,6 +917,7 @@ impl SettingsPage {
                             let hex_id = ui.scope_id().with("color-hex");
                             let mut c32 = color_from_json(&value).unwrap_or(Color32::BLACK);
                             let [r, g, b, _] = c32.to_srgba_unmultiplied();
+                            // scratch-gui addons/settings/settings.css:450-454 (width: 100px; height: 30px; border-radius: 4px 0 0 4px)
                             let swatch_corners = CornerRadius {
                                 nw: 4,
                                 sw: 4,
@@ -903,7 +925,7 @@ impl SettingsPage {
                                 se: 0,
                             };
                             let (swatch_rect, swatch_resp) =
-                                ui.allocate_exact_size(vec2(100.0, 35.0), Sense::click());
+                                ui.allocate_exact_size(vec2(100.0, 30.0), Sense::click());
                             let swatch_resp =
                                 swatch_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                             ui.painter().rect(
@@ -945,11 +967,18 @@ impl SettingsPage {
                                                     update = Some(json!(hex));
                                                 }
                                                 ui.add_space(6.0);
-                                                let draft = self.drafts.entry(hex_id).or_insert_with(
-                                                    || format!("#{r:02x}{g:02x}{b:02x}"),
-                                                );
+                                                let current_hex = format!("#{r:02x}{g:02x}{b:02x}");
+                                                let draft = self
+                                                    .drafts
+                                                    .entry(hex_id)
+                                                    .or_insert_with(|| current_hex.clone());
                                                 ui.horizontal(|ui| {
-                                                    ui.label(colors.text("Hex", 12.0));
+                                                    // Use Canvas2D `rw_theme::text` so "Hex" renders with the GUI font stack.
+                                                    ui.add(
+                                                        text::Label::new("Hex")
+                                                            .style(TextStyle::gui(12.0))
+                                                            .color(colors.text),
+                                                    );
                                                     ui.add_space(6.0);
                                                     let hex_resp = ui.add_sized(
                                                         vec2(100.0, 28.0),
@@ -959,9 +988,10 @@ impl SettingsPage {
                                                             .text_color(colors.text),
                                                     );
                                                     let commit = hex_resp.lost_focus()
-                                                        || ui.input(|i| {
-                                                            i.key_pressed(egui::Key::Enter)
-                                                        });
+                                                        || (hex_resp.has_focus()
+                                                            && ui.input(|i| {
+                                                                i.key_pressed(egui::Key::Enter)
+                                                            }));
                                                     if commit || hex_resp.changed() {
                                                         let candidate = draft.trim();
                                                         let normalized = if candidate.starts_with('#')
@@ -975,9 +1005,16 @@ impl SettingsPage {
                                                         {
                                                             let [pr, pg, pb, _] =
                                                                 parsed.to_srgba_unmultiplied();
-                                                            update = Some(json!(format!(
+                                                            let hex = format!(
                                                                 "#{pr:02x}{pg:02x}{pb:02x}"
-                                                            )));
+                                                            );
+                                                            if commit {
+                                                                *draft = hex.clone();
+                                                            }
+                                                            update = Some(json!(hex));
+                                                        } else if commit {
+                                                            // Revert invalid hex input so the saved valid color is never corrupted.
+                                                            *draft = current_hex;
                                                         }
                                                     }
                                                 });
@@ -985,8 +1022,13 @@ impl SettingsPage {
                                     });
                                 let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
                                 let clicked_elsewhere = !swatch_resp.clicked()
-                                    && ui.input(|i| i.pointer.any_click())
-                                    && area_resp.response.clicked_elsewhere();
+                                    && ui.input(|i| {
+                                        i.pointer.any_click()
+                                            && i.pointer.interact_pos().is_some_and(|p| {
+                                                !area_resp.response.rect.contains(p)
+                                                    && !swatch_rect.contains(p)
+                                            })
+                                    });
                                 if escaped {
                                     self.escape_consumed = true;
                                     self.open_color_popup = None;
@@ -1009,6 +1051,7 @@ impl SettingsPage {
                                 .drafts
                                 .entry(id)
                                 .or_insert_with(|| display_value(&value).into_owned());
+                            // scratch-gui addons/settings/settings.css:458-471 (number/text input 75x35, left radius 20px, padding 8px 8px 8px 12px)
                             let frame = Frame::new()
                                 .fill(colors.input)
                                 .stroke(colors.border())
@@ -1082,16 +1125,19 @@ impl SettingsPage {
         colors: &Colors<'_>,
         platform: &Platform,
     ) {
+        // scratch-gui addons/settings/settings.css:500-515 (footer button row, 10px spacing)
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(10.0, 4.0);
             if ui
                 .add(button_text(self.locale.label("resetAll"), colors))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
                 self.dialog = Some(Dialog::ResetAll);
             }
             if ui
                 .add(button_text(self.locale.label("export"), colors))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
             {
                 let data = store.export(colors.theme.mode != Mode::Dark).to_string();
@@ -1102,6 +1148,7 @@ impl SettingsPage {
             }
             if ui
                 .add(button_text(self.locale.label("import"), colors))
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .clicked()
                 && !platform.import_file()
             {
@@ -1150,6 +1197,7 @@ impl SettingsPage {
         colors: &Colors<'_>,
         modal_open: bool,
     ) -> bool {
+        // scratch-gui addons/settings/settings.css:580-605 (floating dirty notice, radius 4px, padding 8px, 16px text)
         let message = self.locale.label("dirty");
         let button = self.locale.label("dirtyButton");
         let width = (width_of(ui, message, 16.0) + width_of(ui, button, 14.0) + 48.0)
@@ -1328,6 +1376,7 @@ pub(crate) fn color_from_json(value: &Value) -> Option<Color32> {
 }
 
 fn button_text<'a>(label: &str, colors: &Colors<'_>) -> Button<'a> {
+    // scratch-gui addons/settings/settings.css:72-86 (border-radius: 4px; font-size: 14px; min-height: 32px)
     Button::new(colors.text(label, 14.0))
         .fill(colors.theme.ui_secondary)
         .stroke(colors.border())
@@ -1336,6 +1385,7 @@ fn button_text<'a>(label: &str, colors: &Colors<'_>) -> Button<'a> {
 }
 
 fn fancy_checkbox(ui: &mut Ui, checked: &mut bool, colors: &Colors<'_>) -> bool {
+    // scratch-gui addons/settings/settings.css:435-445 (20x20 checkbox, radius 4px)
     let (rect, response) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
@@ -1374,6 +1424,7 @@ fn fancy_checkbox(ui: &mut Ui, checked: &mut bool, colors: &Colors<'_>) -> bool 
 }
 
 fn reset_button(ui: &mut Ui, colors: &Colors<'_>, label: &str, text_field: bool) -> bool {
+    // scratch-gui addons/settings/settings.css:472-488 (width: 44px; height: 35px text / 30px color; radius 20px / 4px)
     let height = if text_field { 35.0 } else { 30.0 };
     let radius = if text_field { 20 } else { 4 };
     let response: Response = ui.add_sized(
@@ -1391,6 +1442,7 @@ fn reset_button(ui: &mut Ui, colors: &Colors<'_>, label: &str, text_field: bool)
 }
 
 fn paint_switch(ui: &Ui, rect: Rect, enabled: bool, colors: &Colors<'_>) {
+    // scratch-gui addons/settings/settings.css:288-314 (40x22 switch, radius 12px, off #333333, 12px white knob)
     let fill = if enabled {
         colors.theme.looks_secondary
     } else {
@@ -1418,6 +1470,7 @@ fn paint_expand(ui: &Ui, rect: Rect, color: Color32, expanded: bool, size: f32) 
 }
 
 fn notice(ui: &mut Ui, message: &str, kind: NoticeKind) {
+    // scratch-gui addons/settings/settings.css:540-575 (notice rgba(154,212,207,0.7), warning rgba(255,171,25,0.55), radius 5px, padding 10px)
     ui.add_space(10.0);
     let fill = match kind {
         NoticeKind::Notice => Color32::from_rgba_unmultiplied(154, 212, 207, 179),
@@ -1567,5 +1620,345 @@ mod tests {
             output.textures_delta.clear();
             assert!(output.shapes.len() > 20);
         }
+    }
+
+    #[test]
+    fn import_button_triggers_on_first_click_while_search_is_focused() {
+        let mut store = SettingsStore::default();
+        let dirty = BTreeSet::new();
+        let platform = Platform::new();
+        let theme = Theme::default();
+        let ctx = egui::Context::default();
+        let mut page = SettingsPage::default();
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
+
+        let run_frame = |ctx: &egui::Context, page: &mut SettingsPage, store: &mut SettingsStore, events: Vec<egui::Event>| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    page.show(
+                        ui,
+                        PageState {
+                            store,
+                            dirty: &dirty,
+                            reload_required: false,
+                            closable: false,
+                            platform: &platform,
+                        },
+                        &theme,
+                        "en",
+                    );
+                },
+            );
+            output.textures_delta.clear();
+        };
+
+        // Frame 1: initial layout
+        run_frame(&ctx, &mut page, &mut store, vec![]);
+
+        // Focus search bar at (100, 27) and type a query with no results
+        let search_pos = pos2(100.0, 27.0);
+        run_frame(
+            &ctx,
+            &mut page,
+            &mut store,
+            vec![
+                egui::Event::PointerMoved(search_pos),
+                egui::Event::PointerButton {
+                    pos: search_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        run_frame(
+            &ctx,
+            &mut page,
+            &mut store,
+            vec![egui::Event::PointerButton {
+                pos: search_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        run_frame(
+            &ctx,
+            &mut page,
+            &mut store,
+            vec![egui::Event::Text("zzzznoresult".to_owned())],
+        );
+        run_frame(&ctx, &mut page, &mut store, vec![]);
+        assert_eq!(page.search, "zzzznoresult");
+        assert!(ctx.text_edit_focused(), "search should be focused before clicking Import");
+
+        // Inspect actual button rects (ui_secondary fill, height >= 30) in the footer row
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                page.show(
+                    ui,
+                    PageState {
+                        store: &mut store,
+                        dirty: &dirty,
+                        reload_required: false,
+                        closable: false,
+                        platform: &platform,
+                    },
+                    &theme,
+                    "en",
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let footer_rects: Vec<Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r)
+                    if r.fill == theme.ui_secondary && r.rect.top() > 54.0 && r.rect.height() >= 30.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(footer_rects.len(), 3, "expected 3 footer buttons, got {footer_rects:?}");
+        let import_pos = footer_rects[2].center();
+        run_frame(
+            &ctx,
+            &mut page,
+            &mut store,
+            vec![
+                egui::Event::PointerMoved(import_pos),
+                egui::Event::PointerButton {
+                    pos: import_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        assert!(
+            !ctx.text_edit_focused(),
+            "search must surrender focus immediately on pointerdown outside search"
+        );
+        run_frame(
+            &ctx,
+            &mut page,
+            &mut store,
+            vec![egui::Event::PointerButton {
+                pos: import_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(
+            matches!(page.dialog, Some(Dialog::Import)),
+            "Import button at {import_pos:?} (rects={footer_rects:?}) should trigger on the very first click while search was focused"
+        );
+    }
+
+    #[test]
+    fn color_picker_commits_valid_hex_and_reverts_invalid_input() {
+        let mut store = SettingsStore::default();
+        store.set_enabled("editor-theme3", Some(true)).unwrap();
+        let dirty = BTreeSet::new();
+        let platform = Platform::new();
+        let theme = Theme::default();
+        let ctx = egui::Context::default();
+        let mut page = SettingsPage {
+            search: "editor-theme3".to_owned(),
+            first_frame: true,
+            ..Default::default()
+        };
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
+
+        // Frame 1: draw editor-theme3 card so its color swatches exist
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                page.show(
+                    ui,
+                    PageState {
+                        store: &mut store,
+                        dirty: &dirty,
+                        reload_required: false,
+                        closable: false,
+                        platform: &platform,
+                    },
+                    &theme,
+                    "en",
+                );
+            },
+        );
+        out.textures_delta.clear();
+
+        // Find the first color swatch rect (100x30) rendered on the card
+        let motion_color = store.color_setting("editor-theme3", "motion-color").unwrap();
+        let swatch_rect = out
+            .shapes
+            .iter()
+            .find_map(|cs| match &cs.shape {
+                egui::Shape::Rect(r)
+                    if r.fill == motion_color
+                        && (r.rect.width() - 100.0).abs() < 1.0
+                        && (r.rect.height() - 30.0).abs() < 1.0 =>
+                {
+                    Some(r.rect)
+                }
+                _ => None,
+            })
+            .expect("expected 100x30 motion-color swatch");
+
+        // Click swatch to open color popup
+        for pressed in [true, false] {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events: vec![
+                        egui::Event::PointerMoved(swatch_rect.center()),
+                        egui::Event::PointerButton {
+                            pos: swatch_rect.center(),
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| {
+                    page.show(
+                        ui,
+                        PageState {
+                            store: &mut store,
+                            dirty: &dirty,
+                            reload_required: false,
+                            closable: false,
+                            platform: &platform,
+                        },
+                        &theme,
+                        "en",
+                    );
+                },
+            );
+            out.textures_delta.clear();
+        }
+        assert!(page.open_color_popup.is_some(), "color popup should open on swatch click");
+
+        // Render one frame with popup open so hex_id draft is initialized
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                page.show(
+                    ui,
+                    PageState {
+                        store: &mut store,
+                        dirty: &dirty,
+                        reload_required: false,
+                        closable: false,
+                        platform: &platform,
+                    },
+                    &theme,
+                    "en",
+                );
+            },
+        );
+        out.textures_delta.clear();
+        let hex_id = *page.drafts.keys().next().expect("hex draft should exist");
+
+        // Commit valid "#12ab34"
+        page.drafts.insert(hex_id, "#12ab34".to_owned());
+        ctx.memory_mut(|m| m.request_focus(hex_id));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                page.show(
+                    ui,
+                    PageState {
+                        store: &mut store,
+                        dirty: &dirty,
+                        reload_required: false,
+                        closable: false,
+                        platform: &platform,
+                    },
+                    &theme,
+                    "en",
+                );
+            },
+        );
+        out.textures_delta.clear();
+        assert_eq!(
+            store.string_setting("editor-theme3", "motion-color"),
+            "#12ab34",
+            "valid hex should commit to motion-color"
+        );
+
+        // Enter invalid "zzzzzz" and commit -> must keep "#12ab34" and revert draft
+        page.drafts.insert(hex_id, "zzzzzz".to_owned());
+        ctx.memory_mut(|m| m.request_focus(hex_id));
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                events: vec![egui::Event::Key {
+                    key: egui::Key::Enter,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+                ..Default::default()
+            },
+            |ui| {
+                page.show(
+                    ui,
+                    PageState {
+                        store: &mut store,
+                        dirty: &dirty,
+                        reload_required: false,
+                        closable: false,
+                        platform: &platform,
+                    },
+                    &theme,
+                    "en",
+                );
+            },
+        );
+        out.textures_delta.clear();
+        assert_eq!(
+            store.string_setting("editor-theme3", "motion-color"),
+            "#12ab34",
+            "invalid hex must not corrupt saved color"
+        );
+        assert_eq!(
+            page.drafts.get(&hex_id).map(String::as_str),
+            Some("#12ab34"),
+            "invalid hex draft should revert to last valid color"
+        );
     }
 }

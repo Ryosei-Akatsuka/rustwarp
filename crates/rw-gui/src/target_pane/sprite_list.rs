@@ -245,7 +245,11 @@ pub fn show(
         .input(|i| i.pointer.button_released(PointerButton::Primary));
 
     let painter = ui.painter().with_clip_rect(list_rect);
-    if (dragging_asset.is_some() || dragging_backpack)
+    // WP-3B: `.scroll-wrapper-dragging { background-color: $drop-highlight }`
+    // (scratch-gui components/sprite-selector/sprite-selector.css:58-60).
+    if state.dragging_block && drag_pointer.is_some_and(|p| list_rect.contains(p)) {
+        painter.rect_filled(list_rect, 0.0, theme.drop_highlight);
+    } else if (dragging_asset.is_some() || dragging_backpack)
         && drag_pointer.is_some_and(|p| list_rect.contains(p))
     {
         painter.rect_filled(list_rect, 0.0, theme.drop_highlight.gamma_multiply(0.18));
@@ -390,22 +394,49 @@ pub fn show(
                     continue;
                 };
                 let item_id = ui.make_persistent_id(("sprite_tile", &sprite.id));
+                let is_selected = selected.as_deref() == Some(sprite.id.as_str());
+                let is_raised = state.dragging_block && !is_selected;
+                let visible_tile_pre = rect.intersect(list_rect);
+                let raised_hovered =
+                    is_raised && drag_pointer.is_some_and(|p| visible_tile_pre.contains(p));
+                // WP-3B: `.raised` / `.raised:hover` (`scale(1.05)` + 500ms wiggle)
+                // (scratch-gui components/sprite-selector/sprite-selector.css:88-112).
+                let draw_rect = if is_raised {
+                    widgets::raised_hover_rect(ui.ctx(), &sprite.id, rect, raised_hovered)
+                } else {
+                    rect
+                };
+                if let Some(alpha) = widgets::received_blocks_glow_alpha(ui.ctx(), &sprite.id) {
+                    // WP-3B: `.receivedBlocks` 250ms `0 0 10px #7fff1e` glow
+                    // (scratch-gui components/sprite-selector/sprite-selector.css:114-122).
+                    let glow_painter = ui.painter().with_clip_rect(list_rect.expand(12.0));
+                    widgets::paint_received_blocks_glow(
+                        &glow_painter,
+                        draw_rect,
+                        egui::CornerRadius::same(8),
+                        alpha,
+                    );
+                }
                 let thumbnail = thumbnails::source(state, &sprite.id, sprite.current_costume);
                 let options = ItemOptions {
                     name: label,
                     details: None,
                     number: None,
-                    selected: selected.as_deref() == Some(sprite.id.as_str()),
+                    selected: is_selected,
                     show_delete: settings.as_deref().is_none_or(|settings| {
                         settings.show_asset_delete(rw_addons::theme::AssetKind::Sprite)
                     }),
                     thumbnail,
                     placeholder: None,
-                    background_tint: in_folder.as_deref().map(folders::folder_color),
+                    background_tint: if is_raised {
+                        Some(theme.drop_highlight)
+                    } else {
+                        in_folder.as_deref().map(folders::folder_color)
+                    },
                     collage: None,
-                    hover_fill: None,
+                    hover_fill: is_raised.then_some(theme.drop_highlight),
                 };
-                let item = selector_item::draw(ui, &painter, rect, item_id, &options, theme);
+                let item = selector_item::draw(ui, &painter, draw_rect, item_id, &options, theme);
 
                 let mut info_badge_clicked = false;
                 if options.selected
@@ -646,6 +677,7 @@ pub fn show(
                             method,
                             serde_json::json!([asset.index, sprite.id]).to_string(),
                         ));
+                        widgets::trigger_received_blocks_glow(ui.ctx(), &sprite.id);
                         DragAndDrop::clear_payload(ui.ctx());
                         widgets::clear_drag_preview(ui.ctx());
                         ui.ctx().request_repaint();

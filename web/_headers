@@ -6,7 +6,7 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
 
-# HTML entrypoints and Service Worker must always revalidate.
+# HTML entrypoints must always revalidate.
 /
   Cache-Control: no-cache
 
@@ -24,10 +24,6 @@
 
 /fullscreen.html
   Cache-Control: no-cache
-
-/sw.js
-  Cache-Control: no-cache
-  Service-Worker-Allowed: /
 
 # Pre-compressed WASM binary: intentionally omit Content-Encoding so the browser
 # streams raw gzip bytes into DecompressionStream('gzip') -> instantiateStreaming.
@@ -52,3 +48,8 @@
 
 /og-card.png
   Cache-Control: public, max-age=86400
+
+# Service Worker must always revalidate; placed last so it overrides any wildcard rule.
+/sw.js
+  Cache-Control: no-cache
+  Service-Worker-Allowed: /

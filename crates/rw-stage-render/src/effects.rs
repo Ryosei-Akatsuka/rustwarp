@@ -108,6 +108,35 @@ impl GraphicEffect {
             _ => None,
         }
     }
+
+    /// Compact numeric ID (`0..=6`) used by the flat JS<->Rust batched command protocol.
+    #[inline]
+    pub const fn index(self) -> u32 {
+        match self {
+            Self::Color => 0,
+            Self::Fisheye => 1,
+            Self::Whirl => 2,
+            Self::Pixelate => 3,
+            Self::Mosaic => 4,
+            Self::Brightness => 5,
+            Self::Ghost => 6,
+        }
+    }
+
+    /// Decode from the compact numeric ID (`0..=6`) used by the flat batched command protocol.
+    #[inline]
+    pub const fn from_index(index: u32) -> Option<Self> {
+        match index {
+            0 => Some(Self::Color),
+            1 => Some(Self::Fisheye),
+            2 => Some(Self::Whirl),
+            3 => Some(Self::Pixelate),
+            4 => Some(Self::Mosaic),
+            5 => Some(Self::Brightness),
+            6 => Some(Self::Ghost),
+            _ => None,
+        }
+    }
 }
 
 /// Shader draw modes (`scratch-render src/ShaderManager.js:170-200`).

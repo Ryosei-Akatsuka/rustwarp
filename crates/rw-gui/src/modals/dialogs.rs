@@ -441,7 +441,7 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                         let description = rw_i18n::t_args(
                             "tw.restorePoints.description",
                             "{APP_NAME} periodically saves restore points on your computer to help recover your project if you forget to save. This is intended as a last resort for recovery. Your computer may silently delete these restore points at any time. DO NOT rely on this feature.",
-                            &[("APP_NAME", "TurboWarp")],
+                            &[("APP_NAME", "RustWarp")],
                         );
                         y += paragraph_aligned(ui, area, y, &description, &pal, rtl);
 
@@ -1395,112 +1395,184 @@ fn format_bytes(bytes: usize) -> String {
 // About / Credits
 // ---------------------------------------------------------------------------
 
+// scratch-gui components/tw-settings-modal/settings-modal.css:4,19 (width: 600px; margin-top: 50px)
+const ABOUT_WIDTH: f32 = 600.0;
+const ABOUT_TOP_MARGIN: f32 = 50.0;
+// scratch-gui components/tw-username-modal/username-modal.css:9 (padding: 1.5rem 2.25rem = 24px 36px)
+const ABOUT_PAD_X: f32 = 36.0;
+const ABOUT_PAD_Y: f32 = 24.0;
+// scratch-gui css/typography.css:11 (body base font-size: 1rem = 16px)
+const ABOUT_FONT_SIZE: f32 = 16.0;
+// scratch-gui css/units.css:4 ($space = 0.5rem = 8px; indent 2 * $space = 16px)
+const ABOUT_INDENT: f32 = 16.0;
+const ABOUT_SECTION_GAP: f32 = 8.0;
+// Single-line item height for credits and links (16px font with comfortable leading).
+const ABOUT_LINK_LINE_HEIGHT: f32 = 24.0;
+// Vertical chrome allowance above/below scrollable body: top margin (50) + header (50) + border/bottom margin (50).
+const ABOUT_VIEWPORT_CHROME_RESERVE: f32 = 150.0;
+
+const ABOUT_CREDITS: [&str; 3] = [
+    "TurboWarp — GarboMuffin and contributors (turbowarp.org)",
+    "Scratch — Scratch Foundation and MIT Media Lab",
+    "egui / eframe — Emil Ernerfeldt and contributors",
+];
+
+const ABOUT_LINKS: [(&str, &str); 4] = [
+    ("github.com/rbstxt/rustwarp", "https://github.com/rbstxt/rustwarp"),
+    ("turbowarp.org", "https://turbowarp.org/"),
+    ("github.com/TurboWarp/scratch-gui", "https://github.com/TurboWarp/scratch-gui"),
+    ("scratch.mit.edu", "https://scratch.mit.edu/"),
+];
+
+fn about_copy(locale_code: &str) -> (&'static str, &'static str, &'static str) {
+    if locale_code.starts_with("ja") {
+        (
+            "RustWarp は Rust で再実装された独立プロジェクトであり、TurboWarp および Scratch のプロジェクトと互換性があります。RustWarp は TurboWarp または Scratch と提携・推奨・後援関係にはありません。",
+            "Scratch は Scratch Foundation が MIT メディアラボの Lifelong Kindergarten グループと共同で進めているプロジェクトです。scratch.mit.edu から無料で利用できます。",
+            "RustWarp は GNU 一般公衆利用許諾書（GNU GPL v3.0）の下で提供されるフリーソフトウェアであり、無保証です。",
+        )
+    } else {
+        (
+            "RustWarp is an independent project rewritten in Rust, compatible with TurboWarp and Scratch projects. RustWarp is not affiliated with, endorsed by, or sponsored by TurboWarp or Scratch.",
+            "Scratch is a project of the Scratch Foundation, in collaboration with the Lifelong Kindergarten Group at the MIT Media Lab. It is available for free at scratch.mit.edu.",
+            "RustWarp is free software licensed under the GNU General Public License v3.0. This program comes with absolutely no warranty.",
+        )
+    }
+}
+
 fn about(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
     let pal = frame::palette(theme);
     let rtl = rw_i18n::is_rtl();
-    let spec = frame::ModalSpec::new(rw_i18n::t("gui.menuBar.about", "About")).width(600.0);
+    let spec = frame::ModalSpec::new(rw_i18n::t("gui.menuBar.about", "About"))
+        .width(ABOUT_WIDTH)
+        .top(ABOUT_TOP_MARGIN);
     let mut close = false;
     let mut open: Option<&'static str> = None;
     {
+        let (desc_default, scratch_default, license_default) = about_copy(rw_i18n::locale_code());
         let frame = frame::modal(ctx, theme, "about-modal", &spec, |ui, body| {
-            let content = Rect::from_min_size(
-                pos2(body.left() + 36.0, body.top() + 24.0),
-                vec2(body.width() - 72.0, body.height() - 48.0),
-            );
-            ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
-                ui.set_width(content.width());
-                let mut y = content.top();
-                y += paragraph_aligned(
-                    ui,
-                    content,
-                    y,
-                    &rw_i18n::t(
-                        "rw.about.description",
-                        "RustWarp is a Rust rewrite of the TurboWarp editor. TurboWarp is a Scratch mod that compiles projects to JavaScript to make them run fast.",
-                    ),
-                    &pal,
-                    rtl,
-                );
-                y += paragraph_aligned(
-                    ui,
-                    content,
-                    y,
-                    &rw_i18n::t(
-                        "rw.about.scratch",
-                        "Scratch is a project of the Scratch Foundation, in collaboration with the Lifelong Kindergarten Group at the MIT Media Lab. It is available for free at scratch.mit.edu.",
-                    ),
-                    &pal,
-                    rtl,
-                );
-                y += paragraph_aligned(
-                    ui,
-                    content,
-                    y,
-                    &rw_i18n::t(
-                        "rw.about.license",
-                        "RustWarp and TurboWarp are free software licensed under the GNU General Public License v3.0. This program comes with absolutely no warranty.",
-                    ),
-                    &pal,
-                    rtl,
-                );
-                y += paragraph_aligned(
-                    ui,
-                    content,
-                    y,
-                    &rw_i18n::t("tw.menuBar.credits", "Credits"),
-                    &pal,
-                    rtl,
-                );
-                for line in [
-                    "TurboWarp — GarboMuffin and contributors (turbowarp.org)",
-                    "Scratch — Scratch Foundation and MIT Media Lab",
-                    "egui / eframe — Emil Ernerfeldt and contributors",
-                ] {
-                    let rect = Rect::from_min_size(
-                        pos2(if rtl { content.left() } else { content.left() + 16.0 }, y),
-                        vec2(content.width() - 16.0, 22.0),
-                    );
-                    paint_text_line(ui, rect, line, TextStyle::gui(16.0), pal.text_primary, rtl);
-                    y += 22.0;
-                }
-                y += 8.0;
-                for (label, url) in [
-                    ("turbowarp.org", "https://turbowarp.org/"),
-                    ("github.com/TurboWarp/scratch-gui", "https://github.com/TurboWarp/scratch-gui"),
-                    ("scratch.mit.edu", "https://scratch.mit.edu/"),
-                ] {
-                    let link_w = text::measure(ui.ctx(), label, TextStyle::gui(16.0))
-                        .x
-                        .min(content.width() - 16.0);
-                    let link_x = if rtl {
-                        content.right() - 16.0 - link_w
-                    } else {
-                        content.left() + 16.0
-                    };
-                    let rect = Rect::from_min_size(pos2(link_x, y), vec2(link_w, 22.0));
-                    let resp = ui
-                        .interact(rect, ui.scope_id().with(("about-link", url)), Sense::click())
-                        .on_hover_cursor(CursorIcon::PointingHand);
-                    paint_text_line(ui, rect, label, TextStyle::gui(16.0), pal.link_color, rtl);
-                    if resp.hovered() {
-                        ui.painter().line_segment(
-                            [
-                                pos2(rect.left(), rect.bottom() - 2.0),
-                                pos2(rect.right(), rect.bottom() - 2.0),
-                            ],
-                            Stroke::new(1.0, pal.link_color),
-                        );
-                    }
-                    if resp.clicked() {
-                        open = Some(url);
-                    }
-                    y += 22.0;
-                }
-                ui.allocate_rect(
-                    Rect::from_min_size(content.min, vec2(content.width(), y + 24.0 - content.top())),
-                    Sense::hover(),
-                );
-            });
+            let max_body_h = (ctx.content_rect().height() - ABOUT_VIEWPORT_CHROME_RESERVE).max(160.0);
+            let max_scroll_h = (max_body_h - ABOUT_PAD_Y * 2.0).max(100.0);
+            let content_w = (body.width() - ABOUT_PAD_X * 2.0).max(120.0);
+            let height_id = egui::Id::unique("about-modal-content-h");
+            let remembered_h = ctx
+                .data(|d| d.get_temp::<f32>(height_id))
+                .unwrap_or(max_scroll_h)
+                .clamp(64.0, max_scroll_h);
+            let mut measured_h = remembered_h;
+            egui::Frame::NONE
+                .inner_margin(egui::Margin {
+                    left: ABOUT_PAD_X as i8,
+                    right: ABOUT_PAD_X as i8,
+                    top: ABOUT_PAD_Y as i8,
+                    bottom: ABOUT_PAD_Y as i8,
+                })
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .min_scrolled_height(remembered_h)
+                        .max_height(max_scroll_h)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.set_width(content_w);
+                            let origin = ui.min_rect().min;
+                            let content = Rect::from_min_size(origin, vec2(content_w, 0.0));
+                            let mut y = origin.y;
+
+                            y += paragraph_aligned(
+                                ui,
+                                content,
+                                y,
+                                &rw_i18n::t("rw.about.description", desc_default),
+                                &pal,
+                                rtl,
+                            );
+                            y += paragraph_aligned(
+                                ui,
+                                content,
+                                y,
+                                &rw_i18n::t("rw.about.scratch", scratch_default),
+                                &pal,
+                                rtl,
+                            );
+                            y += paragraph_aligned(
+                                ui,
+                                content,
+                                y,
+                                &rw_i18n::t("rw.about.license", license_default),
+                                &pal,
+                                rtl,
+                            );
+                            y += paragraph_aligned(
+                                ui,
+                                content,
+                                y,
+                                &rw_i18n::t("tw.menuBar.credits", "Credits"),
+                                &pal,
+                                rtl,
+                            );
+                            let credit_w = (content.width() - ABOUT_INDENT).max(60.0);
+                            for line in ABOUT_CREDITS {
+                                let galley = text::layout(
+                                    ui.ctx(),
+                                    line,
+                                    TextStyle::gui(ABOUT_FONT_SIZE),
+                                    Overflow::Wrap(credit_w),
+                                );
+                                let x = if rtl {
+                                    content.right() - ABOUT_INDENT - galley.size.x
+                                } else {
+                                    content.left() + ABOUT_INDENT
+                                };
+                                galley.paint(ui.painter(), pos2(x, y), pal.text_primary);
+                                y += galley.size.y.max(ABOUT_LINK_LINE_HEIGHT) + 2.0;
+                            }
+                            y += ABOUT_SECTION_GAP;
+                            for (label, url) in ABOUT_LINKS {
+                                let link_w = text::measure(ui.ctx(), label, TextStyle::gui(ABOUT_FONT_SIZE))
+                                    .x
+                                    .min(credit_w);
+                                let link_x = if rtl {
+                                    content.right() - ABOUT_INDENT - link_w
+                                } else {
+                                    content.left() + ABOUT_INDENT
+                                };
+                                let rect = Rect::from_min_size(
+                                    pos2(link_x, y),
+                                    vec2(link_w, ABOUT_LINK_LINE_HEIGHT),
+                                );
+                                let resp = ui
+                                    .interact(rect, ui.scope_id().with(("about-link", url)), Sense::click())
+                                    .on_hover_cursor(CursorIcon::PointingHand);
+                                paint_text_line(
+                                    ui,
+                                    rect,
+                                    label,
+                                    TextStyle::gui(ABOUT_FONT_SIZE),
+                                    pal.link_color,
+                                    rtl,
+                                );
+                                if resp.hovered() {
+                                    ui.painter().line_segment(
+                                        [
+                                            pos2(rect.left(), rect.bottom() - 2.0),
+                                            pos2(rect.right(), rect.bottom() - 2.0),
+                                        ],
+                                        Stroke::new(1.0, pal.link_color),
+                                    );
+                                }
+                                if resp.clicked() {
+                                    open = Some(url);
+                                }
+                                y += ABOUT_LINK_LINE_HEIGHT;
+                            }
+                            measured_h = (y - origin.y).max(64.0);
+                            ui.allocate_rect(
+                                Rect::from_min_size(origin, vec2(content_w, measured_h)),
+                                Sense::hover(),
+                            );
+                        });
+                });
+            ctx.data_mut(|d| d.insert_temp(height_id, measured_h));
         });
         if frame.close {
             close = true;
@@ -1707,4 +1779,31 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
 /// About モーダルを開く。
 pub fn open_about(state: &mut AppState) {
     state.modals.open(ModalKind::About);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn about_modal_links_and_disclaimer_rules() {
+        assert_eq!(
+            ABOUT_LINKS[0],
+            ("github.com/rbstxt/rustwarp", "https://github.com/rbstxt/rustwarp")
+        );
+        for locale in ["en", "ja", "ja-Hira"] {
+            let (desc, scratch, license) = about_copy(locale);
+            for text in [desc, scratch, license] {
+                assert!(
+                    !text.to_ascii_lowercase().contains("fork"),
+                    "About modal copy for {locale} must not contain disallowed wording"
+                );
+            }
+            assert!(license.contains("GNU") && license.contains("v3.0"));
+        }
+        let (en_desc, _, _) = about_copy("en");
+        assert!(en_desc.contains("not affiliated with, endorsed by, or sponsored by TurboWarp or Scratch"));
+        let (ja_desc, _, _) = about_copy("ja");
+        assert!(ja_desc.contains("提携・推奨・後援関係にはありません"));
+    }
 }

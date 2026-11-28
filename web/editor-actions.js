@@ -65,6 +65,7 @@ export function editorActions(
         emit('cloudVariablesChanged', {
             enabled: cloudEnabled,
             available,
+            cloud_host: effectiveCloudHost(),
         });
     };
 

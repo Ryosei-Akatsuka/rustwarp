@@ -214,6 +214,7 @@ impl SettingsStore {
         if !self.enabled("sprite-properties") {
             return SpritePropertiesConfig::default();
         }
+        // scratch-gui addons/sprite-properties/userstyle.css:10-12 (transition-duration)
         let transition_secs = match self.string_setting("sprite-properties", "transitionDuration") {
             "none" => 0.0,
             "short" => 0.15,
@@ -250,6 +251,8 @@ impl Addons {
             } else {
                 "Hide Stage"
             };
+            // scratch-gui components/stage-header/stage-header.css:68-69 (calc(2rem + 2px) = 34px),
+            // scratch-gui addons/hide-stage/style.css:3 (icon size 24px)
             if stage_icon(ui, theme, 34.0, 24.0, icon!("hide-stage"), label).clicked() {
                 self.set_stage_hidden(!self.stage_hidden());
             }
@@ -261,6 +264,7 @@ impl Addons {
     }
 
     pub fn stage_tools_width(&self) -> f32 {
+        // scratch-gui components/stage-header/stage-header.css:68 (2rem = 32px tool button)
         self.stage_tools_count() as f32 * 32.0
     }
 
@@ -278,6 +282,7 @@ impl Addons {
     }
 
     pub fn show_gamepad_tool_sized(&mut self, ui: &mut Ui, theme: &Theme, size: f32) {
+        // scratch-gui addons/pause/style.css:4 (padding: 0.375rem = 6px => icon = size - 12px)
         let icon_size = (size - 12.0).clamp(14.0, 20.0);
         if self.show_gamepad_button()
             && stage_icon(ui, theme, size, icon_size, icon!("gamepad"), "Gamepad settings").clicked()
@@ -330,6 +335,7 @@ impl Addons {
         } else {
             icon!("pause")
         };
+        // scratch-gui addons/pause/style.css:2-5 (width/height: 2rem = 32px, padding: 0.375rem = 6px => 20px icon)
         if stage_icon(ui, theme, 32.0, 20.0, image, label).clicked() {
             self.invoke("togglePause", &json!({}));
         }
@@ -361,6 +367,7 @@ impl Addons {
         if small {
             return;
         }
+        // scratch-gui addons/mouse-pos/style.css:4,6,11,14 (min-width: 45px + 0.25rem*2 = 53px, font-size: 0.6rem = 9.6px, color: #5cb1d6)
         if mode == ProjectMode::Editor
             && self.active.enabled("mouse-pos")
             && ui.available_width() >= 53.0
@@ -382,6 +389,7 @@ impl Addons {
             && self.active.enabled("clones")
             && (mode == ProjectMode::Editor || self.active.bool_setting("clones", "projectpage"))
         {
+            // scratch-gui addons/clones/style.css:4,6,10,17,20-21,29 (font-size: 0.625rem = 10px, icon: 16px, color: #a065ff / full: #ff6680)
             let full = self.runtime.max_clones.is_some_and(|max| clones >= max);
             let icon = if full { icon!("300cats") } else { icon!("cat") };
             let color = if full {
@@ -592,6 +600,8 @@ impl Addons {
             self.invoke("setVolume", &json!({ "value": value, "commit": false }));
         }
 
+        // scratch-gui addons/vol-slider/userstyle.css:3-4,13-14,42-45,50,60-63
+        // (pad: 0.25rem = 4px, icon: 20px, gap: 3px, track: 50px x 6px radius 3 #de91de, thumb: 12px #c234c2)
         let bar = Rect::from_center_size(rect.center(), vec2(50.0, 6.0));
         ui.painter()
             .rect_filled(bar, 3, Color32::from_rgb(0xde, 0x91, 0xde));
@@ -636,11 +646,16 @@ impl Addons {
             self.stage.debugger = true;
         }
         self.stage.breakpoint_count = breakpoints;
-        if self.active.enabled("debugger") && self.stage.debugger {
+        if self.active.enabled("debugger")
+            && self.desired.enabled("debugger")
+            && self.stage.debugger
+        {
             let mut open = true;
+            // scratch-gui addons/debugger/style.css:37-41 (width: 540px, height: 25rem = 400px, min: 300px x 200px)
             let resp = egui::Window::new("Debugger")
                 .default_pos(pos2(100.0, 96.0))
-                .default_size(vec2(520.0, 380.0))
+                .default_size(vec2(540.0, 400.0))
+                .min_size(vec2(300.0, 200.0))
                 .resizable(true)
                 .open(&mut open)
                 .show(ctx, |ui| {
@@ -946,7 +961,10 @@ impl Addons {
             }
             self.stage.debugger = open;
         }
-        if self.active.enabled("gamepad") && self.stage.gamepad {
+        if self.active.enabled("gamepad")
+            && self.desired.enabled("gamepad")
+            && self.stage.gamepad
+        {
             let mut open = true;
             self.show_gamepad_settings(ctx, &mut open);
             self.stage.gamepad = open;
@@ -955,11 +973,13 @@ impl Addons {
             }
         }
         if self.active.enabled("mediarecorder")
+            && self.desired.enabled("mediarecorder")
             && let Some(mut modal) = self.stage.media_recorder_modal.take()
         {
             let mut keep_open = true;
             let mut start = false;
             let title = rw_i18n::addon_msg_or("mediarecorder/record", "Record");
+            // scratch-gui addons/mediarecorder/style.css:3,13,17,41,49 (modal controls & buttons)
             let outcome = egui::Modal::new(egui::Id::unique("sa-mediarecorder-modal")).show(
                 ctx,
                 |ui| {
@@ -1070,8 +1090,11 @@ impl Addons {
         }
         let mut controller = self.stage.controller.clone();
         let mut capturing = self.stage.capturing_gamepad_key;
+        // Place Gamepad below Debugger (Debugger occupies y=96..496) so opening both windows never
+        // occludes Debugger in light theme while keeping both within the left editor region (x<780, y<720).
+        // scratch-gui addons/gamepad/style.css:14,18 & gamepadlib.css:21,26-27
         let resp = egui::Window::new("Gamepad settings")
-            .default_pos(pos2(120.0, 96.0))
+            .default_pos(pos2(120.0, 508.0))
             .open(open)
             .show(ctx, |ui| {
                 if state.controllers.is_empty() {
@@ -1391,7 +1414,8 @@ fn mapping_key(
     } else {
         placeholder.to_owned()
     };
-    let button = egui::Button::new(label).min_size(vec2(76.0, 22.0));
+    // scratch-gui addons/gamepad/gamepadlib.css:26-27 (width: 75px; height: 25px)
+    let button = egui::Button::new(label).min_size(vec2(75.0, 25.0));
     if ui.add(button).clicked() {
         *capturing = if is_capturing { None } else { Some(slot_id) };
     }
@@ -1461,6 +1485,7 @@ fn stage_icon(
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     if response.hovered() {
+        // scratch-gui components/stage-header/stage-header.css:71 (border-radius: 0.25rem = 4px)
         ui.painter()
             .rect_filled(rect, 4, theme.looks_light_transparent);
     }
@@ -1469,4 +1494,49 @@ fn stage_icon(
         Rect::from_center_size(rect.center(), vec2(image_size, image_size)),
     );
     response.on_hover_text(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn debugger_and_gamepad_windows_do_not_overlap_by_default() {
+        let mut addons = Addons::default();
+        addons.settings_mut().set_enabled("debugger", Some(true)).unwrap();
+        addons.settings_mut().set_enabled("gamepad", Some(true)).unwrap();
+        addons.active = Arc::new(addons.desired.active_copy());
+        addons.stage.debugger = true;
+        addons.stage.gamepad = true;
+
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        let mut state = AppState::default();
+        let mut popups = Vec::new();
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0))),
+                ..Default::default()
+            },
+            |ui| {
+                addons.show_stage_dialogs(ui.ctx(), &mut state, &theme);
+                popups = rw_theme::foreground_popups(ui.ctx())
+                    .into_iter()
+                    .map(|[x, y, w, h]| Rect::from_min_size(pos2(x, y), vec2(w, h)))
+                    .collect();
+            },
+        );
+        out.textures_delta.clear();
+        assert_eq!(popups.len(), 2, "expected Debugger and Gamepad popup rects, got {popups:?}");
+        let dbg_rect = popups[0];
+        let gp_rect = popups[1];
+
+        assert!(
+            !dbg_rect.intersects(gp_rect),
+            "Debugger {dbg_rect:?} and Gamepad {gp_rect:?} windows must not overlap"
+        );
+        assert!(dbg_rect.right() <= 780.0 && dbg_rect.bottom() <= 720.0);
+        assert!(gp_rect.right() <= 780.0 && gp_rect.bottom() <= 720.0);
+    }
 }

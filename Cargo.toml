@@ -10,7 +10,7 @@ license = "GPL-3.0-only"
 
 [workspace.dependencies]
 egui = "0.37"
-eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts"] }
+eframe = { version = "0.37", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
 egui-wgpu = "0.37"
 egui_extras = { version = "0.37", features = ["svg", "image"] }
 wgpu = "30"

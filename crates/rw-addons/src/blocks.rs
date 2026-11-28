@@ -493,14 +493,16 @@ impl SettingsStore {
         if !self.enabled("custom-zoom") {
             return None;
         }
+        // scratch-gui addons/custom-zoom/userscript.js:21-24
         let get = |key| (self.number_setting("custom-zoom", key) / 100.0) as f32;
-        let min = get("minZoom").max(0.01);
+        let min = get("minZoom").max(0.01); // scratch-gui addons/custom-zoom/_manifest_entry.js (min: 1%)
         let max = get("maxZoom").max(min);
+        // scratch-gui addons/custom-zoom/userscript.js:6-11
         let speed_secs = match self.string_setting("custom-zoom", "speed") {
             "none" => 0.0,
-            "short" => 0.25,
-            "long" => 1.0,
-            _ => 0.5,
+            "short" => 0.2,
+            "long" => 0.5,
+            _ => 0.3,
         };
         Some(Zoom {
             min,
@@ -525,6 +527,7 @@ impl SettingsStore {
         {
             return None;
         }
+        // scratch-gui addons/editor-comment-previews/userscript.js:12-16
         Some(match self.string_setting(addon, "delay") {
             "none" => 0.0,
             "long" => 0.5,
@@ -732,21 +735,27 @@ impl BlockAddons {
         items: &[FindItem],
         allow_shortcuts: bool,
     ) -> Option<Location> {
-        // Exact metrics from `find-bar/userstyle.css` + `components/forms/input.css`
+        // Exact metrics from `scratch-gui addons/find-bar/userstyle.css` + `components/forms/input.css`
         // (`.tab-list` has `font-size: 0.80rem` = 12.8px, `1rem` = 16px).
-        const CARD_MAX_WIDTH: f32 = 204.8; // `16em`
-        const CARD_PAD: f32 = 4.0; // `padding: 4px`
-        const CARD_RADIUS: u8 = 4; // `border-radius: 4px`
-        const INPUT_HEIGHT: f32 = 24.0; // `height: 1.5rem`
-        const INPUT_RADIUS: u8 = 4; // `border-radius: 0.25rem`
-        const DROPDOWN_MARGIN_TOP: f32 = 6.0; // `margin-top: 6px`
-        const DROPDOWN_PAD_Y: f32 = 2.4; // `padding: 0.2em 0` at `0.75rem`
-        const ROW_HEIGHT: f32 = 24.0; // `line-height: 1` (12px) + `padding: 0.5em` (6px*2)
-        const ROW_PAD_X: f32 = 4.0; // `0.3em` at `0.75rem` (~3.6px)
-        const BULLET_RADIUS: f32 = 3.2; // `\25CF ` bullet at 12px
-        const BULLET_ADVANCE: f32 = 10.5;
-        const HIGHLIGHT_BG: Color32 = Color32::from_rgb(0xAA, 0xFF, 0xAA); // `#aaffaa`
-        const CAROUSEL_HOVER_COLOR: Color32 = Color32::from_rgb(0xFF, 0xFF, 0x80); // `#ffff80`
+        const CARD_MAX_WIDTH: f32 = 204.8; // scratch-gui addons/find-bar/userstyle.css:22,30,40 (`16em` at 12.8px)
+        const CARD_PAD: f32 = 4.0; // scratch-gui addons/find-bar/userstyle.css:32 (`padding: 4px`)
+        const CARD_RADIUS: u8 = 4; // scratch-gui addons/find-bar/userstyle.css:34 (`border-radius: 4px`)
+        const INPUT_HEIGHT: f32 = 24.0; // scratch-gui addons/find-bar/userstyle.css:59 (`height: 1.5rem`)
+        const INPUT_RADIUS: u8 = 4; // scratch-gui addons/find-bar/userstyle.css:62 (`border-radius: 0.25rem`)
+        const INPUT_FONT_SIZE: f32 = 12.0; // scratch-gui addons/find-bar/userstyle.css:63 (`font-size: 0.75rem`)
+        const INPUT_PAD_START: f32 = 4.8; // scratch-gui addons/find-bar/userstyle.css:64 (`padding-left: 0.4em` at 12px)
+        const INPUT_PAD_END: f32 = 4.8; // scratch-gui addons/find-bar/userstyle.css:64 (symmetric end inset)
+        const DROPDOWN_MARGIN_TOP: f32 = 6.0; // scratch-gui addons/find-bar/userstyle.css:83 (`margin-top: 6px`)
+        const DROPDOWN_PAD_Y: f32 = 2.4; // scratch-gui addons/find-bar/userstyle.css:75-76 (`padding: 0.2em 0` at 0.75rem)
+        const DROPDOWN_MAX_VH: f32 = 0.65; // scratch-gui addons/find-bar/userstyle.css:80 (`max-height: 65vh`)
+        const DROPDOWN_MAX_PX: f32 = 500.0; // upper clamp within 720px+ viewports (65% of 720px = 468px)
+        const ROW_HEIGHT: f32 = 24.0; // scratch-gui addons/find-bar/userstyle.css:76-77,93 (`line-height: 1` + `0.5em` * 2 at 12px)
+        const ROW_PAD_X: f32 = 3.6; // scratch-gui addons/find-bar/userstyle.css:93 (`padding: 0.5em 0.3em` at 12px)
+        const BULLET_RADIUS: f32 = 3.2; // scratch-gui addons/find-bar/userstyle.css:114 (`\25CF ` bullet at 12px)
+        const BULLET_ADVANCE: f32 = 10.5; // scratch-gui addons/find-bar/userstyle.css:114 (`● ` glyph advance at 12px)
+        const CAROUSEL_CONTROL_PAD_X: f32 = 6.0; // scratch-gui addons/find-bar/userstyle.css:146 (`padding: 0 6px`)
+        const HIGHLIGHT_BG: Color32 = Color32::from_rgb(0xAA, 0xFF, 0xAA); // scratch-gui addons/find-bar/userstyle.css:102 (`#aaffaa`)
+        const CAROUSEL_HOVER_COLOR: Color32 = Color32::from_rgb(0xFF, 0xFF, 0x80); // scratch-gui addons/find-bar/userstyle.css:150 (`#ffff80`)
 
         if !settings.enabled("find-bar") {
             self.show_find_results = false;
@@ -884,10 +893,10 @@ impl BlockAddons {
         }
 
         let placeholder = rw_i18n::addon_msg_or("find-bar/find-placeholder", "Find (Ctrl+F)");
-        let input_style = TextStyle::gui(12.0).bold();
-        let placeholder_style = TextStyle::gui(12.0);
-        let row_style = TextStyle::gui(12.0).bold();
-        let carousel_style = TextStyle::gui(12.0).weight(Weight::Regular);
+        let input_style = TextStyle::gui(INPUT_FONT_SIZE).bold(); // scratch-gui addons/find-bar/userstyle.css:63
+        let placeholder_style = TextStyle::gui(INPUT_FONT_SIZE);
+        let row_style = TextStyle::gui(INPUT_FONT_SIZE).bold(); // scratch-gui addons/find-bar/userstyle.css:76,96
+        let carousel_style = TextStyle::gui(INPUT_FONT_SIZE).weight(Weight::Regular); // scratch-gui addons/find-bar/userstyle.css:136
 
         let paint_find_input = |ui: &mut Ui,
                                 input_rect: Rect,
@@ -903,13 +912,13 @@ impl BlockAddons {
             let bg_slot = ui.painter().add(egui::Shape::Noop);
             let text_rect = if rtl {
                 Rect::from_min_max(
-                    pos2(input_rect.left() + 8.0, input_rect.top() + 1.0),
-                    pos2(input_rect.right() - 6.0, input_rect.bottom() - 1.0),
+                    pos2(input_rect.left() + INPUT_PAD_END, input_rect.top() + 1.0),
+                    pos2(input_rect.right() - INPUT_PAD_START, input_rect.bottom() - 1.0),
                 )
             } else {
                 Rect::from_min_max(
-                    pos2(input_rect.left() + 6.0, input_rect.top() + 1.0),
-                    pos2(input_rect.right() - 8.0, input_rect.bottom() - 1.0),
+                    pos2(input_rect.left() + INPUT_PAD_START, input_rect.top() + 1.0),
+                    pos2(input_rect.right() - INPUT_PAD_END, input_rect.bottom() - 1.0),
                 )
             };
             let search = ui
@@ -1004,20 +1013,30 @@ impl BlockAddons {
         let card_y = wrapper_rect.center().y - INPUT_HEIGHT * 0.5 - CARD_PAD;
         let card_pos = pos2(card_x, card_y);
 
-        // `.sa-find-dropdown { min-height: 128px; }` in find-bar/userstyle.css
-        const MIN_LIST_HEIGHT: f32 = 128.0;
+        // Size the dropdown naturally to its matching rows (0px when empty so non-matching queries
+        // like `"costume1"` on Code tab do not render a blank 128px card; `choices.len() * ROW_HEIGHT`
+        // up to `min(65vh, 500px)` for 1..N items so narrow queries shrink cleanly and multi-item
+        // lists grow without clipping). Ref: scratch-gui addons/find-bar/userstyle.css:72-99.
         let list_top =
             card_y + CARD_PAD + INPUT_HEIGHT + DROPDOWN_MARGIN_TOP + DROPDOWN_PAD_Y;
-        let max_list_h = (viewport.height() * 0.65)
+        let max_list_h = (viewport.height() * DROPDOWN_MAX_VH)
+            .min(DROPDOWN_MAX_PX)
             .min((viewport.bottom() - list_top - 8.0).max(ROW_HEIGHT))
             .max(ROW_HEIGHT);
-        let min_list_h = MIN_LIST_HEIGHT.min(max_list_h);
-        let list_h = (choices.len() as f32 * ROW_HEIGHT).clamp(min_list_h, max_list_h);
-        let card_h = CARD_PAD * 2.0
-            + INPUT_HEIGHT
-            + DROPDOWN_MARGIN_TOP
-            + DROPDOWN_PAD_Y * 2.0
-            + list_h;
+        let list_h = if choices.is_empty() {
+            0.0
+        } else {
+            (choices.len() as f32 * ROW_HEIGHT).min(max_list_h)
+        };
+        let card_h = if choices.is_empty() {
+            CARD_PAD * 2.0 + INPUT_HEIGHT
+        } else {
+            CARD_PAD * 2.0
+                + INPUT_HEIGHT
+                + DROPDOWN_MARGIN_TOP
+                + DROPDOWN_PAD_Y * 2.0
+                + list_h
+        };
         let card_rect = Rect::from_min_size(card_pos, vec2(card_w, card_h));
 
         let mut chosen_index = enter_chosen;
@@ -1033,7 +1052,8 @@ impl BlockAddons {
                 ui.set_max_size(card_rect.size());
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
-                // `.sa-find-dropdown-out.visible`: shadow + modal bg + 1px outline
+                // `.sa-find-dropdown-out.visible`: scratch-gui addons/find-bar/userstyle.css:41-43
+                // `box-shadow: 0px 0px 8px 1px rgba(0, 0, 0, 0.3)` (0.3 * 255 = 77)
                 let shadow = Shadow {
                     offset: [0, 0],
                     blur: 8,
@@ -1076,7 +1096,7 @@ impl BlockAddons {
                     list_ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
                     egui::ScrollArea::vertical()
-                        .id_salt(id.with("scroll"))
+                        .id_salt((id, "scroll", choices.len()))
                         .min_scrolled_height(list_h)
                         .max_height(list_h)
                         .auto_shrink([false, false])
@@ -1156,7 +1176,8 @@ impl BlockAddons {
                                     let count_w =
                                         text::measure_width(ui.ctx(), &count_text, carousel_style);
                                     let arrow_w =
-                                        text::measure_width(ui.ctx(), "◀", carousel_style) + 12.0;
+                                        text::measure_width(ui.ctx(), "◀", carousel_style)
+                                            + CAROUSEL_CONTROL_PAD_X * 2.0;
                                     let total_w = arrow_w * 2.0 + count_w;
                                     (count_text, count_w, arrow_w, total_w)
                                 });
@@ -1543,6 +1564,7 @@ impl BlockAddons {
         let opening = popup.autofocus;
         let id = Id::unique("addon-block-insert");
         let viewport = ctx.content_rect();
+        // scratch-gui addons/middle-click-popup/userscript.js:122-124 & userstyle.css:9,42
         let width_pct = settings
             .number_setting("middle-click-popup", "popup_width")
             .clamp(1.0, 100.0) as f32;
@@ -1552,10 +1574,15 @@ impl BlockAddons {
         let scale_pct = settings
             .number_setting("middle-click-popup", "popup_scale")
             .clamp(1.0, 200.0) as f32;
-        let width = (viewport.width() * width_pct / 100.0).clamp(180.0, (viewport.width() - 16.0).max(180.0));
-        let max_height = (viewport.height() * max_height_pct / 100.0).clamp(120.0, (viewport.height() - 60.0).max(120.0));
+        const POPUP_MIN_WIDTH: f32 = 100.0; // scratch-gui addons/middle-click-popup/userstyle.css:9 (`min-width: 100px`)
+        const POPUP_BASE_FONT_SIZE: f32 = 12.0; // scratch-gui addons/middle-click-popup/userstyle.css:42 (`font-size: 0.75rem`)
+        const PREVIEW_LIMIT: usize = 50; // scratch-gui addons/middle-click-popup/userscript.js:12 (`PREVIEW_LIMIT = 50`)
+        let width = (viewport.width() * width_pct / 100.0)
+            .clamp(POPUP_MIN_WIDTH, (viewport.width() - 16.0).max(POPUP_MIN_WIDTH));
+        let max_height = (viewport.height() * max_height_pct / 100.0)
+            .clamp(120.0, (viewport.height() - 60.0).max(120.0));
         let preview_scale = (viewport.width() * 0.00005 + scale_pct / 100.0).clamp(0.5, 2.0);
-        let font_size = (12.5 * preview_scale).clamp(10.0, 22.0);
+        let font_size = (POPUP_BASE_FONT_SIZE * preview_scale).clamp(10.0, 22.0);
         let clamped_pos = pos2(
             popup
                 .position
@@ -1604,7 +1631,7 @@ impl BlockAddons {
                         })
                         .collect();
                     ranked.sort_by_key(|r| r.score);
-                    ranked.truncate(50);
+                    ranked.truncate(PREVIEW_LIMIT);
                     if !ranked.is_empty() {
                         popup.selected = popup.selected.min(ranked.len() - 1);
                     } else {
@@ -1689,7 +1716,14 @@ pub fn paint_comment_preview(
     opaque: bool,
     settings: &SettingsStore,
 ) {
-    let alpha = if opaque { 255 } else { 222 };
+    // scratch-gui addons/editor-comment-previews/userstyle.css:10-22,49
+    const INNER_WIDTH: f32 = 184.0; // `width: calc(200px - 16px)` (userstyle.css:10)
+    const PADDING: f32 = 8.0; // `padding: 8px` (userstyle.css:12)
+    const FONT_SIZE: f32 = 12.0; // `font-size: 12px` (userstyle.css:15)
+    const CORNER_RADIUS: u8 = 8; // `border-radius: 8px` (userstyle.css:22)
+    const DEFAULT_TEXT_COLOR: Color32 = Color32::from_rgb(87, 94, 117); // `color: rgb(87, 94, 117)` (userstyle.css:19)
+    // `rgb(255 255 255 / 90%)` = alpha 230 (userstyle.css:20), opaque = 255 (userstyle.css:49)
+    let alpha = if opaque { 255 } else { 230 };
     let (fill, text_color, border) = if let Some(fields) = settings.field_colors() {
         let [r, g, b, _] = fields.comment.to_srgba_unmultiplied();
         (
@@ -1699,27 +1733,32 @@ pub fn paint_comment_preview(
         )
     } else {
         (
-            Color32::from_rgba_unmultiplied(255, 235, 150, alpha),
-            Color32::from_gray(42),
+            Color32::from_rgba_unmultiplied(255, 255, 255, alpha), // userstyle.css:20,49
+            DEFAULT_TEXT_COLOR,
             None,
         )
     };
     let galley = ui.painter().layout(
         text.to_owned(),
-        egui::FontId::proportional(12.0),
+        egui::FontId::proportional(FONT_SIZE),
         text_color,
-        240.0,
+        INNER_WIDTH,
     );
     let position = anchor.right_top() + vec2(6.0, 0.0);
-    let rect = Rect::from_min_size(position, galley.size() + vec2(16.0, 12.0));
+    let rect = Rect::from_min_size(position, galley.size() + vec2(PADDING * 2.0, PADDING * 2.0));
     let painter = ui
         .ctx()
         .layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.scope_id()));
-    painter.rect_filled(rect, 4, fill);
+    painter.rect_filled(rect, CORNER_RADIUS, fill);
     if let Some(border) = border {
-        painter.rect_stroke(rect, 4, Stroke::new(1.0, border), StrokeKind::Inside);
+        painter.rect_stroke(
+            rect,
+            CORNER_RADIUS,
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
+        );
     }
-    painter.galley(position + vec2(8.0, 6.0), galley, text_color);
+    painter.galley(position + vec2(PADDING, PADDING), galley, text_color);
 }
 
 pub fn flyout_lock_icon(locked: bool) -> egui::Image<'static> {
@@ -2287,6 +2326,7 @@ pub fn clean_up<'a>(
         let x = script.position.x;
         let nearest = columns
             .iter_mut()
+            // scratch-gui addons/editor-devtools/DevTools.js:368 (`const TOLERANCE = 256`)
             .filter(|(center, _)| (*center - x).abs() < 256.0)
             .min_by(|(a, _), (b, _)| (*a - x).abs().total_cmp(&(*b - x).abs()));
         if let Some((center, column)) = nearest {
@@ -2302,19 +2342,20 @@ pub fn clean_up<'a>(
         column
     });
     let first_column = (keep_orphans && !orphans.is_empty()).then(|| orphans.clone());
-    let mut x = 48.0;
+    let mut x = 48.0; // scratch-gui addons/editor-devtools/DevTools.js:216 (`cursorX = 48`)
     let mut moves = Vec::with_capacity(scripts.len());
     for column in first_column.into_iter().chain(calculate) {
-        let mut y = 64.0;
+        let mut y = 64.0; // scratch-gui addons/editor-devtools/DevTools.js:221 (`cursorY = 64`)
         let mut width: f32 = 0.0;
         for script in column {
             let space = Some(script.id) == make_space_for;
             moves.push((script.id, pos2(x, y)));
+            // scratch-gui addons/editor-devtools/DevTools.js:225-226 (`extraWidth = 380`, `extraHeight = 480 : 72`)
             y += script.size.y + if space { 480.0 } else { 72.0 };
             let extra_width = if space { 380.0 } else { 0.0 };
             width = width.max((script.size.x + extra_width).max(script.width_with_comments));
         }
-        x += width + 96.0;
+        x += width + 96.0; // scratch-gui addons/editor-devtools/DevTools.js:238 (`cursorX += maxWidth + 96`)
     }
     CleanUp {
         moves,
@@ -2328,6 +2369,11 @@ pub fn hex_color_input(ui: &mut Ui, settings: &SettingsStore, color: Color32) ->
     if !settings.enabled("color-picker") {
         return None;
     }
+    // scratch-gui addons/color-picker/style.css:16-17,24-25,30
+    const SWATCH_W: f32 = 48.0; // `width: 3rem` (style.css:24)
+    const SWATCH_H: f32 = 32.0; // `height: 2rem` (style.css:25)
+    const SWATCH_RADIUS: u8 = 16; // `border-top/bottom-left-radius: 1rem` (style.css:16-17)
+    const INPUT_W: f32 = 102.0; // `width: calc(150px - 3rem)` (style.css:30)
     let id = ui.make_persistent_id("hex-color");
     let [r, g, b, _] = color.to_srgba_unmultiplied();
     let mut draft = ui
@@ -2335,18 +2381,24 @@ pub fn hex_color_input(ui: &mut Ui, settings: &SettingsStore, color: Color32) ->
         .unwrap_or_else(|| format!("#{r:02x}{g:02x}{b:02x}"));
     let response = ui
         .horizontal(|ui| {
-            let (swatch, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
+            let (swatch, _) =
+                ui.allocate_exact_size(vec2(SWATCH_W, SWATCH_H), egui::Sense::hover());
             ui.painter().rect(
                 swatch,
-                4.0,
+                CornerRadius {
+                    nw: SWATCH_RADIUS,
+                    sw: SWATCH_RADIUS,
+                    ne: 0,
+                    se: 0,
+                },
                 color,
-                egui::Stroke::new(1.0, Color32::from_black_alpha(64)),
+                egui::Stroke::new(1.0, Color32::from_black_alpha(38)), // `--ui-black-transparent` (rgba(0,0,0,0.15))
                 egui::StrokeKind::Inside,
             );
             ui.add(
                 TextEdit::singleline(&mut draft)
                     .id(id)
-                    .desired_width(72.0)
+                    .desired_width(INPUT_W)
                     .font(egui::TextStyle::Monospace),
             )
             .on_hover_text("Hex color")
@@ -2557,17 +2609,26 @@ mod tests {
             full_rect.height()
         );
 
-        // Frame 2: narrow query matching 1 item ("block_11") -> respects TurboWarp min-height (~140px+) while smaller than full.
+        // Frame 2: 0-match query ("costume1" on Code tab) -> collapses to input-only card (32px, no blank 128px box).
+        addons.find_query = "costume1".into();
+        let empty_rect = run_frame(&mut addons, base_input()).expect("empty dropdown rect");
+        assert!(
+            empty_rect.height() <= 36.0,
+            "expected 0-match query to collapse to input-only height <= 36px, got {}",
+            empty_rect.height()
+        );
+
+        // Frame 3: narrow query matching 1 item ("block_11") -> natural 1-row height (~66.8px, well under 95px).
         addons.find_query = "block_11".into();
         let narrow_rect = run_frame(&mut addons, base_input()).expect("narrow dropdown rect");
         assert!(
-            narrow_rect.height() >= 140.0 && narrow_rect.height() < full_rect.height() - 40.0,
-            "expected narrow dropdown height in [140, {}), got {}",
-            full_rect.height() - 40.0,
+            narrow_rect.height() > empty_rect.height() && narrow_rect.height() <= 90.0,
+            "expected 1-match narrow dropdown height in ({}, 90], got {}",
+            empty_rect.height(),
             narrow_rect.height()
         );
 
-        // Frame 3: 1st Escape clears query while keeping dropdown open -> MUST restore full height!
+        // Frame 4: 1st Escape clears query while keeping dropdown open -> MUST restore full height!
         let mut esc_input = base_input();
         esc_input.events.push(egui::Event::Key {
             key: Key::Escape,
@@ -2584,6 +2645,53 @@ mod tests {
             "1st Escape left dropdown height clipped: {} vs full {}",
             restored_rect.height(),
             full_rect.height()
+        );
+
+        // Frame 5: Costumes tab with 8 costumes grows to >= 220px (unclipped) after narrow query + Escape.
+        let costumes: Vec<FindItem> = (0..8)
+            .map(|i| FindItem {
+                label: format!("costume_{i}"),
+                detail: format!("#{}", i + 1),
+                kind: FindKind::Costume,
+                location: Location::Costume {
+                    target: "t1".into(),
+                    index: i,
+                },
+                instances: vec![Location::Costume {
+                    target: "t1".into(),
+                    index: i,
+                }],
+            })
+            .collect();
+        let run_costumes = |addons: &mut BlockAddons, raw: egui::RawInput| -> Option<Rect> {
+            rw_theme::begin_frame_popups(&ctx, false);
+            ctx.run_ui(raw, |ui| {
+                let area = Rect::from_min_size(pos2(320.0, 54.0), vec2(204.8, 32.0));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                addons.show_find_themed(&mut child, &settings, &theme, &costumes, true);
+            })
+            .drop_without_applying_deltas();
+            rw_theme::foreground_popups(&ctx)
+                .into_iter()
+                .next()
+                .map(|[x, y, w, h]| Rect::from_min_size(pos2(x, y), vec2(w, h)))
+        };
+        addons.find_query = "costume_1".into();
+        let c_narrow = run_costumes(&mut addons, base_input()).expect("costumes narrow");
+        assert!(c_narrow.height() <= 90.0, "got {}", c_narrow.height());
+        let mut esc2 = base_input();
+        esc2.events.push(egui::Event::Key {
+            key: Key::Escape,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        let c_full = run_costumes(&mut addons, esc2).expect("costumes full");
+        assert!(
+            c_full.height() >= 220.0,
+            "expected 8-costume dropdown >= 220px, got {}",
+            c_full.height()
         );
     }
 

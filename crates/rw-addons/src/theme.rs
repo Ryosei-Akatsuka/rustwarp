@@ -87,20 +87,20 @@ impl CompactMetrics {
     pub const NORMAL: Self = Self {
         active: false,
         hide_labels: false,
-        menu_bar_height: 48.0,
-        stage_header_height: 44.0,
-        stage_button_size: 34.0,
-        stage_control_size: 32.0,
-        tab_height: 44.0,
-        tab_radius: 16.0,
+        menu_bar_height: 48.0,            // scratch-gui css/units.css:3 (3rem)
+        stage_header_height: 44.0,        // scratch-gui css/units.css:4 (2.75rem)
+        stage_button_size: 34.0,          // scratch-gui components/stage-header/stage-header.css:68-69 (calc(2rem + 2px))
+        stage_control_size: 32.0,         // scratch-gui components/controls/controls.css (2rem)
+        tab_height: 44.0,                 // scratch-gui css/units.css:4 (2.75rem)
+        tab_radius: 16.0,                 // scratch-gui components/gui/gui.css (1rem)
         hide_tab_icons: false,
-        sprite_info_height: 92.0,
-        delete_button_size: 28.0,
-        action_menu_button_size: 44.0,
-        asset_selector_width: 150.0,
-        toolbox_category_padding_y: 5.6,
-        toolbox_bubble_size: 20.0,
-        toolbox_ext_btn_height: 52.0,
+        sprite_info_height: 92.0,         // scratch-gui components/sprite-info/sprite-info.css
+        delete_button_size: 28.0,         // scratch-gui components/delete-button/delete-button.css (1.75rem)
+        action_menu_button_size: 44.0,    // scratch-gui components/action-menu/action-menu.css (2.75rem)
+        asset_selector_width: 150.0,      // scratch-gui components/asset-panel/selector.css
+        toolbox_category_padding_y: 5.6,  // scratch-blocks core/css.js (0.35rem)
+        toolbox_bubble_size: 20.0,        // scratch-blocks core/css.js (20px)
+        toolbox_ext_btn_height: 52.0,     // scratch-gui components/gui/gui.css
     };
 }
 
@@ -133,6 +133,7 @@ impl SettingsStore {
         }
         match self.string_setting("custom-menu-bar", "menu-labels") {
             "icons" => MenuLabels::Icons,
+            // scratch-gui addons/custom-menu-bar/menu-labels.css:14 (@media (max-width: 1124px))
             "labels" if viewport_width <= 1124.0 => MenuLabels::Icons,
             "labels" => MenuLabels::Labels,
             _ => MenuLabels::Both,
@@ -146,20 +147,20 @@ impl SettingsStore {
         CompactMetrics {
             active: true,
             hide_labels: self.bool_setting("editor-compact", "hideLabels"),
-            menu_bar_height: 32.0,
-            stage_header_height: 36.0,
-            stage_button_size: 24.0,
-            stage_control_size: 24.0,
-            tab_height: 32.0,
-            tab_radius: 8.0,
-            hide_tab_icons: true,
-            sprite_info_height: 76.0,
-            delete_button_size: 16.0,
-            action_menu_button_size: 32.0,
-            asset_selector_width: 100.0,
-            toolbox_category_padding_y: 3.0,
-            toolbox_bubble_size: 14.0,
-            toolbox_ext_btn_height: 32.0,
+            menu_bar_height: 32.0,           // scratch-gui addons/editor-compact/userstyle.css:15 (2rem)
+            stage_header_height: 36.0,       // scratch-gui addons/editor-compact/userstyle.css:54 (2.25rem)
+            stage_button_size: 24.0,         // scratch-gui addons/editor-compact/userstyle.css:62-63 (1.5rem)
+            stage_control_size: 24.0,        // scratch-gui addons/editor-compact/userstyle.css:73-74 (1.5rem)
+            tab_height: 32.0,                // scratch-gui addons/editor-compact/userstyle.css:122 (2rem)
+            tab_radius: 8.0,                 // scratch-gui addons/editor-compact/userstyle.css:131-132 (0.5rem)
+            hide_tab_icons: true,            // scratch-gui addons/editor-compact/userstyle.css:137-139
+            sprite_info_height: 76.0,        // scratch-gui addons/editor-compact/userstyle.css:202 (compact rows)
+            delete_button_size: 16.0,        // scratch-gui addons/editor-compact/userstyle.css:235 (1rem)
+            action_menu_button_size: 32.0,   // scratch-gui addons/editor-compact/userstyle.css:256-257 (2rem)
+            asset_selector_width: 100.0,     // scratch-gui addons/editor-compact/userstyle.css:273 (100px)
+            toolbox_category_padding_y: 4.0, // scratch-gui addons/editor-compact/userstyle.css:284 (0.25rem)
+            toolbox_bubble_size: 16.0,       // scratch-gui addons/editor-compact/userstyle.css:288-289 (1rem)
+            toolbox_ext_btn_height: 32.0,    // scratch-gui addons/editor-compact/userstyle.css:300 (2rem)
         }
     }
 
@@ -253,29 +254,32 @@ impl SettingsStore {
         let [r, g, b, a] = color.to_srgba_unmultiplied();
         let rgb = [r, g, b];
         let normal = if mode == "black" {
+            // scratch-gui addons/editor-theme3/theme3.js:86-93 (text === "black")
             BlockColors {
                 primary: color,
-                secondary: toward_white(rgb, a, 0.6),
-                tertiary: multiply(rgb, a, 0.65),
-                quaternary: toward_white(rgb, a, 0.4),
+                secondary: toward_white(rgb, a, 0.6), // theme3.js:88 (multiply color with white 0.6)
+                tertiary: multiply(rgb, a, 0.65),     // theme3.js:89 (darken 0.65)
+                quaternary: toward_white(rgb, a, 0.4), // theme3.js:90 (brighten 0.4)
                 text: Color32::BLACK,
                 icon_background: color,
                 icon_border: multiply(rgb, a, 0.65),
             }
         } else {
+            // scratch-gui addons/editor-theme3/theme3.js:94-101 (text === "white")
             BlockColors {
                 primary: color,
-                secondary: multiply(rgb, a, 0.9),
-                tertiary: multiply(rgb, a, 0.8),
-                quaternary: multiply(rgb, a, 0.8),
+                secondary: multiply(rgb, a, 0.9),  // theme3.js:96
+                tertiary: multiply(rgb, a, 0.8),   // theme3.js:97
+                quaternary: multiply(rgb, a, 0.8), // theme3.js:98
                 text: Color32::WHITE,
                 icon_background: color,
                 icon_border: multiply(rgb, a, 0.8),
             }
         };
         let background = match mode {
-            "colorOnWhite" => Color32::WHITE,
-            "colorOnBlack" => Color32::from_gray(40),
+            // scratch-gui addons/editor-theme3/theme3.js:102-108
+            "colorOnWhite" => Color32::WHITE,       // #ffffff
+            "colorOnBlack" => Color32::from_gray(40), // #282828 (rgb(40,40,40))
             _ => return Some(normal),
         };
         let shade = |weight: f64| {
@@ -285,10 +289,10 @@ impl SettingsStore {
             Color32::from_rgb(mix(r), mix(g), mix(b))
         };
         let alpha = f64::from(a) / 255.0;
-        let quaternary = shade(0.25 * alpha);
+        let quaternary = shade(0.25 * alpha); // scratch-gui addons/editor-theme3/theme3.js:107
         Some(BlockColors {
             primary: background,
-            secondary: shade(0.15 * alpha),
+            secondary: shade(0.15 * alpha), // scratch-gui addons/editor-theme3/theme3.js:105
             tertiary: color,
             quaternary,
             text: color,
@@ -310,7 +314,7 @@ impl SettingsStore {
             input_text: contrast(input, mode == "black"),
             comment,
             comment_text: contrast(comment, false),
-            comment_border: multiply([r, g, b], a, 0.7),
+            comment_border: multiply([r, g, b], a, 0.7), // scratch-gui addons/editor-theme3/theme3.js:150
             dark_icons: matches!(mode, "black" | "colorOnWhite"),
         })
     }
@@ -322,9 +326,10 @@ impl SettingsStore {
         if !self.enabled("editor-theme3") {
             return None;
         }
+        // scratch-gui addons/editor-theme3/theme3.js:136-138
         Some(match self.string_setting("editor-theme3", "text") {
-            "black" | "colorOnWhite" => Color32::from_rgb(0x57, 0x5E, 0x75),
-            "colorOnBlack" => Color32::from_rgb(0xCC, 0xCC, 0xCC),
+            "black" | "colorOnWhite" => Color32::from_rgb(0x57, 0x5E, 0x75), // #575E75
+            "colorOnBlack" => Color32::from_rgb(0xCC, 0xCC, 0xCC),           // #CCCCCC
             _ => Color32::WHITE,
         })
     }
@@ -333,6 +338,7 @@ impl SettingsStore {
         if !self.enabled("custom-block-shape") {
             return ShapeScale::DEFAULT;
         }
+        // scratch-gui addons/custom-block-shape/_manifest_entry.js (padding 50-200%, corner 0-300%, notch 0-150%)
         let factor = |key| (self.number_setting("custom-block-shape", key) / 100.0) as f32;
         ShapeScale {
             padding: factor("paddingSize").clamp(0.5, 2.0),
@@ -342,6 +348,7 @@ impl SettingsStore {
     }
 
     pub fn zebra_color(&self, color: Color32, same_color_depth: usize) -> Color32 {
+        // scratch-gui addons/zebra-striping/userscript.js (CSS brightness + saturate filter)
         if !self.enabled("zebra-striping") || same_color_depth.is_multiple_of(2) {
             return color;
         }
@@ -377,12 +384,13 @@ fn toward_white(rgb: [u8; 3], a: u8, factor: f64) -> Color32 {
 }
 
 fn contrast(color: Color32, black: bool) -> Color32 {
+    // scratch-gui addons/editor-theme3/theme3.js (`textColor`: ITU-R BT.601 luma threshold 170)
     let [r, g, b, _] = color.to_srgba_unmultiplied().map(f64::from);
     if r * 0.299 + g * 0.587 + b * 0.114 > 170.0 {
         if black {
             Color32::BLACK
         } else {
-            Color32::from_rgb(0x57, 0x5e, 0x75)
+            Color32::from_rgb(0x57, 0x5e, 0x75) // #575E75
         }
     } else {
         Color32::WHITE

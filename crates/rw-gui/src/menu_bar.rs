@@ -41,7 +41,17 @@ const TITLE_FONT_SIZE: f32 = 12.8; // .8rem
 const TITLE_MAX_WIDTH: f32 = 12.0 * REM; // $menu-bar-item-max-width
 /// `$project-title-inactive` = rgba(255,255,255,.25)
 const WHITE_25: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 64);
-const FEEDBACK_URL: &str = "https://scratch.mit.edu/users/GarboMuffin/#comments";
+const FEEDBACK_URL: &str = "https://github.com/rbstxt/rustwarp";
+/// `$menu-bar-button-size` = 2rem (scratch-gui css/units.css:14, components/menu-bar/user-avatar.css:5-6).
+const AUTHOR_AVATAR_SIZE: f32 = 2.0 * REM;
+/// `.avatar { margin-right: .5625rem }` (scratch-gui components/menu-bar/author-info.css:13).
+const AUTHOR_AVATAR_GAP: f32 = 0.5625 * REM;
+/// `$menu-bar-item-max-width` = 20rem (scratch-gui components/menu-bar/author-info.css:17,29).
+const AUTHOR_MAX_TEXT_WIDTH: f32 = 20.0 * REM;
+/// `$menu-bar-large-font-size` = 0.875rem (scratch-gui components/menu-bar/author-info.css:20).
+const AUTHOR_TITLE_FONT_SIZE: f32 = 0.875 * REM;
+/// `$menu-bar-standard-font-size` = 0.75rem (scratch-gui components/menu-bar/author-info.css:30).
+const AUTHOR_USER_FONT_SIZE: f32 = 0.75 * REM;
 
 /// 設定メニューの中のサブメニュー。
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -388,13 +398,26 @@ fn show_mode(
     } else {
         rw_i18n::t("gui.menuBar.seeProjectPage", "See Project Page")
     };
-    let feedback_label = rw_i18n::t_args(
-        "tw.feedbackButton",
-        "{APP_NAME} Feedback",
-        &[("APP_NAME", "TurboWarp")],
-    );
+    let feedback_label = "RustWarp GitHub".to_owned();
     let community_width = 12.0 + 20.0 + 8.0 + text_width(&ctx, &community_label) + 12.0;
     let feedback_width = 12.0 + text_width(&ctx, &feedback_label) + 12.0;
+
+    // WP-4.4: `AuthorInfo` in Player Mode (scratch-gui components/menu-bar/menu-bar.jsx:943-952).
+    let author_name = player
+        .then(|| {
+            state
+                .author_username
+                .as_deref()
+                .filter(|a| !a.is_empty() && *a != state.username)
+        })
+        .flatten();
+    let author_by_text = author_name.map(|author| {
+        rw_i18n::t_args(
+            "gui.authorInfo.byUser",
+            "by {username}",
+            &[("username", author)],
+        )
+    });
 
     // LV-06: Reserve width for trailing items (block-count, inline alert, save-status)
     // so they never collide with the Feedback button in long locales (ru/de/ja) at 1125..1280px.
@@ -431,34 +454,71 @@ fn show_mode(
         - trailing_width
         - (items_span + 1.0 + GAP)
         - (GAP + community_width + if show_feedback { GAP + feedback_width } else { 0.0 });
+    let author_info_width = if let Some(by_line) = author_by_text.as_deref() {
+        let title_w = text::measure(
+            &ctx,
+            &state.project_title,
+            TextStyle::gui(AUTHOR_TITLE_FONT_SIZE).bold(),
+        )
+        .x;
+        let by_w = text::measure(
+            &ctx,
+            by_line,
+            TextStyle::gui(AUTHOR_USER_FONT_SIZE).bold(),
+        )
+        .x;
+        let text_w = title_w
+            .max(by_w)
+            .min(AUTHOR_MAX_TEXT_WIDTH)
+            .min((available - AUTHOR_AVATAR_SIZE - AUTHOR_AVATAR_GAP).max(40.0));
+        AUTHOR_AVATAR_SIZE + AUTHOR_AVATAR_GAP + text_w
+    } else {
+        0.0
+    };
     let title_width = TITLE_MAX_WIDTH.min(available.max(32.0));
-    let (title_rect, community_x, feedback_x) = if rtl {
+    let (title_rect, author_rect, community_x, feedback_x) = if rtl {
         let title_right = divider_rect.left() - GAP;
         let title_rect = Rect::from_min_size(
             Pos2::new(title_right - title_width, bar_rect.top()),
             Vec2::new(title_width, bar_rect.height()),
         );
-        let community_right = if player {
+        let author_rect = (author_info_width > 0.0).then(|| {
+            Rect::from_min_size(
+                Pos2::new(title_right - author_info_width, bar_rect.top()),
+                Vec2::new(author_info_width, bar_rect.height()),
+            )
+        });
+        let community_right = if let Some(ar) = author_rect {
+            ar.left() - GAP
+        } else if player {
             title_right
         } else {
             title_rect.left() - GAP
         };
         let community_x = community_right - community_width;
         let feedback_x = community_x - GAP - feedback_width;
-        (title_rect, community_x, feedback_x)
+        (title_rect, author_rect, community_x, feedback_x)
     } else {
         let title_x = divider_rect.right() + GAP;
         let title_rect = Rect::from_min_size(
             Pos2::new(title_x, bar_rect.top()),
             Vec2::new(title_width, bar_rect.height()),
         );
-        let community_x = if player {
+        let author_rect = (author_info_width > 0.0).then(|| {
+            Rect::from_min_size(
+                Pos2::new(title_x, bar_rect.top()),
+                Vec2::new(author_info_width, bar_rect.height()),
+            )
+        });
+        let community_x = if let Some(ar) = author_rect {
+            ar.right() + GAP
+        } else if player {
             title_rect.left()
         } else {
             title_rect.right() + GAP
         };
         let feedback_x = community_x + community_width + GAP;
-        (title_rect, community_x, feedback_x)
+        (title_rect, author_rect, community_x, feedback_x)
     };
 
     // ---- バー項目の入力と描画 ----------------------------------------------
@@ -579,6 +639,10 @@ fn show_mode(
 
     if !player {
         draw_title(ui, title_rect, state, rt, theme, pointer);
+    } else if let (Some(ar), Some(author), Some(by_line)) =
+        (author_rect, author_name, author_by_text.as_deref())
+    {
+        draw_author_info(ui, ar, state, author, by_line, rtl, theme);
     }
     draw_community(
         ui,
@@ -726,7 +790,7 @@ fn show_mode(
         let (entries, style, max_height) = match top {
             TopMenu::Settings => (settings::entries(&ms), MenuStyle::Settings, None),
             TopMenu::File => (file_entries(state), MenuStyle::Plain, None),
-            TopMenu::Edit => (edit_entries(state, &ms), MenuStyle::Plain, None),
+            TopMenu::Edit => (edit_entries(state, &ms, player), MenuStyle::Plain, None),
             TopMenu::Compiler => (compiler_entries(state), MenuStyle::Plain, None),
         };
         let anchor = bar_items
@@ -949,7 +1013,7 @@ fn file_entries(state: &AppState) -> Vec<Entry> {
     entries
 }
 
-fn edit_entries(state: &AppState, menu: &MenuBarState) -> Vec<Entry> {
+fn edit_entries(state: &AppState, menu: &MenuBarState, player: bool) -> Vec<Entry> {
     let turbo_label = if state.turbo {
         rw_i18n::t("gui.menuBar.turboModeOff", "Turn off Turbo Mode")
     } else {
@@ -960,14 +1024,6 @@ fn edit_entries(state: &AppState, menu: &MenuBarState) -> Vec<Entry> {
     } else {
         rw_i18n::t("tw.menuBar.60on", "Turn on 60 FPS Mode")
     };
-    let restore_label = match state.deleted_asset_kind.as_deref() {
-        Some("sprite") => rw_i18n::t("gui.menuBar.restoreSprite", "Restore Sprite"),
-        Some("costume") => rw_i18n::t("gui.menuBar.restoreCostume", "Restore Costume"),
-        Some("sound") => rw_i18n::t("gui.menuBar.restoreSound", "Restore Sound"),
-        _ => rw_i18n::t("gui.menuBar.restore", "Restore"),
-    };
-    let restore = Entry::action(restore_label, Action::RestoreDeleted);
-    let restore = if state.deleted_asset_kind.is_none() { restore.disabled() } else { restore };
     let cloud_entry = if !state.can_use_cloud_variables {
         Entry::item(rw_i18n::t(
             "tw.menuBar.cloudUnavailable",
@@ -984,23 +1040,40 @@ fn edit_entries(state: &AppState, menu: &MenuBarState) -> Vec<Entry> {
             Action::ToggleCloudVariables,
         )
     };
-    vec![
-        restore,
-        // TurboWarp では MenuSection の最初の子がコンポーネントなので、
-        // ここには区切り線が入らない（上流の挙動をそのまま再現する）。
-        Entry::action(turbo_label, Action::ToggleTurbo),
-        Entry::action(fps_label, Action::ToggleFramerate),
-        Entry::action(
-            rw_i18n::t("tw.menuBar.changeUsername", "Change Username"),
-            Action::ChangeUsername,
-        ),
-        cloud_entry,
+    let mut entries = Vec::with_capacity(6);
+    // WP-4.3: Hide Restore item in Player Mode (scratch-gui components/menu-bar/menu-bar.jsx:749).
+    if !player && !state.player_only {
+        let restore_label = match state.deleted_asset_kind.as_deref() {
+            Some("sprite") => rw_i18n::t("gui.menuBar.restoreSprite", "Restore Sprite"),
+            Some("costume") => rw_i18n::t("gui.menuBar.restoreCostume", "Restore Costume"),
+            Some("sound") => rw_i18n::t("gui.menuBar.restoreSound", "Restore Sound"),
+            _ => rw_i18n::t("gui.menuBar.restore", "Restore"),
+        };
+        let restore = Entry::action(restore_label, Action::RestoreDeleted);
+        let restore = if state.deleted_asset_kind.is_none() {
+            restore.disabled()
+        } else {
+            restore
+        };
+        entries.push(restore);
+    }
+    // TurboWarp では MenuSection の最初の子がコンポーネントなので、
+    // ここには区切り線が入らない（上流の挙動をそのまま再現する）。
+    entries.push(Entry::action(turbo_label, Action::ToggleTurbo));
+    entries.push(Entry::action(fps_label, Action::ToggleFramerate));
+    entries.push(Entry::action(
+        rw_i18n::t("tw.menuBar.changeUsername", "Change Username"),
+        Action::ChangeUsername,
+    ));
+    entries.push(cloud_entry);
+    entries.push(
         Entry::action(
             rw_i18n::t("tw.menuBar.moreSettings", "Advanced Settings"),
             Action::OpenAdvancedSettings,
         )
         .section(),
-    ]
+    );
+    entries
 }
 
 fn execute_file_action(action: PendingFileAction, rt: &mut dyn Runtime) {
@@ -1212,8 +1285,12 @@ fn draw_title(
     if background_response.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Text);
     }
+    let pending_select_key = id.with("pending_select_all");
+    let focus_orig_key = id.with("focus_orig");
     if background_response.clicked() {
         ui.memory_mut(|memory| memory.request_focus(id));
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(pending_select_key, true));
     }
     let rtl = rw_i18n::is_rtl();
     if rtl && !focused {
@@ -1253,6 +1330,32 @@ fn draw_title(
     );
     truncate_utf16(&mut state.project_title, 100);
 
+    // WP-9.2: Select all on focus (scratch-gui components/menu-bar/project-title-input.jsx:23-25)
+    // and track original title so unchanged blur does not mark project dirty or re-send.
+    let pending_select = ui
+        .ctx()
+        .data(|d| d.get_temp::<bool>(pending_select_key))
+        .unwrap_or(false);
+    if response.gained_focus() || (response.has_focus() && pending_select) {
+        if response.gained_focus() {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(focus_orig_key, state.project_title.clone()));
+        }
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(pending_select_key, false));
+        if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), id) {
+            let len = state.project_title.chars().count();
+            edit_state
+                .cursor
+                .set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(0),
+                    egui::text::CCursor::new(len),
+                )));
+            egui::TextEdit::store_state(ui.ctx(), id, edit_state);
+        }
+        ui.ctx().request_repaint();
+    }
+
     if state.project_title.is_empty() && !focused {
         text::paint_aligned(
             &ui.painter().with_clip_rect(input_rect.shrink(1.0)),
@@ -1265,9 +1368,192 @@ fn draw_title(
     }
 
     if response.lost_focus() {
-        state.is_default_title = false;
-        let args = serde_json::json!([state.project_title]).to_string();
-        raw(rt, "tw.setProjectTitle", &args);
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(pending_select_key, false));
+        let focus_orig = ui.ctx().data(|d| d.get_temp::<String>(focus_orig_key));
+        let changed = focus_orig
+            .as_deref()
+            .is_none_or(|orig| orig != state.project_title.as_str());
+        if changed {
+            state.is_default_title = false;
+            let args = serde_json::json!([state.project_title]).to_string();
+            raw(rt, "tw.setProjectTitle", &args);
+        }
+    }
+}
+
+/// WP-4.4: `AuthorInfo` in Player Mode menu bar
+/// (`reference/scratch-gui/src/components/menu-bar/author-info.{jsx,css}`, `user-avatar.css`).
+fn draw_author_info(
+    ui: &mut egui::Ui,
+    rect: Rect,
+    state: &AppState,
+    author: &str,
+    by_line: &str,
+    rtl: bool,
+    theme: &Theme,
+) {
+    let project_id = state
+        .project_id
+        .as_deref()
+        .filter(|id| !id.is_empty() && *id != "0");
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with("rw_menu_bar_author_info"),
+        if project_id.is_some() {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    let hovered = project_id.is_some() && response.hovered();
+    if hovered {
+        // scratch-gui components/menu-bar/author-info.css:49-51
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+
+    // Avatar (`32×32`, `border-radius: 4px`, `box-shadow: 0 0 0 1px $ui-black-transparent`)
+    // scratch-gui components/menu-bar/user-avatar.css:4-10, author-info.css:12-14
+    let avatar_y = rect.center().y - AUTHOR_AVATAR_SIZE * 0.5;
+    let (avatar_rect, text_left, text_right) = if rtl {
+        let av = Rect::from_min_size(
+            Pos2::new(rect.right() - AUTHOR_AVATAR_SIZE, avatar_y),
+            Vec2::splat(AUTHOR_AVATAR_SIZE),
+        );
+        (av, rect.left(), (av.left() - AUTHOR_AVATAR_GAP).max(rect.left()))
+    } else {
+        let av = Rect::from_min_size(
+            Pos2::new(rect.left(), avatar_y),
+            Vec2::splat(AUTHOR_AVATAR_SIZE),
+        );
+        (av, (av.right() + AUTHOR_AVATAR_GAP).min(rect.right()), rect.right())
+    };
+
+    ui.painter()
+        .rect_filled(avatar_rect, 4.0, theme.ui_white_transparent);
+    if let Some(url) = state.author_thumbnail.as_deref().filter(|u| !u.is_empty()) {
+        // Forget cached texture when thumbnail URL changes so memory stays bounded.
+        let prev_key = egui::Id::unique("rw_author_avatar_url");
+        let prev = ui.ctx().data(|d| d.get_temp::<String>(prev_key));
+        if prev.as_deref() != Some(url) {
+            if let Some(old) = prev {
+                ui.ctx().forget_image(&old);
+            }
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(prev_key, url.to_owned()));
+        }
+        egui::Image::new(url.to_owned())
+            .corner_radius(4.0)
+            .paint_at(ui, avatar_rect);
+    }
+    ui.painter().rect_stroke(
+        avatar_rect,
+        4.0,
+        Stroke::new(1.0, theme.ui_black_transparent),
+        StrokeKind::Outside,
+    );
+
+    let text_w = (text_right - text_left).max(1.0);
+    let fg = theme.menu_bar_foreground;
+    let title_style = TextStyle::gui(AUTHOR_TITLE_FONT_SIZE).bold();
+    let title_layout = text::layout(
+        ui.ctx(),
+        &state.project_title,
+        title_style,
+        text::Overflow::Ellipsis(text_w),
+    );
+    let user_reg_style = TextStyle::gui(AUTHOR_USER_FONT_SIZE);
+    let user_bold_style = TextStyle::gui(AUTHOR_USER_FONT_SIZE).bold();
+    let by_layout = text::layout(
+        ui.ctx(),
+        by_line,
+        user_reg_style,
+        text::Overflow::Ellipsis(text_w),
+    );
+    let stack_h = title_layout.size.y + by_layout.size.y;
+    let stack_top = (rect.center().y - stack_h * 0.5).round();
+
+    let title_x = if rtl {
+        text_right - title_layout.size.x
+    } else {
+        text_left
+    };
+    title_layout.paint(ui.painter(), Pos2::new(title_x, stack_top), fg);
+
+    let user_y = stack_top + title_layout.size.y;
+    // Render `{username}` bold inside `"by {username}"` (scratch-gui author-info.jsx:33-40, author-info.css:38-40).
+    if let Some(idx) = by_line.find(author) {
+        let prefix = &by_line[..idx];
+        let suffix = &by_line[idx + author.len()..];
+        let p_w = text::measure(ui.ctx(), prefix, user_reg_style).x;
+        let u_w = text::measure(ui.ctx(), author, user_bold_style).x;
+        let s_w = text::measure(ui.ctx(), suffix, user_reg_style).x;
+        let total_w = p_w + u_w + s_w;
+        if total_w <= text_w + 0.5 {
+            let mut cursor_x = if rtl { text_right - total_w } else { text_left };
+            if !prefix.is_empty() {
+                text::paint_aligned(
+                    ui.painter(),
+                    Pos2::new(cursor_x, user_y),
+                    Align2::LEFT_TOP,
+                    prefix,
+                    user_reg_style,
+                    fg,
+                );
+                cursor_x += p_w;
+            }
+            text::paint_aligned(
+                ui.painter(),
+                Pos2::new(cursor_x, user_y),
+                Align2::LEFT_TOP,
+                author,
+                user_bold_style,
+                fg,
+            );
+            cursor_x += u_w;
+            if !suffix.is_empty() {
+                text::paint_aligned(
+                    ui.painter(),
+                    Pos2::new(cursor_x, user_y),
+                    Align2::LEFT_TOP,
+                    suffix,
+                    user_reg_style,
+                    fg,
+                );
+            }
+        } else {
+            let x = if rtl {
+                text_right - by_layout.size.x
+            } else {
+                text_left
+            };
+            by_layout.paint(ui.painter(), Pos2::new(x, user_y), fg);
+        }
+    } else {
+        let x = if rtl {
+            text_right - by_layout.size.x
+        } else {
+            text_left
+        };
+        by_layout.paint(ui.painter(), Pos2::new(x, user_y), fg);
+    }
+
+    if hovered {
+        // `.link:hover { text-decoration: underline }` (scratch-gui author-info.css:46-48).
+        let ul_y = (stack_top + title_layout.size.y - 1.0).round();
+        ui.painter().line_segment(
+            [
+                Pos2::new(title_x, ul_y),
+                Pos2::new(title_x + title_layout.size.x, ul_y),
+            ],
+            Stroke::new(1.0, fg),
+        );
+    }
+    if response.clicked()
+        && let Some(id) = project_id
+    {
+        ui.ctx()
+            .open_url(egui::OpenUrl::new_tab(format!("https://scratch.mit.edu/projects/{id}")));
     }
 }
 
@@ -1634,5 +1920,121 @@ mod tests {
             "Expected tw.setInEditor([true]), got {:?}",
             rt.commands
         );
+    }
+
+    #[test]
+    fn player_mode_renders_author_info_and_hides_restore_in_edit_menu() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState {
+            player_only: true,
+            project_title: "Wave4 Cloud Showcase".into(),
+            project_id: Some("123456789".into()),
+            author_username: Some("AdaLovelace".into()),
+            author_id: Some("424242".into()),
+            username: "player1234".into(),
+            ..Default::default()
+        };
+        let mut rt = RecordingRuntime::default();
+
+        let out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, true);
+        let texts = painted_texts(&out);
+        out.drop_without_applying_deltas();
+
+        assert!(
+            texts.iter().any(|(t, _)| t == "Wave4 Cloud Showcase"),
+            "Player menu bar must render project title in AuthorInfo: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|(t, _)| t.contains("AdaLovelace")),
+            "Player menu bar must render author username in AuthorInfo: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|(t, _)| t == "RustWarp GitHub"),
+            "Menu bar must render 'RustWarp GitHub' instead of 'TurboWarp Feedback': {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|(t, _)| t.contains("TurboWarp")),
+            "Menu bar must not self-identify as TurboWarp: {texts:?}"
+        );
+
+        let edit_entries_player = edit_entries(&state, &MenuBarState::default(), true);
+        assert!(
+            !edit_entries_player
+                .iter()
+                .any(|e| e.label.to_ascii_lowercase().starts_with("restore")),
+            "Player Edit menu must hide Restore item"
+        );
+        let mut editor_state = state.clone_for_test();
+        editor_state.player_only = false;
+        let edit_entries_editor = edit_entries(&editor_state, &MenuBarState::default(), false);
+        assert!(
+            edit_entries_editor
+                .iter()
+                .any(|e| e.label.to_ascii_lowercase().starts_with("restore")),
+            "Editor Edit menu must still include Restore item"
+        );
+    }
+
+    #[test]
+    fn editor_project_title_selects_all_on_focus_and_clean_blur_does_not_commit() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState {
+            project_title: "Project".into(),
+            is_default_title: true,
+            ..Default::default()
+        };
+        let mut rt = RecordingRuntime::default();
+
+        // Warm up frame so title input is laid out.
+        run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false)
+            .drop_without_applying_deltas();
+
+        // Click inside title input (x=560, y=24) and blur without editing -> must not emit tw.setProjectTitle.
+        click_bar(&ctx, Pos2::new(560.0, 24.0), &mut state, &mut rt, &theme, false);
+        run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false)
+            .drop_without_applying_deltas();
+        click_bar(&ctx, Pos2::new(10.0, 46.0), &mut state, &mut rt, &theme, false);
+        run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false)
+            .drop_without_applying_deltas();
+        assert!(
+            !rt.commands
+                .iter()
+                .any(|c| matches!(c, Command::Raw { method, .. } if method == "tw.setProjectTitle")),
+            "Clean blur without edit must not emit tw.setProjectTitle, got {:?}",
+            rt.commands
+        );
+
+        // Focus again and type 'Q' -> select-all replaces "Project" with "Q".
+        click_bar(&ctx, Pos2::new(560.0, 24.0), &mut state, &mut rt, &theme, false);
+        run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false)
+            .drop_without_applying_deltas();
+        let mut type_q = egui::RawInput::default();
+        type_q.events.push(egui::Event::Text("Q".into()));
+        run_bar(&ctx, type_q, &mut state, &mut rt, &theme, false).drop_without_applying_deltas();
+        assert_eq!(
+            state.project_title, "Q",
+            "Focusing project title must select all so typing 'Q' replaces 'Project'"
+        );
+    }
+
+    trait AppStateTestExt {
+        fn clone_for_test(&self) -> AppState;
+    }
+    impl AppStateTestExt for AppState {
+        fn clone_for_test(&self) -> AppState {
+            AppState {
+                player_only: self.player_only,
+                project_title: self.project_title.clone(),
+                project_id: self.project_id.clone(),
+                author_username: self.author_username.clone(),
+                author_id: self.author_id.clone(),
+                username: self.username.clone(),
+                ..Default::default()
+            }
+        }
     }
 }

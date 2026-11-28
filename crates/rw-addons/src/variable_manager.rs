@@ -100,7 +100,8 @@ impl Addons {
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0.0, theme.ui_white);
 
-        let inner = area.shrink(12.0);
+        // scratch-gui addons/variable-manager/style.css:20 (`.sa-var-manager { padding: 18px }`)
+        let inner = area.shrink(18.0);
         if inner.width() < 40.0 || inner.height() < 40.0 {
             return;
         }
@@ -110,12 +111,13 @@ impl Addons {
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         child.set_clip_rect(inner.intersect(child.clip_rect()));
+        // scratch-gui addons/variable-manager/style.css:30 (heading margin 8px)
         child.spacing_mut().item_spacing = vec2(0.0, 8.0);
 
-        // Search input
+        // Search input (scratch-gui addons/variable-manager/style.css:107-115, `input.css` height 2rem = 32px)
         let search_id = Id::unique("sa-var-manager-search");
         let search_placeholder = rw_i18n::addon_msg_or("variable-manager/search", "Search");
-        let search_h = 32.0;
+        let search_h = 32.0; // scratch-gui components/forms/input.css:7 (height: 2rem)
         let (search_rect, _) =
             child.allocate_exact_size(vec2(inner.width(), search_h), Sense::hover());
         let search_resp = child.put(
@@ -125,10 +127,11 @@ impl Addons {
                 .width(search_rect.width()),
         );
         if self.variables.search.is_empty() {
-            let clip = child.painter_at(search_rect.shrink2(vec2(10.0, 0.0)));
+            // scratch-gui addons/variable-manager/style.css:36 (font-size: 0.75rem = 12px), style.css:74 (padding: 8px)
+            let clip = child.painter_at(search_rect.shrink2(vec2(8.0, 0.0)));
             text::paint_aligned(
                 &clip,
-                pos2(search_rect.left() + 10.0, search_rect.center().y),
+                pos2(search_rect.left() + 8.0, search_rect.center().y),
                 Align2::LEFT_CENTER,
                 search_placeholder,
                 TextStyle::gui(12.0),
@@ -156,6 +159,7 @@ impl Addons {
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 ui.set_min_width(inner.width());
+                // scratch-gui addons/variable-manager/style.css:113 (table border-spacing / row gap)
                 ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
 
                 let sections = [
@@ -170,6 +174,7 @@ impl Addons {
                 ];
 
                 for (heading, entries) in sections {
+                    // scratch-gui addons/variable-manager/style.css:30-31 (`.sa-var-manager-heading`, padding 8px 0)
                     let (hdr_rect, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
                     text::paint_aligned(
@@ -177,7 +182,7 @@ impl Addons {
                         pos2(hdr_rect.left(), hdr_rect.center().y),
                         Align2::LEFT_CENTER,
                         heading,
-                        TextStyle::gui(13.0).bold(),
+                        TextStyle::gui(12.0).bold(), // scratch-gui addons/variable-manager/style.css:36 (0.75rem)
                         theme.text_primary,
                     );
                     if entries.is_empty() {
@@ -187,19 +192,20 @@ impl Addons {
                             rw_i18n::addon_msg_or("variable-manager/no-variables", "No variables");
                         text::paint_aligned(
                             ui.painter(),
-                            pos2(empty_rect.left() + 8.0, empty_rect.center().y),
+                            pos2(empty_rect.left() + 8.0, empty_rect.center().y), // style.css:74 (padding: 8px)
                             Align2::LEFT_CENTER,
                             none_label,
-                            TextStyle::gui(12.0),
+                            TextStyle::gui(12.0), // style.css:36 (0.75rem)
                             theme.text_primary.gamma_multiply(0.55),
                         );
-                        ui.add_space(6.0);
+                        ui.add_space(8.0); // style.css:30 (margin: 8px 0)
                         continue;
                     }
 
                     for entry in entries.iter() {
                         let is_list = entry.kind == "list";
                         let key = format!("{}:{}", entry.target_id, entry.id);
+                        // scratch-gui addons/variable-manager/style.css:74 (padding 8px + 12px line ≈ 28px; 2-line list row 56px)
                         let row_h = if is_list { 56.0 } else { 28.0 };
                         let (row_rect, _) = ui.allocate_exact_size(
                             vec2(ui.available_width(), row_h),
@@ -207,12 +213,13 @@ impl Addons {
                         );
                         ui.painter().rect(
                             row_rect,
-                            CornerRadius::same(4),
+                            CornerRadius::same(5), // scratch-gui addons/variable-manager/style.css:114 (border-radius: 5px)
                             theme.ui_secondary,
-                            Stroke::new(1.0, theme.ui_black_transparent),
+                            Stroke::new(1.0, theme.ui_black_transparent), // style.css:44 (1px solid)
                             StrokeKind::Inside,
                         );
-                        let split_x = row_rect.left() + (row_rect.width() * 0.35).clamp(100.0, 260.0);
+                        // scratch-gui addons/variable-manager/style.css:67-69 (name width: 25%, value width: 75%)
+                        let split_x = row_rect.left() + (row_rect.width() * 0.25).clamp(80.0, 260.0);
                         let name_rect = Rect::from_min_max(
                             row_rect.min,
                             pos2(split_x, row_rect.max.y),

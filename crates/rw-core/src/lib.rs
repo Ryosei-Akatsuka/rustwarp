@@ -165,6 +165,18 @@ pub struct CompileError {
     pub error: String,
 }
 
+/// Featured project entry returned by Studio `27205657` (`tw-featured-projects`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FeaturedProject {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub thumbnail: String,
+}
+
 /// ランタイムから UI に届く通知。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -178,6 +190,33 @@ pub enum Event {
         project_id: Option<String>,
         #[serde(default)]
         is_default: Option<bool>,
+        #[serde(default)]
+        author_username: Option<String>,
+        #[serde(default)]
+        author_id: Option<String>,
+        #[serde(default)]
+        author_thumbnail: Option<String>,
+        #[serde(default)]
+        instructions: String,
+        #[serde(default)]
+        credits: String,
+    },
+    HasCloudVariablesChanged {
+        has_cloud_variables: bool,
+    },
+    FeaturedProjectsLoaded {
+        #[serde(default)]
+        projects: Vec<FeaturedProject>,
+        #[serde(default)]
+        offset: usize,
+        #[serde(default)]
+        done: bool,
+    },
+    RouteChanged {
+        player_only: bool,
+        fullscreen: bool,
+        #[serde(default)]
+        project_id: Option<String>,
     },
     UsernameChanged { username: String },
     OpenUsernameModal {
@@ -188,6 +227,8 @@ pub enum Event {
         enabled: bool,
         #[serde(default)]
         available: Option<bool>,
+        #[serde(default)]
+        cloud_host: Option<String>,
     },
     DeletionChanged { kind: Option<String> },
     SecurityManagerPrompt {
@@ -399,6 +440,16 @@ pub struct AppState {
     pub project_title: String,
     pub is_default_title: bool,
     pub project_id: Option<String>,
+    pub author_username: Option<String>,
+    pub author_id: Option<String>,
+    pub author_thumbnail: Option<String>,
+    pub instructions: String,
+    pub credits: String,
+    pub has_cloud_variables: bool,
+    pub cloud_host: Option<String>,
+    pub featured_projects: Vec<FeaturedProject>,
+    pub featured_projects_loaded: bool,
+    pub featured_projects_done: bool,
     pub username: String,
     pub procedure_returns_enabled: bool,
     pub deleted_asset_kind: Option<String>,
@@ -463,6 +514,16 @@ impl Default for AppState {
             project_title: String::new(),
             is_default_title: false,
             project_id: None,
+            author_username: None,
+            author_id: None,
+            author_thumbnail: None,
+            instructions: String::new(),
+            credits: String::new(),
+            has_cloud_variables: false,
+            cloud_host: None,
+            featured_projects: Vec::new(),
+            featured_projects_loaded: false,
+            featured_projects_done: false,
             username: String::new(),
             procedure_returns_enabled: false,
             deleted_asset_kind: None,
@@ -546,7 +607,16 @@ impl AppState {
                 self.project_changed = false;
                 self.modals.show_standard_alert("twSaveToDiskSuccess");
             }
-            Event::ProjectMetadata { title, project_id, is_default } => {
+            Event::ProjectMetadata {
+                title,
+                project_id,
+                is_default,
+                author_username,
+                author_id,
+                author_thumbnail,
+                instructions,
+                credits,
+            } => {
                 self.project_title.clone_from(title);
                 self.project_id.clone_from(project_id);
                 if let Some(default_flag) = is_default {
@@ -554,17 +624,73 @@ impl AppState {
                 } else {
                     self.is_default_title = title.is_empty() || title == "Project";
                 }
+                let has_scratch_id = project_id
+                    .as_deref()
+                    .is_some_and(|id| !id.is_empty() && id != "0");
+                if has_scratch_id {
+                    self.author_username.clone_from(author_username);
+                    self.author_id.clone_from(author_id);
+                    self.author_thumbnail.clone_from(author_thumbnail);
+                    self.instructions.clone_from(instructions);
+                    self.credits.clone_from(credits);
+                } else {
+                    self.author_username = None;
+                    self.author_id = None;
+                    self.author_thumbnail = None;
+                    self.instructions.clear();
+                    self.credits.clear();
+                }
+            }
+            Event::HasCloudVariablesChanged {
+                has_cloud_variables,
+            } => {
+                self.has_cloud_variables = *has_cloud_variables;
+            }
+            Event::FeaturedProjectsLoaded {
+                projects,
+                offset,
+                done,
+            } => {
+                if *offset == 0 {
+                    self.featured_projects.clone_from(projects);
+                } else {
+                    for project in projects {
+                        if !self.featured_projects.iter().any(|p| p.id == project.id) {
+                            self.featured_projects.push(project.clone());
+                        }
+                    }
+                }
+                self.featured_projects_loaded = true;
+                self.featured_projects_done = *done;
+            }
+            Event::RouteChanged {
+                player_only,
+                fullscreen,
+                ..
+            } => {
+                if !self.embedded {
+                    self.player_only = *player_only;
+                    self.fullscreen = *fullscreen;
+                    if !*player_only {
+                        self.has_started = true;
+                    }
+                }
             }
             Event::UsernameChanged { username } => self.username.clone_from(username),
             Event::OpenUsernameModal { must_change } => {
                 let current = self.username.clone();
                 self.modals.show_username(&current, *must_change);
             }
-            Event::CloudVariablesChanged { enabled, available } => {
+            Event::CloudVariablesChanged {
+                enabled,
+                available,
+                cloud_host,
+            } => {
                 self.cloud_variables_enabled = *enabled;
                 if let Some(avail) = available {
                     self.can_use_cloud_variables = *avail;
                 }
+                self.cloud_host.clone_from(cloud_host);
             }
             Event::DeletionChanged { kind } => self.deleted_asset_kind.clone_from(kind),
             Event::SecurityManagerPrompt {

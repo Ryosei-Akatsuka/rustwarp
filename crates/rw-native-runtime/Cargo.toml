@@ -15,4 +15,5 @@ flate2 = "1"
 base64 = "0.22"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rw-stage-render = { path = "../rw-stage-render" }
 v8 = "152.2.0"
