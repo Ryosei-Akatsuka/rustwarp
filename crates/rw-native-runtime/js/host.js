@@ -77,7 +77,7 @@
     const storage = new ScratchStorage();
     vm.attachStorage(storage);
 
-    const renderer = new g.__rw_HeadlessRenderer();
+    const renderer = new g.__rw_RustStageRenderer();
     vm.setStageSize(480, 360);
     vm.attachRenderer(renderer);
     vm.attachAudioEngine(new g.__rw_HeadlessAudioEngine());
@@ -316,6 +316,7 @@
         },
         step() {
             runtime._step();
+            renderer.flushBatch();
             return runtime.threads.length;
         },
         stepN(count) {
@@ -323,8 +324,12 @@
             for (let i = 0; i < n; i++) {
                 runtime._step();
             }
+            renderer.flushBatch();
             vm.emitTargetsUpdate(false);
             return runtime.threads.length;
+        },
+        flushRendererBatch() {
+            return renderer.flushBatch();
         },
         emitTargetsSnapshot() {
             vm.emitTargetsUpdate(false);

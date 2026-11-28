@@ -9,7 +9,9 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use flate2::read::GzDecoder;
 use rw_core::Event;
+use rw_stage_render::StageRenderer;
 
+use crate::stage_bindings::register_stage_bindings;
 use crate::timers::TimerQueue;
 use crate::v8_platform::ensure_v8_initialized;
 
@@ -94,6 +96,7 @@ impl V8Host {
         let mut isolate = v8::Isolate::new(v8::CreateParams::default());
         isolate.set_microtasks_policy(v8::MicrotasksPolicy::Explicit);
         isolate.set_slot(Rc::clone(&state));
+        isolate.set_slot(StageRenderer::default());
 
         let context_global = {
             let scope = std::pin::pin!(v8::HandleScope::new(&mut isolate));
@@ -101,6 +104,7 @@ impl V8Host {
 
             let global_tmpl = v8::ObjectTemplate::new(scope);
             register_native_bindings(scope, global_tmpl);
+            register_stage_bindings(scope, global_tmpl);
 
             let context = v8::Context::new(
                 scope,
@@ -320,6 +324,39 @@ impl V8Host {
             .ok_or_else(|| NativeError::JsException("Failed to allocate expr string".into()))?;
         let res = call_host_method(scope, "evalJson", &[expr_arg.into()])?;
         Ok(res.to_rust_string_lossy(scope))
+    }
+
+    /// Flush any pending batched JS renderer commands into the Rust [`StageRenderer`].
+    pub fn flush_stage_commands(&mut self) -> Result<(), NativeError> {
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+        let scope = &mut scope.init();
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+        call_host_method(scope, "flushRendererBatch", &[])?;
+        Ok(())
+    }
+
+    /// Shared immutable reference to the Rust [`StageRenderer`] bound to this V8 isolate.
+    pub fn stage_renderer(&self) -> &StageRenderer {
+        self.isolate
+            .get_slot::<StageRenderer>()
+            .expect("StageRenderer slot must be installed")
+    }
+
+    /// Mutable reference to the Rust [`StageRenderer`] bound to this V8 isolate.
+    /// Automatically flushes any queued JS renderer commands first.
+    pub fn stage_renderer_mut(&mut self) -> &mut StageRenderer {
+        let _ = self.flush_stage_commands();
+        self.isolate
+            .get_slot_mut::<StageRenderer>()
+            .expect("StageRenderer slot must be installed")
+    }
+
+    /// Flush pending renderer commands and render the current stage at native dimensions into RGBA8.
+    pub fn render_stage_rgba(&mut self) -> Vec<u8> {
+        let stage = self.stage_renderer_mut();
+        let [w, h] = stage.native_size();
+        stage.render_to_rgba8(w, h)
     }
 
     fn is_load_pending(&mut self) -> Result<bool, NativeError> {

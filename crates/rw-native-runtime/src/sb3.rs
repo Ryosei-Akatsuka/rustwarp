@@ -13,6 +13,14 @@ pub const BLANK_SVG: &str = r#"<svg version="1.1" width="2" height="2" viewBox="
 </svg>"#;
 pub const BLANK_SVG_MD5: &str = "cd21514d0531fdffb22204e0ec5ed84a";
 
+/// 40×40 solid red square SVG costume for stage rendering & collision tests.
+pub const RED_SQUARE_SVG: &str = r##"<svg version="1.1" width="40" height="40" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="40" height="40" fill="#ff0000"/></svg>"##;
+pub const RED_SQUARE_SVG_MD5: &str = "11111111111111111111111111111111";
+
+/// 40×40 solid blue square SVG costume for stage rendering & collision tests.
+pub const BLUE_SQUARE_SVG: &str = r##"<svg version="1.1" width="40" height="40" viewBox="0 0 40 40" xmlns="http://www.w3.org/2000/svg"><rect x="0" y="0" width="40" height="40" fill="#0000ff"/></svg>"##;
+pub const BLUE_SQUARE_SVG_MD5: &str = "22222222222222222222222222222222";
+
 /// Build a valid ZIP (`.sb3`) archive in memory from `(filename, bytes)` entries.
 pub fn build_sb3_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -633,6 +641,354 @@ pub fn build_keyboard_test_sb3() -> Vec<u8> {
     build_sb3_zip(&[
         ("project.json", &json_bytes),
         (&svg_name, BLANK_SVG.as_bytes()),
+    ])
+}
+
+/// Construct a real `.sb3` project with a visible 40×40 red SVG sprite (`Box`) at `(0, 0)`.
+pub fn build_svg_sprite_sb3() -> Vec<u8> {
+    let project_json = serde_json::json!({
+        "targets": [
+            {
+                "isStage": true,
+                "name": "Stage",
+                "variables": {},
+                "lists": {},
+                "broadcasts": {},
+                "blocks": {},
+                "comments": {},
+                "currentCostume": 0,
+                "costumes": [
+                    {
+                        "assetId": BLANK_SVG_MD5,
+                        "name": "backdrop1",
+                        "md5ext": format!("{BLANK_SVG_MD5}.svg"),
+                        "dataFormat": "svg",
+                        "rotationCenterX": 240,
+                        "rotationCenterY": 180
+                    }
+                ],
+                "sounds": [],
+                "volume": 100,
+                "layerOrder": 0
+            },
+            {
+                "isStage": false,
+                "name": "Box",
+                "variables": {},
+                "lists": {},
+                "broadcasts": {},
+                "blocks": {},
+                "comments": {},
+                "currentCostume": 0,
+                "costumes": [
+                    {
+                        "assetId": RED_SQUARE_SVG_MD5,
+                        "name": "red_square",
+                        "md5ext": format!("{RED_SQUARE_SVG_MD5}.svg"),
+                        "dataFormat": "svg",
+                        "rotationCenterX": 20,
+                        "rotationCenterY": 20
+                    }
+                ],
+                "sounds": [],
+                "volume": 100,
+                "layerOrder": 1,
+                "visible": true,
+                "x": 0,
+                "y": 0,
+                "size": 100,
+                "direction": 90,
+                "draggable": false,
+                "rotationStyle": "all around"
+            }
+        ],
+        "monitors": [],
+        "extensions": [],
+        "meta": {
+            "semver": "3.0.0",
+            "vm": "2.1.46",
+            "agent": "RustWarp Stage 2B"
+        }
+    });
+
+    let json_bytes = serde_json::to_vec(&project_json).expect("serialize project.json");
+    let blank_name = format!("{BLANK_SVG_MD5}.svg");
+    let red_name = format!("{RED_SQUARE_SVG_MD5}.svg");
+    build_sb3_zip(&[
+        ("project.json", &json_bytes),
+        (&blank_name, BLANK_SVG.as_bytes()),
+        (&red_name, RED_SQUARE_SVG.as_bytes()),
+    ])
+}
+
+/// Construct a real `.sb3` project using the Scratch Pen extension:
+/// On green flag, clears the pen, sets pen color to `#00c800` and size to `8`,
+/// moves to `(0, 0)`, puts pen down, executes `motion_movesteps 50`, and lifts pen up.
+pub fn build_pen_motion_sb3() -> Vec<u8> {
+    let project_json = serde_json::json!({
+        "targets": [
+            {
+                "isStage": true,
+                "name": "Stage",
+                "variables": {},
+                "lists": {},
+                "broadcasts": {},
+                "blocks": {},
+                "comments": {},
+                "currentCostume": 0,
+                "costumes": [
+                    {
+                        "assetId": BLANK_SVG_MD5,
+                        "name": "backdrop1",
+                        "md5ext": format!("{BLANK_SVG_MD5}.svg"),
+                        "dataFormat": "svg",
+                        "rotationCenterX": 240,
+                        "rotationCenterY": 180
+                    }
+                ],
+                "sounds": [],
+                "volume": 100,
+                "layerOrder": 0
+            },
+            {
+                "isStage": false,
+                "name": "PenBot",
+                "variables": {},
+                "lists": {},
+                "broadcasts": {},
+                "blocks": {
+                    "hat": {
+                        "opcode": "event_whenflagclicked",
+                        "next": "pen_clear",
+                        "parent": null,
+                        "inputs": {},
+                        "fields": {},
+                        "shadow": false,
+                        "topLevel": true,
+                        "x": 0,
+                        "y": 0
+                    },
+                    "pen_clear": {
+                        "opcode": "pen_clear",
+                        "next": "set_color",
+                        "parent": "hat",
+                        "inputs": {},
+                        "fields": {},
+                        "shadow": false,
+                        "topLevel": false
+                    },
+                    "set_color": {
+                        "opcode": "pen_setPenColorToColor",
+                        "next": "set_size",
+                        "parent": "pen_clear",
+                        "inputs": {
+                            "COLOR": [1, [9, "#00c800"]]
+                        },
+                        "fields": {},
+                        "shadow": false,
+                        "topLevel": false
+                    },
+                    "set_size": {
+                        "opcode": "pen_setPenSizeTo",
+                        "next": "go_origin",
+                        "parent": "set_color",
+                        "inputs": {
+                            "SIZE": [1, [4, "8"]]
+                        },
+                        "fields": {},
+                        "shadow": false,
+                        "topLevel": false
+                    },
+                    "go_origin": {
+                        "opcode": "motion_gotoxy",
+                        "next": "pen_down",
+                        "parent": "set_size",
+                        "inputs": {
+                            "X": [1, [4, "0"]],
+                            "Y": [1, [4, "0"]]
+                        },
+                        "fields": {},
+                        "shadow": false,
+                        "topLevel": false
+                    },
+                    "pen_down": {
+                        "opcode": "pen_penDown",
+                        "next": "move_50",
+                        "parent": "go_origin",
+                        "inputs": {},
+                        "fields": {},
+                        "shadow": false,
+                        "topLevel": false
+                    },
+                    "move_50": {
+                        "opcode": "motion_movesteps",
+                        "next": "pen_up",
+                        "parent": "pen_down",
+                        "inputs": {
+                            "STEPS": [1, [4, "50"]]
+                        },
+                        "fields": {},
+                        "shadow": false,
+                        "topLevel": false
+                    },
+                    "pen_up": {
+                        "opcode": "pen_penUp",
+                        "next": null,
+                        "parent": "move_50",
+                        "inputs": {},
+                        "fields": {},
+                        "shadow": false,
+                        "topLevel": false
+                    }
+                },
+                "comments": {},
+                "currentCostume": 0,
+                "costumes": [
+                    {
+                        "assetId": BLANK_SVG_MD5,
+                        "name": "costume1",
+                        "md5ext": format!("{BLANK_SVG_MD5}.svg"),
+                        "dataFormat": "svg",
+                        "rotationCenterX": 1,
+                        "rotationCenterY": 1
+                    }
+                ],
+                "sounds": [],
+                "volume": 100,
+                "layerOrder": 1,
+                "visible": true,
+                "x": 0,
+                "y": 0,
+                "size": 100,
+                "direction": 90,
+                "draggable": false,
+                "rotationStyle": "all around"
+            }
+        ],
+        "monitors": [],
+        "extensions": ["pen"],
+        "meta": {
+            "semver": "3.0.0",
+            "vm": "2.1.46",
+            "agent": "RustWarp Stage 2B Pen"
+        }
+    });
+
+    let json_bytes = serde_json::to_vec(&project_json).expect("serialize project.json");
+    let blank_name = format!("{BLANK_SVG_MD5}.svg");
+    build_sb3_zip(&[
+        ("project.json", &json_bytes),
+        (&blank_name, BLANK_SVG.as_bytes()),
+    ])
+}
+
+/// Construct a real `.sb3` project with two 40×40 SVG sprites (`RedBox` at `(0, 0)` and
+/// `BlueBox` at `(25, 0)`) overlapping by 15px for fencing & touching tests.
+pub fn build_two_sprite_touching_sb3() -> Vec<u8> {
+    let project_json = serde_json::json!({
+        "targets": [
+            {
+                "isStage": true,
+                "name": "Stage",
+                "variables": {},
+                "lists": {},
+                "broadcasts": {},
+                "blocks": {},
+                "comments": {},
+                "currentCostume": 0,
+                "costumes": [
+                    {
+                        "assetId": BLANK_SVG_MD5,
+                        "name": "backdrop1",
+                        "md5ext": format!("{BLANK_SVG_MD5}.svg"),
+                        "dataFormat": "svg",
+                        "rotationCenterX": 240,
+                        "rotationCenterY": 180
+                    }
+                ],
+                "sounds": [],
+                "volume": 100,
+                "layerOrder": 0
+            },
+            {
+                "isStage": false,
+                "name": "RedBox",
+                "variables": {},
+                "lists": {},
+                "broadcasts": {},
+                "blocks": {},
+                "comments": {},
+                "currentCostume": 0,
+                "costumes": [
+                    {
+                        "assetId": RED_SQUARE_SVG_MD5,
+                        "name": "red_square",
+                        "md5ext": format!("{RED_SQUARE_SVG_MD5}.svg"),
+                        "dataFormat": "svg",
+                        "rotationCenterX": 20,
+                        "rotationCenterY": 20
+                    }
+                ],
+                "sounds": [],
+                "volume": 100,
+                "layerOrder": 1,
+                "visible": true,
+                "x": 0,
+                "y": 0,
+                "size": 100,
+                "direction": 90,
+                "draggable": false,
+                "rotationStyle": "all around"
+            },
+            {
+                "isStage": false,
+                "name": "BlueBox",
+                "variables": {},
+                "lists": {},
+                "broadcasts": {},
+                "blocks": {},
+                "comments": {},
+                "currentCostume": 0,
+                "costumes": [
+                    {
+                        "assetId": BLUE_SQUARE_SVG_MD5,
+                        "name": "blue_square",
+                        "md5ext": format!("{BLUE_SQUARE_SVG_MD5}.svg"),
+                        "dataFormat": "svg",
+                        "rotationCenterX": 20,
+                        "rotationCenterY": 20
+                    }
+                ],
+                "sounds": [],
+                "volume": 100,
+                "layerOrder": 2,
+                "visible": true,
+                "x": 25,
+                "y": 0,
+                "size": 100,
+                "direction": 90,
+                "draggable": false,
+                "rotationStyle": "all around"
+            }
+        ],
+        "monitors": [],
+        "extensions": [],
+        "meta": {
+            "semver": "3.0.0",
+            "vm": "2.1.46",
+            "agent": "RustWarp Stage 2B Touching"
+        }
+    });
+
+    let json_bytes = serde_json::to_vec(&project_json).expect("serialize project.json");
+    let blank_name = format!("{BLANK_SVG_MD5}.svg");
+    let red_name = format!("{RED_SQUARE_SVG_MD5}.svg");
+    let blue_name = format!("{BLUE_SQUARE_SVG_MD5}.svg");
+    build_sb3_zip(&[
+        ("project.json", &json_bytes),
+        (&blank_name, BLANK_SVG.as_bytes()),
+        (&red_name, RED_SQUARE_SVG.as_bytes()),
+        (&blue_name, BLUE_SQUARE_SVG.as_bytes()),
     ])
 }
 
