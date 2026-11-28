@@ -1134,8 +1134,8 @@ fn build_text_batch(
     let scale_q = (build_scale * 1000.0).round().max(1.0) as u32;
     let atlas_w = atlas.width;
     let atlas_h = atlas.height;
-    let max_chunk_w = atlas_w.saturating_sub(16).max(64) as f32;
-    let max_chunk_h = STRIP_MAX_HEIGHT.min(atlas_h).saturating_sub(8).max(32) as f32;
+    let max_chunk_w = f64::from(atlas_w.saturating_sub(16).max(64));
+    let max_chunk_h = f64::from(STRIP_MAX_HEIGHT.min(atlas_h).saturating_sub(8).max(32));
 
     // 1. Collect unique (string_id, world_size) pairs and tile oversized strings into chunks
     // so arbitrarily long labels render continuously instead of being dropped.
@@ -1148,7 +1148,7 @@ fn build_text_batch(
         key: AtlasKey,
         style: TextStyle,
         raster_scale: f32,
-        ink: text::InkMetrics,
+        ink: text::TextInk,
         left: i32,
         top: i32,
         w: u32,
@@ -1187,7 +1187,7 @@ fn build_text_batch(
         let raw_h = ink.ink_ascent + ink.ink_descent + 4.0;
         let mut style = base_style;
         if raw_h > max_chunk_h && raw_h > 0.0 {
-            raster_scale = (max_chunk_h / raw_h).clamp(0.1, 1.0);
+            raster_scale = (max_chunk_h / raw_h).clamp(0.1, 1.0) as f32;
             style = TextStyle::new(Font::Blocks, world_size * build_scale * raster_scale)
                 .weight(scene.weight);
             let Some(scaled_ink) = text::measure_ink(chunk_text, style) else {
@@ -1315,7 +1315,7 @@ fn build_text_batch(
                     &mut seen_pack,
                 );
                 let advance_px = text::measure_ink(slice, style)
-                    .map(|ink| ink.advance)
+                    .map(|ink| ink.width)
                     .filter(|a| a.is_finite() && *a > 0.0)
                     .unwrap_or(0.0);
                 x_offset_wu += advance_px / build_scale.max(0.001);
