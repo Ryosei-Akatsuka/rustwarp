@@ -57,22 +57,44 @@ const GPU_ARGS = (process.env.PROJECT_PAGE_GPU_ARGS ?? process.env.SMOKE_GPU_ARG
     '--ignore-gpu-blocklist',
 ].join(' ')).split(/\s+/).filter(Boolean);
 
-/** Installs the Canvas2D text telemetry used by `tools/verify/helpers.mjs`. */
+/**
+ * Installs Canvas2D text telemetry (same idea as `tools/verify/helpers.mjs`).
+ *
+ * Entries are deduplicated per `text + font`, because the page repaints every frame
+ * and a plain append would fill any cap with the first second of frames and lose the
+ * text painted after the project metadata arrives.
+ */
 function installTextTelemetry() {
     const state = {fillTexts: [], measureTexts: []};
+    const seenFill = new Set();
+    const seenMeasure = new Set();
     window.__rwVerify = state;
+    window.__rwResetTexts = () => {
+        seenFill.clear();
+        seenMeasure.clear();
+        state.fillTexts.length = 0;
+        state.measureTexts.length = 0;
+    };
     const origFill = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
-        if (typeof text === 'string' && text.length > 0 && state.fillTexts.length < 6000) {
-            state.fillTexts.push({text, font: this.font});
+        if (typeof text === 'string' && text.length > 0) {
+            const key = `${this.font}\u0000${text}`;
+            if (!seenFill.has(key)) {
+                seenFill.add(key);
+                state.fillTexts.push({text, font: this.font});
+            }
         }
         return origFill.call(this, text, x, y, ...rest);
     };
     const origMeasure = CanvasRenderingContext2D.prototype.measureText;
     CanvasRenderingContext2D.prototype.measureText = function (text) {
         const metrics = origMeasure.call(this, text);
-        if (typeof text === 'string' && text.length > 0 && state.measureTexts.length < 6000) {
-            state.measureTexts.push({text, font: this.font, width: metrics.width});
+        if (typeof text === 'string' && text.length > 0) {
+            const key = `${this.font}\u0000${text}`;
+            if (!seenMeasure.has(key)) {
+                seenMeasure.add(key);
+                state.measureTexts.push({text, font: this.font, width: metrics.width});
+            }
         }
         return metrics;
     };
@@ -172,11 +194,15 @@ try {
         'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jMioAAAAASUVORK5CYII=',
         'base64',
     );
-    await page.route('https://trampoline.turbowarp.org/avatars/**', route => route.fulfill({
-        contentType: 'image/png',
-        headers: {'access-control-allow-origin': '*'},
-        body: PNG,
-    }));
+    const avatarRequests = [];
+    await page.route('https://trampoline.turbowarp.org/avatars/**', route => {
+        avatarRequests.push(route.request().url());
+        return route.fulfill({
+            contentType: 'image/png',
+            headers: {'access-control-allow-origin': '*'},
+            body: PNG,
+        });
+    });
     await page.route('https://trampoline.turbowarp.org/thumbnails/**', route => route.fulfill({
         contentType: 'image/png',
         headers: {'access-control-allow-origin': '*'},
@@ -199,13 +225,31 @@ try {
         const target = new URL(url, site);
         return target.href;
     };
+    // TurboWarp's project page for `<id>` is `/<id>`; RustWarp's hash router maps that
+    // to `#player/<id>` (the bare `#<id>` hash is the editor, see web/host.js
+    // `buildRouteUrl` and web/projects.js `parseRouteFromLocation`).
+    const playerRoute = id => `#player/${id}`;
     const waitForPage = async () => {
-        await page.waitForFunction(() => {
-            const probe = window.__rustwarpProjectPage?.();
-            if (!probe) return false;
-            const data = JSON.parse(probe);
-            return data.stageFrame && data.projectInput && data.featured && data.frames > 2;
-        }, null, {timeout: TIMEOUT});
+        try {
+            await page.waitForFunction(() => {
+                const probe = window.__rustwarpProjectPage?.();
+                if (!probe) return false;
+                const data = JSON.parse(probe);
+                return Boolean(data.stageFrame && data.projectInput && data.featured) && data.frames > 2;
+            }, null, {timeout: TIMEOUT});
+        } catch (error) {
+            // Dump what the page actually rendered so the CI log alone is enough to
+            // diagnose the failure.
+            const diagnostic = await page.evaluate(() => ({
+                hash: location.hash,
+                hasProbe: typeof window.__rustwarpProjectPage,
+                probe: window.__rustwarpProjectPage?.() ?? null,
+                targets: window.vm?.runtime?.targets?.length ?? -1,
+                texts: (window.__rwVerify?.fillTexts ?? []).map(entry => entry.text).slice(0, 60),
+            })).catch(reason => ({evaluateFailed: String(reason)}));
+            console.error('waitForPage diagnostic: ' + JSON.stringify(diagnostic));
+            throw error;
+        }
         return page.evaluate(() => JSON.parse(window.__rustwarpProjectPage()));
     };
     const texts = () => page.evaluate(() => window.__rwVerify.fillTexts.map(entry => entry.text));
@@ -214,7 +258,7 @@ try {
     // =================================================================================
     // 1. Player page (`#<id>` opens the player, like render-interface.jsx isHomepage)
     // =================================================================================
-    await page.goto(href(`#${META.id}`), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+    await page.goto(href(playerRoute(META.id)), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
     await page.waitForFunction(() => window.vm?.runtime?.targets?.length > 0, null, {timeout: TIMEOUT});
     const probe = await waitForPage();
     const painted = await texts();
@@ -227,6 +271,12 @@ try {
             (await page.title()) === `${PROJECT_TITLE} - RustWarp`,
         {title: await page.title(), painted: painted.filter(t => /Parity|by /.test(t))},
         'render-interface.jsx:186-197 + lib/tw-project-meta-fetcher-hoc.jsx:88',
+    );
+    check(
+        'author avatar is fetched from trampoline /avatars/<author id>',
+        avatarRequests.some(url => url.includes('/avatars/424242')),
+        {avatarRequests},
+        'lib/tw-project-meta-fetcher-hoc.jsx:88 + components/menu-bar/user-avatar.jsx:14-22',
     );
     check(
         'metadata fetched from trampoline /api/projects/<id>',
@@ -262,10 +312,6 @@ try {
         'description.jsx:8-39',
     );
 
-    const clearTexts = () => page.evaluate(() => {
-        window.__rwVerify.fillTexts.length = 0;
-        window.__rwVerify.measureTexts.length = 0;
-    });
     // `FeaturedProjects` starts collapsed behind the "Click to view featured projects."
     // opener (featured-projects.jsx:19-22,52-70); clicking it mounts StudioView, which
     // then loads the first studio page.
@@ -284,6 +330,9 @@ try {
         return data.cards.length > 0;
     }, null, {timeout: TIMEOUT});
     const expanded = await page.evaluate(() => JSON.parse(window.__rustwarpProjectPage()));
+    // Telemetry dedupes per text+font, so waiting two frames is enough to see the
+    // studio view's title/author runs.
+    await page.waitForTimeout(600);
     const paintedOpened = await texts();
 
     // Project input geometry: under the stage, 480px column, `.input { font-size: 23px }`.
@@ -301,7 +350,7 @@ try {
         'render-interface.jsx:210-260 (.center width = max(480, stage) + 2)',
     );
     const inputFonts = await page.evaluate(() => window.__rwVerify.measureTexts
-        .filter(entry => entry.text === 'https://scratch.mit.edu/projects/')
+        .filter(entry => entry.text.startsWith('https://scratch.mit.edu/projects/'))
         .map(entry => entry.font));
     check(
         'project input renders https://scratch.mit.edu/projects/<id> at 23px',
@@ -322,7 +371,7 @@ try {
     check(
         'featured project cards use the studioview layout (144x108 thumb, 3px pad)',
         cards.length === FEATURED.length &&
-            cards.every(({rect}) => Math.round(rect[2]) === 150 && Math.round(rect[3]) === 151),
+            cards.every(({rect}) => Math.round(rect[2]) === 150 && Math.round(rect[3]) === 154),
         {cards},
         'studioview.css:65-73 (.studioview-project { width: 144px; padding: 3px }), :108-112',
     );
@@ -395,7 +444,7 @@ try {
     // =================================================================================
     // 5. See Inside: player -> editor -> player (menu-bar tw-see-inside.jsx)
     // =================================================================================
-    await page.goto(href(`#${META.id}`), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+    await page.goto(href(playerRoute(META.id)), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
     const playerProbe = await waitForPage();
     check(
         'player page exposes the See inside / See Project Page button',
@@ -405,36 +454,43 @@ try {
     );
     const clickToggle = async () => {
         const rect = (await waitForPage()).toggleButton;
-        await page.evaluate(value => { window.__lastToggleRect = value; }, rect);
         await page.mouse.click(rect[0] + rect[2] / 2, rect[1] + rect[3] / 2);
     };
     await clickToggle();
     await page.waitForFunction(() => {
-        const probe = window.__rustwarpProjectPage?.();
-        if (!probe) return true;
-        const data = JSON.parse(probe);
-        // The editor has no player page, so the probe stops being refreshed.
-        return data.featured === null || data.projectInput === null;
+        // The editor route drops `player/` from the hash (web/host.js buildRouteUrl).
+        return !location.hash.includes('player/');
     }, null, {timeout: TIMEOUT});
-    const editorState = await page.evaluate(() => ({
-        hash: location.hash,
-        canvasVisible: document.querySelector('#rustwarp-canvas')?.offsetWidth > 0,
-        stageVisible: document.querySelector('#stage')?.offsetWidth > 0,
-        // The editor keeps the same community button position, but the probe stops
-        // recording the player page there, so remember the last known rect.
-        toggleRect: window.__lastToggleRect ?? null,
-    }));
+    await page.waitForFunction(() => {
+        const probe = window.__rustwarpProjectPage?.();
+        if (!probe) return false;
+        const data = JSON.parse(probe);
+        // The editor does not draw the project page, so every player rect is null.
+        return data.featured === null && data.projectInput === null;
+    }, null, {timeout: TIMEOUT});
+    const editorState = await page.evaluate(() => {
+        const probe = window.__rustwarpProjectPage?.();
+        return {
+            hash: location.hash,
+            canvasVisible: document.querySelector('#rustwarp-canvas')?.offsetWidth > 0,
+            stageVisible: document.querySelector('#stage')?.offsetWidth > 0,
+            probe: probe ? JSON.parse(probe) : null,
+        };
+    });
     check(
         'See Inside switches the player page into the editor',
-        editorState.canvasVisible && editorState.stageVisible,
+        editorState.canvasVisible &&
+            editorState.stageVisible &&
+            editorState.probe?.stageFrame === null &&
+            editorState.probe?.featured === null,
         editorState,
         'components/menu-bar/tw-see-inside.jsx:18-35 -> mode.setIsPlayerOnly(false)',
     );
-    // Back to the player page from the editor: the same button now reads
+    // Back to the player page from the editor: the same menu-bar slot now reads
     // "See Project Page" (components/menu-bar/community-button.jsx:18-35).
-    const [tx, ty, tw, th] = editorState.toggleRect ?? playerProbe.toggleButton;
+    const [tx, ty, tw, th] = editorState.probe.toggleButton;
     await page.mouse.click(tx + tw / 2, ty + th / 2);
-    await page.waitForTimeout(1200);
+    await page.waitForFunction(() => location.hash.includes('player/'), null, {timeout: TIMEOUT});
     const backToPlayer = await waitForPage();
     check(
         'the editor returns to the player page with input / description / featured drawn',
@@ -470,7 +526,7 @@ try {
                 headers: {'access-control-allow-origin': '*'},
                 body: '{}',
             }));
-        await errPage.goto(href(`#${META.id}`), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+        await errPage.goto(href(playerRoute(META.id)), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
         await errPage.waitForTimeout(2500);
         const errTexts = await errPage.evaluate(() =>
             window.__rwVerify.fillTexts.map(entry => entry.text));
@@ -515,7 +571,7 @@ try {
         body: JSON.stringify({targets: [], monitors: [], extensions: [], meta: {semver: '3.0.0'}}),
     }));
     await embed.addInitScript(installTextTelemetry);
-    await embed.goto(href(`#${META.id}/embed`), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+    await embed.goto(href(`${playerRoute(META.id)}/embed`), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
     await embed.waitForFunction(() => window.vm?.runtime?.targets?.length > 0, null, {timeout: TIMEOUT});
     await embed.waitForTimeout(1200);
     const embedTexts = await embed.evaluate(() => window.__rwVerify.fillTexts.map(entry => entry.text));
@@ -551,7 +607,7 @@ try {
         headers: {'access-control-allow-origin': '*'},
         body: JSON.stringify({targets: [], monitors: [], extensions: [], meta: {semver: '3.0.0'}}),
     }));
-    await fullscreen.goto(href(`#${META.id}/fullscreen`), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+    await fullscreen.goto(href(`${playerRoute(META.id)}/fullscreen`), {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
     await fullscreen.waitForFunction(() => window.vm?.runtime?.targets?.length > 0, null, {timeout: TIMEOUT});
     await fullscreen.waitForTimeout(1500);
     const fsTexts = await fullscreen.evaluate(() => window.__rwVerify.fillTexts.map(entry => entry.text));

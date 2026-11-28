@@ -793,6 +793,11 @@ impl eframe::App for RustWarpApp {
 
         let viewport = ui.max_rect();
         let mut location = None;
+        // プロジェクトページ（プレイヤー画面）の矩形を毎フレーム記録し直す。
+        // メニューバーが同じフレームで先に描いた See inside / See Project Page の
+        // 矩形もここで引き継ぐ（`window.__rustwarpProjectPage()`、CI の
+        // `web/tests/project-page.mjs` が読む）。
+        project_page::probe_begin_frame(&ctx);
 
         if capture.as_deref() == Some("addon-settings") || self.addons.settings_visible(&ctx) {
             self.addons
@@ -1582,7 +1587,6 @@ fn show_player(
             width + 2.0,
         );
     } else {
-        project_page::probe_begin_frame(ui.ctx());
         project_page::probe_stage_frame(frame);
         let below_rect = Rect::from_min_max(
             pos2(viewport.left(), frame.bottom() + 8.0),
