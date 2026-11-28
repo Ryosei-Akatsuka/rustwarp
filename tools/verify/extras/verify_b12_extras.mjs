@@ -15,6 +15,7 @@ import {
     PNG,
     chromium,
     getChromiumLaunchOptions,
+    measureSelectedTileLabel,
 } from '../helpers.mjs';
 
 const DEFAULT_OUT = join(DEFAULT_OUT_DIR, 'b12-extras/report.json');
@@ -456,24 +457,18 @@ async function check1_LightBlueAndThemeTokens(baseUrl, browser) {
             const dividerUsesUiBlackTransparent = Boolean(dividerCol && dividerCol.lightGrayPx >= 12 && dividerCol.avgGray >= 68);
 
             // Check selected Sprite1 accent bar & white text in Dark Mode (P0-08)
-            const selectedBar = scanRegion(
-                png,
-                { x: 792, y: 606, w: 92, h: 38 },
-                (r, g, b) => rgbDist([r, g, b], accentRgb) <= 30
-            );
-            let spriteWhiteTextPx = 0;
-            let spriteDarkTextPx = 0;
-            if (selectedBar.bbox) {
-                const labelRect = {
-                    x: selectedBar.bbox.x + 6,
-                    y: selectedBar.bbox.y + Math.max(0, selectedBar.bbox.h - 22),
-                    w: Math.max(10, selectedBar.bbox.w - 12),
-                    h: Math.min(20, selectedBar.bbox.h),
-                };
-                spriteWhiteTextPx = scanRegion(png, labelRect, (r, g, b) => r > 210 && g > 210 && b > 210).matches;
-                spriteDarkTextPx = scanRegion(png, labelRect, (r, g, b) => r < 60 && g < 60 && b < 60).matches;
-            }
-            const spriteTextWhiteOk = spriteWhiteTextPx >= 25 && spriteDarkTextPx < 15;
+            //
+            // `.is-selected .sprite-info { background: $looks-secondary; color: #ffffff }`
+            // (reference/scratch-gui/src/components/sprite-selector-item/sprite-selector-item.css:90-93):
+            // the `Sprite1` label must be white on the accent footer. `measureSelectedTileLabel`
+            // locates that footer band from the accent bbox bottom instead of guessing a fixed
+            // offset, so the 2px border and the `#111111` card fill above it never count.
+            const isAccent = (r, g, b) => rgbDist([r, g, b], accentRgb) <= 30;
+            const selectedBar = scanRegion(png, { x: 792, y: 606, w: 92, h: 38 }, isAccent);
+            const spriteLabel = measureSelectedTileLabel(png, selectedBar.bbox, isAccent);
+            const spriteWhiteTextPx = spriteLabel.lightPx;
+            const spriteDarkTextPx = spriteLabel.darkPx;
+            const spriteTextWhiteOk = spriteWhiteTextPx >= 40 && spriteDarkTextPx < 15;
 
             // Click Stage Selector pane on the right (x=1230, y=560) to select Stage and verify P0-09 white header text!
             await page.mouse.click(1230, 560);
@@ -518,6 +513,7 @@ async function check1_LightBlueAndThemeTokens(baseUrl, browser) {
                 spriteWhiteTextPx,
                 spriteDarkTextPx,
                 spriteTextWhiteOk,
+                spriteFooterRect: spriteLabel.footer,
                 stageHeaderAccentBbox: stageHeaderAccent.bbox,
                 stageHeaderWhitePx,
                 stageHeaderDarkPx,
