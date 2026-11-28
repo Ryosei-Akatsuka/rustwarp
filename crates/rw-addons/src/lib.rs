@@ -233,6 +233,9 @@ impl Addons {
         _: &mut dyn Runtime,
     ) {
         self.before_frame_settings(ctx);
+        if !self.active.enabled("hide-stage") {
+            self.stage.hide = false;
+        }
         ctx.data_mut(|data| {
             data.insert_temp(
                 egui::Id::unique("rw-active-addons"),

@@ -15,6 +15,14 @@ pub trait Runtime {
     fn extension_menu_options(&self, _opcode: &str, _field: &str) -> Option<Vec<(String, String)>> {
         None
     }
+    /// モーダルや前面ポップアップによるステージ入力ブロック状態を JS 側へ伝える。
+    fn set_stage_input_blocked(
+        &mut self,
+        _modal_open: bool,
+        _popup_open: bool,
+        _popup_rects: &[[f32; 4]],
+    ) {
+    }
 }
 
 /// ランタイムなしで UI だけ動かすためのスタブ。

@@ -218,6 +218,15 @@ mod web {
         }
     }
 
+    fn css_color(color: egui::Color32) -> String {
+        let [r, g, b, a] = color.to_srgba_unmultiplied();
+        if a == 255 {
+            format!("#{r:02x}{g:02x}{b:02x}")
+        } else {
+            format!("rgba({r}, {g}, {b}, {:.3})", f32::from(a) / 255.0)
+        }
+    }
+
     /// Reflect values from guiHelpers.js that the browser itself consumes.
     pub(crate) fn apply_document(theme: &Theme) {
         let Some(document) = web_sys::window().and_then(|window| window.document()) else {
@@ -230,7 +239,30 @@ mod web {
         };
         if let Some(root) = document.document_element() {
             if let Some(root) = root.dyn_ref::<web_sys::HtmlElement>() {
-                let _ = root.style().set_property("color-scheme", scheme);
+                let style = root.style();
+                let _ = style.set_property("color-scheme", scheme);
+                let text_primary_transparent = if theme.mode == Mode::Dark {
+                    let [r, g, b, _] = theme.text_primary.to_srgba_unmultiplied();
+                    egui::Color32::from_rgba_unmultiplied(r, g, b, 191)
+                } else {
+                    theme.text_primary_transparent
+                };
+                for (name, value) in [
+                    ("--looks-secondary", theme.looks_secondary),
+                    ("--looks-transparent", theme.looks_transparent),
+                    ("--ui-modal-overlay", theme.ui_modal_overlay),
+                    ("--ui-modal-background", theme.ui_modal_background),
+                    ("--ui-modal-foreground", theme.ui_modal_foreground),
+                    ("--ui-modal-header-background", theme.ui_modal_header_background),
+                    ("--ui-modal-header-foreground", theme.ui_modal_header_foreground),
+                    ("--input-background", theme.input_background),
+                    ("--ui-black-transparent", theme.ui_black_transparent),
+                    ("--text-primary", theme.text_primary),
+                    ("--text-primary-transparent", text_primary_transparent),
+                    ("--ui-white", theme.ui_white),
+                ] {
+                    let _ = style.set_property(name, &css_color(value));
+                }
             }
         }
         let Some(head) = document.head() else { return };

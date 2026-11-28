@@ -17,7 +17,9 @@ pub struct WebRuntime {
     poll_binary_fn: Option<js_sys::Function>,
     set_stage_rect_fn: Option<js_sys::Function>,
     get_extension_menu_fn: Option<js_sys::Function>,
+    set_stage_input_blocked_fn: Option<js_sys::Function>,
     last_stage_rect: Option<Option<[f32; 4]>>,
+    last_input_blocked: Option<(bool, bool, Vec<[i32; 4]>)>,
 }
 
 impl WebRuntime {
@@ -39,7 +41,9 @@ impl WebRuntime {
             poll_binary_fn: get_fn("pollBinary"),
             set_stage_rect_fn: get_fn("setStageRect"),
             get_extension_menu_fn: get_fn("getExtensionMenu"),
+            set_stage_input_blocked_fn: get_fn("setStageInputBlocked"),
             last_stage_rect: None,
+            last_input_blocked: None,
             host,
         })
     }
@@ -304,5 +308,40 @@ impl super::Runtime for WebRuntime {
             .ok()?;
         let json = val.as_string()?;
         serde_json::from_str::<Vec<(String, String)>>(&json).ok()
+    }
+
+    fn set_stage_input_blocked(
+        &mut self,
+        modal_open: bool,
+        popup_open: bool,
+        popup_rects: &[[f32; 4]],
+    ) {
+        let rounded: Vec<[i32; 4]> = popup_rects
+            .iter()
+            .map(|r| {
+                [
+                    r[0].round() as i32,
+                    r[1].round() as i32,
+                    r[2].round() as i32,
+                    r[3].round() as i32,
+                ]
+            })
+            .collect();
+        let next = (modal_open, popup_open, rounded);
+        if self.last_input_blocked.as_ref() == Some(&next) {
+            return;
+        }
+        let rects_json = serde_json::to_string(&next.2).unwrap_or_else(|_| "[]".into());
+        self.last_input_blocked = Some(next);
+        if let Some(f) = self.set_stage_input_blocked_fn.as_ref()
+            && let Err(error) = f.call3(
+                &self.host,
+                &JsValue::from_bool(modal_open),
+                &JsValue::from_bool(popup_open),
+                &JsValue::from_str(&rects_json),
+            )
+        {
+            log::error!("rustwarpHost.setStageInputBlocked failed: {error:?}");
+        }
     }
 }
