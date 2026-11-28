@@ -9,4 +9,4 @@ license.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen.workspace = true
 js-sys.workspace = true
-web-sys = { workspace = true, features = ["Location", "Navigator", "Storage", "Window"] }
+web-sys = { workspace = true, features = ["Document", "Element", "Location", "Navigator", "Storage", "Window"] }

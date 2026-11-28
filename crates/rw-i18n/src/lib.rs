@@ -121,11 +121,94 @@ pub fn is_rtl() -> bool {
     locale().is_rtl()
 }
 
+/// Initializes the editor language at startup (updates `<html lang dir>`)
+/// WITHOUT writing to `localStorage['tw:language']`.
+pub fn init_locale(locale: Locale) {
+    CURRENT.store(locale.0 as usize, Ordering::Relaxed);
+    sync_document_lang_dir(locale);
+}
+
 /// Switches the editor language and remembers it (`tw:language` in
 /// `localStorage` on wasm), like TurboWarp's language menu.
 pub fn set_locale(locale: Locale) {
     CURRENT.store(locale.0 as usize, Ordering::Relaxed);
     detect::store(locale.code());
+    sync_document_lang_dir(locale);
+}
+
+/// Syncs `<html lang="..." dir="...">` on wasm32.
+pub fn sync_document_lang_dir(locale: Locale) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        if let Some(root) = web_sys::window()
+            .and_then(|w| w.document())
+            .and_then(|d| d.document_element())
+        {
+            let _ = root.set_attribute("lang", locale.code());
+            let _ = root.set_attribute("dir", if locale.is_rtl() { "rtl" } else { "ltr" });
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = locale;
+    }
+}
+
+/// Serializes the GUI messages for `locale` as a JSON object string suitable
+/// for `vm.setLocale(code, messages)`.
+pub fn vm_locale_messages_json(locale: Locale) -> String {
+    let idx = locale.0 as usize;
+    let entries = GUI.locale_entries(idx);
+    if entries.is_empty() {
+        return "{}".to_owned();
+    }
+    let mut out = String::with_capacity(entries.len() * 40);
+    out.push('{');
+    let mut first = true;
+    for (k, v) in entries {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        push_json_string(&mut out, k);
+        out.push(':');
+        push_json_string(&mut out, v);
+    }
+    out.push('}');
+    out
+}
+
+fn push_json_string(out: &mut String, s: &str) {
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                use std::fmt::Write as _;
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+/// Regional parent fallback before falling back to English.
+fn regional_fallback_index(locale_index: usize) -> Option<usize> {
+    let code = data::LOCALES.get(locale_index)?.code;
+    let parent_code = match code {
+        "zh-tw" => "zh-cn",
+        "ja-Hira" => "ja",
+        "nn" => "nb",
+        "pt-br" => "pt",
+        "es-419" => "es",
+        _ => return None,
+    };
+    Locale::from_code(parent_code).map(|l| l.0 as usize)
 }
 
 /// Switches the editor language by scratch-l10n code. Returns `false` (and
@@ -140,8 +223,19 @@ pub fn set_locale_code(code: &str) -> bool {
     }
 }
 
-/// Picks the initial locale the way TurboWarp does: a stored `tw:language`
-/// choice, then the browser's preferred languages, then `?locale=`/`?lang=`.
+/// Switches the editor language by scratch-l10n code without writing to `localStorage`.
+pub fn init_locale_code(code: &str) -> bool {
+    match Locale::from_code(code) {
+        Some(locale) => {
+            init_locale(locale);
+            true
+        }
+        None => false,
+    }
+}
+
+/// Picks the initial locale the way TurboWarp does: `?locale=`/`?lang=`, then
+/// a stored `tw:language` choice, then the browser's preferred languages.
 /// On native builds this is always English.
 pub fn detect_locale() -> Locale {
     detect::detect().unwrap_or(Locale::ENGLISH)
@@ -159,7 +253,7 @@ fn gui_message(id: &str) -> Option<&'static str> {
     if index == data::EN_INDEX {
         return None;
     }
-    GUI.message(index, id)
+    GUI.message_with_fallback(index, regional_fallback_index(index), id)
 }
 
 /// Translates a scratch-gui message id (`gui.menuBar.file`) and falls back to
@@ -178,7 +272,14 @@ pub fn t(id: &str, default: &'static str) -> String {
 /// `{name}`, `{name, number}`, `{name, plural, …}` and `{name, select, …}`.
 pub fn t_args(id: &str, default: &'static str, args: &[(&str, &str)]) -> String {
     let message = gui_message(id).unwrap_or(default);
-    icu::format(message, args, locale_code())
+    if !args.iter().any(|(k, _)| *k == "APP_NAME") && message.contains("{APP_NAME}") {
+        let mut with_app = Vec::with_capacity(args.len() + 1);
+        with_app.extend_from_slice(args);
+        with_app.push(("APP_NAME", "TurboWarp"));
+        icu::format(message, &with_app, locale_code())
+    } else {
+        icu::format(message, args, locale_code())
+    }
 }
 
 /// Translates a scratch-blocks label id (`MOTION_MOVESTEPS`). Falls back to
@@ -190,7 +291,8 @@ pub fn block_msg(id: &str) -> &'static str {
 
 /// Translates a scratch-blocks label id, returning `default` for unknown ids.
 pub fn block_msg_or<'a>(id: &str, default: &'a str) -> &'a str {
-    match BLOCKS.message(current_index(), id) {
+    let index = current_index();
+    match BLOCKS.message_with_fallback(index, regional_fallback_index(index), id) {
         Some(message) => message,
         None => default,
     }
@@ -204,7 +306,8 @@ pub fn addon_msg(id: &str) -> &'static str {
 
 /// Translates a Scratch Addons message id, returning `default` for unknown ids.
 pub fn addon_msg_or<'a>(id: &str, default: &'a str) -> &'a str {
-    match ADDONS.message(current_index(), id) {
+    let index = current_index();
+    match ADDONS.message_with_fallback(index, regional_fallback_index(index), id) {
         Some(message) => message,
         None => default,
     }
@@ -214,7 +317,14 @@ pub fn addon_msg_or<'a>(id: &str, default: &'a str) -> &'a str {
 /// `{count, plural, …}` in a few places).
 pub fn addon_msg_args(id: &str, args: &[(&str, &str)]) -> String {
     let message = addon_msg_or(id, "");
-    icu::format(message, args, locale_code())
+    if !args.iter().any(|(k, _)| *k == "APP_NAME") && message.contains("{APP_NAME}") {
+        let mut with_app = Vec::with_capacity(args.len() + 1);
+        with_app.extend_from_slice(args);
+        with_app.push(("APP_NAME", "TurboWarp"));
+        icu::format(message, &with_app, locale_code())
+    } else {
+        icu::format(message, args, locale_code())
+    }
 }
 
 #[cfg(test)]

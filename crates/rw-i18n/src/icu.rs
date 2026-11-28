@@ -15,6 +15,36 @@ pub(crate) fn format(message: &str, args: &[(&str, &str)], locale: &str) -> Stri
     out
 }
 
+/// Advances past an ICU quoted literal starting immediately after the opening `'`,
+/// handling doubled `''` escapes as a single literal `'` and unclosed trailing quotes.
+/// Returns the byte offset (relative to `rest`) where the literal ends.
+fn consume_quoted(rest: &str, mut out: Option<&mut String>) -> usize {
+    let mut pos = 0;
+    while pos < rest.len() {
+        let Some(c) = rest[pos..].chars().next() else { break };
+        if c == '\'' {
+            if rest[pos + 1..].starts_with('\'') {
+                if let Some(buf) = out.as_deref_mut() {
+                    buf.push('\'');
+                }
+                pos += 2;
+            } else {
+                return pos + 1;
+            }
+        } else {
+            if let Some(buf) = out.as_deref_mut() {
+                buf.push(c);
+            }
+            pos += c.len_utf8();
+        }
+    }
+    rest.len()
+}
+
+fn starts_icu_quote(next: Option<char>, in_plural: bool) -> bool {
+    matches!(next, Some('{' | '}')) || (in_plural && next == Some('#'))
+}
+
 fn format_into(
     message: &str,
     args: &[(&str, &str)],
@@ -22,6 +52,7 @@ fn format_into(
     plural: Option<f64>,
     out: &mut String,
 ) {
+    let in_plural = plural.is_some();
     let mut i = 0;
     while i < message.len() {
         let Some(c) = message[i..].chars().next() else { break };
@@ -35,14 +66,9 @@ fn format_into(
                         i += 2;
                     }
                     // A quote before a special character starts a quoted literal.
-                    Some('{' | '}' | '#') => {
-                        if let Some(end) = rest.find('\'') {
-                            out.push_str(&rest[..end]);
-                            i += 1 + end + 1;
-                        } else {
-                            out.push_str(rest);
-                            i = message.len();
-                        }
+                    next if starts_icu_quote(next, in_plural) => {
+                        let consumed = consume_quoted(rest, Some(out));
+                        i += 1 + consumed;
                     }
                     _ => {
                         out.push('\'');
@@ -50,7 +76,7 @@ fn format_into(
                     }
                 }
             }
-            '{' => match find_matching_brace(message, i + 1) {
+            '{' => match find_matching_brace(message, i + 1, in_plural) {
                 Some(end) => {
                     expand_argument(&message[i + 1..end], args, locale, plural, out);
                     i = end + 1;
@@ -60,7 +86,7 @@ fn format_into(
                     i += 1;
                 }
             },
-            '#' if plural.is_some() => {
+            '#' if in_plural => {
                 out.push_str(&format_number(plural.unwrap_or(0.0)));
                 i += 1;
             }
@@ -72,7 +98,7 @@ fn format_into(
     }
 }
 
-fn find_matching_brace(message: &str, start: usize) -> Option<usize> {
+fn find_matching_brace(message: &str, start: usize, in_plural: bool) -> Option<usize> {
     let mut depth = 1usize;
     let mut i = start;
     while i < message.len() {
@@ -82,9 +108,9 @@ fn find_matching_brace(message: &str, start: usize) -> Option<usize> {
                 let rest = &message[i + 1..];
                 match rest.chars().next() {
                     Some('\'') => i += 2,
-                    Some('{' | '}' | '#') => {
-                        let end = rest.find('\'')?;
-                        i += 1 + end + 1;
+                    next if starts_icu_quote(next, in_plural) => {
+                        let consumed = consume_quoted(rest, None);
+                        i += 1 + consumed;
                     }
                     _ => i += 1,
                 }
@@ -106,7 +132,7 @@ fn find_matching_brace(message: &str, start: usize) -> Option<usize> {
     None
 }
 
-fn find_top_level(part: &str, needle: char) -> Option<usize> {
+fn find_top_level(part: &str, needle: char, in_plural: bool) -> Option<usize> {
     let mut depth = 0usize;
     let mut i = 0;
     while i < part.len() {
@@ -116,9 +142,9 @@ fn find_top_level(part: &str, needle: char) -> Option<usize> {
                 let rest = &part[i + 1..];
                 match rest.chars().next() {
                     Some('\'') => i += 2,
-                    Some('{' | '}' | '#') => {
-                        let end = rest.find('\'')?;
-                        i += 1 + end + 1;
+                    next if starts_icu_quote(next, in_plural) => {
+                        let consumed = consume_quoted(rest, None);
+                        i += 1 + consumed;
                     }
                     _ => i += 1,
                 }
@@ -149,15 +175,16 @@ fn expand_argument(
     plural: Option<f64>,
     out: &mut String,
 ) {
+    let in_plural = plural.is_some();
     let inner = inner.trim();
-    let (name, rest) = match find_top_level(inner, ',') {
+    let (name, rest) = match find_top_level(inner, ',', in_plural) {
         Some(comma) => (inner[..comma].trim(), inner[comma + 1..].trim()),
         None => (inner, ""),
     };
     let (kind, style) = if rest.is_empty() {
         ("", "")
     } else {
-        match find_top_level(rest, ',') {
+        match find_top_level(rest, ',', in_plural) {
             Some(comma) => (rest[..comma].trim(), rest[comma + 1..].trim_start()),
             None => (rest, ""),
         }
@@ -210,7 +237,7 @@ fn expand_plural(
         plural_category(locale, number)
     };
 
-    let cases = parse_cases(style);
+    let cases = parse_cases(style, true);
     let mut chosen = None;
     if original.fract() == 0.0 {
         for (selector, message) in &cases {
@@ -245,7 +272,7 @@ fn expand_select(
     plural: Option<f64>,
     out: &mut String,
 ) {
-    let cases = parse_cases(style);
+    let cases = parse_cases(style, plural.is_some());
     let key = value.unwrap_or("");
     let chosen = cases
         .iter()
@@ -268,7 +295,7 @@ fn parse_offset(style: &str) -> (f64, &str) {
     }
 }
 
-fn parse_cases(style: &str) -> Vec<(&str, &str)> {
+fn parse_cases(style: &str, in_plural: bool) -> Vec<(&str, &str)> {
     let mut cases = Vec::new();
     let mut rest = style;
     loop {
@@ -278,7 +305,7 @@ fn parse_cases(style: &str) -> Vec<(&str, &str)> {
         }
         let Some(open) = rest_trimmed.find('{') else { break };
         let selector = rest_trimmed[..open].trim();
-        let Some(close) = find_matching_brace(rest_trimmed, open + 1) else { break };
+        let Some(close) = find_matching_brace(rest_trimmed, open + 1, in_plural) else { break };
         cases.push((selector, &rest_trimmed[open + 1..close]));
         rest = &rest_trimmed[close + 1..];
     }
@@ -302,6 +329,7 @@ enum Rules {
     OneOther,
     ZeroOne,
     Slavic,
+    SerboCroatian,
     Polish,
     Czech,
     Lithuanian,
@@ -335,7 +363,8 @@ fn rules(locale: &str) -> Rules {
         "cs" | "sk" => Rules::Czech,
         "sl" => Rules::Slovenian,
         "ro" => Rules::Romanian,
-        "ru" | "uk" | "be" | "sr" | "hr" => Rules::Slavic,
+        "ru" | "uk" | "be" => Rules::Slavic,
+        "sr" | "hr" => Rules::SerboCroatian,
         "fil" => Rules::Filipino,
 
         // one for 0 and 1.
@@ -378,6 +407,15 @@ pub(crate) fn plural_category(locale: &str, number: f64) -> &'static str {
                 "few"
             } else {
                 "many"
+            }
+        }
+        Rules::SerboCroatian => {
+            if n10 == 1 && n100 != 11 {
+                "one"
+            } else if (2..=4).contains(&n10) && !(12..=14).contains(&n100) {
+                "few"
+            } else {
+                "other"
             }
         }
         Rules::Polish => {
@@ -477,7 +515,7 @@ pub(crate) fn plural_category(locale: &str, number: f64) -> &'static str {
                 "one"
             } else if n == 2 {
                 "two"
-            } else if n != 0 && n10 == 0 {
+            } else if n > 10 && n10 == 0 {
                 "many"
             } else {
                 "other"
@@ -491,7 +529,7 @@ pub(crate) fn plural_category(locale: &str, number: f64) -> &'static str {
             }
         }
         Rules::Filipino => {
-            if (1..=3).contains(&n) {
+            if n == 1 || n == 2 || n == 3 || (n10 != 4 && n10 != 6 && n10 != 9) {
                 "one"
             } else {
                 "other"
