@@ -13,8 +13,10 @@ use super::{CostumeFont, Font, RunMetrics, TextStyle, Weight};
 
 #[wasm_bindgen::prelude::wasm_bindgen]
 extern "C" {
+    type CanvasDirectionExt;
+
     #[wasm_bindgen(method, setter = direction)]
-    fn set_canvas_direction(this: &CanvasRenderingContext2d, value: &str);
+    fn set_direction(this: &CanvasDirectionExt, value: &str);
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -114,7 +116,7 @@ impl Canvas {
         let ctx = element
             .get_context_with_context_options("2d", &attributes)
             .ok()??
-            .dyn_into()
+            .dyn_into::<CanvasRenderingContext2d>()
             .ok()?;
         ctx.set_text_align("left");
         ctx.set_text_baseline("alphabetic");
@@ -136,7 +138,9 @@ impl Canvas {
 
     fn set_direction(&mut self, rtl: bool) {
         if self.last_rtl != Some(rtl) {
-            set_canvas_direction(&self.ctx, if rtl { "rtl" } else { "ltr" });
+            self.ctx
+                .unchecked_ref::<CanvasDirectionExt>()
+                .set_direction(if rtl { "rtl" } else { "ltr" });
             self.ctx.set_text_align("left");
             self.last_rtl = Some(rtl);
         }
@@ -453,7 +457,7 @@ fn rasterize(
             canvas.last_rtl = None;
         }
         canvas.set_font(style);
-        canvas.set_direction(key.rtl);
+        canvas.set_direction(key.run.rtl);
         let ctx = &canvas.ctx;
         ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0).ok()?;
         ctx.clear_rect(0.0, 0.0, width as f64, height as f64);
