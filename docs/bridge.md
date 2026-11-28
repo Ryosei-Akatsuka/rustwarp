@@ -23,24 +23,27 @@ The stage is a WebGL canvas below egui's transparent canvas. Monitor and questio
 
 ## Typed commands
 
+The tables link the Rust module that sends each command. Line numbers move as the crates change, so search for the
+command name inside the linked file rather than relying on a line anchor.
+
 | Method | Caller | Arguments | Host status |
 | --- | --- | --- | --- |
-| `greenFlag` | [rw-gui/src/stage_header/controls.rs:63](../crates/rw-gui/src/stage_header/controls.rs#L63) | None | Starts the project. |
-| `stopAll` | [rw-gui/src/stage_header/controls.rs:91](../crates/rw-gui/src/stage_header/controls.rs#L91) | None | Stops scripts and releases stage input. |
-| `saveProject` | [rw-gui/src/menu_bar.rs:223](../crates/rw-gui/src/menu_bar.rs#L223) | None | Downloads an SB3 and emits `projectSaved`. |
-| `setEditingTarget` | [rw-gui/src/target_pane/sprite_list.rs:179](../crates/rw-gui/src/target_pane/sprite_list.rs#L179), [rw-gui/src/target_pane/stage_selector.rs:187](../crates/rw-gui/src/target_pane/stage_selector.rs#L187) | `id` | Selects a VM target. |
-| `loadProject` | [rw-gui/src/menu_bar/file_load.rs:3](../crates/rw-gui/src/menu_bar/file_load.rs#L3), [rw-gui/src/menu_bar.rs:214](../crates/rw-gui/src/menu_bar.rs#L214) | `bytes` | Loads an SB3 and emits project metadata. |
+| `greenFlag` | [rw-gui/src/stage_header/controls.rs](../crates/rw-gui/src/stage_header/controls.rs) | None | Starts the project. |
+| `stopAll` | [rw-gui/src/stage_header/controls.rs](../crates/rw-gui/src/stage_header/controls.rs) | None | Stops scripts and releases stage input. |
+| `saveProject` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | None | Downloads an SB3 and emits `projectSaved`. |
+| `setEditingTarget` | [rw-gui/src/target_pane/sprite_list.rs](../crates/rw-gui/src/target_pane/sprite_list.rs), [rw-gui/src/target_pane/stage_selector.rs](../crates/rw-gui/src/target_pane/stage_selector.rs) | `id` | Selects a VM target. |
+| `loadProject` | [rw-gui/src/menu_bar/file_load.rs](../crates/rw-gui/src/menu_bar/file_load.rs), [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | `bytes` | Loads an SB3 and emits project metadata. |
 | `loadProjectUrl` | Public bridge method | `url`, a CORS-readable project URL | Loads a URL. |
 | `loadProjectId` | Public bridge method | `id`, a string with an optional `?token=…` suffix | Loads a Scratch project and retains its ID. |
-| `setTurboMode` | [rw-gui/src/menu_bar.rs:642](../crates/rw-gui/src/menu_bar.rs#L642), [rw-gui/src/stage_header/controls.rs:59](../crates/rw-gui/src/stage_header/controls.rs#L59) | `enabled` | Updates VM turbo mode. |
-| `setFramerate` | [rw-gui/src/menu_bar.rs:647](../crates/rw-gui/src/menu_bar.rs#L647), [rw-gui/src/modals/settings.rs:270](../crates/rw-gui/src/modals/settings.rs#L270) | `fps` | Updates the VM framerate. |
-| `setInterpolation` | [rw-gui/src/modals/settings.rs:276](../crates/rw-gui/src/modals/settings.rs#L276) | `enabled` | Updates VM interpolation. |
-| `setHighQualityPen` | [rw-gui/src/modals/settings.rs:280](../crates/rw-gui/src/modals/settings.rs#L280) | `enabled` | Updates the renderer. |
-| `setStageSize` | [rw-gui/src/modals/settings.rs:664](../crates/rw-gui/src/modals/settings.rs#L664) | `width`, `height`, in Scratch stage coordinates | Updates the renderer and the VM. |
-| `blockEvent` | [rw-blocks/src/lib.rs:796](../crates/rw-blocks/src/lib.rs#L796) | `json`, a serialized Blockly event | Routes the event to the requested VM listener. |
-| `getToolbox` | [rw-blocks/src/lib.rs:455](../crates/rw-blocks/src/lib.rs#L455) | `target`, optional target ID | Emits `toolboxUpdate`. |
-| `getCostumeAsset` | [rw-paint/src/editor.rs:434](../crates/rw-paint/src/editor.rs#L434) | `target`, `index` | Emits `costumeAsset`. |
-| `getCostumeThumbnail` | [rw-gui/src/target_pane/thumbnails.rs:72](../crates/rw-gui/src/target_pane/thumbnails.rs#L72) | `target`, `index` | Emits a PNG decoded from the costume asset. |
+| `setTurboMode` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs), [rw-gui/src/stage_header/controls.rs](../crates/rw-gui/src/stage_header/controls.rs) | `enabled` | Updates VM turbo mode. |
+| `setFramerate` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs), [rw-gui/src/modals/settings.rs](../crates/rw-gui/src/modals/settings.rs) | `fps` | Updates the VM framerate. |
+| `setInterpolation` | [rw-gui/src/modals/settings.rs](../crates/rw-gui/src/modals/settings.rs) | `enabled` | Updates VM interpolation. |
+| `setHighQualityPen` | [rw-gui/src/modals/settings.rs](../crates/rw-gui/src/modals/settings.rs) | `enabled` | Updates the renderer. |
+| `setStageSize` | [rw-gui/src/modals/settings.rs](../crates/rw-gui/src/modals/settings.rs) | `width`, `height`, in Scratch stage coordinates | Updates the renderer and the VM. |
+| `blockEvent` | [rw-blocks/src/lib.rs](../crates/rw-blocks/src/lib.rs) | `json`, a serialized Blockly event | Routes the event to the requested VM listener. |
+| `getToolbox` | [rw-blocks/src/lib.rs](../crates/rw-blocks/src/lib.rs) | `target`, optional target ID | Emits `toolboxUpdate`. |
+| `getCostumeAsset` | [rw-paint/src/editor.rs](../crates/rw-paint/src/editor.rs) | `target`, `index` | Emits `costumeAsset`. |
+| `getCostumeThumbnail` | [rw-gui/src/target_pane/thumbnails.rs](../crates/rw-gui/src/target_pane/thumbnails.rs) | `target`, `index` | Emits a PNG decoded from the costume asset. |
 | `getSoundSamples` | Public bridge method | `target`, `index` | Emits deinterleaved `soundSamples`. |
 
 A Blockly event uses the normal `toJson()` fields. Include the serialized block XML as `xml` for a create event. The host parses it as XML and passes the DOM element to the VM. The optional `listener` field accepts `workspace` (default), `flyout` (also updates monitor blocks), `variable` (the stage variable map), or `monitor`. A move needs `blockId`, `newParentId` and `newInputName` when attaching to an input. For a top-level position, `newCoordinate` accepts either the Blockly `"x, y"` string or an object with numeric `x` and `y`.
@@ -53,33 +56,33 @@ Send `{"type":"raw","method":"…","args_json":"…"}`. Serialize positional arg
 
 | Method | Caller | Arguments | Host status |
 | --- | --- | --- | --- |
-| `tw.newProject` | [rw-gui/src/menu_bar.rs:631](../crates/rw-gui/src/menu_bar.rs#L631) | `[]` | Loads the bundled project. |
-| `tw.openPackager` | [rw-gui/src/menu_bar.rs:634](../crates/rw-gui/src/menu_bar.rs#L634) | `[]` | Opens the Packager and transfers the SB3 with the P4 handshake. |
-| `tw.openProjectPage` | [rw-gui/src/menu_bar.rs:808](../crates/rw-gui/src/menu_bar.rs#L808) | `[]` | Opens the source Scratch project page when a project ID exists. |
-| `tw.restoreDeleted` | [rw-gui/src/menu_bar.rs:639](../crates/rw-gui/src/menu_bar.rs#L639) | `[]` | Runs the latest VM sprite, costume, or sound undo callback. |
-| `tw.changeUsername` | [rw-gui/src/menu_bar.rs:204](../crates/rw-gui/src/menu_bar.rs#L204) | `[username]` | Sets VM user data and persists `tw:username`. |
-| `tw.toggleCloudVariables` | [rw-gui/src/menu_bar.rs:656](../crates/rw-gui/src/menu_bar.rs#L656) | `[]` | Changes the preference. VM cloud values stay local without a provider. |
-| `tw.setProjectTitle` | [rw-gui/src/menu_bar.rs:768](../crates/rw-gui/src/menu_bar.rs#L768) | `[title]` | Sets the title used by exports and restore points. |
-| `tw.setLocale` | [rw-gui/src/menu_bar.rs:665](../crates/rw-gui/src/menu_bar.rs#L665) | `[locale]` | Updates VM locale. |
-| `openURL` | [rw-gui/src/modals/library.rs:252](../crates/rw-gui/src/modals/library.rs#L252), [rw-gui/src/modals/settings.rs:511](../crates/rw-gui/src/modals/settings.rs#L511), [rw-gui/src/modals/dialogs.rs:562](../crates/rw-gui/src/modals/dialogs.rs#L562) | `[url]`, HTTP or HTTPS | Opens a new tab. |
-| `restorePoints.list` | [rw-gui/src/menu_bar.rs:637](../crates/rw-gui/src/menu_bar.rs#L637) | `[]` | Emits `restorePointsUpdated`. |
-| `restorePoints.create` | [rw-gui/src/modals/dialogs.rs:439](../crates/rw-gui/src/modals/dialogs.rs#L439) | `[]` | Creates a manual restore point and reloads the list. |
-| `restorePoints.load` | [rw-gui/src/modals/dialogs.rs:441](../crates/rw-gui/src/modals/dialogs.rs#L441) | `[id]` | Loads an SB3 reconstructed from the restore point. |
-| `restorePoints.export` | [rw-gui/src/modals/dialogs.rs:442](../crates/rw-gui/src/modals/dialogs.rs#L442) | `[id]` | Downloads the restore point as SB3. |
-| `restorePoints.delete` | [rw-gui/src/modals/dialogs.rs:443](../crates/rw-gui/src/modals/dialogs.rs#L443) | `[id]` | Deletes a point and unreferenced data. |
-| `restorePoints.deleteAll` | [rw-gui/src/modals/dialogs.rs:451](../crates/rw-gui/src/modals/dialogs.rs#L451) | `[]` | Clears all restore point stores. |
-| `restorePoints.setInterval` | [rw-gui/src/modals/dialogs.rs:436](../crates/rw-gui/src/modals/dialogs.rs#L436) | `[minutes]`, with `0` for never | Persists and reschedules automatic restore points. |
-| `setFramerate` | [rw-gui/src/modals/settings.rs:85](../crates/rw-gui/src/modals/settings.rs#L85) | `[fps]`, including fractional values | Updates the VM framerate. |
-| `setCompilerOptions` | [rw-gui/src/modals/settings.rs:286](../crates/rw-gui/src/modals/settings.rs#L286) | `[{enabled?, warpTimer?}]` | Merges compiler options. |
-| `setRuntimeOptions` | [rw-gui/src/modals/settings.rs:299](../crates/rw-gui/src/modals/settings.rs#L299) | `[{fencing?, miscLimits?, maxClones?}]`, with `null` for unlimited clones | Merges runtime options. |
-| `storeProjectOptions` | [rw-gui/src/modals/settings.rs:716](../crates/rw-gui/src/modals/settings.rs#L716) | `[]` | Stores settings in the project. |
-| `loadExtensionURL` | [rw-blocks/src/widgets.rs:1484](../crates/rw-blocks/src/widgets.rs#L1484) | `[built-in ID or URL]` | Loads an extension. |
-| `extensionManager.loadExtensionURL` | [rw-gui/src/modals/custom_extension.rs:303](../crates/rw-gui/src/modals/custom_extension.rs#L303), [rw-gui/src/modals/library.rs:1026](../crates/rw-gui/src/modals/library.rs#L1026) | `[built-in ID or URL]` | Loads an extension. |
-| `setExtensionUnsandboxed` | [rw-gui/src/modals/custom_extension.rs:297](../crates/rw-gui/src/modals/custom_extension.rs#L297) | `[data URL, ...]` | Allows explicitly trusted inline and file extensions to run unsandboxed. |
-| `procedures.enableReturn` | [rw-gui/src/modals/library.rs:1020](../crates/rw-gui/src/modals/library.rs#L1020) | `[]` | Emits `procedureReturnsEnabled` for the My Blocks flyout. |
-| `handleExtensionButtonPress` | [rw-blocks/src/input.rs:463](../crates/rw-blocks/src/input.rs#L463) | `[callback key]` | Invokes the VM extension callback. |
-| `playNote` | [rw-blocks/src/widgets.rs:1004](../crates/rw-blocks/src/widgets.rs#L1004) | `[midiNote, extensionId?]`, default extension `music` | Auditions through the VM extension’s `PLAY_NOTE` handler. |
-| `stageEyedropper.start` | [rw-blocks/src/widgets.rs:1022](../crates/rw-blocks/src/widgets.rs#L1022) | `[]` | Enables pointer sampling and selection. |
+| `tw.newProject` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | `[]` | Loads the bundled project. |
+| `tw.openPackager` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | `[]` | Opens the Packager and transfers the SB3 with the P4 handshake. |
+| `tw.openProjectPage` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | `[]` | Opens the source Scratch project page when a project ID exists. |
+| `tw.restoreDeleted` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | `[]` | Runs the latest VM sprite, costume, or sound undo callback. |
+| `tw.changeUsername` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | `[username]` | Sets VM user data and persists `tw:username`. |
+| `tw.toggleCloudVariables` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | `[]` | Changes the preference. VM cloud values stay local without a provider. |
+| `tw.setProjectTitle` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | `[title]` | Sets the title used by exports and restore points. |
+| `tw.setLocale` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | `[locale]` | Updates VM locale. |
+| `openURL` | [rw-gui/src/modals/library.rs](../crates/rw-gui/src/modals/library.rs), [rw-gui/src/modals/settings.rs](../crates/rw-gui/src/modals/settings.rs), [rw-gui/src/modals/dialogs.rs](../crates/rw-gui/src/modals/dialogs.rs) | `[url]`, HTTP or HTTPS | Opens a new tab. |
+| `restorePoints.list` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | `[]` | Emits `restorePointsUpdated`. |
+| `restorePoints.create` | [rw-gui/src/modals/dialogs.rs](../crates/rw-gui/src/modals/dialogs.rs) | `[]` | Creates a manual restore point and reloads the list. |
+| `restorePoints.load` | [rw-gui/src/modals/dialogs.rs](../crates/rw-gui/src/modals/dialogs.rs) | `[id]` | Loads an SB3 reconstructed from the restore point. |
+| `restorePoints.export` | [rw-gui/src/modals/dialogs.rs](../crates/rw-gui/src/modals/dialogs.rs) | `[id]` | Downloads the restore point as SB3. |
+| `restorePoints.delete` | [rw-gui/src/modals/dialogs.rs](../crates/rw-gui/src/modals/dialogs.rs) | `[id]` | Deletes a point and unreferenced data. |
+| `restorePoints.deleteAll` | [rw-gui/src/modals/dialogs.rs](../crates/rw-gui/src/modals/dialogs.rs) | `[]` | Clears all restore point stores. |
+| `restorePoints.setInterval` | [rw-gui/src/modals/dialogs.rs](../crates/rw-gui/src/modals/dialogs.rs) | `[minutes]`, with `0` for never | Persists and reschedules automatic restore points. |
+| `setFramerate` | [rw-gui/src/modals/settings.rs](../crates/rw-gui/src/modals/settings.rs) | `[fps]`, including fractional values | Updates the VM framerate. |
+| `setCompilerOptions` | [rw-gui/src/modals/settings.rs](../crates/rw-gui/src/modals/settings.rs) | `[{enabled?, warpTimer?}]` | Merges compiler options. |
+| `setRuntimeOptions` | [rw-gui/src/modals/settings.rs](../crates/rw-gui/src/modals/settings.rs) | `[{fencing?, miscLimits?, maxClones?}]`, with `null` for unlimited clones | Merges runtime options. |
+| `storeProjectOptions` | [rw-gui/src/modals/settings.rs](../crates/rw-gui/src/modals/settings.rs) | `[]` | Stores settings in the project. |
+| `loadExtensionURL` | [rw-blocks/src/widgets.rs](../crates/rw-blocks/src/widgets.rs) | `[built-in ID or URL]` | Loads an extension. |
+| `extensionManager.loadExtensionURL` | [rw-gui/src/modals/custom_extension.rs](../crates/rw-gui/src/modals/custom_extension.rs), [rw-gui/src/modals/library.rs](../crates/rw-gui/src/modals/library.rs) | `[built-in ID or URL]` | Loads an extension. |
+| `setExtensionUnsandboxed` | [rw-gui/src/modals/custom_extension.rs](../crates/rw-gui/src/modals/custom_extension.rs) | `[data URL, ...]` | Allows explicitly trusted inline and file extensions to run unsandboxed. |
+| `procedures.enableReturn` | [rw-gui/src/modals/library.rs](../crates/rw-gui/src/modals/library.rs) | `[]` | Emits `procedureReturnsEnabled` for the My Blocks flyout. |
+| `handleExtensionButtonPress` | [rw-blocks/src/input.rs](../crates/rw-blocks/src/input.rs) | `[callback key]` | Invokes the VM extension callback. |
+| `playNote` | [rw-blocks/src/widgets.rs](../crates/rw-blocks/src/widgets.rs) | `[midiNote, extensionId?]`, default extension `music` | Auditions through the VM extension’s `PLAY_NOTE` handler. |
+| `stageEyedropper.start` | [rw-blocks/src/widgets.rs](../crates/rw-blocks/src/widgets.rs) | `[]` | Enables pointer sampling and selection. |
 | `stageEyedropper.sample` | Public bridge method | `[x, y]` in viewport CSS pixels | Emits the color and a 40×40 RGBA loupe image. |
 | `stageEyedropper.cancel` | Public bridge method | `[]` | Ends sampling. |
 
@@ -87,50 +90,50 @@ Send `{"type":"raw","method":"…","args_json":"…"}`. Serialize positional arg
 
 | Method | Caller | Arguments | Host status |
 | --- | --- | --- | --- |
-| `postSpriteInfo` | [rw-gui/src/target_pane/sprite_info.rs:223](../crates/rw-gui/src/target_pane/sprite_info.rs#L223) | `[properties]` | Posts position, size, direction, visibility, draggable, rotation style, or costume data. |
-| `renameSprite` | [rw-gui/src/target_pane/sprite_info.rs:133](../crates/rw-gui/src/target_pane/sprite_info.rs#L133) | `[id, name]` | Renames a sprite. |
-| `duplicateSprite` | [rw-gui/src/target_pane/sprite_list.rs:120](../crates/rw-gui/src/target_pane/sprite_list.rs#L120) | `[id]` | Duplicates a sprite. |
-| `deleteSprite` | [rw-gui/src/target_pane/sprite_list.rs:98](../crates/rw-gui/src/target_pane/sprite_list.rs#L98) | `[id]` | Deletes a sprite and records its undo callback. |
-| `reorderTarget` | [rw-gui/src/target_pane/sprite_list.rs:168](../crates/rw-gui/src/target_pane/sprite_list.rs#L168) | `[from, to]`, including stage index 0 | Reorders targets. |
-| `exportSprite` | [rw-gui/src/target_pane/sprite_list.rs:129](../crates/rw-gui/src/target_pane/sprite_list.rs#L129) | `[id]` | Downloads the VM’s `.sprite3` archive. |
-| `addSprite` | [rw-gui/src/modals/library.rs:1041](../crates/rw-gui/src/modals/library.rs#L1041) | `[sprite JSON object, JSON string, or sprite3 bytes]` | Imports a sprite. |
-| `addCostumeFromLibrary` | [rw-gui/src/modals/library.rs:1056](../crates/rw-gui/src/modals/library.rs#L1056) | `[md5ext, costume]` | Loads a library costume using the VM library import path. |
-| `addBackdrop` | [rw-gui/src/modals/library.rs:1075](../crates/rw-gui/src/modals/library.rs#L1075) | `[md5ext, costume]` | Adds a stage backdrop. |
-| `setCostume` | [rw-gui/src/asset_list.rs:339](../crates/rw-gui/src/asset_list.rs#L339) | `[index, target?]` | Sets the current costume. |
-| `renameCostume` | [rw-paint/src/editor.rs:347](../crates/rw-paint/src/editor.rs#L347) | `[index, name, target?]` | Renames the costume. |
-| `reorderCostume` | [rw-gui/src/asset_list.rs:269](../crates/rw-gui/src/asset_list.rs#L269) | `[target, from, to]` | Reorders costumes. |
-| `reorderSound` | [rw-gui/src/asset_list.rs:270](../crates/rw-gui/src/asset_list.rs#L270) | `[target, from, to]` | Reorders sounds. |
-| `duplicateCostume` | [rw-gui/src/asset_list.rs:379](../crates/rw-gui/src/asset_list.rs#L379) | `[index, target?]` | Duplicates a costume. |
-| `duplicateSound` | [rw-gui/src/asset_list.rs:380](../crates/rw-gui/src/asset_list.rs#L380) | `[index, target?]` | Duplicates a sound. |
-| `deleteCostume` | [rw-gui/src/asset_list.rs:332](../crates/rw-gui/src/asset_list.rs#L332) | `[index, target?]` | Deletes a costume and records its undo callback. |
-| `deleteSound` | [rw-gui/src/asset_list.rs:333](../crates/rw-gui/src/asset_list.rs#L333) | `[index, target?]` | Deletes a sound and records its undo callback. |
-| `exportCostume` | [rw-gui/src/asset_list.rs:379](../crates/rw-gui/src/asset_list.rs#L379) | `[index, target?]` | Downloads the native costume file. |
-| `exportSound` | [rw-gui/src/asset_list.rs:380](../crates/rw-gui/src/asset_list.rs#L380) | `[index, target?]` | Downloads the native sound file. |
-| `updateSvg` | [rw-paint/src/editor.rs:535](../crates/rw-paint/src/editor.rs#L535) | `[index, svg, centerX, centerY, target?]` | Updates the costume and its saved asset. |
-| `updateBitmap` | [rw-paint/src/editor.rs:544](../crates/rw-paint/src/editor.rs#L544) | `[index, PNG data URL or {width,height,data}, centerX, centerY, resolution, target?]` | Updates the costume and waits for encoded PNG bytes. |
-| `getSoundBuffer` | [rw-sound/src/editor/mod.rs:379](../crates/rw-sound/src/editor/mod.rs#L379) | `[index, target?]` | Emits `soundData` with channel 0 PCM and asset metadata. |
-| `updateSoundBuffer` | [rw-sound/src/editor/mod.rs:1558](../crates/rw-sound/src/editor/mod.rs#L1558) | `[index, {sampleRate, channels}, target?]` or `{index, samples, sampleRate}` | Replaces the sound buffer and encodes WAV. |
-| `playSoundPreview` | [rw-gui/src/modals/library.rs:160](../crates/rw-gui/src/modals/library.rs#L160) | `[md5ext]` | Decodes through scratch-audio and plays through the shared audio context. |
-| `stopSoundPreview` | [rw-gui/src/modals/library.rs:122](../crates/rw-gui/src/modals/library.rs#L122) | `[]` | Stops playback and discards any in-flight preview. |
-| `addSound` | [rw-gui/src/modals/library.rs:1097](../crates/rw-gui/src/modals/library.rs#L1097), [rw-sound/src/editor/mod.rs:1572](../crates/rw-sound/src/editor/mod.rs#L1572) | `[sound, target?]` or `{name, samples, sampleRate}` | Loads a library sound or encodes supplied PCM. |
-| `uploadSprite` | [rw-gui/src/target_pane.rs:151](../crates/rw-gui/src/target_pane.rs#L151) | `[]` | Opens the browser chooser and imports selected files. |
-| `surpriseSprite` | [rw-gui/src/target_pane.rs:156](../crates/rw-gui/src/target_pane.rs#L156) | `[]` | Adds a randomly selected library asset. |
-| `paintNewSprite` | [rw-gui/src/target_pane.rs:161](../crates/rw-gui/src/target_pane.rs#L161) | `[]` | Creates a blank SVG asset. |
-| `uploadBackdrop` | [rw-gui/src/target_pane/stage_selector.rs:159](../crates/rw-gui/src/target_pane/stage_selector.rs#L159) | `[]` | Opens the browser chooser and imports selected files. |
-| `surpriseBackdrop` | [rw-gui/src/target_pane/stage_selector.rs:164](../crates/rw-gui/src/target_pane/stage_selector.rs#L164) | `[]` | Adds a randomly selected library asset. |
-| `paintNewBackdrop` | [rw-gui/src/target_pane/stage_selector.rs:169](../crates/rw-gui/src/target_pane/stage_selector.rs#L169) | `[]` | Creates a blank SVG asset. |
-| `uploadCostume` | [rw-gui/src/asset_list.rs:450](../crates/rw-gui/src/asset_list.rs#L450) | `[]` | Opens the browser chooser and imports selected files. |
-| `surpriseCostume` | [rw-gui/src/asset_list.rs:456](../crates/rw-gui/src/asset_list.rs#L456) | `[]` | Adds a randomly selected library asset. |
-| `paintNewCostume` | [rw-gui/src/asset_list.rs:462](../crates/rw-gui/src/asset_list.rs#L462) | `[]` | Creates a blank SVG asset. |
-| `uploadSound` | [rw-gui/src/asset_list.rs:480](../crates/rw-gui/src/asset_list.rs#L480) | `[]` | Opens the browser chooser and imports selected files. |
-| `surpriseSound` | [rw-gui/src/asset_list.rs:486](../crates/rw-gui/src/asset_list.rs#L486) | `[]` | Adds a randomly selected library asset. |
-| `recordSound` | [rw-gui/src/asset_list.rs:492](../crates/rw-gui/src/asset_list.rs#L492), [rw-blocks/src/widgets.rs:958](../crates/rw-blocks/src/widgets.rs#L958) | `[]` | Opens the recorder and requests microphone access. |
-| `soundRecorder.listen` | [rw-gui/src/modals/sound_recorder.rs:20](../crates/rw-gui/src/modals/sound_recorder.rs#L20) | `[]` | Requests microphone input and emits RMS levels. |
-| `soundRecorder.start` | [rw-gui/src/modals/sound_recorder.rs:60](../crates/rw-gui/src/modals/sound_recorder.rs#L60) | `[]` | Starts PCM capture after `soundRecorderReady`. |
-| `soundRecorder.stop` | [rw-gui/src/modals/sound_recorder.rs:56](../crates/rw-gui/src/modals/sound_recorder.rs#L56) | `[]` | Stops capture and emits PCM, RMS envelope, and trim suggestions. |
-| `soundRecorder.play` | [rw-gui/src/modals/sound_recorder.rs:42](../crates/rw-gui/src/modals/sound_recorder.rs#L42) | `[{trimStart?, trimEnd?}]` | Auditions the chosen part of the recording. |
-| `soundRecorder.encode` | [rw-gui/src/modals/sound_recorder.rs:46](../crates/rw-gui/src/modals/sound_recorder.rs#L46) | `[{name?, trimStart?, trimEnd?, add?}]` | Encodes trimmed WAV and optionally adds it to the original target. |
-| `soundRecorder.cancel` | [rw-gui/src/modals/sound_recorder.rs:68](../crates/rw-gui/src/modals/sound_recorder.rs#L68) | `[]` | Releases microphone and playback resources. |
+| `postSpriteInfo` | [rw-gui/src/target_pane/sprite_info.rs](../crates/rw-gui/src/target_pane/sprite_info.rs) | `[properties]` | Posts position, size, direction, visibility, draggable, rotation style, or costume data. |
+| `renameSprite` | [rw-gui/src/target_pane/sprite_info.rs](../crates/rw-gui/src/target_pane/sprite_info.rs) | `[id, name]` | Renames a sprite. |
+| `duplicateSprite` | [rw-gui/src/target_pane/sprite_list.rs](../crates/rw-gui/src/target_pane/sprite_list.rs) | `[id]` | Duplicates a sprite. |
+| `deleteSprite` | [rw-gui/src/target_pane/sprite_list.rs](../crates/rw-gui/src/target_pane/sprite_list.rs) | `[id]` | Deletes a sprite and records its undo callback. |
+| `reorderTarget` | [rw-gui/src/target_pane/sprite_list.rs](../crates/rw-gui/src/target_pane/sprite_list.rs) | `[from, to]`, including stage index 0 | Reorders targets. |
+| `exportSprite` | [rw-gui/src/target_pane/sprite_list.rs](../crates/rw-gui/src/target_pane/sprite_list.rs) | `[id]` | Downloads the VM’s `.sprite3` archive. |
+| `addSprite` | [rw-gui/src/modals/library.rs](../crates/rw-gui/src/modals/library.rs) | `[sprite JSON object, JSON string, or sprite3 bytes]` | Imports a sprite. |
+| `addCostumeFromLibrary` | [rw-gui/src/modals/library.rs](../crates/rw-gui/src/modals/library.rs) | `[md5ext, costume]` | Loads a library costume using the VM library import path. |
+| `addBackdrop` | [rw-gui/src/modals/library.rs](../crates/rw-gui/src/modals/library.rs) | `[md5ext, costume]` | Adds a stage backdrop. |
+| `setCostume` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | `[index, target?]` | Sets the current costume. |
+| `renameCostume` | [rw-paint/src/editor.rs](../crates/rw-paint/src/editor.rs) | `[index, name, target?]` | Renames the costume. |
+| `reorderCostume` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | `[target, from, to]` | Reorders costumes. |
+| `reorderSound` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | `[target, from, to]` | Reorders sounds. |
+| `duplicateCostume` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | `[index, target?]` | Duplicates a costume. |
+| `duplicateSound` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | `[index, target?]` | Duplicates a sound. |
+| `deleteCostume` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | `[index, target?]` | Deletes a costume and records its undo callback. |
+| `deleteSound` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | `[index, target?]` | Deletes a sound and records its undo callback. |
+| `exportCostume` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | `[index, target?]` | Downloads the native costume file. |
+| `exportSound` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | `[index, target?]` | Downloads the native sound file. |
+| `updateSvg` | [rw-paint/src/editor.rs](../crates/rw-paint/src/editor.rs) | `[index, svg, centerX, centerY, target?]` | Updates the costume and its saved asset. |
+| `updateBitmap` | [rw-paint/src/editor.rs](../crates/rw-paint/src/editor.rs) | `[index, PNG data URL or {width,height,data}, centerX, centerY, resolution, target?]` | Updates the costume and waits for encoded PNG bytes. |
+| `getSoundBuffer` | [rw-sound/src/editor/mod.rs](../crates/rw-sound/src/editor/mod.rs) | `[index, target?]` | Emits `soundData` with channel 0 PCM and asset metadata. |
+| `updateSoundBuffer` | [rw-sound/src/editor/mod.rs](../crates/rw-sound/src/editor/mod.rs) | `[index, {sampleRate, channels}, target?]` or `{index, samples, sampleRate}` | Replaces the sound buffer and encodes WAV. |
+| `playSoundPreview` | [rw-gui/src/modals/library.rs](../crates/rw-gui/src/modals/library.rs) | `[md5ext]` | Decodes through scratch-audio and plays through the shared audio context. |
+| `stopSoundPreview` | [rw-gui/src/modals/library.rs](../crates/rw-gui/src/modals/library.rs) | `[]` | Stops playback and discards any in-flight preview. |
+| `addSound` | [rw-gui/src/modals/library.rs](../crates/rw-gui/src/modals/library.rs), [rw-sound/src/editor/mod.rs](../crates/rw-sound/src/editor/mod.rs) | `[sound, target?]` or `{name, samples, sampleRate}` | Loads a library sound or encodes supplied PCM. |
+| `uploadSprite` | [rw-gui/src/target_pane.rs](../crates/rw-gui/src/target_pane.rs) | `[]` | Opens the browser chooser and imports selected files. |
+| `surpriseSprite` | [rw-gui/src/target_pane.rs](../crates/rw-gui/src/target_pane.rs) | `[]` | Adds a randomly selected library asset. |
+| `paintNewSprite` | [rw-gui/src/target_pane.rs](../crates/rw-gui/src/target_pane.rs) | `[]` | Creates a blank SVG asset. |
+| `uploadBackdrop` | [rw-gui/src/target_pane/stage_selector.rs](../crates/rw-gui/src/target_pane/stage_selector.rs) | `[]` | Opens the browser chooser and imports selected files. |
+| `surpriseBackdrop` | [rw-gui/src/target_pane/stage_selector.rs](../crates/rw-gui/src/target_pane/stage_selector.rs) | `[]` | Adds a randomly selected library asset. |
+| `paintNewBackdrop` | [rw-gui/src/target_pane/stage_selector.rs](../crates/rw-gui/src/target_pane/stage_selector.rs) | `[]` | Creates a blank SVG asset. |
+| `uploadCostume` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | `[]` | Opens the browser chooser and imports selected files. |
+| `surpriseCostume` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | `[]` | Adds a randomly selected library asset. |
+| `paintNewCostume` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | `[]` | Creates a blank SVG asset. |
+| `uploadSound` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | `[]` | Opens the browser chooser and imports selected files. |
+| `surpriseSound` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | `[]` | Adds a randomly selected library asset. |
+| `recordSound` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs), [rw-blocks/src/widgets.rs](../crates/rw-blocks/src/widgets.rs) | `[]` | Opens the recorder and requests microphone access. |
+| `soundRecorder.listen` | [rw-gui/src/modals/sound_recorder.rs](../crates/rw-gui/src/modals/sound_recorder.rs) | `[]` | Requests microphone input and emits RMS levels. |
+| `soundRecorder.start` | [rw-gui/src/modals/sound_recorder.rs](../crates/rw-gui/src/modals/sound_recorder.rs) | `[]` | Starts PCM capture after `soundRecorderReady`. |
+| `soundRecorder.stop` | [rw-gui/src/modals/sound_recorder.rs](../crates/rw-gui/src/modals/sound_recorder.rs) | `[]` | Stops capture and emits PCM, RMS envelope, and trim suggestions. |
+| `soundRecorder.play` | [rw-gui/src/modals/sound_recorder.rs](../crates/rw-gui/src/modals/sound_recorder.rs) | `[{trimStart?, trimEnd?}]` | Auditions the chosen part of the recording. |
+| `soundRecorder.encode` | [rw-gui/src/modals/sound_recorder.rs](../crates/rw-gui/src/modals/sound_recorder.rs) | `[{name?, trimStart?, trimEnd?, add?}]` | Encodes trimmed WAV and optionally adds it to the original target. |
+| `soundRecorder.cancel` | [rw-gui/src/modals/sound_recorder.rs](../crates/rw-gui/src/modals/sound_recorder.rs) | `[]` | Releases microphone and playback resources. |
 
 Costume descriptors use `name`, `dataFormat`, `bitmapResolution`, `rotationCenterX`, and `rotationCenterY`. Supply `bytes` in the descriptor for a local asset. Sound descriptors use `name`, `md5` or `md5ext`, and optionally `dataFormat`, `rate`, and `sampleCount`. A local sound can supply `bytes` and `dataFormat`, or PCM with `sampleRate` and `samples` or `channels`. Recording trim bounds are fractions from zero to one.
 
@@ -163,19 +166,19 @@ Costume descriptors use `name`, `dataFormat`, `bitmapResolution`, `rotationCente
 
 | Method | Caller | Arguments | Host status |
 | --- | --- | --- | --- |
-| `tw.openAddons` | [rw-gui/src/menu_bar.rs:387](../crates/rw-gui/src/menu_bar.rs#L387) | Local UI action | Opens the Rust addon settings page. |
-| `tw.openAddonSettings` | [rw-gui/src/menu_bar.rs:658](../crates/rw-gui/src/menu_bar.rs#L658) | Local UI action | Opens addon settings with the requested addon selected for search. |
-| `tw.openAdvancedSettings` | [rw-gui/src/menu_bar.rs:657](../crates/rw-gui/src/menu_bar.rs#L657) | Local UI action | Opens `ModalKind::Settings`. |
-| `tw.openRestorePoints` | [rw-gui/src/menu_bar.rs:635](../crates/rw-gui/src/menu_bar.rs#L635) | Local UI action | Opens the Rust dialog and requests `restorePoints.list`. |
-| `tw.setGuiTheme` | [rw-gui/src/menu_bar.rs:667](../crates/rw-gui/src/menu_bar.rs#L667) | Local UI action | Updates the Rust theme preference. |
-| `tw.setBlocksTheme` | [rw-gui/src/menu_bar.rs:668](../crates/rw-gui/src/menu_bar.rs#L668) | Local UI action | Updates the block palette preference. |
-| `tw.setAccent` | [rw-gui/src/menu_bar.rs:669](../crates/rw-gui/src/menu_bar.rs#L669) | Local UI action | Updates the Rust accent preference. |
-| `openSpriteLibrary` | [rw-gui/src/target_pane.rs:146](../crates/rw-gui/src/target_pane.rs#L146) | Local UI action | Opens the Rust sprite library. |
-| `openBackdropLibrary` | [rw-gui/src/target_pane/stage_selector.rs:154](../crates/rw-gui/src/target_pane/stage_selector.rs#L154), [rw-gui/src/asset_list.rs:438](../crates/rw-gui/src/asset_list.rs#L438) | Local UI action | Opens the Rust backdrop library. |
-| `openCostumeLibrary` | [rw-gui/src/asset_list.rs:468](../crates/rw-gui/src/asset_list.rs#L468) | Local UI action | Opens the Rust costume library. |
-| `openSoundLibrary` | [rw-gui/src/asset_list.rs:498](../crates/rw-gui/src/asset_list.rs#L498) | Local UI action | Opens the Rust sound library. |
+| `tw.openAddons` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | Local UI action | Opens the Rust addon settings page. |
+| `tw.openAddonSettings` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | Local UI action | Opens addon settings with the requested addon selected for search. |
+| `tw.openAdvancedSettings` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | Local UI action | Opens `ModalKind::Settings`. |
+| `tw.openRestorePoints` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | Local UI action | Opens the Rust dialog and requests `restorePoints.list`. |
+| `tw.setGuiTheme` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | Local UI action | Updates the Rust theme preference. |
+| `tw.setBlocksTheme` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | Local UI action | Updates the block palette preference. |
+| `tw.setAccent` | [rw-gui/src/menu_bar.rs](../crates/rw-gui/src/menu_bar.rs) | Local UI action | Updates the Rust accent preference. |
+| `openSpriteLibrary` | [rw-gui/src/target_pane.rs](../crates/rw-gui/src/target_pane.rs) | Local UI action | Opens the Rust sprite library. |
+| `openBackdropLibrary` | [rw-gui/src/target_pane/stage_selector.rs](../crates/rw-gui/src/target_pane/stage_selector.rs), [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | Local UI action | Opens the Rust backdrop library. |
+| `openCostumeLibrary` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | Local UI action | Opens the Rust costume library. |
+| `openSoundLibrary` | [rw-gui/src/asset_list.rs](../crates/rw-gui/src/asset_list.rs) | Local UI action | Opens the Rust sound library. |
 
-The addon runtime uses direct calls through `rustwarpHost.addons`. Its consumers include [rw-addons/src/lib.rs:182](../crates/rw-addons/src/lib.rs#L182), [rw-addons/src/blocks.rs:140](../crates/rw-addons/src/blocks.rs#L140).
+The addon runtime uses direct calls through `rustwarpHost.addons`. Its consumers include [rw-addons/src/lib.rs](../crates/rw-addons/src/lib.rs), [rw-addons/src/blocks.rs](../crates/rw-addons/src/blocks.rs).
 
 ## Events
 
