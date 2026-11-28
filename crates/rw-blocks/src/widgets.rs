@@ -5952,6 +5952,16 @@ mod tests {
         assert_eq!(button, Rect::from_min_size(pos2(0.0, 15.0), vec2(62.0, 54.0)));
         assert_eq!(fade, Rect::from_min_size(Pos2::ZERO, vec2(60.5, 15.0)));
     }
+    #[test]
+    fn css_ease_matches_the_cubic_bezier() {
+        // `cubic-bezier(0.25, 0.1, 0.25, 1)` progress at 25% / 50% / 75% of the duration.
+        assert!(css_ease(0.0).abs() < 1e-6);
+        assert!((css_ease(0.25) - 0.408511).abs() < 1e-3);
+        assert!((css_ease(0.5) - 0.802403).abs() < 1e-3);
+        assert!((css_ease(0.75) - 0.960459).abs() < 1e-3);
+        assert!((css_ease(1.0) - 1.0).abs() < 1e-6);
+    }
+
     use rw_bridge::NullRuntime;
 
     #[test]

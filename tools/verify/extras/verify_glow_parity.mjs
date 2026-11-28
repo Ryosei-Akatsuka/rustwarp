@@ -313,7 +313,16 @@ function maskDiff(pngA, pngB, rect, predicate = null) {
             const dg = Math.abs(pngA.data[i + 1] - pngB.data[i + 1]);
             const db = Math.abs(pngA.data[i + 2] - pngB.data[i + 2]);
             if (dr + dg + db <= CHANGE_THRESHOLD) continue;
-            if (predicate && !predicate(pngA.data[i], pngA.data[i + 1], pngA.data[i + 2])) continue;
+            if (
+                predicate &&
+                !predicate(
+                    pngB.data[i],
+                    pngB.data[i + 1],
+                    pngB.data[i + 2]
+                )
+            ) {
+                continue;
+            }
             count++;
             if (x < minX) minX = x;
             if (y < minY) minY = y;
@@ -459,6 +468,11 @@ async function loadIntoRustWarp(page, bytes) {
     await page.evaluate(async projectBytes => {
         if (!window.rustwarpHost || !window.vm) throw new Error('RustWarp host/VM not initialized');
         await window.rustwarpHost.send(JSON.stringify({ type: 'loadProject', bytes: projectBytes }));
+        const sprite = window.vm.runtime.targets.find(t => !t.isStage);
+        if (sprite) {
+            window.vm.setEditingTarget(sprite.id);
+            window.vm.emitWorkspaceUpdate();
+        }
         await new Promise(resolve => setTimeout(resolve, 400));
     }, Array.from(bytes));
     await waitForFrames(page, 10);
@@ -516,6 +530,12 @@ async function runHost(browser, url, isReference, bytes, shot) {
         // Park the VM in a known state.
         await page.evaluate(() => window.vm?.stopAll?.());
         await page.waitForTimeout(400);
+        if (isReference) {
+            // A workspace rebuild after the load can re-centre the scroll; pin it once more before
+            // measuring.
+            await pinReferenceView(page);
+            await page.waitForTimeout(200);
+        }
 
         const shotName = suffix => shot(`${isReference ? 'ref' : 'rw'}-${suffix}`);
         const idle = await capturePngSafe(page, { savePath: shotName('1-idle') });
