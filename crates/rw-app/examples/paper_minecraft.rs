@@ -159,6 +159,24 @@ mod desktop {
         }
     }
 
+    impl FrameStats {
+        /// JSON record for `report.json`; takes the frame metadata so `dump_frame` can keep the
+        /// stats by value for its caller.
+        fn to_json(&self, name: &str, width: u32, height: u32, png: &Path) -> Value {
+            json!({
+                "frame": name,
+                "png": png.display().to_string(),
+                "width": width,
+                "height": height,
+                "non_white_pixels": self.non_white,
+                "distinct_colors": self.distinct_colors,
+                "mean_abs_delta_from_previous": self.mean_abs_delta,
+                "changed_pixels_from_previous": self.changed_pixels,
+                "fingerprint": self.fingerprint,
+            })
+        }
+    }
+
     /// Write one RGBA stage frame as PNG and return its statistics plus the JSON record.
     fn dump_frame(
         name: &str,
@@ -169,26 +187,14 @@ mod desktop {
         out_dir: &Path,
     ) -> Result<(FrameStats, Value), String> {
         let stats = analyze(rgba, prev);
+        let record = stats.to_json(name, width, height, &out_dir.join(format!("{name}.png")));
         let path = out_dir.join(format!("{name}.png"));
         let image = image::RgbaImage::from_raw(width, height, rgba.to_vec())
             .ok_or_else(|| format!("invalid RGBA buffer for frame {name}"))?;
         image
             .save(&path)
             .map_err(|err| format!("could not write {}: {err}", path.display()))?;
-        Ok((
-            stats,
-            json!({
-                "frame": name,
-                "png": path.display().to_string(),
-                "width": width,
-                "height": height,
-                "non_white_pixels": stats.non_white,
-                "distinct_colors": stats.distinct_colors,
-                "mean_abs_delta_from_previous": stats.mean_abs_delta,
-                "changed_pixels_from_previous": stats.changed_pixels,
-                "fingerprint": stats.fingerprint,
-            }),
-        ))
+        Ok((stats, record))
     }
 
     /// Read a stage variable through V8 (`target = None` reads the Stage).
@@ -502,7 +508,7 @@ mod desktop {
         if let Some((sx, sy)) = new_game {
             let (cx, cy) = scratch_to_canvas(sx, sy);
             click_canvas(&mut rt, cx, cy, 3, 8, "new game click", &mut diagnostics)?;
-            let (w, h, rgba) = rt.render_stage_rgba();
+            let (_, _, rgba) = rt.render_stage_rgba();
             let stats = analyze(&rgba, Some(&prev));
             click_report = json!({
                 "sprite": "Stage Sprite / Spl1b-New Game",
@@ -744,7 +750,7 @@ mod desktop {
             &mut rt,
             "runtime.targets.filter(target => !target.isOriginal).length",
         );
-        report["clones"] = clones;
+        report["clones"] = clones.clone();
         report["threads"] = json!(thread_count(&mut rt));
         // A stage must still be alive and correct at the end of the run: no thread leak, no
         // renderer teardown, and the last frame must still be a real scene rather than white.
