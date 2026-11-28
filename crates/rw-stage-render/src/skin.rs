@@ -1246,10 +1246,12 @@ mod tests {
     #[test]
     fn texel_linear_interpolates_around_texel_centres_and_clamps_to_the_edge() {
         let sil = half_opaque();
-        // Texel centres are at (n + 0.5) / 4. Between texel 1 (clear) and texel 2 (opaque) the
-        // sample is half-covered.
-        let mid = sil.texel_linear([0.625, 0.5]);
+        // Texel centres are at (n + 0.5) / 4, i.e. 0.125, 0.375, 0.625, 0.875. u = 0.5 lands
+        // exactly between texel 1 (clear) and texel 2 (opaque), so the sample is half covered.
+        let mid = sil.texel_linear([0.5, 0.5]);
         assert!((120..=136).contains(&mid[3]), "alpha was {}", mid[3]);
+        // A texel centre is exact.
+        assert_eq!(sil.texel_linear([0.625, 0.5]), [200, 40, 10, 255]);
         // Fully covered interior is exact.
         assert_eq!(sil.texel_linear([0.9, 0.5]), [200, 40, 10, 255]);
         // Outside [0, 1] clamps to the edge texel, matching GL_CLAMP_TO_EDGE.
