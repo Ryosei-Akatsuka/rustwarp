@@ -20,6 +20,35 @@ if [ "$no_pixeltest" = 1 ]; then
     feature_args="--no-default-features"
 fi
 
+stage_external_assets() {
+    node -e '
+const fs = require("node:fs");
+const path = require("node:path");
+const i18nDir = path.resolve("..", "crates", "rw-i18n", "data");
+const fontsDir = path.resolve("..", "crates", "rw-paint", "assets", "fonts");
+const outI18n = path.join("dist", "static", "i18n");
+const outFonts = path.join("dist", "static", "fonts");
+fs.mkdirSync(outI18n, {recursive: true});
+fs.mkdirSync(outFonts, {recursive: true});
+for (const entry of fs.readdirSync(path.join(i18nDir, "gui"))) {
+    if (!entry.endsWith(".bin") || entry === "keys.bin" || entry === "en.bin") continue;
+    const slug = entry.slice(0, -4);
+    const gui = fs.readFileSync(path.join(i18nDir, "gui", entry));
+    const blocks = fs.readFileSync(path.join(i18nDir, "blocks", entry));
+    const addons = fs.readFileSync(path.join(i18nDir, "addons", entry));
+    const header = Buffer.alloc(12);
+    header.writeUInt32LE(gui.length, 0);
+    header.writeUInt32LE(blocks.length, 4);
+    header.writeUInt32LE(addons.length, 8);
+    fs.writeFileSync(path.join(outI18n, `${slug}.rwi18n`), Buffer.concat([header, gui, blocks, addons]));
+}
+for (const entry of fs.readdirSync(fontsDir)) {
+    if (!entry.endsWith(".ttf")) continue;
+    fs.copyFileSync(path.join(fontsDir, entry), path.join(outFonts, entry));
+}
+'
+}
+
 build() {
     profile=debug
     if [ "${1:-}" = --release ]; then
@@ -48,6 +77,7 @@ build() {
     else
         gzip -1 -c pkg/rw_app_bg.wasm > pkg/rw_app_bg.wasm.gz
     fi
+    stage_external_assets
 }
 
 case "$mode" in
