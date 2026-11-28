@@ -255,3 +255,58 @@ jobs:
           path: tools/verify/out/extras/${{ matrix.extra.id }}.json
           if-no-files-found: ignore
           retention-days: 7
+
+  verify-zoom-pixeldiff:
+    name: Verify Multi-Zoom Pixeldiff
+    needs: [build-web, build-reference]
+    if: ${{ always() && needs.build-web.result == 'success' && needs.build-reference.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verify-web-dist
+          path: web/dist
+      - name: Download Reference TurboWarp build
+        uses: actions/download-artifact@v4
+        with:
+          name: turbowarp-reference-build
+          path: tools/pixeldiff/out/scratch-gui/build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: tools/pixeldiff/package-lock.json
+      - name: Install Playwright Chromium
+        working-directory: tools/pixeldiff
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
+      - name: Run Multi-Zoom Pixeldiff verification
+        env:
+          RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
+          TURBOWARP_BUILD_DIR: ${{ github.workspace }}/tools/pixeldiff/out/scratch-gui/build
+        run: |
+          mkdir -p tools/verify/out/zoom-pixeldiff
+          node tools/verify/verify_zoom_pixeldiff.mjs \
+            --build="${RUSTWARP_BUILD_DIR}" \
+            --ref="${TURBOWARP_BUILD_DIR}" \
+            --out="tools/verify/out/zoom-pixeldiff/report.json" \
+            --shots="tools/verify/out/zoom-pixeldiff/shots"
+      - name: Append Multi-Zoom Pixeldiff summary
+        if: always()
+        run: |
+          if [ -f tools/verify/out/zoom-pixeldiff/summary.md ]; then
+            cat tools/verify/out/zoom-pixeldiff/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Upload Multi-Zoom Pixeldiff artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-zoom-pixeldiff
+          path: tools/verify/out/zoom-pixeldiff
+          if-no-files-found: ignore
+          retention-days: 7
