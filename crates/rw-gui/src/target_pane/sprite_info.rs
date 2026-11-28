@@ -18,13 +18,18 @@ use super::widgets::{
     toggle_buttons,
 };
 
+// scratch-gui components/sprite-info/sprite-info.css:6 (`padding: 0.75rem`)
 const PADDING: f32 = 12.0;
+// scratch-gui components/sprite-info/sprite-info.css:21 (`margin-bottom: 0.5rem`)
 const ROW_GAP: f32 = 8.0;
 const COMPACT_PADDING: f32 = 6.0;
 const COMPACT_ROW_GAP: f32 = 4.0;
 const CLOSE_BAR_HEIGHT: f32 = 20.0;
+// scratch-gui components/sprite-info/sprite-info.css:44-45 (`width/height: calc(2rem + 2px)`)
 const ICON_WRAPPER: f32 = 34.0;
+// scratch-gui components/forms/label.css (`margin-right: 0.5rem`)
 const LABEL_GAP: f32 = 8.0;
+// scratch-gui components/sprite-info/sprite-info.css:39 (`margin-bottom: .25rem`)
 const LABEL_ABOVE_GAP: f32 = 4.0;
 
 /// ステージの表示サイズに応じた SpriteInfo のレイアウト種別。
@@ -1196,6 +1201,48 @@ mod tests {
         assert!(
             h_ja >= 137.0,
             "ja SpriteInfo Full height must include 15px CJK label height (>=137px), got {h_ja}"
+        );
+    }
+
+    #[test]
+    fn small_stage_sprite_info_is_97px_and_hides_show_and_direction() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let target = Target {
+            id: "s1".into(),
+            name: "Sprite1".into(),
+            x: 0.0,
+            y: 0.0,
+            size: 100.0,
+            direction: 90.0,
+            visible: true,
+            ..Default::default()
+        };
+        let mut rt = rw_bridge::NullRuntime::default();
+        let mut h_small = 0.0;
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            h_small = height(&ctx, SpriteInfoSize::Small);
+            let rect = Rect::from_min_size(Pos2::new(1031.0, 283.0), Vec2::new(160.0, h_small));
+            show(ui, rect, Some(&target), &mut rt, &theme, SpriteInfoSize::Small);
+        });
+        let texts: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+
+        // padding 12*2 + row1 32 + gap 8 + row2 32 + border 1 = 97px (sprite-info.css:6,21).
+        assert_eq!(h_small, 97.0);
+        assert!(texts.iter().any(|t| t == "x"), "Small stage info must render x label");
+        assert!(texts.iter().any(|t| t == "y"), "Small stage info must render y label");
+        assert!(
+            !texts.iter().any(|t| t == "Show" || t == "Direction" || t == "Size"),
+            "Small stage info must not render Show/Size/Direction labels: {texts:?}"
         );
     }
 }
