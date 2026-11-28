@@ -134,3 +134,143 @@ node tools/perf/verify_live_prod.mjs --skip-bench
 # Run Part 2 benchmarks only
 node tools/perf/verify_live_prod.mjs --skip-verify --runs=3
 ```
+
+## 6. Web startup and the Wasm code cache
+
+Use `/editor?perf=1` to log startup measures in the browser console. The
+Editor Ready measure uses the same checks as the live audit. The UI and stage
+canvases have dimensions, the stage is visible, and scratch-vm has at least one
+target. The sample ends two animation frames after those checks pass.
+
+The benchmark uses the CI **Web** job's `web-dist` artifact and a loopback
+server with immutable hashed assets and the production isolation header. The
+comparison uses Brotli quality 3, which produced 6,644,599 bytes for the raw Wasm.
+It runs headless Playwright Chromium 159 at 1280×720 CSS pixels,
+DPR 1 and `en-US`. Each of five pairs creates a fresh browser context, visits
+`/editor`, settles for 800 ms after collecting the startup marks, then reloads
+the same page. The script reports medians and individual samples. Lifecycle
+and GPU timings can overlap. On loopback, WAN latency and Cloudflare's edge
+compression time are absent.
+
+```sh
+gh run download <CI-run-id> -n web-dist -D /tmp/rustwarp-web-dist
+node web/tests/startup-perf.mjs /tmp/rustwarp-web-dist
+```
+
+The production audit in §2 predates this change. The branch has no independent
+Cloudflare preview deployment. The deploy workflow hardcodes `--branch=integration`,
+including for manual dispatches. Rerun the live benchmark once the change
+lands on `integration` with `node tools/perf/verify_live_prod.mjs
+--skip-verify --runs=5`. The full audit in that script still expects the legacy
+gzip asset.
+
+### Editor Ready and startup phases
+
+The comparison uses the [Web artifact from CI run 46141864184](https://github.com/rbstxt/rustwarp/actions/runs/46141864184)
+at `4bb43ab`. The legacy and optimized modes use the same Wasm binary. The
+optimized mode starts the raw Wasm fetch in the early script and passes the
+original HTTP response to wasm-bindgen's `instantiateStreaming`. For the
+default English editor, it starts loading the built-in project while Wasm and
+egui initialize. The renderer support probe uses the stage canvas, which
+lets scratch-render reuse its WebGL context. The localized and project-URL
+paths keep their existing startup order.
+
+| Editor Ready | Cold median | Warm median |
+| --- | ---: | ---: |
+| RustWarp legacy, loopback | 525.1 ms | 290.6 ms |
+| RustWarp optimized, loopback | **450.3 ms** | **289.5 ms** |
+| TurboWarp live, same benchmark session | 746.3 ms | 488.3 ms |
+| TurboWarp live, historical §2 | 980.3 ms | 845.0 ms |
+
+The optimized loopback run cut the cold median by 74.8 ms. Warm timings in
+Playwright's off-the-record contexts were essentially unchanged. Both
+optimized loopback medians were below the TurboWarp targets. Production
+RustWarp timing still needs the post-merge live run.
+
+| Phase | Legacy cold | Legacy warm | Optimized cold | Optimized warm |
+| --- | ---: | ---: | ---: | ---: |
+| Paint font preload, background | 279.6 ms | 113.1 ms | 204.3 ms | 89.8 ms |
+| Wasm fetch, request start through body end | 88.0 ms | 67.1 ms | 185.0 ms | 124.0 ms |
+| First egui frame, after `start()` returns | 225.8 ms | 60.5 ms | 172.9 ms | 58.7 ms |
+| Wasm streaming compile and instantiate, from response headers | 73.0 ms | 70.1 ms | 100.1 ms | 87.7 ms |
+| HTML to main bundle evaluated | 93.1 ms | 46.0 ms | 95.3 ms | 48.9 ms |
+| Main bundle evaluation alone | 54.1 ms | 3.5 ms | 53.6 ms | 3.9 ms |
+| Wasm `start()`, including wgpu setup | 41.1 ms | 14.1 ms | 26.3 ms | 15.0 ms |
+| scratch-vm and host initialization | 33.1 ms | 13.5 ms | 20.2 ms | 11.3 ms |
+| Default project load | 233.2 ms | 90.9 ms | 20.0 ms | 11.1 ms |
+| wgpu adapter, device and surface creation | 23.9 ms | 3.0 ms | 10.5 ms | 3.0 ms |
+| Locale installation, embedded English | <0.1 ms | <0.1 ms | <0.1 ms | <0.1 ms |
+
+The phase medians overlap. In particular the early fetch starts during the
+bundle load, and its streaming compile measure includes body delivery.
+The first-frame measure ends at the animation frame following the first
+egui render submission. The paint fonts load in the background. Remote
+project and locale asset preloads have their own marks when requested.
+
+With `?perf=1&split=1`, the browser compiles first and instantiates the
+compiled module in a second call. In five diagnostic pairs per mode, the
+legacy streaming compile took 61.1 ms cold and 70.3 ms warm. The direct raw
+Wasm request from the main bundle took 86.7 ms cold and 82.8 ms warm to
+compile, including streamed input. Instantiation and wasm-bindgen
+initialization took 2.4 ms cold and 1.5 ms warm in both modes.
+
+The transport and ordering trials used five pairs per mode on the same
+artifact. The remapped HTTP gzip scenario served the existing precompressed
+bytes as `application/wasm` with `Content-Encoding: gzip`. Identity used no
+content encoding and transferred all 17.97 MB.
+
+| Loopback trial | Cold median | Warm median |
+| --- | ---: | ---: |
+| Direct streaming from the main bundle, HTTP Brotli | 529.5 ms | 286.8 ms |
+| Direct streaming with an early fetch and overlapping project load, HTTP Brotli | 523.8 ms | 340.0 ms |
+| Early streaming compile, HTTP Brotli | 432.0 ms | 268.4 ms |
+| Early streaming compile and overlapping project load, HTTP Brotli | 429.8 ms | 241.8 ms |
+| Legacy JavaScript gzip and overlapping project load | 431.8 ms | 274.5 ms |
+| Direct streaming, HTTP gzip | 444.1 ms | 318.1 ms |
+| Direct streaming, identity | 484.8 ms | 255.3 ms |
+
+Early compilation won this off-the-record trial. Its cold median rose to
+585.9 ms in a separate run. In five further pairs using on-disk profiles
+without tracing, direct streaming with the early fetch and project overlap
+measured **772.8 ms cold / 311.0 ms warm**. Early compilation with the same
+project overlap measured **855.3 ms / 321.4 ms**, and the legacy path
+measured **854.7 ms / 301.6 ms**. The default uses direct streaming for its
+lower cold median in the on-disk comparison and confirmed V8 cache reuse.
+
+After the startup overlap changes, the first egui frame is the largest
+remaining cold stage after Wasm is ready. The Wasm fetch and compile are the
+largest earlier spans and overlap the bundle and VM work. Scheduling changes
+reduced time spent waiting for the default project and left renderer setup,
+first-frame rendering and Wasm payload size as the next places to measure.
+
+### HTTP transfer and browser caching
+
+The raw Wasm in the CI artifact was 17,972,152 bytes, leaving 8,242,248 bytes
+below the 25 MiB Cloudflare Pages limit. Requests to the raw Wasm file already
+on production returned `200`, `Content-Type: application/wasm` and
+`Cache-Control: public, max-age=31536000, immutable`. Pages served
+6,665,952 bytes of Brotli, 6,845,614 bytes of HTTP gzip and 17,970,818 bytes
+with `Accept-Encoding: identity`. The legacy `.wasm.gz` returned 6,866,600 gzip
+bytes as `application/octet-stream` with no HTTP content encoding.
+
+Chromium's `structuredClone(module)` succeeded, but `IDBObjectStore.put(module)`
+threw `DataCloneError`. The browser can pass a compiled module within a session
+and rejects serialization to IndexedDB.
+
+In diagnostic traces, V8 emitted `v8.wasm.cachedModule` for real HTTP
+responses and never emitted it for the synthetic gzip response. Playwright's
+default fresh browser contexts are off the record. Chromium skips creating
+its generated-code cache in memory-only storage partitions, so those traces
+recorded serialization without a warm `v8.wasm.moduleCacheHit`. The quality-3
+Brotli response transferred again on warm reload in those contexts. An
+earlier, smaller quality-5 response hit the HTTP cache there.
+[Chromium storage partition implementation](https://chromium.googlesource.com/chromium/src/+/main/content/browser/storage_partition_impl.cc)
+
+With a fresh on-disk Chromium profile per pair, the early direct stream
+produced compiled code on **5/5** cold loads and reported
+`v8.wasm.moduleCacheHit` on **5/5** warm reloads, with no invalid-cache events.
+CDP also reported zero Wasm bytes transferred over the network on all five
+warm reloads, with `fromDiskCache: true` and `fromServiceWorker: false`.
+Use `RUSTWARP_PERF_PERSISTENT=1 RUSTWARP_PERF_TRACE=1` to reproduce the cache
+diagnostic. The trace changes timing, so the timing comparison uses runs
+without tracing.
