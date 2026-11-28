@@ -210,21 +210,28 @@ mod desktop {
                     );
                     handle.set_list_import_prompt(prompt_id);
                 }
-                if let Some((prompt_id, columns)) = handle.list_import_prompt()
-                    && let Some(outcome) = self
+                if let Some((prompt_id, columns)) = handle.list_import_prompt() {
+                    if let Some(outcome) = self
                         .inner
                         .state_mut()
                         .modals
                         .take_prompt_result_matching(prompt_id)
-                {
-                    let column = outcome
-                        .value
-                        .trim()
-                        .parse::<usize>()
-                        .ok()
-                        .filter(|column| *column >= 1 && *column <= columns);
-                    handle.apply_pending_list_import(column);
-                    handle.clear_list_import_prompt();
+                    {
+                        let column = outcome
+                            .value
+                            .trim()
+                            .parse::<usize>()
+                            .ok()
+                            .filter(|column| *column >= 1 && *column <= columns);
+                        handle.apply_pending_list_import(column);
+                        handle.clear_list_import_prompt();
+                    } else if !self.inner.state_mut().modals.is_open(rw_core::ModalKind::Prompt) {
+                        // The user dismissed the column question: keep the text as one column
+                        // instead of leaving the import pending forever (monitor.jsx treats an
+                        // unparsable answer the same way).
+                        handle.apply_pending_list_import(None);
+                        handle.clear_list_import_prompt();
+                    }
                 }
             }
 
