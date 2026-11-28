@@ -12,7 +12,7 @@ import {download, withExtension} from './download.js';
 import {connectEvents} from './events.js';
 import {tryFastLoadSb3} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
-import {createStorage, defaultProject, extractProjectIdFromLocation, initialProject, loadProjectId, loadProjectUrl} from './projects.js';
+import {createStorage, defaultProject, extractProjectIdFromLocation, initialProject, loadProjectId, loadProjectUrl, ProjectUnavailableLegalReasons, ProjectUnsharedError} from './projects.js';
 import {connectStage} from './stage.js';
 import {VideoProvider} from './video-provider.js';
 import {concatBinaryFrames, frameProjectSaved} from './workspace-binary.js';
@@ -430,6 +430,7 @@ export function createHost(editorCanvas) {
         'tw.newProject': () => loadProject(defaultProject),
         'tw.setProjectTitle': title => raw.setProjectTitle(title),
         'tw.setLocale': locale => vm.setLocale(locale, {}),
+        'tw.reload': () => window.location.reload(),
         'tw.setInEditor': inEditor => vm.setInEditor(Boolean(inEditor)),
         'tw.setWindowFullscreen': enabled => {
             if (enabled) {
@@ -655,8 +656,22 @@ export function createHost(editorCanvas) {
         },
         setEditingTarget: ({id}) => vm.setEditingTarget(getTarget(vm, id).id),
         loadProject: ({bytes}) => loadProject(Uint8Array.from(bytes)),
-        loadProjectUrl: async ({url}) => loadProject(await loadProjectUrl(url)),
-        loadProjectId: async ({id}) => loadProject(await loadProjectId(id), 'Project', scratchId(id)),
+        loadProjectUrl: async ({url}) => {
+            try {
+                return await loadProject(await loadProjectUrl(url));
+            } catch (error) {
+                if (handleStructuredProjectError(error)) return;
+                throw error;
+            }
+        },
+        loadProjectId: async ({id}) => {
+            try {
+                return await loadProject(await loadProjectId(id), 'Project', scratchId(id));
+            } catch (error) {
+                if (handleStructuredProjectError(error)) return;
+                throw error;
+            }
+        },
         saveProject: () => saveProject(),
         setTurboMode: ({enabled}) => vm.setTurboMode(enabled),
         setFramerate: ({fps}) => vm.setFramerate(fps),
@@ -730,6 +745,18 @@ export function createHost(editorCanvas) {
         },
     };
 
+    function handleStructuredProjectError(error) {
+        if (error instanceof ProjectUnsharedError) {
+            emit('projectLoadError', {kind: 'unshared', message: error.message, more_url: null});
+            return true;
+        }
+        if (error instanceof ProjectUnavailableLegalReasons) {
+            emit('projectLoadError', {kind: 'legal', message: error.message, more_url: error.moreUrl ?? null});
+            return true;
+        }
+        return false;
+    }
+
     function scratchId(value) {
         return /^#?(\d+)(?:\?|$)/.exec(value)?.[1] ?? null;
     }
@@ -738,16 +765,31 @@ export function createHost(editorCanvas) {
         vm,
         start() {
             const initial = enqueue(async () => {
-                await loadProject(await initialProject(), 'Project',
-                    urlParams.has('project_url') ? null : extractProjectIdFromLocation());
-                if (isEmbedded && truthyParam('autoplay')) {
-                    vm.greenFlag();
+                try {
+                    await loadProject(await initialProject(), 'Project',
+                        urlParams.has('project_url') ? null : extractProjectIdFromLocation());
+                    if (isEmbedded && truthyParam('autoplay')) {
+                        vm.greenFlag();
+                    }
+                } catch (error) {
+                    if (handleStructuredProjectError(error)) {
+                        vm.start();
+                        return;
+                    }
+                    throw error;
                 }
             }, 'Load initial project');
             window.addEventListener('hashchange', () => {
                 const nextId = extractProjectIdFromLocation();
                 if (nextId && /^#\d+(?:\?|\/|$)/.test(location.hash)) {
-                    enqueue(async () => loadProject(await loadProjectId(location.hash), 'Project', nextId), 'Load project ID');
+                    enqueue(async () => {
+                        try {
+                            await loadProject(await loadProjectId(location.hash), 'Project', nextId);
+                        } catch (error) {
+                            if (handleStructuredProjectError(error)) return;
+                            throw error;
+                        }
+                    }, 'Load project ID');
                 }
             });
             return initial;

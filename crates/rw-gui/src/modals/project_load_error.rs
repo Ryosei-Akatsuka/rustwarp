@@ -1,0 +1,231 @@
+//! Friendly full-surface HTTP 404 (Unshared) and HTTP 451 (Legal/Copyright) project load error UI.
+//!
+//! Reference: `reference/scratch-gui/src/components/tw-project-load-error/project-load-error.{jsx,css}`.
+//! Strictly separate from corrupt `.sb3` `ModalKind::InvalidProject` ("sb3fix").
+
+use egui::{Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use rw_bridge::Runtime;
+use rw_core::{Command, ProjectLoadErrorKind};
+use rw_theme::{
+    Theme,
+    text::{self, Overflow, TextStyle},
+};
+
+const UNSHARED_DOCS_URL: &str = "https://docs.turbowarp.org/unshared-projects";
+
+fn is_safe_url(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+fn open_url(rt: &mut dyn Runtime, url: &str) {
+    if let Ok(args_json) = serde_json::to_string(&[url]) {
+        rt.send(Command::Raw {
+            method: "openURL".into(),
+            args_json,
+        });
+    }
+}
+
+/// Paint TurboWarp's `ProjectLoadError` surface inside `rect`.
+///
+/// In Player non-fullscreen mode `rect` is the stage frame; in Editor / Fullscreen / Embed
+/// `rect` covers the viewport. Callers must hide the underlying stage (`state.stage_rect = None`)
+/// while this surface is visible.
+pub fn show(
+    ui: &mut Ui,
+    rect: Rect,
+    kind: ProjectLoadErrorKind,
+    more_url: Option<&str>,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+) {
+    if rect.width() <= 1.0 || rect.height() <= 1.0 {
+        return;
+    }
+
+    let bg = theme.menu_bar_background;
+    ui.painter().rect_filled(rect, 0.0, bg);
+    // Block clicks from passing through to anything behind the error surface.
+    ui.interact(
+        rect,
+        ui.scope_id().with("tw_project_load_error_bg"),
+        Sense::click(),
+    );
+
+    let max_col_w = (rect.width() - 32.0).clamp(160.0, 576.0);
+    let header_style = TextStyle::gui(24.0).bold().line_height(32.0);
+    let body_style = TextStyle::gui(14.0).line_height(21.0);
+    let link_style = TextStyle::gui(14.0).bold().line_height(21.0);
+    let btn_style = TextStyle::gui(14.0).bold().line_height(18.0);
+    let gap = 12.0;
+
+    enum Block {
+        Text(text::TextLayout),
+        Link { layout: text::TextLayout, url: String },
+        ReloadButton { label: String, size: egui::Vec2 },
+    }
+
+    let mut blocks: Vec<Block> = Vec::new();
+    match kind {
+        ProjectLoadErrorKind::Unshared => {
+            let header = rw_i18n::t("tw.unshared3.1", "This project is unshared.");
+            let wrong_id = rw_i18n::t(
+                "tw.unshared.wrongId",
+                "Make sure you entered the right project ID or URL.",
+            );
+            let cache = rw_i18n::t_args(
+                "tw.unshared3.cache",
+                "If it was shared recently, it may take up to {minutes} minutes to load here.",
+                &[("minutes", "30")],
+            );
+            let bug = rw_i18n::t(
+                "tw.unshared.bug",
+                "If this project is actually shared, please report a bug.",
+            );
+            let learn_more = rw_i18n::t(
+                "tw.unshared3.learnMore",
+                "Learn more about unshared projects",
+            );
+            let reload_label = rw_i18n::t("gui.crashMessage.reload", "Reload");
+
+            blocks.push(Block::Text(text::layout(
+                ui.ctx(),
+                &header,
+                header_style,
+                Overflow::Wrap(max_col_w),
+            )));
+            for line in [&wrong_id, &cache, &bug] {
+                blocks.push(Block::Text(text::layout(
+                    ui.ctx(),
+                    line,
+                    body_style,
+                    Overflow::Wrap(max_col_w),
+                )));
+            }
+            blocks.push(Block::Link {
+                layout: text::layout(ui.ctx(), &learn_more, link_style, Overflow::Wrap(max_col_w)),
+                url: UNSHARED_DOCS_URL.to_owned(),
+            });
+            let label_sz = text::measure(ui.ctx(), &reload_label, btn_style);
+            blocks.push(Block::ReloadButton {
+                label: reload_label,
+                size: vec2(label_sz.x + 64.0, label_sz.y + 16.0),
+            });
+        }
+        ProjectLoadErrorKind::Legal => {
+            let header = rw_i18n::t(
+                "tw.legalReason.title",
+                "This project is unavailable due to a copyright claim.",
+            );
+            blocks.push(Block::Text(text::layout(
+                ui.ctx(),
+                &header,
+                header_style,
+                Overflow::Wrap(max_col_w),
+            )));
+            if let Some(url) = more_url.filter(|u| is_safe_url(u)) {
+                let notice = rw_i18n::t("tw.legalReason.notice", "Read the notice");
+                blocks.push(Block::Link {
+                    layout: text::layout(ui.ctx(), &notice, link_style, Overflow::Wrap(max_col_w)),
+                    url: url.to_owned(),
+                });
+            }
+        }
+        ProjectLoadErrorKind::Invalid => return,
+    }
+
+    let total_h: f32 = blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| {
+            let h = match b {
+                Block::Text(l) | Block::Link { layout: l, .. } => l.size.y,
+                Block::ReloadButton { size, .. } => size.y + 8.0,
+            };
+            h + if i > 0 { gap } else { 0.0 }
+        })
+        .sum();
+
+    let inner = rect.shrink(16.0);
+    let mut y = inner.top() + ((inner.height() - total_h) * 0.5).max(0.0);
+    let painter = ui.painter().with_clip_rect(rect);
+
+    for (idx, block) in blocks.into_iter().enumerate() {
+        if idx > 0 {
+            y += gap;
+        }
+        match block {
+            Block::Text(layout) => {
+                let sz = layout.size;
+                let x = inner.center().x - sz.x * 0.5;
+                layout.paint(&painter, pos2(x, y), Color32::WHITE);
+                y += sz.y;
+            }
+            Block::Link { layout, url } => {
+                let sz = layout.size;
+                let x = inner.center().x - sz.x * 0.5;
+                let link_rect = Rect::from_min_size(pos2(x, y), sz);
+                let resp = ui
+                    .interact(
+                        link_rect,
+                        ui.scope_id().with(("tw_project_load_err_link", idx)),
+                        Sense::click(),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                layout.paint(&painter, pos2(x, y), Color32::WHITE);
+                painter.line_segment(
+                    [
+                        Pos2::new(link_rect.left(), link_rect.bottom() - 2.0),
+                        Pos2::new(link_rect.right(), link_rect.bottom() - 2.0),
+                    ],
+                    Stroke::new(1.0, Color32::WHITE),
+                );
+                if resp.clicked() {
+                    open_url(rt, &url);
+                }
+                y += sz.y;
+            }
+            Block::ReloadButton { label, size } => {
+                y += 8.0;
+                let btn_rect = Rect::from_center_size(
+                    pos2(inner.center().x, y + size.y * 0.5),
+                    size,
+                );
+                let resp = ui
+                    .interact(
+                        btn_rect,
+                        ui.scope_id().with("tw_project_load_err_reload"),
+                        Sense::click(),
+                    )
+                    .on_hover_cursor(CursorIcon::PointingHand);
+                let fill = if resp.hovered() {
+                    Color32::from_rgb(0xF2, 0xF6, 0xFF)
+                } else {
+                    Color32::WHITE
+                };
+                painter.rect(
+                    btn_rect,
+                    CornerRadius::same(4),
+                    fill,
+                    Stroke::new(1.0, theme.motion_primary),
+                    StrokeKind::Inside,
+                );
+                text::paint_aligned(
+                    &painter,
+                    btn_rect.center(),
+                    Align2::CENTER_CENTER,
+                    &label,
+                    btn_style,
+                    theme.motion_primary,
+                );
+                if resp.clicked() {
+                    rt.send(Command::Raw {
+                        method: "tw.reload".into(),
+                        args_json: "[]".into(),
+                    });
+                }
+                y += size.y;
+            }
+        }
+    }
+}
