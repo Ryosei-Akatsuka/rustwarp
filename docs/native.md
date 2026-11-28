@@ -107,7 +107,6 @@ anonymized to `player`, and the choice is persisted in `settings.json`. `tw.togg
   - Cloud variables connect to `wss://clouddata.turbowarp.org` when a project with an id contains cloud data and cloud variables are enabled. The username rules, 50 ms send throttle, exponential reconnect jitter, close-code handling (4002 opens the change-username modal) and `set` message forwarding match `web/cloud-provider.js`. Local projects have no server project id, so they do not connect, matching the web build; the desktop app also does not implement TurboWarp Desktop's cross-window `BroadcastChannel` mode. A custom server can be set with `cloudHost` in `<app data>/settings.json`.
 
 ## Stage and bubble parity
-
 `tools/native-parity` renders a fixed set of fixture projects twice: with TurboWarp's own
 `scratch-render` (the Reference TurboWarp build in headless Chromium) and with the native path
 (`GpuStageRenderer` on a wgpu adapter, plus `StageRenderer::render_to_rgba8` as a second
@@ -134,3 +133,20 @@ node tools/native-parity/run_parity.mjs --fixtures-only --out=/tmp/native-parity
 
 Capture runs need Playwright from `tools/pixeldiff`, the Reference build, and a built
 `stage_parity` example.
+
+### Known mismatches
+
+- **Bubble text density.** Native bubble skins are rasterized once at a fixed 2 texels per Scratch
+  unit (`DENSITY` in `cb_text_skin`, `crates/rw-native-runtime/src/stage_bindings.rs`), while
+  `TextBubbleSkin.getTexture`
+  re-rasterizes on the drawn scale (`scratch-render src/TextBubbleSkin.js:266-292`, capped at
+  `MAX_SCALE = 10`). At 480×360 TurboWarp draws the bubble at 1× and the native bubble at 2×, so
+  glyph strokes come out slightly heavier and one line of a wrapped bubble can sit a pixel
+  higher. Measured `>16/255` for `bubble-say-long` / `bubble-think-long`: 2.53 % at 480×360 and
+  1.48 % at 960×720; short bubbles 0.03–0.10 %. Line breaking itself matches (identical wrap
+  widths), so this is the density, not the metric or the wrapper.
+- **Bubble typography.** TurboWarp measures and draws with `14px Helvetica, sans-serif`
+  (`TextBubbleSkin.js:24-31`) through Canvas2D, so glyph advances depend on the fonts the system
+  resolves. Native text goes through `resvg` with the same font stack but its own shaping, so the
+  CJK fixtures differ a little more than Latin (2.40–2.61 % at both sizes) even at matching line
+  counts.
