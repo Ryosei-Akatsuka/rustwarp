@@ -606,7 +606,7 @@ impl Backpack {
                                 }
                                 items.push(ContextMenuItem::local_dangerous(
                                     t("gui.spriteSelectorItem.contextMenuDelete", "delete"),
-                                    item.kind != Kind::Sprite,
+                                    false,
                                     format!("delete:{}", item.id),
                                 ));
                                 widgets::open_context_menu(ui, menu_id, pos, items);
