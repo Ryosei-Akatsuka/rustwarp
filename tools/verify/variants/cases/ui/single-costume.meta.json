@@ -1,0 +1,22 @@
+{
+  "title": "Costume list with a single costume",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    0,
+    92,
+    160,
+    208
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "click",
+      "x": 125,
+      "y": 72
+    }
+  ],
+  "ceiling": 100
+}

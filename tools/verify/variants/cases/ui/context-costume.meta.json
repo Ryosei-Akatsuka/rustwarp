@@ -1,0 +1,27 @@
+{
+  "title": "Costume right-click context menu",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    0,
+    92,
+    420,
+    328
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "click",
+      "x": 125,
+      "y": 72
+    },
+    {
+      "type": "rightclick",
+      "x": 75,
+      "y": 140
+    }
+  ],
+  "ceiling": 100
+}

@@ -1,0 +1,16 @@
+{
+  "title": "Empty sprite pane: only the Stage exists",
+  "zoom": 0.675,
+  "target": "Stage",
+  "scrollToBlock": null,
+  "region": [
+    782,
+    464,
+    498,
+    256
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [],
+  "ceiling": 100
+}

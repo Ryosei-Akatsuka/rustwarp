@@ -1,0 +1,22 @@
+{
+  "title": "Sprite right-click context menu",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    700,
+    440,
+    420,
+    280
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "rightclick",
+      "x": 826,
+      "y": 616
+    }
+  ],
+  "ceiling": 100
+}

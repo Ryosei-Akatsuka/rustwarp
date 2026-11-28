@@ -1,0 +1,16 @@
+{
+  "title": "Very long sprite name in the sprite info and sprite list",
+  "zoom": 0.675,
+  "target": "ThisIsAnExtremelyLongSpriteNameThatKeepsGoingAndGoingUntilItOverflows",
+  "scrollToBlock": null,
+  "region": [
+    782,
+    464,
+    426,
+    256
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [],
+  "ceiling": 100
+}

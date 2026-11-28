@@ -1,0 +1,22 @@
+{
+  "title": "Open broadcast dropdown with 40 messages (scrolling list)",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    560,
+    92,
+    222,
+    468
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "click",
+      "x": 690,
+      "y": 184
+    }
+  ],
+  "ceiling": 100
+}

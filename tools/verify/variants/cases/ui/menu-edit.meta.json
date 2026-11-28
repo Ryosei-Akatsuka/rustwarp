@@ -1,0 +1,22 @@
+{
+  "title": "Edit menu open",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    190,
+    0,
+    330,
+    620
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "click",
+      "x": 240,
+      "y": 24
+    }
+  ],
+  "ceiling": 100
+}
