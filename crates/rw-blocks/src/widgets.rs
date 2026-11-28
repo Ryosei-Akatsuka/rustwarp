@@ -577,6 +577,27 @@ impl Editor {
             }
             self.draw_flyout_lock(ui, flyout, theme);
         }
+        // `.injectionDiv` has no background, so its 1px `$ui-black-transparent` border
+        // (scratch-gui/src/components/blocks/blocks.css:21-29) composites over the page behind
+        // it and paints above the Blockly SVG, which is inset by the border. Repaint the right
+        // and bottom border bands with `$ui-primary` (`.body-wrapper { background-color:
+        // $ui-primary }`, scratch-gui/src/components/gui/gui.css:11-13) so the translucent
+        // border composites over the page instead of over the workspace fill / block pixels.
+        // The left band keeps the toolbox background it already has.
+        let page_background = theme.ui_primary;
+        painter.rect_filled(
+            Rect::from_min_max(
+                pos2(outer.left(), outer.bottom() - 1.0),
+                outer.right_bottom(),
+            ),
+            0.0,
+            page_background,
+        );
+        painter.rect_filled(
+            Rect::from_min_max(pos2(outer.right() - 1.0, outer.top()), outer.right_bottom()),
+            0.0,
+            page_background,
+        );
         // The extension button sits above the injection div border and toolbox
         // divider (scratch-gui/src/components/gui/gui.css:236-247).
         let border = Stroke::new(1.0, theme.ui_black_transparent);
@@ -846,7 +867,145 @@ impl Editor {
             }
         }
     }
+}
 
+/// One device pixel of the `.scratchCategoryItemBubble` raster.
+#[derive(Clone, Copy)]
+struct BubblePixel {
+    /// Device-pixel offset from the border box's top-left corner.
+    dx: i16,
+    dy: i16,
+    /// Ring (1px border) coverage and inner (background) coverage, in 1/255ths.
+    ring: u8,
+    inner: u8,
+}
+
+/// Cached per-device-pixel coverage for `.scratchCategoryItemBubble`
+/// (scratch-blocks/core/css.js:1344-1350: `width/height: 1.25rem`, `border: 1px solid`,
+/// `border-radius: 100%`), i.e. the 20px border box Chrome rasterizes as a disc of radius 10
+/// with a 1px border ring (inner radius 9) on its padding box.
+///
+/// egui feathers both edges of a 1px rounded-rect stroke, which spreads the ring past the
+/// analytic edge and lightens the arc by up to 0.2 coverage (~20/255 over the light toolbox
+/// background) at the category dots' left/right extremes. Painting the bubble as one quad per
+/// device pixel with the exact disc/annulus area matches the reference rasterization.
+#[derive(Default)]
+pub(super) struct BubbleRaster {
+    key: (u32, u32),
+    pixels: Vec<BubblePixel>,
+}
+
+impl BubbleRaster {
+    fn pixels(&mut self, dp: f32, size: f32) -> &[BubblePixel] {
+        let key = ((dp * 64.0).round() as u32, (size * 64.0).round() as u32);
+        if self.key != key || self.pixels.is_empty() {
+            self.pixels = bubble_pixels(dp, size);
+            self.key = key;
+        }
+        &self.pixels
+    }
+}
+
+/// Area of the unit square `[x, x + 1] x [y, y + 1]` covered by a disc, integrated over 16
+/// horizontal sub-scanlines: the chord is exact on every scanline, so only the boundary's
+/// vertical curvature (far below 1/16 px per pixel) is approximated.
+fn disc_pixel_area(cx: f32, cy: f32, radius: f32, x: f32, y: f32) -> f32 {
+    const SUB: usize = 16;
+    let step = 1.0 / SUB as f32;
+    let mut area = 0.0;
+    for i in 0..SUB {
+        let dy = y + (i as f32 + 0.5) * step - cy;
+        let h2 = radius * radius - dy * dy;
+        if h2 <= 0.0 {
+            continue;
+        }
+        let half = h2.sqrt();
+        let left = (cx - half).max(x);
+        let right = (cx + half).min(x + 1.0);
+        if right > left {
+            area += (right - left) * step;
+        }
+    }
+    area.min(1.0)
+}
+
+fn bubble_pixels(dp: f32, size: f32) -> Vec<BubblePixel> {
+    let size_dev = (size * dp).round().max(2.0);
+    let center = size_dev * 0.5;
+    let radius = center;
+    let inner_radius = (center - dp).max(0.0);
+    let margin = dp.ceil() as i16 + 1;
+    let last = size_dev.round() as i16 + margin;
+    let mut pixels = Vec::new();
+    for iy in -margin..=last {
+        for ix in -margin..=last {
+            let (x, y) = (ix as f32, iy as f32);
+            let outer_area = disc_pixel_area(center, center, radius, x, y);
+            let inner_area = disc_pixel_area(center, center, inner_radius, x, y);
+            let fill = ((inner_area * 255.0).round() as i32).clamp(0, 255);
+            let ring = (((outer_area - inner_area) * 255.0).round() as i32).clamp(0, 255 - fill);
+            if ring + fill == 0 {
+                continue;
+            }
+            pixels.push(BubblePixel {
+                dx: ix,
+                dy: iy,
+                ring: ring as u8,
+                inner: fill as u8,
+            });
+        }
+    }
+    pixels
+}
+
+/// Paint the category bubble disc with precomputed per-device-pixel coverage, premultiplied so
+/// it composites correctly over the (possibly hovered/selected) toolbox row.
+fn paint_category_bubble(
+    painter: &Painter,
+    raster: &mut BubbleRaster,
+    rect: Rect,
+    fill: Color32,
+    border: Color32,
+) {
+    let dp = painter.pixels_per_point();
+    // Chrome rasterizes the CSS circle in device space; snap the border box so every quad lands
+    // on exactly one device pixel (the rail is 60px wide, so the box stays integral at DPR 1-3).
+    let step = 1.0 / dp;
+    let left = (rect.left() * dp).round() * step;
+    let top = (rect.top() * dp).round() * step;
+    let size = (rect.width() * dp).round() * step;
+    let mut mesh = egui::Mesh::default();
+    for pixel in raster.pixels(dp, size) {
+        let channel = |under: u8, base: u8| -> u8 {
+            let mixed = (u32::from(pixel.ring) * u32::from(base)
+                + u32::from(pixel.inner) * u32::from(under)
+                + 127)
+                / 255;
+            mixed.min(255) as u8
+        };
+        let color = Color32::from_rgba_premultiplied(
+            channel(fill.r(), border.r()),
+            channel(fill.g(), border.g()),
+            channel(fill.b(), border.b()),
+            (u16::from(pixel.ring) + u16::from(pixel.inner)).min(255) as u8,
+        );
+        let x0 = left + f32::from(pixel.dx) * step;
+        let y0 = top + f32::from(pixel.dy) * step;
+        let base = mesh.vertices.len() as u32;
+        for (x, y) in [(x0, y0), (x0 + step, y0), (x0 + step, y0 + step), (x0, y0 + step)] {
+            mesh.vertices.push(egui::epaint::Vertex {
+                pos: pos2(x, y),
+                uv: egui::epaint::WHITE_UV,
+                color,
+            });
+        }
+        mesh.indices
+            .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+impl Editor {
     fn draw_cat_faces(&mut self, ui: &egui::Ui, painter: &Painter, view: View, workspace: Rect) {
         let Some(watch) = self
             .addon_settings
@@ -1044,15 +1203,14 @@ impl Editor {
                         Rect::from_center_size(center, Vec2::splat(bubble)),
                     );
                 } else {
-                    inner.rect(
+                    // `.scratchCategoryItemBubble` (scratch-blocks/core/css.js:1344-1350):
+                    // a 1.25rem border box with a 1px border and `border-radius: 100%`.
+                    paint_category_bubble(
+                        &inner,
+                        &mut self.bubble_raster,
                         Rect::from_center_size(center, Vec2::splat(bubble)),
-                        bubble * 0.5,
                         colors.map_or(category.color[0], |custom| custom.icon_background),
-                        Stroke::new(
-                            1.0,
-                            colors.map_or(category.color[1], |custom| custom.icon_border),
-                        ),
-                        StrokeKind::Inside,
+                        colors.map_or(category.color[1], |custom| custom.icon_border),
                     );
                     if let Some(icon) = self
                         .addon_settings
@@ -1103,15 +1261,14 @@ impl Editor {
                         Rect::from_center_size(center, Vec2::splat(bubble)),
                     );
                 } else {
-                    inner.rect(
+                    // `.scratchCategoryItemBubble` (scratch-blocks/core/css.js:1344-1350):
+                    // a 1.25rem border box with a 1px border and `border-radius: 100%`.
+                    paint_category_bubble(
+                        &inner,
+                        &mut self.bubble_raster,
                         Rect::from_center_size(center, Vec2::splat(bubble)),
-                        bubble * 0.5,
                         colors.map_or(category.color[0], |custom| custom.icon_background),
-                        Stroke::new(
-                            1.0,
-                            colors.map_or(category.color[1], |custom| custom.icon_border),
-                        ),
-                        StrokeKind::Inside,
+                        colors.map_or(category.color[1], |custom| custom.icon_border),
                     );
                     if let Some(icon) = self
                         .addon_settings
