@@ -7,6 +7,8 @@ on:
     types: [completed]
   workflow_dispatch:
 
+# One deploy at a time, and never cancel one mid-upload: `cancel-in-progress` stays false on
+# purpose (this is the deploy, not a verification run). PR agents never reach this workflow.
 concurrency:
   group: deploy-pages-${{ github.ref }}
   cancel-in-progress: false
