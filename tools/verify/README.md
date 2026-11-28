@@ -1,6 +1,6 @@
 # RustWarp Verification Harnesses (`tools/verify`)
 
-Portable Playwright verification suites covering RustWarp's Wave 3 batches (`batch1`..`batch12`), deep batch extras (`extras/verify_b4..b12_extras.mjs`), and Wave 4 parity checks (`extras/verify_w4_extras.mjs`).
+Portable Playwright verification suites covering RustWarp's Wave 3 batches (`batch1`..`batch12`), deep batch extras (`extras/verify_b4..b12_extras.mjs`), Wave 4 parity checks (`extras/verify_w4_extras.mjs`), and user-reported regression classes (`extras/verify_user_regressions.mjs`, see `docs/verify-coverage.md`).
 
 ## Prerequisites
 
