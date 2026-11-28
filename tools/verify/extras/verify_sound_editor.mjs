@@ -160,7 +160,12 @@ async function openRustWarp(browser, baseUrl) {
     await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForFunction(() => {
         const c = document.getElementById('rustwarp-canvas');
-        return Boolean(window.vm?.editingTarget && window.rustwarpHost && c && c.width > 0);
+        return Boolean(
+            window.vm?.editingTarget &&
+            window.vm.runtime?.targets?.length >= 2 &&
+            window.rustwarpHost &&
+            c && c.width > 0
+        );
     }, null, { timeout: 30000 });
     await waitForFrames(page, 6);
     await sleep(700);
@@ -294,6 +299,7 @@ async function addFixtureSound(page) {
 // waveform panel to be painted.
 async function openSoundsTab(page) {
     await page.mouse.click(SOUNDS_TAB.x, SOUNDS_TAB.y);
+    await page.mouse.move(900, 300);
     await waitForFrames(page, 6);
     await sleep(500);
 }
@@ -346,10 +352,21 @@ async function waitForWaveform(page) {
         const png = await capturePngSafe(page, { clip });
         const local = locateWaveform(png, { x: 0, y: 0, w: clip.width, h: clip.height });
         if (local && local.w > 400 && local.h > 120 && local.h < 220) {
-            return {
-                png,
-                wave: { x: local.x + clip.x, y: local.y + clip.y, w: local.w, h: local.h },
-            };
+            // The border is painted even before the VM buffer arrives; wait for the
+            // hsl(300, 54%, 72%) waveform fill so Play/selection tests act on samples.
+            let fill = 0;
+            for (let y = local.y + 2; y < local.y + local.h - 2; y++) {
+                for (let x = local.x + 2; x < local.x + local.w - 2; x++) {
+                    const [r, g, b] = getPixel(png, x, y);
+                    if (r > 185 && g < 190 && b > 185 && r - g > 40 && b - g > 40) fill++;
+                }
+            }
+            if (fill > 1000) {
+                return {
+                    png,
+                    wave: { x: local.x + clip.x, y: local.y + clip.y, w: local.w, h: local.h },
+                };
+            }
         }
         await sleep(150);
     }
