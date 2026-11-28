@@ -43,6 +43,7 @@ pub fn show(
     state: &mut AppState,
     rt: &mut dyn Runtime,
     theme: &Theme,
+    drop_targets: &mut Vec<(String, [f32; 4])>,
 ) {
     if list_rect.width() <= 0.0 || list_rect.height() <= 0.0 {
         return;
@@ -527,9 +528,35 @@ pub fn show(
                         id: sprite.id.clone(),
                     });
                 }
+                let visible_rect = rect.intersect(list_rect);
+                if visible_rect.is_positive() {
+                    drop_targets.push((
+                        sprite.id.clone(),
+                        [
+                            visible_rect.min.x,
+                            visible_rect.min.y,
+                            visible_rect.max.x,
+                            visible_rect.max.y,
+                        ],
+                    ));
+                    if state.dragging_block
+                        && state.editing_target.as_deref() != Some(sprite.id.as_str())
+                        && ui
+                            .ctx()
+                            .pointer_hover_pos()
+                            .is_some_and(|p| visible_rect.contains(p))
+                    {
+                        painter.rect_stroke(
+                            rect.expand(2.0),
+                            10.0,
+                            Stroke::new(2.0, theme.looks_secondary),
+                            StrokeKind::Outside,
+                        );
+                    }
+                }
                 crate::backpack::accept(
                     ui.ctx(),
-                    rect.intersect(list_rect),
+                    visible_rect,
                     Some(&sprite.id),
                     &[
                         crate::backpack::Kind::Costume,

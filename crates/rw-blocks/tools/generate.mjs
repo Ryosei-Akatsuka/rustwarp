@@ -10,15 +10,16 @@ const root = process.argv[2] ?? join(homedir(), '.t3/projects/rustwarp/reference
 const out = fileURLToPath(new URL('../data/', import.meta.url));
 const read = path => readFileSync(join(root, path), 'utf8');
 const blocks = {};
+const messages = {};
 const Blockly = {
     Blocks: blocks,
-    Msg: {},
+    Msg: messages,
     Categories: new Proxy({}, {get: (_, name) => name}),
     Colours: new Proxy({}, {
         get: (_, name) => name === 'textField' ? '$textField' : new Proxy({}, {get: (_, key) => `$${name}.${key}`})
     }),
     ScratchBlocks: {ProcedureUtils: {}, VerticalExtensions: {}}, Constants: {Data: {}, Procedures: {}},
-    ScratchMsgs: {translate: (_, fallback) => fallback},
+    ScratchMsgs: {translate: (key, fallback) => key ? `%{BKY_${key}}` : fallback},
     OUTPUT_SHAPE_HEXAGONAL: 1, OUTPUT_SHAPE_ROUND: 2, OUTPUT_SHAPE_SQUARE: 3,
     mainWorkspace: {options: {pathToMedia: ''}},
     Extensions: {register() {}, registerMixin() {}},
@@ -29,7 +30,16 @@ const Blockly = {
 const context = createContext({Blockly, Math: Object.assign(Object.create(Math), {random: () => 0.5}), goog: {provide() {}, require() {}}});
 const execute = (source, filename) => runInContext(source, context, {filename});
 const load = path => execute(read(path), path);
+load('scratch-blocks/msg/messages.js');
 load('scratch-blocks/msg/js/en.js');
+Blockly.Msg = new Proxy(messages, {
+    get(target, prop) {
+        if (typeof prop === 'string' && prop !== 'toJSON') {
+            return `%{BKY_${prop}}`;
+        }
+        return target[prop];
+    }
+});
 for (const directory of ['blocks_common', 'blocks_vertical']) {
     for (const file of readdirSync(join(root, 'scratch-blocks', directory)).sort()) {
         if (file.endsWith('.js') && file !== 'default_toolbox.js') {
@@ -143,7 +153,7 @@ function save(file, data) {
 mkdirSync(out, {recursive: true});
 save('definitions.json', definitions);
 save('palettes.json', palettes);
-save('messages.json', Blockly.Msg);
+save('messages.json', messages);
 for (const [name, stage, initial] of [['sprite', false, false], ['stage', true, false], ['initial', true, true]]) {
     const source = execute(
         `makeToolboxXML(${initial}, ${stage}, '@TARGET@', [], '@COSTUME@', '@BACKDROP@', '@SOUND@')`, name);

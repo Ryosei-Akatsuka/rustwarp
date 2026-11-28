@@ -16,6 +16,7 @@ pub struct WebRuntime {
     poll_fn: Option<js_sys::Function>,
     poll_binary_fn: Option<js_sys::Function>,
     set_stage_rect_fn: Option<js_sys::Function>,
+    get_extension_menu_fn: Option<js_sys::Function>,
     set_stage_input_blocked_fn: Option<js_sys::Function>,
     last_stage_rect: Option<Option<[f32; 4]>>,
     last_input_blocked: Option<(bool, bool, Vec<[i32; 4]>)>,
@@ -39,6 +40,7 @@ impl WebRuntime {
             poll_fn: get_fn("poll"),
             poll_binary_fn: get_fn("pollBinary"),
             set_stage_rect_fn: get_fn("setStageRect"),
+            get_extension_menu_fn: get_fn("getExtensionMenu"),
             set_stage_input_blocked_fn: get_fn("setStageInputBlocked"),
             last_stage_rect: None,
             last_input_blocked: None,
@@ -293,6 +295,19 @@ impl super::Runtime for WebRuntime {
             "setStageRect",
             &JsValue::from_str(&json),
         );
+    }
+
+    fn extension_menu_options(&self, opcode: &str, field: &str) -> Option<Vec<(String, String)>> {
+        let f = self.get_extension_menu_fn.as_ref()?;
+        let val = f
+            .call2(
+                &self.host,
+                &JsValue::from_str(opcode),
+                &JsValue::from_str(field),
+            )
+            .ok()?;
+        let json = val.as_string()?;
+        serde_json::from_str::<Vec<(String, String)>>(&json).ok()
     }
 
     fn set_stage_input_blocked(

@@ -17,6 +17,15 @@ pub(crate) const LANGUAGE_KEY: &str = "tw:language";
 pub(crate) fn detect() -> Option<Locale> {
     let window = web_sys::window()?;
 
+    let search = window.location().search().unwrap_or_default();
+    for key in ["locale", "lang"] {
+        if let Some(value) = query_param(&search, key) {
+            if let Some(locale) = Locale::from_code(&value) {
+                return Some(locale);
+            }
+        }
+    }
+
     if let Ok(Some(storage)) = window.local_storage() {
         if let Ok(Some(stored)) = storage.get_item(LANGUAGE_KEY) {
             if let Some(locale) = Locale::from_code(&stored) {
@@ -39,15 +48,6 @@ pub(crate) fn detect() -> Option<Locale> {
     for candidate in &candidates {
         if let Some(locale) = match_browser_locale(candidate) {
             return Some(locale);
-        }
-    }
-
-    let search = window.location().search().unwrap_or_default();
-    for key in ["locale", "lang"] {
-        if let Some(value) = query_param(&search, key) {
-            if let Some(locale) = Locale::from_code(&value) {
-                return Some(locale);
-            }
         }
     }
 

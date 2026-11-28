@@ -8,11 +8,11 @@ use serde_json::Value;
 
 use crate::{
     definitions::{
-        Arg, CALLBACK_OPTION_VALUE, Definition, Definitions, Palette, RowAlign, Shape, definition,
-        parse_color, value_text,
+        Arg, CALLBACK_OPTION_VALUE, Definition, Definitions, Palette, RowAlign, Shape,
+        block_msg_or, definition, message, parse_color, value_text,
     },
     geometry::{self, *},
-    model::{Block, Id, Socket, Workspace},
+    model::{Block, Id, ProcPart, Socket, Workspace, parse_proccode},
 };
 
 #[derive(Clone, Debug)]
@@ -26,6 +26,7 @@ pub(crate) enum Visual {
     Image {
         source: String,
         rect: Rect,
+        flip_x: bool,
     },
     Separator {
         rect: Rect,
@@ -84,10 +85,14 @@ pub(crate) struct Measure {
 pub(crate) struct SolidBatch {
     pub vertices: Vec<SolidVertex>,
     pub indices: Vec<u32>,
-    /// Vertex slice per script (used when translating flyout scripts).
+    /// Vertex slice per script (used when translating flyout/workspace scripts).
     pub script_vertex_ranges: Vec<Range<usize>>,
     /// Index slice per script (used for per-script frustum culling & draw-call coalescing).
     pub script_index_ranges: Vec<Range<u32>>,
+    /// Monotonic revision bumped by `Layout::translate_script` for surgical GPU vertex updates.
+    pub revision: u64,
+    /// `(revision, script_idx)` log of recent script translations for partial `queue.write_buffer`.
+    pub translated_scripts: Vec<(u64, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -106,6 +111,10 @@ pub(crate) struct TextScene {
     pub script_run_ranges: Vec<Range<usize>>,
     pub weight: Weight,
     pub shadow: bool,
+    /// Monotonic revision bumped by `Layout::translate_script` for surgical GPU text vertex updates.
+    pub revision: u64,
+    /// `(revision, script_idx, delta)` log of recent script translations.
+    pub translated_scripts: Vec<(u64, usize, Vec2)>,
 }
 
 #[derive(Clone)]
@@ -113,6 +122,7 @@ pub(crate) struct ImageInstance {
     pub source: String,
     pub rect: Rect,
     pub opacity: f32,
+    pub flip_x: bool,
 }
 
 pub(crate) struct Script {
@@ -240,6 +250,8 @@ impl Layout {
             indices: Vec::with_capacity(block_count * 120),
             script_vertex_ranges: Vec::with_capacity(workspace.roots.len()),
             script_index_ranges: Vec::with_capacity(workspace.roots.len()),
+            revision: 0,
+            translated_scripts: Vec::new(),
         };
         let mut text_scene = TextScene {
             unique_strings: Vec::with_capacity(256),
@@ -247,24 +259,31 @@ impl Layout {
             script_run_ranges: Vec::with_capacity(workspace.roots.len()),
             weight: text_style.weight,
             shadow: shadow_text,
+            revision: 0,
+            translated_scripts: Vec::new(),
         };
         let mut string_ids: FxHashMap<String, u32> = FxHashMap::default();
         let mut width_cache: FxHashMap<String, f32> = FxHashMap::default();
         let mut measures: FxHashMap<&str, Arc<Measure>> =
             FxHashMap::with_capacity_and_hasher(block_count, Default::default());
+        let mut visiting: FxHashSet<&str> = FxHashSet::default();
         let mut scratch = TriangulateScratch::default();
         let default_def = Definition::default();
+        let rtl = rw_i18n::is_rtl();
 
         for root in &workspace.roots {
             let mut pending: Vec<(&str, bool)> = vec![(root.as_str(), false)];
             while let Some((id, ready)) = pending.pop() {
                 if measures.contains_key(id) {
+                    visiting.remove(id);
                     continue;
                 }
                 let Some(block) = workspace.blocks.get(id) else {
+                    visiting.remove(id);
                     continue;
                 };
                 if ready {
+                    visiting.remove(id);
                     let home = definition(definitions, &block.opcode).unwrap_or(&default_def);
                     let mut measure = Measure::new(
                         ctx,
@@ -279,6 +298,7 @@ impl Layout {
                         &measures,
                         &mut width_cache,
                         &choices,
+                        rtl,
                     );
                     if let Some((marker_id, width)) = marker
                         && id == marker_id
@@ -291,6 +311,9 @@ impl Layout {
                     measures.insert(id, Arc::new(measure));
                     continue;
                 }
+                if !visiting.insert(id) {
+                    continue;
+                }
                 pending.push((id, true));
                 pending.extend(
                     block
@@ -298,9 +321,14 @@ impl Layout {
                         .values()
                         .filter_map(|i| i.visible())
                         .chain(block.next.iter())
+                        .filter(|child| {
+                            !measures.contains_key(child.as_str())
+                                && !visiting.contains(child.as_str())
+                        })
                         .map(|id| (id.as_str(), false)),
                 );
             }
+            visiting.clear();
             let Some(block) = workspace.blocks.get(root) else {
                 continue;
             };
@@ -332,13 +360,19 @@ impl Layout {
                 image_range: img_start..img_start,
             };
 
+            let mut placed_ids: FxHashSet<&str> = FxHashSet::default();
             let mut place_stack: Vec<(&str, Pos2, Option<Color32>, Option<(Color32, usize)>)> =
                 vec![(root.as_str(), block.at, None, None)];
             while let Some((id, at, parent_stroke, surround)) = place_stack.pop() {
+                if !placed_ids.insert(id) {
+                    continue;
+                }
                 let Some(measure) = measures.get(id) else {
                     continue;
                 };
-                let block = &workspace.blocks[id];
+                let Some(block) = workspace.blocks.get(id) else {
+                    continue;
+                };
                 let original = measure.colors[0];
                 let depth = surround.map_or(0, |(color, depth)| {
                     if block.shadow {
@@ -477,7 +511,11 @@ impl Layout {
                                 1.0,
                             );
                         }
-                        Visual::Image { source, rect } => {
+                        Visual::Image {
+                            source,
+                            rect,
+                            flip_x,
+                        } => {
                             let world_rect = rect.translate(at.to_vec2());
                             if source == "dropdown-arrow.svg" {
                                 push_dropdown_arrow(
@@ -491,6 +529,7 @@ impl Layout {
                                     source: source.clone(),
                                     rect: world_rect,
                                     opacity,
+                                    flip_x: *flip_x,
                                 });
                             }
                         }
@@ -567,11 +606,22 @@ impl Layout {
             v.pos[0] += delta.x;
             v.pos[1] += delta.y;
         }
+        solid.revision = solid.revision.wrapping_add(1);
+        if solid.translated_scripts.len() >= 128 {
+            solid.translated_scripts.drain(..64);
+        }
+        solid.translated_scripts.push((solid.revision, script_idx));
         let text = Arc::make_mut(&mut self.text);
         let t_range = text.script_run_ranges[script_idx].clone();
         for run in &mut text.runs[t_range] {
             run.world_pos += delta;
         }
+        text.revision = text.revision.wrapping_add(1);
+        if text.translated_scripts.len() >= 128 {
+            text.translated_scripts.drain(..64);
+        }
+        text.translated_scripts
+            .push((text.revision, script_idx, delta));
     }
 
     /// Recompute global bounds and spatial hash grid after batch script translations.
@@ -679,35 +729,29 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
             .unwrap_or("block");
         let ids = block.argument_ids();
         let mut args = ids.iter();
-        let mut rest = code;
-        while let Some((label, tail)) = rest.split_once('%') {
-            if !label.trim().is_empty() {
-                tokens.push((Token::Label(label.trim().to_owned()), RowAlign::Left));
-            }
-            if let Some(kind) = tail.chars().next().filter(|c| matches!(c, 'n' | 's' | 'b')) {
-                if let Some(id) = args.next() {
-                    tokens.push((
-                        Token::Arg(Box::new(Arg {
-                            kind: "input_value".to_owned(),
-                            name: id.clone(),
-                            check: if kind == 'b' {
-                                Value::from("Boolean")
-                            } else {
-                                Value::Null
-                            },
-                            ..Arg::default()
-                        })),
-                        RowAlign::Left,
-                    ));
+        for part in parse_proccode(code) {
+            match part {
+                ProcPart::Label(text) => {
+                    tokens.push((Token::Label(text), RowAlign::Left));
                 }
-                rest = &tail[1..];
-            } else {
-                tokens.push((Token::Label("%".into()), RowAlign::Left));
-                rest = tail;
+                ProcPart::Arg(kind) => {
+                    if let Some(id) = args.next() {
+                        tokens.push((
+                            Token::Arg(Box::new(Arg {
+                                kind: "input_value".to_owned(),
+                                name: id.clone(),
+                                check: if kind == 'b' {
+                                    Value::from("Boolean")
+                                } else {
+                                    Value::Null
+                                },
+                                ..Arg::default()
+                            })),
+                            RowAlign::Left,
+                        ));
+                    }
+                }
             }
-        }
-        if !rest.trim().is_empty() {
-            tokens.push((Token::Label(rest.trim().to_owned()), RowAlign::Left));
         }
     } else if def.rows.is_empty() {
         tokens.push((Token::Label(block.opcode.replace('_', " ")), RowAlign::Left));
@@ -722,8 +766,9 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
             ));
         }
     } else {
-        for (message, args, align) in &def.rows {
-            for token in interpolate(message, args) {
+        for (raw_msg, args, align) in &def.rows {
+            let resolved = message(raw_msg);
+            for token in interpolate(&resolved, args) {
                 tokens.push((token, *align));
             }
         }
@@ -818,22 +863,23 @@ fn resolve_menu_label(
     }
     // Check static options directly from arg.options JSON without allocating a Vec.
     if let Some(arr) = arg.options.as_array() {
-        let mut first_valid: Option<&str> = None;
+        let mut first_valid: Option<String> = None;
         for opt in arr {
             if let Some(pair) = opt.as_array()
-                && let Some(label) = pair.first().and_then(Value::as_str)
+                && let Some(raw_label) = pair.first().and_then(Value::as_str)
             {
                 let is_callback = matches!(pair.get(1), Some(Value::Null));
                 if is_callback {
                     continue;
                 }
+                let label = message(raw_label);
                 if first_valid.is_none() {
-                    first_valid = Some(label);
+                    first_valid = Some(label.clone().into_owned());
                 }
                 match pair.get(1) {
-                    Some(Value::String(v)) if v == value => return label.to_owned(),
-                    Some(other) if value_text(other) == value => return label.to_owned(),
-                    None if value.is_empty() => return label.to_owned(),
+                    Some(Value::String(v)) if v == value => return label.into_owned(),
+                    Some(other) if value_text(other) == value => return label.into_owned(),
+                    None if value.is_empty() => return label.into_owned(),
                     _ => {}
                 }
             }
@@ -843,12 +889,40 @@ fn resolve_menu_label(
                 return f.text.clone();
             }
             if let Some(first) = first_valid {
-                return first.to_owned();
+                return first;
             }
             return value.to_owned();
         }
     }
-    // Dynamic menu: all dynamic entries have label == value, so an explicit field.text is exact.
+    // Dynamic menus with localized canonical values (`sensing_of` properties, backdropsMenu):
+    if arg.dynamic_menu == "properties" {
+        let key = match value {
+            "backdrop #" => Some("SENSING_OF_BACKDROPNUMBER"),
+            "backdrop name" => Some("SENSING_OF_BACKDROPNAME"),
+            "volume" => Some("SENSING_OF_VOLUME"),
+            "x position" => Some("SENSING_OF_XPOSITION"),
+            "y position" => Some("SENSING_OF_YPOSITION"),
+            "direction" => Some("SENSING_OF_DIRECTION"),
+            "costume #" => Some("SENSING_OF_COSTUMENUMBER"),
+            "costume name" => Some("SENSING_OF_COSTUMENAME"),
+            "size" => Some("SENSING_OF_SIZE"),
+            _ => None,
+        };
+        if let Some(msg_key) = key {
+            return block_msg_or(msg_key, value).into_owned();
+        }
+    } else if arg.dynamic_menu == "backdropsMenu" {
+        let key = match value {
+            "next backdrop" => Some("LOOKS_NEXTBACKDROP"),
+            "previous backdrop" => Some("LOOKS_PREVIOUSBACKDROP"),
+            "random backdrop" => Some("LOOKS_RANDOMBACKDROP"),
+            _ => None,
+        };
+        if let Some(msg_key) = key {
+            return block_msg_or(msg_key, value).into_owned();
+        }
+    }
+    // Dynamic menu: all remaining dynamic entries have label == value, so an explicit field.text is exact.
     if let Some(f) = field {
         return f.text.clone();
     }
@@ -901,6 +975,7 @@ impl Measure {
         measured: &FxHashMap<&str, Arc<Measure>>,
         width_cache: &mut FxHashMap<String, f32>,
         choices: &impl Fn(&Block, &Arg) -> Vec<(String, String)>,
+        rtl: bool,
     ) -> Self {
         let square_setting = match block.opcode.as_str() {
             "text" | "argument_editor_string_number" => Some("text"),
@@ -924,7 +999,8 @@ impl Measure {
             block.shape(definitions)
         };
         let shadow_field = block.shadow && !block.opcode.starts_with("argument_reporter_");
-        let input_text = block.opcode == "text" || block.opcode.starts_with("math_");
+        let input_text =
+            block.opcode == "text" || block.opcode == "note" || block.opcode.starts_with("math_");
         let define_hat = block.opcode == "procedures_definition";
         let mut colors = palette.block(def);
         let block_colors = settings.and_then(|settings| {
@@ -982,6 +1058,62 @@ impl Measure {
         }
         let mut inherited_width: f32 = 0.0;
         let mut aligned_rows: Vec<AlignedRow> = Vec::new();
+        if define_hat {
+            // Scratch Blocks renders `procedures_definition` on a single inline row:
+            // `[leading label (e.g. "define")] [custom_block prototype] [trailing label (e.g. "を定義")]`
+            let raw_msg = def
+                .rows
+                .first()
+                .map(|(m, _, _)| m.as_str())
+                .unwrap_or("%{BKY_PROCEDURES_DEFINITION}");
+            let resolved = message(raw_msg);
+            let (leading, trailing) = match resolved.split_once("%1") {
+                Some((l, t)) => (l.trim(), t.trim()),
+                None => (resolved.trim(), ""),
+            };
+            let child = block
+                .inputs
+                .get("custom_block")
+                .and_then(|i| i.visible())
+                .and_then(|cid| measured.get(cid.as_str()).map(|m| (cid, m)));
+            let proto_w = child.map_or(STACK_WIDTH, |(_, m)| m.stack_width);
+            let proto_h = child.map_or(STACK_HEIGHT, |(_, m)| m.outline.size.y);
+            let body_h = (proto_h + 16.0).max(STACK_HEIGHT);
+            let cy = body_h * 0.5;
+            let mut x = PADDING;
+            if !leading.is_empty() {
+                decorations.push(Visual::Text {
+                    text: leading.to_owned(),
+                    at: pos2(x, cy),
+                    size: text_style.size,
+                    color: text_color,
+                });
+                x += cached_width(ctx, leading, text_style, width_cache) + PADDING;
+            }
+            let proto_y = ((body_h - proto_h) * 0.5).max(4.0);
+            if let Some((child_id, _)) = child {
+                children.push((child_id.clone(), vec2(x, proto_y)));
+            }
+            ports.push(Port {
+                socket: Socket::Input(id.to_owned(), "custom_block".into()),
+                at: pos2(x, cy),
+                statement: true,
+                check: Value::Null,
+            });
+            x += proto_w;
+            if !trailing.is_empty() {
+                x += PADDING;
+                decorations.push(Visual::Text {
+                    text: trailing.to_owned(),
+                    at: pos2(x, cy),
+                    size: text_style.size,
+                    color: text_color,
+                });
+                x += cached_width(ctx, trailing, text_style, width_cache);
+            }
+            width = width.max(x + PADDING);
+            y = body_h;
+        } else {
         for (index, row) in rows.iter().enumerate() {
             let following = rows.get(index + 1);
             if let Some(name) = &row.statement {
@@ -1125,6 +1257,7 @@ impl Measure {
                                     shape: slot_shape,
                                     mouths: Vec::new(),
                                     define_hat: false,
+                                    rtl,
                                 },
                                 offset,
                             ));
@@ -1133,16 +1266,32 @@ impl Measure {
                     }
                     Token::Arg(arg) if arg.kind == "field_image" => {
                         let size = vec2(arg.width, arg.height);
+                        let icon_y_offset = if def.extension && shape.previous() && i == 0 {
+                            4.0
+                        } else {
+                            0.0
+                        };
+                        let flip_x = rtl
+                            && (arg.src.ends_with("repeat.svg")
+                                || arg.src.ends_with("rotate-left.svg")
+                                || arg.src.ends_with("rotate-right.svg"));
                         decorations.push(Visual::Image {
                             source: arg.src.clone(),
-                            rect: Rect::from_min_size(pos2(x, cy - size.y / 2.0), size),
+                            rect: Rect::from_min_size(
+                                pos2(x, cy - size.y / 2.0 + icon_y_offset),
+                                size,
+                            ),
+                            flip_x,
                         });
                         x += size.x;
                     }
                     Token::Arg(arg) if arg.kind == "field_vertical_separator" => {
+                        let is_hat = !shape.previous() && shape.next();
+                        let sep_h = if is_hat { 36.0 } else { 40.0 };
+                        let sep_top = cy - 20.0;
                         decorations.push(Visual::Separator {
-                            rect: Rect::from_center_size(pos2(x, cy), vec2(1.0, 24.0)),
-                            color: colors[2],
+                            rect: Rect::from_min_size(pos2(x - 0.5, sep_top), vec2(1.0, sep_h)),
+                            color: colors[1],
                         });
                         x += 1.0;
                     }
@@ -1179,6 +1328,7 @@ impl Measure {
                                     pos2(x + 38.0, cy - 5.0),
                                     Vec2::splat(12.0),
                                 ),
+                                flip_x: false,
                             });
                             fields.push(FieldHit {
                                 arg: arg.as_ref().clone(),
@@ -1248,6 +1398,7 @@ impl Measure {
                                     pos2(x + base + 4.0 + box_padding / 2.0, cy - 5.0),
                                     vec2(12.0, 12.0),
                                 ),
+                                flip_x: false,
                             });
                         }
                         x += field_width;
@@ -1280,6 +1431,7 @@ impl Measure {
             }
             width = width.max(row_end);
             y += height;
+        }
         }
         if define_hat && y == 0.0 {
             y = STACK_HEIGHT;
@@ -1333,11 +1485,49 @@ impl Measure {
             stack_width = stack_width.max(m.stack_width);
             tail_has_next = m.tail_has_next;
         }
+        if rtl {
+            let mirror_rect = |r: Rect| {
+                Rect::from_min_max(pos2(width - r.max.x, r.min.y), pos2(width - r.min.x, r.max.y))
+            };
+            for visual in &mut decorations {
+                match visual {
+                    Visual::Text { text, at, .. } => {
+                        let tw = cached_width(ctx, text, text_style, width_cache);
+                        at.x = width - (at.x + tw);
+                    }
+                    Visual::Image { rect, .. }
+                    | Visual::Separator { rect, .. }
+                    | Visual::DropdownBox { rect, .. } => *rect = mirror_rect(*rect),
+                    Visual::Matrix { at, .. } => at.x = width - (at.x + 26.0),
+                }
+            }
+            for field in &mut fields {
+                field.rect = mirror_rect(field.rect);
+            }
+            for port in &mut ports {
+                port.at.x = width - port.at.x;
+            }
+            for (empty_outline, offset) in &mut empty {
+                offset.x = width - (offset.x + empty_outline.size.x);
+                empty_outline.rtl = true;
+            }
+            for (child_id, offset) in &mut children {
+                let child_w = measured
+                    .get(child_id.as_str())
+                    .map_or(0.0, |m| m.outline.size.x);
+                if block.next.as_ref() == Some(child_id) {
+                    offset.x = width - child_w;
+                } else {
+                    offset.x = width - (offset.x + child_w);
+                }
+            }
+        }
         let outline = Outline {
             size: vec2(width, y),
             shape,
             mouths,
             define_hat,
+            rtl,
         };
         Self {
             outline,

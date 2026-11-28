@@ -215,14 +215,9 @@ impl SettingsStore {
         let devtools = self.enabled("editor-devtools");
         let mut actions = Vec::new();
         match menu {
-            Menu::Workspace { has_clipboard } => {
+            Menu::Workspace { .. } => {
                 if devtools {
-                    if has_clipboard {
-                        actions.push(BlockAction::Paste);
-                    }
-                    if self.bool_setting("editor-devtools", "enableCleanUpPlus") {
-                        actions.push(BlockAction::CleanUpPlus);
-                    }
+                    actions.push(BlockAction::Paste);
                 }
                 if self.enabled("blocks2image") {
                     actions.push(BlockAction::SaveImage);
@@ -230,13 +225,11 @@ impl SettingsStore {
             }
             Menu::Block {
                 is_shadow: false,
-                at_root,
                 is_reporter,
+                ..
             } => {
                 if devtools {
-                    if !at_root {
-                        actions.push(BlockAction::MakeSpace);
-                    }
+                    actions.push(BlockAction::MakeSpace);
                     actions.extend([
                         BlockAction::CopyAll,
                         BlockAction::CopyBlock,
@@ -1516,13 +1509,24 @@ pub fn hex_color_input(ui: &mut Ui, settings: &SettingsStore, color: Color32) ->
         .data_mut(|data| data.get_temp::<String>(id))
         .unwrap_or_else(|| format!("#{r:02x}{g:02x}{b:02x}"));
     let response = ui
-        .add(
-            TextEdit::singleline(&mut draft)
-                .id(id)
-                .desired_width(72.0)
-                .font(egui::TextStyle::Monospace),
-        )
-        .on_hover_text("Hex color");
+        .horizontal(|ui| {
+            let (swatch, _) = ui.allocate_exact_size(vec2(20.0, 20.0), egui::Sense::hover());
+            ui.painter().rect(
+                swatch,
+                4.0,
+                color,
+                egui::Stroke::new(1.0, Color32::from_black_alpha(64)),
+                egui::StrokeKind::Inside,
+            );
+            ui.add(
+                TextEdit::singleline(&mut draft)
+                    .id(id)
+                    .desired_width(72.0)
+                    .font(egui::TextStyle::Monospace),
+            )
+            .on_hover_text("Hex color")
+        })
+        .inner;
     if response.has_focus() {
         ui.data_mut(|data| data.insert_temp(id, draft.clone()));
     } else {

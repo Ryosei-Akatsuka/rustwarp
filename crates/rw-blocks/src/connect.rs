@@ -56,14 +56,29 @@ pub(crate) fn find(
     previous: Option<&Snap>,
 ) -> Option<Snap> {
     let root = drag.block(source)?;
+    let root_block = floating.blocks.get(source)?;
     let shape = root.measure.outline.shape;
     let tail = drag.block(floating.stack_tail(source))?;
     let tail_has_next = tail.measure.outline.shape.next();
-    let tail_offset = (tail.at - root.at) + vec2(NOTCH, tail.measure.outline.size.y);
+    let notch_x = |outline: &crate::geometry::Outline| {
+        if outline.rtl {
+            outline.size.x - NOTCH
+        } else {
+            NOTCH
+        }
+    };
+    let reporter_x = |outline: &crate::geometry::Outline| {
+        if outline.rtl { outline.size.x } else { 0.0 }
+    };
+    let tail_offset =
+        (tail.at - root.at) + vec2(notch_x(&tail.measure.outline), tail.measure.outline.size.y);
     let leading = if shape.reporter() {
-        vec2(0.0, root.measure.outline.size.y / 2.0)
+        vec2(
+            reporter_x(&root.measure.outline),
+            root.measure.outline.size.y / 2.0,
+        )
     } else {
-        vec2(NOTCH, 0.0)
+        vec2(notch_x(&root.measure.outline), 0.0)
     };
     let first_mouth = root
         .measure
@@ -72,20 +87,19 @@ pub(crate) fn find(
         .find_map(|port| {
             if let Socket::Input(_, name) = &port.socket
                 && port.statement
-                && shape.previous()
             {
                 return Some((name, port.at));
             }
             None
         })
         .filter(|(name, _)| {
-            floating.blocks[source]
+            root_block
                 .inputs
                 .get(*name)
                 .and_then(crate::model::Input::visible)
                 .is_none()
         });
-    let output = definition(definitions, &floating.blocks[source].opcode)
+    let output = definition(definitions, &root_block.opcode)
         .map_or(&Value::Null, |def| &def.output);
     let mut best = None;
     let limit = if previous.is_some() {
@@ -94,8 +108,8 @@ pub(crate) fn find(
         SNAP_RADIUS
     };
     let mut score = limit;
-    let mut consider = |dock, destination: Pos2, offset: Vec2| {
-        let distance = (at + offset).distance(destination);
+    let mut consider_probe = |dock, destination: Pos2, offset: Vec2, probe: Vec2| {
+        let distance = (at + probe).distance(destination);
         let retained = !shape.reporter() && previous.is_some_and(|previous| previous.dock == dock);
         let rank = distance - if retained { CONNECTION_PREFERENCE } else { 0.0 };
         if distance <= limit && rank <= score {
@@ -119,6 +133,7 @@ pub(crate) fn find(
         if target_block.shadow || target_block.opcode == "procedures_prototype" {
             continue;
         }
+        let target_notch = vec2(notch_x(&target.measure.outline), 0.0);
         for port in &target.measure.ports {
             // Never allow normal statement/reporter blocks to snap into `procedures_definition`'s
             // `custom_block` slot, which holds the immutable `procedures_prototype` shadow.
@@ -147,9 +162,10 @@ pub(crate) fn find(
             {
                 continue;
             }
-            consider(
+            consider_probe(
                 Dock::At(port.socket.clone(), port.statement),
                 target.at + port.at.to_vec2(),
+                leading,
                 leading,
             );
         }
@@ -157,23 +173,32 @@ pub(crate) fn find(
             && target.measure.outline.shape.previous()
             && *root_id == target.id
         {
-            consider(
+            consider_probe(
                 Dock::Before(target.id.clone()),
-                target.at + vec2(NOTCH, 0.0),
+                target.at + target_notch,
+                tail_offset,
                 tail_offset,
             );
         }
         if target.measure.outline.shape.previous()
             && let Some((input, mouth)) = first_mouth
+            && (shape.previous() || *root_id == target.id)
         {
-            consider(
-                Dock::Surround {
-                    target: target.id.clone(),
-                    input: input.clone(),
-                },
-                target.at + vec2(NOTCH, 0.0),
-                mouth.to_vec2(),
-            );
+            let dock = Dock::Surround {
+                target: target.id.clone(),
+                input: input.clone(),
+            };
+            let dest = target.at + target_notch;
+            let mouth_vec = mouth.to_vec2();
+            // Standard mouth-to-previous-notch snap.
+            consider_probe(dock.clone(), dest, mouth_vec, mouth_vec);
+            // GAP-6: When dragging a C-block directly onto a standalone stack's body
+            // (where the C-block's top bar overlaps the target, placing the mouth 48 wu below),
+            // allow wrapping the standalone stack into the C-block's first SUBSTACK input.
+            if *root_id == target.id {
+                let wrap_probe = vec2(mouth_vec.x, (mouth_vec.y - 12.0).max(0.0));
+                consider_probe(dock, dest, mouth_vec, wrap_probe);
+            }
         }
     }
     best
@@ -201,7 +226,7 @@ pub(crate) fn preview(
     let (id, at, target_block) = match &snap.dock {
         Dock::At(_, false) => return None,
         Dock::At(socket, true) => {
-            let tail = &drag.workspace.blocks[drag.workspace.stack_tail(&drag.root)];
+            let tail = drag.workspace.blocks.get(drag.workspace.stack_tail(&drag.root))?;
             if !tail.shape(definitions).next() && occupant(workspace, socket).is_some() {
                 return None;
             }
@@ -215,7 +240,7 @@ pub(crate) fn preview(
         Dock::Surround { target, .. } => (&drag.root, snap.at, target.as_str()),
     };
     let width = drag.layout.block(id)?.measure.outline.size.x;
-    let mut block = drag.workspace.blocks[id].clone();
+    let mut block = drag.workspace.blocks.get(id)?.clone();
     block.next = None;
     block.inputs.clear();
     let mut floating = Workspace::default();
@@ -271,15 +296,19 @@ pub(crate) fn drop(
     definitions: &Definitions,
 ) {
     let tail = floating.stack_tail(root).to_owned();
-    let has_next = floating.blocks[&tail].shape(definitions).next();
+    let has_next = floating
+        .blocks
+        .get(&tail)
+        .is_some_and(|b| b.shape(definitions).next());
     workspace.blocks.extend(floating.blocks);
     workspace.comments.extend(floating.comments);
-    workspace.roots.push(root.to_owned());
-    workspace
-        .blocks
-        .get_mut(root)
-        .expect("dragged block exists")
-        .at = at;
+    if !workspace.roots.iter().any(|r| r == root) {
+        workspace.roots.push(root.to_owned());
+    }
+    let Some(root_blk) = workspace.blocks.get_mut(root) else {
+        return;
+    };
+    root_blk.at = at;
     let Some(snap) = snap else { return };
     match snap.dock {
         Dock::At(socket, statement) => {
@@ -296,9 +325,23 @@ pub(crate) fn drop(
                             .map(|port| parent.at + port.at.to_vec2())
                     });
                     let offset = if statement {
-                        vec2(NOTCH, 0.0)
+                        vec2(
+                            if old.measure.outline.rtl {
+                                old.measure.outline.size.x - NOTCH
+                            } else {
+                                NOTCH
+                            },
+                            0.0,
+                        )
                     } else {
-                        vec2(0.0, old.measure.outline.size.y / 2.0)
+                        vec2(
+                            if old.measure.outline.rtl {
+                                old.measure.outline.size.x
+                            } else {
+                                0.0
+                            },
+                            old.measure.outline.size.y / 2.0,
+                        )
                     };
                     if let Some(block) = workspace.blocks.get_mut(&replaced) {
                         block.at =
@@ -308,11 +351,9 @@ pub(crate) fn drop(
             }
         }
         Dock::Before(block) => {
-            workspace
-                .blocks
-                .get_mut(root)
-                .expect("dragged block exists")
-                .at = snap.at;
+            if let Some(root_blk) = workspace.blocks.get_mut(root) {
+                root_blk.at = snap.at;
+            }
             workspace.connect(&block, &Socket::Next(tail), true, snap.at);
         }
         Dock::Surround { target, input } => {
@@ -325,12 +366,8 @@ pub(crate) fn drop(
             );
             if let Some(parent) = parent {
                 workspace.connect(root, &parent, true, snap.at);
-            } else {
-                workspace
-                    .blocks
-                    .get_mut(root)
-                    .expect("dragged block exists")
-                    .at = snap.at;
+            } else if let Some(root_blk) = workspace.blocks.get_mut(root) {
+                root_blk.at = snap.at;
             }
         }
     }
@@ -581,6 +618,9 @@ mod tests {
                 before: None,
                 offset: Vec2::ZERO,
                 at,
+                origin_at: at,
+                hidden_script: None,
+                click_to_drop: false,
                 snap: None,
                 preview: None,
             };
@@ -761,6 +801,9 @@ mod tests {
                 before: None,
                 offset: Vec2::ZERO,
                 at,
+                origin_at: at,
+                hidden_script: None,
+                click_to_drop: false,
                 snap: None,
                 preview: None,
             };
@@ -776,6 +819,56 @@ mod tests {
                     &rw_core::AppState::default(),
                 )
                 .is_none()
+            );
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn c_block_auto_wraps_standalone_stack_into_substack() {
+        let workspace = Workspace::parse(
+            r#"<xml><block id="standalone" type="motion_movesteps" x="100" y="100"/></xml>"#,
+        )
+        .unwrap();
+        let floating =
+            Workspace::parse(r#"<xml><block id="loop" type="control_forever"/></xml>"#).unwrap();
+        let ctx = egui::Context::default();
+        let theme = rw_theme::Theme::default();
+        theme.install(&ctx);
+        let palette = crate::Palette::new(&theme, false, false);
+        let definitions = Definitions::default();
+        ctx.run_ui(Default::default(), |_| {
+            let ws_layout =
+                Layout::build(&ctx, &workspace, &definitions, palette, None, |_, _| Vec::new());
+            let drag_layout =
+                Layout::build(&ctx, &floating, &definitions, palette, None, |_, _| Vec::new());
+            // Drop C-block slightly above/overlapping the standalone block's top bar.
+            let target_at = ws_layout.block("standalone").unwrap().at;
+            let drop_at = target_at - vec2(12.0, 36.0);
+            let snap = find(
+                &ws_layout,
+                &drag_layout,
+                &workspace,
+                &floating,
+                &definitions,
+                "loop",
+                drop_at,
+                None,
+            )
+            .expect("C-block snaps to wrap standalone stack");
+            assert_eq!(
+                snap.dock,
+                Dock::Surround {
+                    target: "standalone".into(),
+                    input: "SUBSTACK".into(),
+                }
+            );
+            let mut next = workspace.clone();
+            drop(&mut next, floating.clone(), "loop", drop_at, Some(snap), &ws_layout, &definitions);
+            assert_eq!(next.roots, ["loop"]);
+            assert_eq!(
+                next.blocks["loop"].inputs["SUBSTACK"].active.as_deref(),
+                Some("standalone")
             );
         })
         .drop_without_applying_deltas();

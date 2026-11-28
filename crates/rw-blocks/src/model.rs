@@ -237,6 +237,10 @@ impl Workspace {
                 _ => {}
             }
         }
+        let mut seen_roots = BTreeSet::new();
+        workspace
+            .roots
+            .retain(|id| workspace.blocks.contains_key(id) && seen_roots.insert(id.clone()));
         Ok(workspace)
     }
 
@@ -446,6 +450,10 @@ impl Workspace {
             );
         }
 
+        let mut seen_roots = BTreeSet::new();
+        workspace
+            .roots
+            .retain(|id| workspace.blocks.contains_key(id) && seen_roots.insert(id.clone()));
         Some(workspace)
     }
 
@@ -608,18 +616,32 @@ impl Workspace {
         ws
     }
 
+    pub fn delete_count(&self, id: &str, heal: bool) -> usize {
+        let Some(root) = self.blocks.get(id) else {
+            return 0;
+        };
+        let mut deleted = self.descendants(id);
+        if heal && let Some(next) = root.next.as_deref() {
+            let kept = self.descendants(next);
+            deleted.retain(|block_id| !kept.contains(block_id));
+        }
+        deleted
+            .into_iter()
+            .filter(|block_id| self.blocks.get(*block_id).is_some_and(|b| !b.shadow))
+            .count()
+    }
+
     pub fn detach(&mut self, id: &str, at: Pos2) {
         let parent = self.parent_of(id);
-        if let Some(socket) = parent {
-            let old_parent = self.blocks.get_mut(socket.parent()).expect("parent exists");
+        if let Some(socket) = parent
+            && let Some(old_parent) = self.blocks.get_mut(socket.parent())
+        {
             match socket {
                 Socket::Next(_) => old_parent.next = None,
                 Socket::Input(_, name) => {
-                    old_parent
-                        .inputs
-                        .get_mut(&name)
-                        .expect("input exists")
-                        .active = None
+                    if let Some(input) = old_parent.inputs.get_mut(&name) {
+                        input.active = None;
+                    }
                 }
             }
         }
@@ -641,7 +663,7 @@ impl Workspace {
         }
 
         self.detach(id, at);
-        let parent = self.blocks.get_mut(socket.parent()).expect("parent exists");
+        let parent = self.blocks.get_mut(socket.parent())?;
         let replaced = match socket {
             Socket::Next(_) => parent.next.replace(id.to_owned()),
             Socket::Input(_, name) => {
@@ -651,9 +673,13 @@ impl Workspace {
             }
         };
         self.roots.retain(|root| root != id);
-        self.blocks.get_mut(id).expect("connected block exists").at = Pos2::ZERO;
+        if let Some(block) = self.blocks.get_mut(id) {
+            block.at = Pos2::ZERO;
+        }
         if let Some(replaced) = &replaced {
-            self.roots.push(replaced.clone());
+            if !self.roots.iter().any(|root| root == replaced) {
+                self.roots.push(replaced.clone());
+            }
             if let Some(block) = self.blocks.get_mut(replaced) {
                 block.at = at + egui::vec2(48.0, 48.0);
             }
@@ -694,7 +720,10 @@ impl Workspace {
         }
         let mapping: BTreeMap<_, _> = ids.into_iter().map(|id| (id, key())).collect();
         for (&id, new_id) in &mapping {
-            let mut block = source.blocks[id].clone();
+            let Some(orig) = source.blocks.get(id) else {
+                continue;
+            };
+            let mut block = orig.clone();
             block.next = block
                 .next
                 .as_deref()
@@ -723,7 +752,7 @@ impl Workspace {
             }
         }
         let root = mapping.get(root)?.clone();
-        let block = self.blocks.get_mut(&root).expect("imported root exists");
+        let block = self.blocks.get_mut(&root)?;
         block.at = at;
         block.shadow = false;
         self.roots.push(root.clone());
@@ -738,6 +767,7 @@ impl Workspace {
         }
         let mut out = String::new();
         let mut ids = Vec::new();
+        let mut visited: BTreeSet<&str> = BTreeSet::new();
         let mut stack = vec![Item::Block(root, true)];
         while let Some(item) = stack.pop() {
             match item {
@@ -752,6 +782,9 @@ impl Workspace {
                     let _ = write!(out, "</{tag}>");
                 }
                 Item::Block(id, top) => {
+                    if !visited.insert(id) {
+                        continue;
+                    }
                     let Some(block) = self.blocks.get(id).filter(|_| include(id)) else {
                         continue;
                     };
@@ -819,6 +852,14 @@ impl Workspace {
     }
 }
 
+#[inline]
+pub(crate) fn is_valid_xml_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
+    )
+}
+
 pub(crate) fn escape(out: &mut String, value: &str) {
     for ch in value.chars() {
         match ch {
@@ -827,9 +868,71 @@ pub(crate) fn escape(out: &mut String, value: &str) {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
-            _ => out.push(ch),
+            _ if is_valid_xml_char(ch) => out.push(ch),
+            _ => {}
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum ProcPart {
+    Label(String),
+    Arg(char),
+}
+
+/// Parse a Scratch procedure `proccode` while honoring escaped `\%s`, `\%b`, `\%n`.
+pub(crate) fn parse_proccode(proccode: &str) -> Vec<ProcPart> {
+    let mut parts = Vec::new();
+    let mut label = String::new();
+    let bytes = proccode.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\\' && i + 2 < bytes.len() && bytes[i + 1] == b'%' {
+            let next = bytes[i + 2];
+            if matches!(next, b's' | b'b' | b'n') {
+                label.push('%');
+                label.push(next as char);
+                i += 3;
+                continue;
+            }
+        }
+        if bytes[i] == b'%' && i + 1 < bytes.len() && matches!(bytes[i + 1], b's' | b'b' | b'n') {
+            if !label.trim().is_empty() {
+                parts.push(ProcPart::Label(label.trim().to_owned()));
+            }
+            label.clear();
+            parts.push(ProcPart::Arg(bytes[i + 1] as char));
+            i += 2;
+            continue;
+        }
+        let ch = proccode[i..].chars().next().unwrap();
+        label.push(ch);
+        i += ch.len_utf8();
+    }
+    if !label.trim().is_empty() {
+        parts.push(ProcPart::Label(label.trim().to_owned()));
+    }
+    parts
+}
+
+/// Escape literal `%s` / `%b` / `%n` inside a procedure label segment.
+pub(crate) fn escape_proccode_label(label: &str) -> String {
+    let mut out = String::with_capacity(label.len());
+    let bytes = label.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 1 < bytes.len() && matches!(bytes[i + 1], b's' | b'b' | b'n') {
+            out.push('\\');
+            out.push('%');
+            out.push(bytes[i + 1] as char);
+            i += 2;
+        } else {
+            let ch = label[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
 }
 
 fn attr(out: &mut String, key: &str, value: &str) {
@@ -864,9 +967,7 @@ pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
     for (id, block) in &before.blocks {
         let parent = old_parents.get(id.as_str());
         let Some(new) = after.blocks.get(id) else {
-            if !block.shadow
-                && let Some(parent) = parent.filter(|p| after.blocks.contains_key(p.parent()))
-            {
+            if let Some(parent) = parent.filter(|p| after.blocks.contains_key(p.parent())) {
                 let mut event = json!({"type":"move","blockId":id});
                 parent.event(&mut event, "oldParentId", "oldInputName");
                 events.push(event);

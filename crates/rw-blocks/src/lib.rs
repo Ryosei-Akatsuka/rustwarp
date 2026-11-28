@@ -123,11 +123,14 @@ struct Drag {
     before: Option<Workspace>,
     offset: Vec2,
     at: Pos2,
+    origin_at: Pos2,
+    hidden_script: Option<usize>,
+    click_to_drop: bool,
     snap: Option<Snap>,
     preview: Option<connect::DragPreview>,
 }
 
-type PaletteSignature = (rw_theme::Mode, rw_theme::Accent, bool, bool);
+type PaletteSignature = (rw_theme::Mode, rw_theme::Accent, bool, bool, rw_i18n::Locale);
 
 /// LRU cache entry for recently visited sprites so switching back to a 15,000-block sprite
 /// restores its tessellated layout & GPU buffers instantaneously (< 1 ms).
@@ -153,6 +156,10 @@ enum Press {
         at: Pos2,
     },
     Pan {
+        start: Pos2,
+        pan: Vec2,
+    },
+    MiddleCandidate {
         start: Pos2,
         pan: Vec2,
     },
@@ -195,6 +202,9 @@ struct FieldEdit {
     eyedropper: bool,
     matrix_painting: Option<bool>,
     cached_options: Option<Vec<(String, String)>>,
+    displayed_octave: Option<i32>,
+    last_glissando: Option<i32>,
+    selection: Option<(usize, usize)>,
 }
 
 struct StageColor {
@@ -272,6 +282,7 @@ pub struct Editor {
     selected_block: Option<Id>,
     context_at: Pos2,
     context_block: Option<Id>,
+    context_from_flyout: bool,
     capture_state: Option<String>,
     capture_context: Option<Pos2>,
     drag: Option<Drag>,
@@ -280,16 +291,22 @@ pub struct Editor {
     workspace_rect: Rect,
     press: Option<Press>,
     field: Option<FieldEdit>,
+    editing_comment: Option<Id>,
+    editing_comment_before: Option<Workspace>,
     stage_color: Option<StageColor>,
     dialog: Option<widgets::Dialog>,
     sequence: u64,
     instance_key: String,
     clipboard: Option<(Workspace, Id, Pos2, bool)>,
-    highlights: BTreeSet<Id>,
+    script_glows: BTreeSet<Id>,
+    block_glows: BTreeSet<Id>,
     executing_blocks: Vec<Id>,
     flash: Option<(Id, f64)>,
     flash_pending: Option<Id>,
     report: Option<(Id, String)>,
+    flyout_report_map: BTreeMap<Id, Id>,
+    last_motion_xy: Option<(i32, i32)>,
+    pending_alerts: Vec<String>,
 }
 
 impl Default for Editor {
@@ -352,6 +369,7 @@ impl Editor {
             selected_block: None,
             context_at: Pos2::ZERO,
             context_block: None,
+            context_from_flyout: false,
             capture_state: None,
             capture_context: None,
             drag: None,
@@ -360,16 +378,22 @@ impl Editor {
             workspace_rect: Rect::NOTHING,
             press: None,
             field: None,
+            editing_comment: None,
+            editing_comment_before: None,
             stage_color: None,
             dialog: None,
             sequence: 0,
             instance_key: format!("rw-{time:x}-{instance:x}"),
             clipboard: None,
-            highlights: BTreeSet::new(),
+            script_glows: BTreeSet::new(),
+            block_glows: BTreeSet::new(),
             executing_blocks: Vec::new(),
             flash: None,
             flash_pending: None,
             report: None,
+            flyout_report_map: BTreeMap::new(),
+            last_motion_xy: None,
+            pending_alerts: Vec::new(),
         }
     }
 
@@ -409,12 +433,21 @@ impl Editor {
         })
     }
 
-    /// Mark a running block or script with the Scratch stack-glow color.
+    /// Mark a running script with the Scratch stack-glow color.
     pub fn set_highlight(&mut self, block_id: &str, enabled: bool) {
         if enabled {
-            self.highlights.insert(block_id.to_owned());
+            self.script_glows.insert(block_id.to_owned());
         } else {
-            self.highlights.remove(block_id);
+            self.script_glows.remove(block_id);
+        }
+    }
+
+    /// Mark a single running block with its secondary-color block glow.
+    pub fn set_block_glow(&mut self, block_id: &str, enabled: bool) {
+        if enabled {
+            self.block_glows.insert(block_id.to_owned());
+        } else {
+            self.block_glows.remove(block_id);
         }
     }
 
@@ -482,6 +515,12 @@ impl Editor {
                 self.pending_binary.clear();
                 self.binary_hash = None;
                 self.workspace = Workspace::default();
+                self.definitions = Definitions::default();
+                self.extension_definitions.clear();
+                self.last_blocks_json.clear();
+                self.extension_xml.clear();
+                self.toolbox_target = None;
+                self.flyout_fields.clear();
                 self.layout_dirty = true;
                 self.flyout_dirty = true;
                 self.zoom = self
@@ -492,13 +531,20 @@ impl Editor {
                 self.flyout_scroll = 0.0;
                 self.flyout_scroll_target = None;
                 self.field = None;
+                self.editing_comment = None;
+                self.editing_comment_before = None;
                 self.stage_color = None;
                 self.context_block = None;
+                self.context_from_flyout = false;
                 self.dialog = None;
-                self.highlights.clear();
+                self.script_glows.clear();
+                self.block_glows.clear();
                 self.flash = None;
                 self.flash_pending = None;
                 self.report = None;
+                self.flyout_report_map.clear();
+                self.last_motion_xy = None;
+                self.pending_alerts.clear();
                 self.monitor_specs.clear();
                 self.monitors.clear();
             }
@@ -552,8 +598,10 @@ impl Editor {
                     self.flyout_dirty = true;
                 }
             }
-            Event::ScriptGlow { id, active } | Event::BlockGlow { id, active } => {
-                self.set_highlight(id, *active)
+            Event::ScriptGlow { id, active } => self.set_highlight(id, *active),
+            Event::BlockGlow { id, active } => self.set_block_glow(id, *active),
+            Event::ProcedureReturnsEnabled => {
+                self.flyout_dirty = true;
             }
             Event::VisualReport { id, value } => self.report = Some((id.clone(), value.clone())),
             Event::MonitorsUpdate { monitors_json } => {
@@ -569,10 +617,16 @@ impl Editor {
         }
     }
 
-    fn synchronize(&mut self, state: &AppState, rt: &mut dyn Runtime) {
+    fn synchronize(&mut self, state: &mut AppState, rt: &mut dyn Runtime) {
+        for msg in self.pending_alerts.drain(..) {
+            state.modals.alert(rw_core::Alert::warn(msg));
+        }
         if self.target != state.editing_target {
             self.cancel_drag();
             self.cancel_field(rt);
+            self.editing_comment = None;
+            self.editing_comment_before = None;
+            self.last_motion_xy = None;
             if let Some(old) = self.target.take() {
                 self.positions.insert(old.clone(), (self.pan, self.zoom));
                 if !self.layout_dirty
@@ -656,6 +710,8 @@ impl Editor {
                 self.layout_dirty = true;
                 self.flyout_dirty = true;
                 self.context_block = None;
+                self.editing_comment = None;
+                self.editing_comment_before = None;
                 self.cancel_field(rt);
                 self.drop_stale_dialog();
             }
@@ -672,15 +728,29 @@ impl Editor {
             self.layout_dirty = true;
             self.flyout_dirty = true;
             self.context_block = None;
+            self.editing_comment = None;
+            self.editing_comment_before = None;
             self.cancel_field(rt);
             self.drop_stale_dialog();
+        }
+        if !state.procedure_returns_enabled
+            && self.workspace.blocks.values().any(|b| {
+                b.opcode == "procedures_return"
+                    || (b.opcode == "procedures_call"
+                        && b.mutation
+                            .as_ref()
+                            .and_then(|m| m.attr("return"))
+                            .is_some())
+            })
+        {
+            state.procedure_returns_enabled = true;
+            self.flyout_dirty = true;
         }
     }
 
     fn drop_stale_dialog(&mut self) {
         let stale = match &self.dialog {
             Some(widgets::Dialog::DeleteVariable(id)) => !self.workspace.variables.contains_key(id),
-            Some(widgets::Dialog::Comment { id, .. }) => !self.workspace.comments.contains_key(id),
             Some(widgets::Dialog::Procedure(procedure)) => {
                 procedure.editing.as_deref().is_some_and(|old| {
                     !self.workspace.blocks.values().any(|block| {
@@ -706,19 +776,27 @@ impl Editor {
     fn highlight_reset(&mut self) {
         self.selected_block = None;
         self.context_block = None;
+        self.context_from_flyout = false;
         self.field = None;
         self.dialog = None;
-        self.highlights.clear();
+        self.script_glows.clear();
+        self.block_glows.clear();
     }
 
     fn rebuild(&mut self, ctx: &Context, state: &AppState, theme: &Theme, palette: Palette) {
+        let locale = rw_i18n::locale();
         let signature = (
             theme.mode,
             theme.accent,
             self.options.dark_blocks || theme.blocks == BlockTheme::Dark,
             self.options.high_contrast_blocks || theme.blocks == BlockTheme::HighContrast,
+            locale,
         );
         if self.palette_signature != Some(signature) {
+            if self.palette_signature.is_some_and(|prev| prev.4 != locale) {
+                self.target_cache.clear();
+                self.flyout_fields.clear();
+            }
             self.palette_signature = Some(signature);
             self.layout_dirty = true;
             self.flyout_dirty = true;
@@ -729,25 +807,51 @@ impl Editor {
             self.flyout_fields.clear();
             self.flyout_dirty = true;
         }
+        let motion_xy = (!state.running)
+            .then(|| state.editing().filter(|t| !t.is_stage))
+            .flatten()
+            .map(|t| (t.x.round() as i32, t.y.round() as i32));
         if self.layout_dirty {
             let choices = |b: &model::Block, arg: &definitions::Arg| {
                 toolbox::menu_options(&self.workspace, state, b, arg)
             };
-            self.layout = Layout::build(ctx, &self.workspace, &self.definitions, palette, None, choices);
+            self.layout =
+                Layout::build(ctx, &self.workspace, &self.definitions, palette, None, choices);
             self.layout_dirty = false;
         }
         if self.flyout_dirty {
-            self.flyout = Flyout::build(
-                ctx,
-                self.defaults.as_ref().expect("toolbox defaults set"),
-                &self.extension_xml,
-                &self.workspace,
-                &self.definitions,
-                palette,
-                state,
-                &self.flyout_fields,
-            );
-            self.flyout_dirty = false;
+            if let Some(defaults) = self.defaults.as_ref() {
+                self.flyout = Flyout::build(
+                    ctx,
+                    defaults,
+                    &self.extension_xml,
+                    &self.workspace,
+                    &self.definitions,
+                    palette,
+                    state,
+                    &self.flyout_fields,
+                );
+                self.last_motion_xy = motion_xy;
+                self.flyout_dirty = false;
+            }
+        } else if let Some((x, y)) = motion_xy
+            && self.last_motion_xy != Some((x, y))
+        {
+            self.last_motion_xy = Some((x, y));
+            if self.flyout.set_motion_xy(x, y)
+                && let Some(defaults) = self.defaults.as_ref()
+            {
+                self.flyout = Flyout::build(
+                    ctx,
+                    defaults,
+                    &self.extension_xml,
+                    &self.workspace,
+                    &self.definitions,
+                    palette,
+                    state,
+                    &self.flyout_fields,
+                );
+            }
         }
     }
 
@@ -852,31 +956,62 @@ impl Editor {
             return;
         }
         let (outer, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
+        let rtl = rw_i18n::is_rtl();
         // The SVG workspace sits one pixel inside the injection div's border.
         let rect = outer.translate(Vec2::splat(1.0));
-        let categories = Rect::from_min_max(
-            rect.min,
-            pos2(
-                (rect.left() + CATEGORY_WIDTH).min(rect.right()),
-                outer.bottom(),
-            ),
-        );
-        let flyout = Rect::from_min_max(
-            categories.right_top(),
-            pos2(
-                (categories.right() + FLYOUT_WIDTH).min(rect.right()),
-                rect.bottom(),
-            ),
-        );
+        let (categories, flyout) = if rtl {
+            let categories = Rect::from_min_max(
+                pos2((rect.right() - CATEGORY_WIDTH).max(rect.left()), rect.top()),
+                pos2(rect.right(), outer.bottom()),
+            );
+            let flyout = Rect::from_min_max(
+                pos2(
+                    (categories.left() - FLYOUT_WIDTH).max(rect.left()),
+                    rect.top(),
+                ),
+                pos2(categories.left(), rect.bottom()),
+            );
+            (categories, flyout)
+        } else {
+            let categories = Rect::from_min_max(
+                rect.min,
+                pos2(
+                    (rect.left() + CATEGORY_WIDTH).min(rect.right()),
+                    outer.bottom(),
+                ),
+            );
+            let flyout = Rect::from_min_max(
+                categories.right_top(),
+                pos2(
+                    (categories.right() + FLYOUT_WIDTH).min(rect.right()),
+                    rect.bottom(),
+                ),
+            );
+            (categories, flyout)
+        };
         self.refresh_addon_options(ui, categories, flyout);
-        let workspace = Rect::from_min_max(
-            if self.options.show_flyout {
-                flyout.right_top()
-            } else {
-                categories.right_top()
-            },
-            rect.max,
-        );
+        let workspace = if rtl {
+            Rect::from_min_max(
+                rect.min,
+                pos2(
+                    if self.options.show_flyout {
+                        flyout.left()
+                    } else {
+                        categories.left()
+                    },
+                    rect.bottom(),
+                ),
+            )
+        } else {
+            Rect::from_min_max(
+                if self.options.show_flyout {
+                    flyout.right_top()
+                } else {
+                    categories.right_top()
+                },
+                rect.max,
+            )
+        };
         self.workspace_rect = workspace;
         let palette = Palette::new(
             theme,
@@ -891,22 +1026,34 @@ impl Editor {
                 ui, &response, workspace, flyout, categories, state, rt, palette,
             );
         }
+        state.dragging_block = self.drag.is_some();
         self.rebuild(ui.ctx(), state, theme, palette);
-        self.draw(ui, workspace, flyout, categories, state, rt, theme, palette);
+        self.draw(ui, outer, workspace, flyout, categories, state, rt, theme, palette);
         let border = egui::Stroke::new(1.0, theme.ui_black_transparent);
         ui.painter().rect_stroke(
             outer,
-            egui::CornerRadius {
-                ne: 8,
-                se: 8,
-                ..Default::default()
+            if rtl {
+                egui::CornerRadius {
+                    nw: 8,
+                    sw: 8,
+                    ..Default::default()
+                }
+            } else {
+                egui::CornerRadius {
+                    ne: 8,
+                    se: 8,
+                    ..Default::default()
+                }
             },
             border,
             egui::StrokeKind::Inside,
         );
-        self.context_menu(ui, &response, workspace, rt, palette);
+        self.context_menu(ui, &response, workspace, flyout, state, rt, palette);
         self.show_field(ui, workspace, flyout, state, rt, palette);
         self.show_dialog(ui, state, rt, theme);
+        for msg in self.pending_alerts.drain(..) {
+            state.modals.alert(rw_core::Alert::warn(msg));
+        }
     }
 
     fn view(&self, workspace: Rect) -> View {
@@ -1061,35 +1208,40 @@ impl Editor {
         let Some(block) = layout.block(&id) else {
             return;
         };
+        let Some(src_block) = source.blocks.get(&id) else {
+            return;
+        };
+        let src_opcode = src_block.opcode.clone();
+        let src_shadow = src_block.shadow;
         let view = if from_flyout {
             self.flyout_view(flyout)
         } else {
             self.view(workspace)
         };
-        let offset = view.world(start) - block.at;
+        let origin_at = block.at;
+        let offset = view.world(start) - origin_at;
         let at = self.view(workspace).world(start) - offset;
         let source = source.clone();
         let mut floating = Workspace::default();
         let modifiers = ctx.input(|input| input.modifiers);
+        let has_parent = source.parent_of(id.as_str()).is_some();
         let behavior = self.addon_settings.as_deref().map(|settings| {
             settings.block_drag(rw_addons::blocks::DragGesture {
                 modifiers,
                 flyout: from_flyout,
                 context_menu_duplicate: false,
                 already_duplicating: false,
-                procedure_definition: source.blocks[&id].opcode == "procedures_definition",
-                has_parent: source.parent_of(id.as_str()).is_some(),
-                shadow: source.blocks[&id].shadow,
+                procedure_definition: src_opcode == "procedures_definition",
+                has_parent,
+                shadow: src_shadow,
             })
         });
         let single = behavior.is_some_and(|behavior| behavior.single_block);
         // Scratch duplicates the shadow arguments on a custom block definition.
-        let duplicate_argument = source.blocks[&id].shadow
-            && source.blocks[&id].opcode.starts_with("argument_reporter_");
-        let (root, before) = if from_flyout
-            || duplicate_argument
-            || behavior.is_some_and(|behavior| behavior.duplicate)
-        {
+        let duplicate_argument = src_shadow && src_opcode.starts_with("argument_reporter_");
+        let is_duplicate =
+            from_flyout || duplicate_argument || behavior.is_some_and(|behavior| behavior.duplicate);
+        let (root, before, hidden_script) = if is_duplicate {
             let Some(root) = floating.import(&source, &id, Pos2::ZERO, !single, || self.new_id())
             else {
                 return;
@@ -1097,33 +1249,48 @@ impl Editor {
             if duplicate_argument && let Some(block) = floating.blocks.get_mut(&root) {
                 block.shadow = false;
             }
-            (root, None)
+            (root, None, None)
         } else {
+            let root_script = if !single && !has_parent {
+                self.layout.script_index_of(&id)
+            } else {
+                None
+            };
             if single {
                 self.heal_next(&id);
             }
             let ids = self.workspace.descendants(&id);
-            floating.blocks.extend(
-                ids.iter()
-                    .map(|id| ((*id).to_owned(), self.workspace.blocks[*id].clone())),
-            );
+            for desc_id in &ids {
+                if let Some(b) = self.workspace.blocks.get(*desc_id) {
+                    floating.blocks.insert((*desc_id).to_owned(), b.clone());
+                }
+            }
             floating.comments.extend(
                 source
                     .comments
                     .iter()
-                    .filter(|(_, c)| c.block.as_deref().is_some_and(|id| ids.contains(id)))
-                    .map(|(id, c)| (id.clone(), c.clone())),
+                    .filter(|(_, c)| c.block.as_deref().is_some_and(|cid| ids.contains(cid)))
+                    .map(|(cid, c)| (cid.clone(), c.clone())),
             );
             floating.roots.push(id.clone());
-            floating.blocks.get_mut(&id).expect("drag root exists").at = Pos2::ZERO;
+            if let Some(root_block) = floating.blocks.get_mut(&id) {
+                root_block.at = Pos2::ZERO;
+            }
             self.workspace.remove_tree(&id);
-            self.layout_dirty = true;
-            (id, Some(source))
+            if root_script.is_none() {
+                self.layout_dirty = true;
+            }
+            (id, Some(source), root_script)
         };
         self.field = None;
-        let layout = Layout::build(ctx, &floating, &self.definitions, palette, Some(rw_addons::theme::StackAppearance::Dragging), |b, a| {
-            toolbox::menu_options(&self.workspace, state, b, a)
-        });
+        let layout = Layout::build(
+            ctx,
+            &floating,
+            &self.definitions,
+            palette,
+            Some(rw_addons::theme::StackAppearance::Dragging),
+            |b, a| toolbox::menu_options(&self.workspace, state, b, a),
+        );
         self.drag = Some(Drag {
             root,
             workspace: floating,
@@ -1131,20 +1298,95 @@ impl Editor {
             before,
             offset,
             at,
+            origin_at,
+            hidden_script,
+            click_to_drop: false,
             snap: None,
             preview: None,
         });
     }
 
     fn cancel_drag(&mut self) {
-        if let Some(old) = self.drag.take().and_then(|drag| drag.before) {
+        if let Some(drag) = self.drag.take()
+            && let Some(old) = drag.before
+        {
             self.workspace = old;
-            self.layout_dirty = true;
+            if drag.hidden_script.is_none() {
+                self.layout_dirty = true;
+            }
         }
         self.press = None;
     }
 
-    fn paste_blocks(&mut self, source: &Workspace, id: &str, mut at: Pos2, rt: &mut dyn Runtime) {
+    fn ensure_imported_variables(
+        &mut self,
+        source: &Workspace,
+        imported_root: &str,
+        is_stage: bool,
+    ) {
+        let mut remap: BTreeMap<Id, Id> = BTreeMap::new();
+        let ids: Vec<Id> = self
+            .workspace
+            .descendants(imported_root)
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        for bid in &ids {
+            let Some(block) = self.workspace.blocks.get(bid) else {
+                continue;
+            };
+            for field in block.fields.values() {
+                let Some(var_id) = field.id.as_ref() else {
+                    continue;
+                };
+                if self.workspace.variables.contains_key(var_id) || remap.contains_key(var_id) {
+                    continue;
+                }
+                let Some(src_var) = source.variables.get(var_id) else {
+                    continue;
+                };
+                if let Some((existing_id, _)) = self.workspace.variables.iter().find(|(_, v)| {
+                    v.kind == src_var.kind
+                        && if src_var.kind == "broadcast_msg" {
+                            v.name.eq_ignore_ascii_case(&src_var.name)
+                        } else {
+                            v.name == src_var.name
+                        }
+                }) {
+                    remap.insert(var_id.clone(), existing_id.clone());
+                } else {
+                    let mut cloned = src_var.clone();
+                    if is_stage {
+                        cloned.local = false;
+                    }
+                    self.workspace.variables.insert(var_id.clone(), cloned);
+                }
+            }
+        }
+        if !remap.is_empty() {
+            for bid in &ids {
+                if let Some(block) = self.workspace.blocks.get_mut(bid) {
+                    for field in block.fields.values_mut() {
+                        if let Some(var_id) = field.id.as_ref()
+                            && let Some(next_id) = remap.get(var_id)
+                        {
+                            field.id = Some(next_id.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn paste_blocks(
+        &mut self,
+        source: &Workspace,
+        id: &str,
+        mut at: Pos2,
+        include_next: bool,
+        is_stage: bool,
+        rt: &mut dyn Runtime,
+    ) -> Option<Id> {
         // Place a duplicate at the copied coordinates unless a block is already there.
         while self
             .layout
@@ -1160,18 +1402,28 @@ impl Editor {
         }
         let old = self.workspace.clone();
         let mut target = std::mem::take(&mut self.workspace);
-        self.selected_block = target.import(source, id, at, true, || self.new_id());
+        let imported = target.import(source, id, at, include_next, || self.new_id());
         self.workspace = target;
+        if let Some(root_id) = imported.as_deref() {
+            self.ensure_imported_variables(source, root_id, is_stage);
+        }
+        self.selected_block = imported.clone();
         self.finish(old, rt);
+        imported
     }
 
-    fn can_delete_stack(&self, workspace: &Workspace, id: &str, heal: bool) -> bool {
+    fn is_procedure_blocked(&self, workspace: &Workspace, id: &str, heal: bool) -> bool {
         let Some(root) = workspace.blocks.get(id) else {
             return false;
         };
         if root.shadow || root.attrs.get("deletable").is_some_and(|v| v == "false") {
             return false;
         }
+        let heal = if root.opcode == "procedures_definition" {
+            false
+        } else {
+            heal
+        };
         let mut deleted = workspace.descendants(id);
         if heal && let Some(next) = root.next.as_deref() {
             let kept = workspace.descendants(next);
@@ -1209,14 +1461,47 @@ impl Editor {
                         == Some(proccode)
             });
             if in_use {
-                return false;
+                return true;
             }
         }
-        true
+        false
+    }
+
+    fn can_delete_stack(&self, workspace: &Workspace, id: &str, heal: bool) -> bool {
+        let Some(root) = workspace.blocks.get(id) else {
+            return false;
+        };
+        if root.shadow || root.attrs.get("deletable").is_some_and(|v| v == "false") {
+            return false;
+        }
+        !self.is_procedure_blocked(workspace, id, heal)
+    }
+
+    fn warn_procedure_used(&mut self) {
+        self.pending_alerts.push(
+            definitions::block_msg_or(
+                "PROCEDURE_USED",
+                "To delete a block definition, first remove all uses of the block",
+            )
+            .into_owned(),
+        );
     }
 
     fn remove_block(&mut self, id: &str, heal: bool, rt: &mut dyn Runtime) {
+        let heal = if self
+            .workspace
+            .blocks
+            .get(id)
+            .is_some_and(|b| b.opcode == "procedures_definition")
+        {
+            false
+        } else {
+            heal
+        };
         if !self.can_delete_stack(&self.workspace, id, heal) {
+            if self.is_procedure_blocked(&self.workspace, id, heal) {
+                self.warn_procedure_used();
+            }
             return;
         }
         let old = self.workspace.clone();
@@ -1409,7 +1694,7 @@ mod tests {
             .decorations
             .iter()
             .find_map(|d| match d {
-                layout::Visual::Image { source, rect } if source == "repeat.svg" => Some(*rect),
+                layout::Visual::Image { source, rect, .. } if source == "repeat.svg" => Some(*rect),
                 _ => None,
             })
             .expect("forever block has repeat icon");
@@ -1569,5 +1854,160 @@ mod tests {
         );
         assert!(editor.drag.is_none());
         assert_eq!(editor.block_count(), 1);
+    }
+
+    #[test]
+    fn batch6_xml_control_chars_and_cyclic_graph_never_panic() {
+        let mut escaped = String::new();
+        model::escape(&mut escaped, "bad\x00\x07\x0B\x0C\x1F\t\nok");
+        assert_eq!(escaped, "bad\t\nok");
+
+        let mut ws = Workspace::parse(
+            r#"<xml>
+            <block id="a" type="motion_movesteps"/>
+            <block id="b" type="motion_movesteps"/>
+            </xml>"#,
+        )
+        .unwrap();
+        ws.blocks.get_mut("a").unwrap().next = Some("b".into());
+        ws.blocks.get_mut("b").unwrap().next = Some("a".into());
+        ws.roots.push("dangling_missing".into());
+        let (xml, ids) = ws.block_xml("a", |_| true);
+        assert!(xml.contains("motion_movesteps"));
+        assert_eq!(ids.len(), 2);
+
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let palette = Palette::new(&Theme::default(), false, false);
+            let layout = Layout::build(
+                ui.ctx(),
+                &ws,
+                &Definitions::new(),
+                palette,
+                None,
+                |_, _| Vec::new(),
+            );
+            let fields = widgets::tab_fields(&ws, &layout, "a");
+            assert!(fields.len() <= 4);
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn batch6_proccode_escaping_and_recursive_define_delete() {
+        let escaped = model::escape_proccode_label("save 50%s and %b");
+        assert_eq!(escaped, r"save 50\%s and \%b");
+        let parsed = model::parse_proccode(&format!("{escaped} %s %b"));
+        assert_eq!(
+            parsed,
+            vec![
+                model::ProcPart::Label("save 50%s and %b".into()),
+                model::ProcPart::Arg('s'),
+                model::ProcPart::Arg('b'),
+            ]
+        );
+
+        let mut editor = Editor::new(None);
+        editor.workspace = Workspace::parse(
+            r#"<xml>
+            <block id="def" type="procedures_definition">
+                <statement name="custom_block">
+                    <shadow id="proto" type="procedures_prototype">
+                        <mutation proccode="rec" argumentids="[]"/>
+                    </shadow>
+                </statement>
+                <next>
+                    <block id="self_call" type="procedures_call">
+                        <mutation proccode="rec" argumentids="[]"/>
+                    </block>
+                </next>
+            </block>
+            </xml>"#,
+        )
+        .unwrap();
+        let mut rt = RecordingRuntime::default();
+        // Recursive definition must delete cleanly even if caller passed heal=true.
+        editor.remove_block("def", true, &mut rt);
+        assert!(editor.workspace.blocks.is_empty());
+    }
+
+    #[test]
+    fn batch6_procedures_definition_inline_height_and_number_normalization() {
+        let ws = Workspace::parse(
+            r#"<xml>
+            <block id="def" type="procedures_definition">
+                <statement name="custom_block">
+                    <shadow id="proto" type="procedures_prototype">
+                        <mutation proccode="greet %s" argumentids='["a"]' argumentnames='["name"]'/>
+                        <value name="a"><shadow id="arg" type="argument_reporter_string_number"><field name="VALUE">name</field></shadow></value>
+                    </shadow>
+                </statement>
+            </block>
+            </xml>"#,
+        )
+        .unwrap();
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let palette = Palette::new(&Theme::default(), false, false);
+            let layout = Layout::build(
+                ui.ctx(),
+                &ws,
+                &Definitions::new(),
+                palette,
+                None,
+                |_, _| Vec::new(),
+            );
+            let h_px = layout.block("def").unwrap().bounds.height() * START_SCALE;
+            assert!(
+                (45.0..=76.0).contains(&h_px),
+                "solo procedures_definition height {h_px} must be 1-row inline (45..=76px)"
+            );
+        })
+        .drop_without_applying_deltas();
+
+        let num_arg = definitions::Arg::default();
+        assert_eq!(widgets::normalize_number("", &num_arg).as_deref(), Some(""));
+        assert_eq!(
+            widgets::normalize_number("1e5", &num_arg).as_deref(),
+            Some("1e5")
+        );
+        assert_eq!(
+            widgets::normalize_number("-0", &num_arg).as_deref(),
+            Some("-0")
+        );
+        let angle_arg = definitions::Arg {
+            kind: "field_angle".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            widgets::normalize_number("180", &angle_arg).as_deref(),
+            Some("180")
+        );
+        assert_eq!(
+            widgets::normalize_number("-180", &angle_arg).as_deref(),
+            Some("180")
+        );
+
+        let mut vars = vec![
+            (false, "z"),
+            (false, "item 10"),
+            (false, "item 2"),
+            (true, "cloud b"),
+            (true, "cloud a"),
+        ];
+        vars.sort_by(|a, b| toolbox::compare_var_names(a.0, a.1, b.0, b.1));
+        assert_eq!(
+            vars,
+            vec![
+                (true, "cloud a"),
+                (true, "cloud b"),
+                (false, "item 2"),
+                (false, "item 10"),
+                (false, "z"),
+            ]
+        );
+        assert_eq!(ws.delete_count("def", false), 1);
     }
 }

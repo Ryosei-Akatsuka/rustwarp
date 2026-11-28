@@ -261,7 +261,7 @@ export function createHost(editorCanvas) {
     renderer.draw();
 
     const stage = connectStage(vm, editorCanvas, emit, reportError);
-    const {updateToolbox, invalidateWorkspaceCache} = connectEvents(vm, stage, emit, reportError, emitBinary);
+    const {updateToolbox, invalidateWorkspaceCache, invalidateBlocksJson, evaluateExtensionMenu} = connectEvents(vm, stage, emit, reportError, emitBinary);
     vm.on('PROJECT_RUN_START', () => {
         renderer._rwPrioritizeRunSkins?.(vm, 0);
     });
@@ -455,9 +455,12 @@ export function createHost(editorCanvas) {
         loadDefaultProject: () => loadProject(defaultProject),
         'tw.newProject': () => loadProject(defaultProject),
         'tw.setProjectTitle': title => raw.setProjectTitle(title),
-        'tw.setLocale': locale => {
+        'tw.setLocale': async (locale, messages) => {
             syncDocumentDir(locale);
-            return vm.setLocale(locale, {});
+            const msgMap = messages && typeof messages === 'object' ? messages : {};
+            await vm.setLocale(locale, msgMap);
+            invalidateBlocksJson();
+            updateToolbox();
         },
         'tw.reload': () => window.location.reload(),
         'tw.setInEditor': inEditor => {
@@ -504,8 +507,15 @@ export function createHost(editorCanvas) {
         'extensionManager.loadExtensionURL': value => vm.extensionManager.loadExtensionURL(value),
         handleExtensionButtonPress: value => vm.handleExtensionButtonPress(value),
         shareBlocksToTarget: async (blocks, target, source) => {
-            await vm.shareBlocksToTarget(blocks, target, source);
-            vm.refreshWorkspace();
+            const sourceTarget = (source && vm.runtime.getTargetById(source)) || vm.editingTarget;
+            let resolved = blocks;
+            if (Array.isArray(blocks) && blocks.length > 0 && typeof blocks[0] === 'string' && sourceTarget) {
+                resolved = blocks
+                    .map(id => sourceTarget.blocks.getBlock(id))
+                    .filter(Boolean);
+            }
+            await vm.shareBlocksToTarget(resolved, target, sourceTarget?.id ?? source);
+            vm.emitWorkspaceUpdate();
         },
         addSprite: input => vm.addSprite(Array.isArray(input) ? Uint8Array.from(input) : input),
         duplicateSprite: id => vm.duplicateSprite(id),
@@ -677,9 +687,12 @@ export function createHost(editorCanvas) {
         updateSoundBuffer: raw.updateSoundBuffer,
         'tw.newProject': raw.loadDefaultProject,
         'tw.setProjectTitle': ({title}) => raw.setProjectTitle(title),
-        'tw.setLocale': ({locale}) => {
+        'tw.setLocale': async ({locale, messages}) => {
             syncDocumentDir(locale);
-            return vm.setLocale(locale, {});
+            const msgMap = messages && typeof messages === 'object' ? messages : {};
+            await vm.setLocale(locale, msgMap);
+            invalidateBlocksJson();
+            updateToolbox();
         },
     };
 
@@ -815,6 +828,10 @@ export function createHost(editorCanvas) {
         dropFiles(zone, files, options) {
             return actions.dropFiles(zone, files, options, async file =>
                 loadProject(await file.arrayBuffer(), file.name.replace(/\.sb[23]?$/i, '')));
+        },
+        getExtensionMenu(opcode, fieldName) {
+            const options = evaluateExtensionMenu(opcode, fieldName);
+            return options === null ? null : JSON.stringify(options);
         },
         getEditorAudioContext,
     };

@@ -213,6 +213,29 @@ pub fn show(
     super::action_menu::apply_default(ui.ctx(), "backdrop", &mut spec);
     action_menu::show(ui, id.with("add"), main_rect, &spec, state, rt, theme);
 
+    if let Some(id) = stage_id.as_ref() {
+        state.block_drop_targets.push((
+            id.clone(),
+            [rect.min.x, rect.min.y, rect.max.x, rect.max.y],
+        ));
+        if state.dragging_block
+            && !selected
+            && ui.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p))
+        {
+            ui.painter().rect_stroke(
+                rect.expand(2.0),
+                CornerRadius {
+                    nw: 10,
+                    ne: 10,
+                    sw: 0,
+                    se: 0,
+                },
+                Stroke::new(2.0, theme.looks_secondary),
+                StrokeKind::Outside,
+            );
+        }
+    }
+
     if asset_drop_hover {
         painter.rect_filled(
             rect,

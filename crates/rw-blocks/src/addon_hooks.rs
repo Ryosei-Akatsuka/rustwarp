@@ -211,7 +211,13 @@ impl Editor {
             .workspace
             .roots
             .iter()
-            .find(|id| flyout_key(&self.flyout.workspace.blocks[*id]) == insert.opcode)
+            .find(|id| {
+                self.flyout
+                    .workspace
+                    .blocks
+                    .get(*id)
+                    .is_some_and(|block| flyout_key(block) == insert.opcode)
+            })
             .cloned()
         else {
             return;
@@ -562,8 +568,9 @@ fn build_block_choice(
             aliases.extend(["flag".into(), "green flag".into(), "gf".into()]);
         }
         if let Some(def) = definition {
-            for (message, args, _) in &def.rows {
-                let mut rest = message.as_str();
+            for (raw_message, args, _) in &def.rows {
+                let message = definitions::message(raw_message);
+                let mut rest = message.as_ref();
                 while let Some(pct) = rest.find('%') {
                     let before = rest[..pct].trim();
                     if !before.is_empty() {
@@ -693,8 +700,8 @@ impl Editor {
             .layout
             .scripts
             .iter()
-            .map(|script| {
-                let root = &self.workspace.blocks[&script.root];
+            .filter_map(|script| {
+                let root = self.workspace.blocks.get(&script.root)?;
                 let comments = self.workspace.comments.values().filter(|comment| {
                     comment
                         .block
@@ -704,13 +711,13 @@ impl Editor {
                 let width_with_comments = comments
                     .map(|comment| comment.at.x + comment.size.x - root.at.x)
                     .fold(script.bounds.width(), f32::max);
-                ScriptBounds {
+                Some(ScriptBounds {
                     id: &script.root,
                     position: root.at,
                     size: script.bounds.size(),
                     width_with_comments,
                     orphan_reporter: root.shape(&self.definitions).reporter(),
-                }
+                })
             })
             .collect();
         let root = make_space.and_then(|id| {
@@ -723,7 +730,9 @@ impl Editor {
         let plan = clean_up(&bounds, root, true);
         let before = self.workspace.clone();
         for (root, position) in plan.moves {
-            let original = self.workspace.blocks[root].at;
+            let Some(original) = self.workspace.blocks.get(root).map(|block| block.at) else {
+                continue;
+            };
             let script: BTreeSet<_> = self
                 .workspace
                 .descendants(root)
@@ -744,18 +753,6 @@ impl Editor {
             }
         }
         self.finish(before, rt);
-    }
-
-    pub(crate) fn paste_clipboard_at(&mut self, position: Pos2, rt: &mut dyn Runtime) {
-        if let Some((source, id, orig, include_next)) = self.clipboard.take() {
-            let before = self.workspace.clone();
-            let mut workspace = std::mem::take(&mut self.workspace);
-            self.selected_block =
-                workspace.import(&source, &id, position, include_next, || self.new_id());
-            self.workspace = workspace;
-            self.clipboard = Some((source, id, orig, include_next));
-            self.finish(before, rt);
-        }
     }
 
     pub(crate) fn switch_block(
@@ -893,7 +890,11 @@ impl Editor {
         if let Some(parent) = parent {
             let statement = match &parent {
                 model::Socket::Next(_) => true,
-                model::Socket::Input(parent, name) => before.blocks[parent].inputs[name].statement,
+                model::Socket::Input(parent, name) => before
+                    .blocks
+                    .get(parent)
+                    .and_then(|block| block.inputs.get(name))
+                    .is_some_and(|input| input.statement),
             };
             workspace.connect(&replacement, &parent, statement, at);
         }
@@ -916,7 +917,11 @@ impl Editor {
         let Some(locked) = self.flyout_lock.as_mut() else {
             return;
         };
-        let rect = Rect::from_min_size(flyout.right_top() + vec2(-47.0, 3.0), vec2(32.0, 32.0));
+        let rect = if rw_i18n::is_rtl() {
+            Rect::from_min_size(flyout.left_top() + vec2(15.0, 3.0), vec2(32.0, 32.0))
+        } else {
+            Rect::from_min_size(flyout.right_top() + vec2(-47.0, 3.0), vec2(32.0, 32.0))
+        };
         let button = ui
             .interact(rect, ui.scope_id().with("flyout-lock"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
