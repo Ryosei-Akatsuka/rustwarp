@@ -25,11 +25,12 @@ use rw_core::{AppState, EditorTab, StageSize, StageSizeMode};
 use rw_theme::{
     TextInput, Theme, metrics,
     preferences::Preferences,
-    text::{self, TextStyle, Weight},
+    text::{self, TextStyle},
 };
 
 #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
 mod pixel_test;
+mod tabs_bar;
 mod url_params;
 #[cfg(target_arch = "wasm32")]
 mod web_assets;
@@ -1096,7 +1097,8 @@ impl eframe::App for RustWarpApp {
 
                 // タブ（パネルの上に 1px 重なる）
                 let tabs_start = perf_start.map(|_| perf_now());
-                let tabs_end = show_tabs(ui, state, &theme, layout.tab_list, variable_manager, compact);
+                let tabs_end =
+                    tabs_bar::show(ui, state, &theme, layout.tab_list, variable_manager, compact);
                 if let Some(start) = tabs_start {
                     perf_measure("first-pass-tabs", start, perf_now());
                 }
@@ -3343,254 +3345,6 @@ fn find_bar_rect(tabs_end: f32, tab_list: Rect, tab_panel: Rect, rtl: bool) -> O
             let width = available.min(MAX_WIDTH);
             Rect::from_min_size(pos2(left, top), vec2(width, WRAPPER_HEIGHT))
         })
-    }
-}
-
-/// Code / Costumes / Sounds (/ Variables) のタブ。react-tabs + gui.css の見た目を再現する。
-fn show_tabs(
-    ui: &mut Ui,
-    state: &mut AppState,
-    theme: &Theme,
-    list: Rect,
-    variable_manager: bool,
-    compact: rw_addons::theme::CompactMetrics,
-) -> f32 {
-    let target_is_stage = state
-        .editing()
-        .map(|target| target.is_stage)
-        .unwrap_or(false);
-    let costumes_label = if target_is_stage {
-        rw_i18n::t("gui.gui.backdropsTab", "Backdrops")
-    } else {
-        rw_i18n::t("gui.gui.costumesTab", "Costumes")
-    };
-    let mut items: Vec<(EditorTab, String, Option<Icon>)> = vec![
-        (
-            EditorTab::Code,
-            rw_i18n::t("gui.gui.codeTab", "Code"),
-            Some(Icon::Code),
-        ),
-        (EditorTab::Costumes, costumes_label, Some(Icon::Costumes)),
-        (
-            EditorTab::Sounds,
-            rw_i18n::t("gui.gui.soundsTab", "Sounds"),
-            Some(Icon::Sounds),
-        ),
-    ];
-    if variable_manager {
-        items.push((
-            EditorTab::Variables,
-            rw_i18n::addon_msg_or("variable-manager/variables", "Variables").to_string(),
-            None,
-        ));
-    }
-
-    // `.tab-list` の幅に対して flex-grow:1 で等分する。ただし nowrap の
-    // 最小幅よりは縮まないので、だいたい内容幅で並ぶ。
-    let font = TextStyle::gui(12.0).weight(Weight::Medium);
-    let icon_span = if compact.hide_tab_icons { 0.0 } else { 22.0 + 2.0 };
-    let base_widths: Vec<f32> = items
-        .iter()
-        .map(|(_, label, _)| {
-            let text_width = text::measure(ui.ctx(), label, font).x;
-            // 左右 padding 20px + 左右 border 1px + アイコン 22px + margin 2px
-            42.0 + icon_span + text_width
-        })
-        .collect();
-    let margins: Vec<f32> = (0..items.len())
-        .map(|i| if i == 0 { 0.0 } else { -metrics::SPACE })
-        .collect();
-    let occupied: f32 = base_widths
-        .iter()
-        .zip(margins.iter())
-        .map(|(width, margin)| width + margin)
-        .sum();
-    let free = list.width() - occupied;
-    let grow = if free > 0.0 {
-        free / items.len() as f32
-    } else {
-        0.0
-    };
-
-    let selected = state.tab;
-    let rtl = rw_i18n::is_rtl();
-    let mut rects = vec![Rect::ZERO; items.len()];
-    let tabs_end = if rtl {
-        let mut x = list.max.x;
-        for (index, width) in base_widths.iter().enumerate() {
-            if index > 0 {
-                x -= margins[index];
-            }
-            let width = width + grow;
-            let height = list.height() * if items[index].0 == selected { 0.9 } else { 0.8 };
-            let bottom = list.max.y + 1.0;
-            rects[index] = Rect::from_min_size(pos2(x - width, bottom - height), vec2(width, height));
-            x -= width;
-        }
-        x
-    } else {
-        let mut x = list.min.x;
-        for (index, width) in base_widths.iter().enumerate() {
-            if index > 0 {
-                x += margins[index];
-            }
-            let width = width + grow;
-            let height = list.height() * if items[index].0 == selected { 0.9 } else { 0.8 };
-            // react-tabs の `.react-tabs__tab { bottom: -1px }`
-            let bottom = list.max.y + 1.0;
-            rects[index] = Rect::from_min_size(pos2(x, bottom - height), vec2(width, height));
-            x += width;
-        }
-        x
-    };
-
-    // z-index: 後ろのタブほど下、選択中は最前面。
-    for index in (0..items.len()).rev() {
-        if items[index].0 != selected {
-            draw_tab(
-                ui,
-                state,
-                &items[index],
-                rects[index],
-                false,
-                theme,
-                font,
-                rtl,
-                compact,
-            );
-        }
-    }
-    if let Some(index) = items.iter().position(|item| item.0 == selected) {
-        draw_tab(
-            ui,
-            state,
-            &items[index],
-            rects[index],
-            true,
-            theme,
-            font,
-            rtl,
-            compact,
-        );
-    }
-    tabs_end
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_tab(
-    ui: &mut Ui,
-    state: &mut AppState,
-    item: &(EditorTab, String, Option<Icon>),
-    rect: Rect,
-    selected: bool,
-    theme: &Theme,
-    font: TextStyle,
-    rtl: bool,
-    compact: rw_addons::theme::CompactMetrics,
-) {
-    let (tab, label, icon) = (&item.0, &item.1, item.2);
-    let response = ui
-        .interact(
-            rect,
-            ui.scope_id().with(("gui_tab", item.0 as u8)),
-            Sense::click(),
-        )
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hovered = response.hovered();
-
-    let tab_radius = if compact.active {
-        compact.tab_radius as u8
-    } else {
-        TAB_RADIUS
-    };
-    let radius = CornerRadius {
-        nw: tab_radius,
-        ne: tab_radius,
-        sw: 0,
-        se: 0,
-    };
-    let background = if selected {
-        theme.ui_white
-    } else if hovered {
-        // `.tab:hover { background-color: $ui-primary }`
-        theme.ui_primary
-    } else {
-        theme.ui_tertiary
-    };
-    let painter = ui.painter();
-    painter.rect_filled(rect, radius, background);
-    painter.rect_stroke(
-        rect,
-        radius,
-        Stroke::new(1.0, theme.ui_black_transparent),
-        StrokeKind::Inside,
-    );
-
-    // padding: 0.125rem 1.25rem 0; border 1px
-    let content = Rect::from_min_max(
-        pos2(rect.min.x + 1.0 + 20.0, rect.min.y + 1.0 + 2.0),
-        pos2(rect.max.x - 1.0 - 20.0, rect.max.y - 1.0),
-    );
-    let text_width = text::measure(ui.ctx(), label, font).x;
-    let center_y = content.center().y;
-    let text_pos = if compact.hide_tab_icons {
-        pos2(content.center().x - text_width / 2.0, center_y)
-    } else {
-        let group_width = 22.0 + 2.0 + text_width;
-        let group_left = content.center().x - group_width / 2.0;
-        let (icon_rect, text_pos) = if rtl {
-            let icon_x = group_left + text_width + 2.0;
-            (
-                Rect::from_min_size(pos2(icon_x, center_y - 11.0), vec2(22.0, 22.0)),
-                pos2(group_left, center_y),
-            )
-        } else {
-            (
-                Rect::from_min_size(pos2(group_left, center_y - 11.0), vec2(22.0, 22.0)),
-                pos2(group_left + 24.0, center_y),
-            )
-        };
-        let filter = if selected {
-            Filter::Accent
-        } else {
-            Filter::Gray
-        };
-        if let Some(icon) = icon {
-            // `[dir="rtl"] .tab:nth-of-type(1) img, .tab:nth-of-type(3) img { transform: scaleX(-1) }`
-            if rtl && matches!(tab, EditorTab::Code | EditorTab::Sounds) {
-                icons::paint_flipped(ui, icon, filter, theme.looks_secondary, icon_rect);
-            } else {
-                icons::paint(ui, icon, filter, theme.looks_secondary, icon_rect);
-            }
-        } else {
-            let tint = if selected {
-                theme.looks_secondary
-            } else {
-                theme.text_primary.gamma_multiply(0.6)
-            };
-            rw_addons::variable_manager::tab_icon()
-                .tint(tint)
-                .paint_at(ui, icon_rect.shrink(3.0));
-        }
-        text_pos
-    };
-
-    let text_color = if selected {
-        theme.looks_secondary
-    } else {
-        theme.text_primary
-    };
-    text::paint_aligned(
-        painter,
-        text_pos,
-        egui::Align2::LEFT_CENTER,
-        label,
-        font,
-        text_color,
-    );
-
-    if response.clicked() {
-        state.tab = *tab;
     }
 }
 
