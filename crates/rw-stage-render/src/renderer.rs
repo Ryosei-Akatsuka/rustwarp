@@ -269,6 +269,15 @@ impl StageRenderer {
         }
     }
 
+    /// Decode and apply a flat `&[f32]` command buffer (from Web `Float32Array` or V8 `Float32Array`).
+    /// Returns the number of decoded commands applied.
+    pub fn apply_flat_commands(&mut self, data: &[f32]) -> usize {
+        let cmds = crate::batch::decode_flat_commands(data);
+        let count = cmds.len();
+        self.apply_batch(&cmds);
+        count
+    }
+
     // -------------------------------------------------------------------------
     // Stage coordinates & configuration
     // -------------------------------------------------------------------------
@@ -656,6 +665,26 @@ impl StageRenderer {
         Ok(())
     }
 
+    /// Update an existing SVG skin from pre-rasterized browser pixels (Web `<img>` / `createImageBitmap`).
+    pub fn update_svg_skin_from_rasterized(
+        &mut self,
+        skin_id: SkinId,
+        natural_size: [f64; 2],
+        viewbox_origin: [f64; 2],
+        rotation_center: Option<[f64; 2]>,
+        image: RasterizedImage,
+        mip_scale: f64,
+    ) {
+        if let Some(Skin::Svg(skin)) = self.skins.get_mut(&skin_id) {
+            skin.set_rasterized(natural_size, viewbox_origin, rotation_center, image, mip_scale);
+        } else {
+            let mut skin = SvgSkin::new(skin_id);
+            skin.set_rasterized(natural_size, viewbox_origin, rotation_center, image, mip_scale);
+            self.skins.insert(skin_id, Skin::Svg(Box::new(skin)));
+        }
+        self.skin_was_altered(skin_id);
+    }
+
     /// Destroy a skin (`RenderWebGL.js:697-701`).
     pub fn destroy_skin(&mut self, skin_id: SkinId) {
         self.skins.remove(&skin_id);
@@ -682,10 +711,27 @@ impl StageRenderer {
         self.skins.get(&skin_id).map(|s| s.size())
     }
 
+    /// Return the natural size of the skin currently bound to `drawable_id`
+    /// (`scratch-render src/RenderWebGL.js:1049-1052`).
+    pub fn get_current_skin_size(&self, drawable_id: DrawableId) -> Option<[f64; 2]> {
+        let skin_id = self.drawables.get(&drawable_id)?.skin_id()?;
+        self.get_skin_size(skin_id)
+    }
+
     pub fn get_skin_rotation_center(&self, skin_id: SkinId) -> Option<[f64; 2]> {
         self.skins
             .get(&skin_id)
             .map(|s| s.calculate_rotation_center())
+    }
+
+    #[inline]
+    pub fn drawable_count(&self) -> usize {
+        self.drawables.len()
+    }
+
+    #[inline]
+    pub fn skin_count(&self) -> usize {
+        self.skins.len()
     }
 
     pub fn mark_skin_as_private(&mut self, skin_id: SkinId) {

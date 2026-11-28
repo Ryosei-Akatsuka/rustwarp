@@ -3,6 +3,7 @@
 //! Ported formula-for-formula from `reference/scratch-render/src/**` (GPL-3.0-only).
 //! Compiled for BOTH `wasm32-unknown-unknown` and native targets; see `docs/architecture.md`.
 
+pub mod batch;
 pub mod bounds;
 pub mod drawable;
 pub mod effects;
@@ -11,7 +12,13 @@ pub mod platform;
 pub mod renderer;
 pub mod skin;
 pub mod touching;
+#[cfg(target_arch = "wasm32")]
+pub mod wasm;
 
+pub use batch::{
+    decode_flat_commands, encode_flat_commands, flat_op, group_index_from_name,
+    group_name_from_index, order_float_to_i64,
+};
 pub use bounds::{FENCE_WIDTH, Rectangle, fence_position};
 pub use drawable::{Drawable, DrawableId};
 pub use effects::{DrawMode, EffectTransform, EffectUniforms, GraphicEffect, effect_mask};
@@ -640,5 +647,77 @@ mod tests {
         let red_idx = (180 * 480 + 225) * 4;
         assert_eq!(&frame[red_idx..red_idx + 4], &[255, 0, 0, 255]);
         assert_eq!(&frame[0..4], &[0, 0, 0, 255]);
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Flat Float32Array Batch Protocol (Web & V8 zero-overhead dispatch)
+    // -------------------------------------------------------------------------
+
+    #[test]
+    fn flat_command_stream_decodes_and_applies_all_ops_including_infinity_order() {
+        let mut stage = StageRenderer::default();
+        let pen_skin = stage.create_pen_skin();
+        let pen_d = stage.create_drawable("pen").unwrap();
+        let red_skin =
+            stage.create_bitmap_skin(10, 10, solid_rgba(10, 10, [255, 0, 0, 255]), Some(1), None);
+        let s1 = stage.create_drawable("sprite").unwrap();
+        let s2 = stage.create_drawable("sprite").unwrap();
+
+        #[rustfmt::skip]
+        let flat: Vec<f32> = vec![
+            // Bind skins
+            flat_op::UPDATE_SKIN_ID as f32, pen_d as f32, pen_skin as f32,
+            flat_op::UPDATE_SKIN_ID as f32, s1 as f32, red_skin as f32,
+            flat_op::UPDATE_SKIN_ID as f32, s2 as f32, red_skin as f32,
+            // Transforms + effects
+            flat_op::UPDATE_POSITION as f32, s1 as f32, 30.0, -20.0,
+            flat_op::UPDATE_DIRECTION as f32, s1 as f32, 45.0,
+            flat_op::UPDATE_SCALE as f32, s1 as f32, 150.0, 150.0,
+            flat_op::UPDATE_DIRECTION_SCALE as f32, s2 as f32, 180.0, 200.0, 100.0,
+            flat_op::UPDATE_EFFECT as f32, s1 as f32, GraphicEffect::Ghost.index() as f32, 40.0,
+            flat_op::UPDATE_EFFECT as f32, s1 as f32, GraphicEffect::Color.index() as f32, 50.0,
+            flat_op::CLEAR_EFFECTS as f32, s1 as f32,
+            flat_op::UPDATE_EFFECT as f32, s1 as f32, GraphicEffect::Brightness.index() as f32, 25.0,
+            flat_op::UPDATE_VISIBLE as f32, s2 as f32, 0.0,
+            // Move s1 to front using Infinity (matching scratch-vm goToFront)
+            flat_op::SET_DRAWABLE_ORDER as f32, s1 as f32, f32::INFINITY, 3.0, 0.0, -1.0,
+            // Pen clear + point + line + stamp
+            flat_op::PEN_CLEAR as f32, pen_skin as f32,
+            flat_op::PEN_POINT as f32, pen_skin as f32, 0.0, 1.0, 0.0, 1.0, 6.0, -40.0, 40.0,
+            flat_op::PEN_LINE as f32, pen_skin as f32, 0.0, 0.0, 1.0, 1.0, 6.0, -20.0, 60.0, 20.0, 60.0,
+            flat_op::PEN_STAMP as f32, pen_skin as f32, s2 as f32,
+        ];
+
+        let applied = stage.apply_flat_commands(&flat);
+        assert_eq!(applied, 17);
+
+        let d1 = stage.get_drawable(s1).unwrap();
+        assert_eq!(d1.position(), [30.0, -20.0]);
+        assert_eq!(d1.direction(), 45.0);
+        assert_eq!(d1.scale(), [150.0, 150.0]);
+        assert_eq!(d1.enabled_effects(), effect_mask::BRIGHTNESS);
+        assert!((d1.effect_uniforms().u_brightness - 0.25).abs() < 1e-6);
+
+        let d2 = stage.get_drawable(s2).unwrap();
+        assert!(!d2.visible());
+        assert_eq!(d2.direction(), 180.0);
+        assert_eq!(d2.scale(), [200.0, 100.0]);
+        assert_eq!(stage.draw_list(), &[pen_d, s2, s1]);
+
+        // Verify pen point, pen line, and stamped s2 pixels
+        let pt = stage.sample_stage_color(-40.0, 40.0);
+        assert_eq!([pt[0], pt[1], pt[2]], [0, 255, 0]);
+        let ln = stage.sample_stage_color(0.0, 60.0);
+        assert_eq!([ln[0], ln[1], ln[2]], [0, 0, 255]);
+        let st = stage.sample_stage_color(0.0, 0.0);
+        assert_eq!([st[0], st[1], st[2]], [255, 0, 0]);
+
+        // Round-trip encode/decode consistency and safe truncation handling
+        let decoded = decode_flat_commands(&flat);
+        let reencoded = encode_flat_commands(&decoded);
+        assert_eq!(decode_flat_commands(&reencoded), decoded);
+
+        let truncated = &flat[..flat.len() - 1];
+        assert_eq!(decode_flat_commands(truncated).len(), 16);
     }
 }
