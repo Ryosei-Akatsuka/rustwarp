@@ -204,8 +204,16 @@ impl RustWarpApp {
             && !state.fullscreen
             && let Some(window) = web_sys::window()
         {
-            let width = window.inner_width().ok().unwrap_or(0.0) as f32;
-            let height = window.inner_height().ok().unwrap_or(0.0) as f32;
+            let width = window
+                .inner_width()
+                .ok()
+                .and_then(|value| value.as_f64())
+                .unwrap_or(0.0) as f32;
+            let height = window
+                .inner_height()
+                .ok()
+                .and_then(|value| value.as_f64())
+                .unwrap_or(0.0) as f32;
             if width > 0.0 && height > 0.0 {
                 let provisional = Layout::new_with_compact(
                     Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height)),
