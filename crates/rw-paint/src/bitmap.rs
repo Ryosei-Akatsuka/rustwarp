@@ -123,9 +123,15 @@ impl Bitmap {
     }
 
     pub fn export(&self) -> Result<(String, Point, Rect), String> {
-        let bounds = self
-            .bounds()
-            .unwrap_or_else(|| Rect::from_origin_size(Point::ORIGIN, (1.0, 1.0)));
+        let Some(bounds) = self.bounds() else {
+            let empty = RgbaImage::from_pixel(1, 1, Rgba([0, 0, 0, 0]));
+            let url = encode_png(&empty)?;
+            return Ok((
+                url,
+                Point::ORIGIN,
+                Rect::from_origin_size(self.board().center(), (1.0, 1.0)),
+            ));
+        };
         let image = self.copy(bounds);
         Ok((
             encode_png(&image)?,
@@ -156,6 +162,17 @@ impl Bitmap {
         }
     }
 
+    /// Flip the entire artboard bitmap in-place across its center (matches `flipBitmapHorizontal` /
+    /// `flipBitmapVertical` in `reference/scratch-paint/src/helper/bitmap.js`).
+    pub fn flip_canvas(&mut self, horizontal: bool) {
+        let image = Arc::make_mut(&mut self.pixels);
+        if horizontal {
+            image::imageops::flip_horizontal_in_place(image);
+        } else {
+            image::imageops::flip_vertical_in_place(image);
+        }
+    }
+
     pub fn place(&mut self, source: &RgbaImage, transform: Affine) {
         if transform.determinant().abs() < 1e-9 {
             return;
@@ -175,71 +192,123 @@ impl Bitmap {
         }
     }
 
+    /// Paint a brush or eraser stroke using a 1-bit coverage mask for semi-transparent colors
+    /// so overlapping stamps never double-blend alpha.
     pub fn brush(&mut self, points: &[Point], width: f64, color: Option<Color32>, erase: bool) {
+        let Some(&first) = points.first() else {
+            return;
+        };
         let color = rgba(color);
+        let w = self.pixels.width();
+        let h = self.pixels.height();
+        let size = width.round().max(1.0) as u32;
+
+        // Semi-transparent brush uses a coverage mask so overlapping stamps apply alpha once.
+        if !erase && color[3] > 0 && color[3] < 255 {
+            let mut mask = vec![0u8; (w as usize) * (h as usize)];
+            let mut dirty = stamp_mask(&mut mask, w, h, first, size);
+            for pair in points.windows(2) {
+                if let Some(seg) = stamp_segment_mask(&mut mask, w, h, pair[0], pair[1], size) {
+                    dirty = Some(dirty.map_or(seg, |d| d.union(seg)));
+                }
+            }
+            if let Some(dirty) = dirty {
+                let pixels = Arc::make_mut(&mut self.pixels);
+                for y in dirty.y0 as u32..dirty.y1 as u32 {
+                    for x in dirty.x0 as u32..dirty.x1 as u32 {
+                        if mask[(y * w + x) as usize] != 0 {
+                            blend(pixels.get_pixel_mut(x, y), color);
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
         let pixels = Arc::make_mut(&mut self.pixels);
-        let first = points[0];
-        stamp(
+        stamp_direct(
             pixels,
             first.x.floor() as i32,
             first.y.floor() as i32,
-            width,
+            size,
             color,
             erase,
         );
         for pair in points.windows(2) {
-            let (mut x, mut y) = (pair[0].x.floor() as i32, pair[0].y.floor() as i32);
-            let (end_x, end_y) = (pair[1].x.floor() as i32, pair[1].y.floor() as i32);
-            let dx = (end_x - x).abs();
-            let dy = -(end_y - y).abs();
-            let sx = (end_x - x).signum();
-            let sy = (end_y - y).signum();
-            let mut error = dx + dy;
-            while x != end_x || y != end_y {
-                let double = 2 * error;
-                if double >= dy {
-                    error += dy;
-                    x += sx;
-                }
-                if double <= dx {
-                    error += dx;
-                    y += sy;
-                }
-                stamp(pixels, x, y, width, color, erase);
-            }
+            for_each_line_point(pair[0], pair[1], |x, y| {
+                stamp_direct(pixels, x, y, size, color, erase);
+            });
         }
+    }
+
+    /// Incrementally stamp one segment `[from, to]` in O(segment_length), returning the dirty rect
+    /// for GPU `set_partial` upload. For semi-transparent brush, composites once over `base`.
+    pub fn brush_segment(
+        &mut self,
+        base: &Bitmap,
+        mask: &mut Vec<u8>,
+        from: Point,
+        to: Point,
+        width: f64,
+        color: Option<Color32>,
+        erase: bool,
+    ) -> Option<Rect> {
+        let color = rgba(color);
+        let w = self.pixels.width();
+        let h = self.pixels.height();
+        let size = width.round().max(1.0) as u32;
+
+        if !erase && color[3] > 0 && color[3] < 255 {
+            let needed = (w as usize) * (h as usize);
+            if mask.len() != needed {
+                mask.resize(needed, 0);
+            }
+            let dirty = stamp_segment_mask(mask, w, h, from, to, size)?;
+            let pixels = Arc::make_mut(&mut self.pixels);
+            let base_pixels = base.pixels();
+            for y in dirty.y0 as u32..dirty.y1 as u32 {
+                for x in dirty.x0 as u32..dirty.x1 as u32 {
+                    if mask[(y * w + x) as usize] != 0 {
+                        let mut px = *base_pixels.get_pixel(x, y);
+                        blend(&mut px, color);
+                        pixels.put_pixel(x, y, px);
+                    }
+                }
+            }
+            return Some(dirty);
+        }
+
+        let pixels = Arc::make_mut(&mut self.pixels);
+        let mut dirty: Option<Rect> = None;
+        for_each_line_point(from, to, |x, y| {
+            if let Some(r) = stamp_direct(pixels, x, y, size, color, erase) {
+                dirty = Some(dirty.map_or(r, |d| d.union(r)));
+            }
+        });
+        dirty
     }
 
     pub fn shape(&mut self, rect: Rect, oval: bool, filled: bool, width: f64, paint: Paint) {
         if rect.width() == 0.0 || rect.height() == 0.0 {
             return;
         }
-        let radius = if filled { 0.0 } else { width / 2.0 };
-        let outer = rect.inflate(radius, radius);
-        let inner = rect.inflate(-radius, -radius);
-        let bounds = pixel_rect(outer, self.board());
-        let image = Arc::make_mut(&mut self.pixels);
-        for y in bounds.y0 as u32..bounds.y1 as u32 {
-            for x in bounds.x0 as u32..bounds.x1 as u32 {
-                let point = Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
-                if contains(outer, point, oval) && (filled || !contains(inner, point, oval)) {
-                    blend(image.get_pixel_mut(x, y), paint_at(paint, outer, point));
-                }
-            }
-        }
+        let Some((rendered, origin)) = render_shape_image(rect, oval, filled, width, paint) else {
+            return;
+        };
+        self.place(&rendered, Affine::translate(origin.to_vec2()));
     }
 
-    pub fn fill(&mut self, point: Point, paint: Paint, global: bool) {
+    pub fn fill(&mut self, point: Point, paint: Paint, global: bool) -> Option<Rect> {
         let x = point.x.floor() as i32;
         let y = point.y.floor() as i32;
         if !in_board(&self.pixels, x, y) {
-            return;
+            return None;
         }
         let image = Arc::make_mut(&mut self.pixels);
         let (width, height) = (image.width(), image.height());
         let old = *image.get_pixel(x as u32, y as u32);
         if paint.gradient == Gradient::Solid && rgba(paint.colors[0]) == old {
-            return;
+            return None;
         }
         let mut matching = Vec::new();
         if global {
@@ -280,6 +349,7 @@ impl Bitmap {
                 .iter()
                 .map(|&(x, y)| Rect::from_origin_size(Point::new(x.into(), y.into()), (1.0, 1.0))),
         );
+        let radial_center = Some(Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
         if let Some(bounds) = bounds {
             for (x, y) in matching {
                 image.put_pixel(
@@ -288,12 +358,90 @@ impl Bitmap {
                     paint_at(
                         paint,
                         bounds,
+                        radial_center,
                         (f64::from(x) + 0.5, f64::from(y) + 0.5).into(),
                     ),
                 );
             }
         }
+        bounds
     }
+}
+
+/// Render a crisp bitmap Rect or Oval into a tight `RgbaImage` and its top-left artboard origin.
+/// Used both by `Bitmap::shape` and by floating post-draw Bitmap Rect/Oval editability.
+pub(crate) fn render_shape_image(
+    rect: Rect,
+    oval: bool,
+    filled: bool,
+    width: f64,
+    paint: Paint,
+) -> Option<(RgbaImage, Point)> {
+    let rect = rect.abs();
+    if rect.width() < 0.5 || rect.height() < 0.5 {
+        return None;
+    }
+    let thickness = width.round().max(1.0) as u32;
+    let radius = if filled { 0.0 } else { f64::from(thickness) / 2.0 };
+    let outer = rect.inflate(radius, radius);
+    let x0 = outer.x0.floor();
+    let y0 = outer.y0.floor();
+    let x1 = outer.x1.ceil();
+    let y1 = outer.y1.ceil();
+    let w = (x1 - x0).max(1.0) as u32;
+    let h = (y1 - y0).max(1.0) as u32;
+    if w == 0 || h == 0 || w > 4096 || h > 4096 {
+        return None;
+    }
+    let mut img = RgbaImage::new(w, h);
+    let origin = Point::new(x0, y0);
+    let local_outer = Rect::new(
+        outer.x0 - x0,
+        outer.y0 - y0,
+        outer.x1 - x0,
+        outer.y1 - y0,
+    );
+
+    if !oval && !filled {
+        // Outlined Rect: brush-stamp the 4 edges into a 1-bit mask so outer corners are rounded
+        // for thickness > 5 and semi-transparent/gradient strokes never double-blend at corners.
+        let mut mask = vec![0u8; (w as usize) * (h as usize)];
+        let tl = Point::new(rect.x0 - x0, rect.y0 - y0);
+        let tr = Point::new(rect.x1 - x0, rect.y0 - y0);
+        let br = Point::new(rect.x1 - x0, rect.y1 - y0);
+        let bl = Point::new(rect.x0 - x0, rect.y1 - y0);
+        stamp_segment_mask(&mut mask, w, h, tl, tr, thickness);
+        stamp_segment_mask(&mut mask, w, h, tr, br, thickness);
+        stamp_segment_mask(&mut mask, w, h, br, bl, thickness);
+        stamp_segment_mask(&mut mask, w, h, bl, tl, thickness);
+        for y in 0..h {
+            for x in 0..w {
+                if mask[(y * w + x) as usize] != 0 {
+                    let pt = Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+                    img.put_pixel(x, y, paint_at(paint, local_outer, None, pt));
+                }
+            }
+        }
+        return Some((img, origin));
+    }
+
+    let local_inner = Rect::new(
+        rect.x0 + radius - x0,
+        rect.y0 + radius - y0,
+        rect.x1 - radius - x0,
+        rect.y1 - radius - y0,
+    );
+    for y in 0..h {
+        for x in 0..w {
+            let point = Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5);
+            if contains(local_outer, point, oval)
+                && (filled || !contains(local_inner, point, oval))
+            {
+                img.put_pixel(x, y, paint_at(paint, local_outer, None, point));
+            }
+        }
+    }
+    Some((img, origin))
 }
 
 pub(crate) fn pixel_rect(rect: Rect, board: Rect) -> Rect {
@@ -321,18 +469,19 @@ fn rgba(color: Option<Color32>) -> Rgba<u8> {
     Rgba(color.map_or([0; 4], |color| color.to_srgba_unmultiplied()))
 }
 
-fn paint_at(paint: Paint, bounds: Rect, point: Point) -> Rgba<u8> {
+fn paint_at(paint: Paint, bounds: Rect, radial_center: Option<Point>, point: Point) -> Rgba<u8> {
     let first = rgba(paint.colors[0]);
     if paint.gradient == Gradient::Solid {
         return first;
     }
     let last = rgba(paint.colors[1]);
     let t = match paint.gradient {
-        Gradient::Horizontal => (point.x - bounds.x0) / bounds.width(),
-        Gradient::Vertical => (point.y - bounds.y0) / bounds.height(),
+        Gradient::Horizontal => (point.x - bounds.x0) / bounds.width().max(1e-6),
+        Gradient::Vertical => (point.y - bounds.y0) / bounds.height().max(1e-6),
         Gradient::Radial => {
-            let d = point - bounds.center();
-            2.0 * ((d.x / bounds.width()).powi(2) + (d.y / bounds.height()).powi(2)).sqrt()
+            let center = radial_center.unwrap_or_else(|| bounds.center());
+            let radius = (bounds.width().max(bounds.height()) / 2.0).max(0.005);
+            point.distance(center) / radius
         }
         Gradient::Solid => 0.0,
     }
@@ -358,25 +507,140 @@ fn in_board(image: &RgbaImage, x: i32, y: i32) -> bool {
     x >= 0 && y >= 0 && x < image.width() as i32 && y < image.height() as i32
 }
 
-fn stamp(image: &mut RgbaImage, x: i32, y: i32, width: f64, color: Rgba<u8>, erase: bool) {
-    let radius = width / 2.0;
-    let half = radius.ceil() as i32;
-    let center = if width as i32 % 2 == 0 { 0.5 } else { 0.0 };
-    for dy in -half..=half {
-        for dx in -half..=half {
-            if (f64::from(dx) + center).powi(2) + (f64::from(dy) + center).powi(2)
-                <= radius * radius
-                && in_board(image, x + dx, y + dy)
-            {
-                let pixel = image.get_pixel_mut((x + dx) as u32, (y + dy) as u32);
-                if erase {
-                    *pixel = Rgba([0; 4]);
-                } else {
-                    blend(pixel, color);
+fn for_each_line_point(a: Point, b: Point, mut cb: impl FnMut(i32, i32)) {
+    let (mut x, mut y) = (a.x.floor() as i32, a.y.floor() as i32);
+    let (end_x, end_y) = (b.x.floor() as i32, b.y.floor() as i32);
+    let dx = (end_x - x).abs();
+    let dy = -(end_y - y).abs();
+    let sx = (end_x - x).signum();
+    let sy = (end_y - y).signum();
+    let mut error = dx + dy;
+    cb(x, y);
+    while x != end_x || y != end_y {
+        let double = 2 * error;
+        if double >= dy {
+            error += dy;
+            x += sx;
+        }
+        if double <= dx {
+            error += dx;
+            y += sy;
+        }
+        cb(x, y);
+    }
+}
+
+/// Visits every `(px, py)` in the brush footprint for diameter `size` around `(cx, cy)`.
+/// Sizes 1..=5 stamp solid `size x size` squares (matching Scratch Paint `getBrushMark`);
+/// sizes > 5 stamp filled circles of diameter `size`.
+fn for_each_stamp_pixel(
+    cx: i32,
+    cy: i32,
+    size: u32,
+    w: u32,
+    h: u32,
+    mut cb: impl FnMut(u32, u32),
+) -> Option<Rect> {
+    let size = size.max(1);
+    let mut min_x = u32::MAX;
+    let mut min_y = u32::MAX;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    let mut any = false;
+    let mut visit = |px: i32, py: i32| {
+        if px >= 0 && py >= 0 && px < w as i32 && py < h as i32 {
+            let ux = px as u32;
+            let uy = py as u32;
+            cb(ux, uy);
+            min_x = min_x.min(ux);
+            min_y = min_y.min(uy);
+            max_x = max_x.max(ux);
+            max_y = max_y.max(uy);
+            any = true;
+        }
+    };
+    if size <= 5 {
+        let start = -(size as i32 / 2);
+        let end = start + size as i32;
+        for dy in start..end {
+            for dx in start..end {
+                visit(cx + dx, cy + dy);
+            }
+        }
+    } else {
+        let radius = f64::from(size) / 2.0;
+        let half = radius.ceil() as i32;
+        let center = if size.is_multiple_of(2) { 0.5 } else { 0.0 };
+        for dy in -half..=half {
+            for dx in -half..=half {
+                if (f64::from(dx) + center).powi(2) + (f64::from(dy) + center).powi(2)
+                    <= radius * radius
+                {
+                    visit(cx + dx, cy + dy);
                 }
             }
         }
     }
+    any.then(|| {
+        Rect::new(
+            f64::from(min_x),
+            f64::from(min_y),
+            f64::from(max_x + 1),
+            f64::from(max_y + 1),
+        )
+    })
+}
+
+fn stamp_direct(
+    image: &mut RgbaImage,
+    x: i32,
+    y: i32,
+    size: u32,
+    color: Rgba<u8>,
+    erase: bool,
+) -> Option<Rect> {
+    let w = image.width();
+    let h = image.height();
+    for_each_stamp_pixel(x, y, size, w, h, |ux, uy| {
+        let pixel = image.get_pixel_mut(ux, uy);
+        if erase {
+            *pixel = Rgba([0; 4]);
+        } else {
+            blend(pixel, color);
+        }
+    })
+}
+
+fn stamp_mask(mask: &mut [u8], w: u32, h: u32, center: Point, size: u32) -> Option<Rect> {
+    for_each_stamp_pixel(
+        center.x.floor() as i32,
+        center.y.floor() as i32,
+        size,
+        w,
+        h,
+        |ux, uy| {
+            mask[(uy * w + ux) as usize] = 1;
+        },
+    )
+}
+
+fn stamp_segment_mask(
+    mask: &mut [u8],
+    w: u32,
+    h: u32,
+    from: Point,
+    to: Point,
+    size: u32,
+) -> Option<Rect> {
+    let mut dirty: Option<Rect> = None;
+    for_each_line_point(from, to, |x, y| {
+        if let Some(r) = for_each_stamp_pixel(x, y, size, w, h, |ux, uy| {
+            mask[(uy * w + ux) as usize] = 1;
+        }) {
+            dirty = Some(dirty.map_or(r, |d| d.union(r)));
+        }
+    });
+    dirty
 }
 
 fn blend(out: &mut Rgba<u8>, incoming: Rgba<u8>) {
@@ -398,6 +662,113 @@ mod tests {
         let imported =
             Bitmap::import(&decode_data_url(&url).unwrap(), center, 2.0, ARTBOARD).unwrap();
         assert!(imported == bitmap, "reopened bitmap changed the pixels");
+    }
+
+    #[test]
+    fn empty_bitmap_exports_1x1_and_origin_rotation_center() {
+        let bitmap = Bitmap::default();
+        let (url, center, _) = bitmap.export().unwrap();
+        assert_eq!(center, Point::ORIGIN);
+        let img = image::load_from_memory(&decode_data_url(&url).unwrap()).unwrap();
+        assert_eq!((img.width(), img.height()), (1, 1));
+    }
+
+    #[test]
+    fn brush_empty_points_does_not_panic() {
+        let mut bitmap = Bitmap::default();
+        bitmap.brush(&[], 4.0, Some(Color32::RED), false);
+        assert!(bitmap.bounds().is_none());
+    }
+
+    #[test]
+    fn brush_sizes_4_and_5_stamp_exact_squares_and_semi_transparent_is_uniform() {
+        let mut b4 = Bitmap::default();
+        b4.brush(&[Point::new(100.0, 100.0)], 4.0, Some(Color32::RED), false);
+        let count4 = b4.pixels().pixels().filter(|p| p[3] > 0).count();
+        assert_eq!(count4, 16);
+
+        let mut b5 = Bitmap::default();
+        b5.brush(&[Point::new(100.0, 100.0)], 5.0, Some(Color32::RED), false);
+        let count5 = b5.pixels().pixels().filter(|p| p[3] > 0).count();
+        assert_eq!(count5, 25);
+
+        // Drag semi-transparent brush back and forth over itself -> uniform alpha 128!
+        let mut semi = Bitmap::default();
+        let c = Color32::from_rgba_unmultiplied(255, 0, 0, 128);
+        semi.brush(
+            &[
+                Point::new(100.0, 100.0),
+                Point::new(140.0, 100.0),
+                Point::new(100.0, 100.0),
+            ],
+            8.0,
+            Some(c),
+            false,
+        );
+        let alphas: Vec<u8> = semi
+            .pixels()
+            .pixels()
+            .filter(|p| p[3] > 0)
+            .map(|p| p[3])
+            .collect();
+        assert!(!alphas.is_empty());
+        assert!(alphas.iter().all(|&a| a == 128));
+    }
+
+    #[test]
+    fn radial_flood_fill_uses_click_center_and_circular_radius() {
+        let mut bitmap = Bitmap::default();
+        bitmap.shape(
+            Rect::new(100.0, 100.0, 300.0, 180.0),
+            false,
+            true,
+            1.0,
+            Paint::solid(Some(Color32::WHITE)),
+        );
+        let radial = Paint {
+            colors: [Some(Color32::RED), Some(Color32::BLUE)],
+            gradient: Gradient::Radial,
+        };
+        bitmap.fill(Point::new(140.0, 140.0), radial, false);
+        assert_eq!(bitmap.pixel(Point::new(140.0, 140.0)), Some(Color32::RED));
+        let p_horiz = bitmap.pixel(Point::new(175.0, 140.0)).unwrap();
+        let p_vert = bitmap.pixel(Point::new(140.0, 175.0)).unwrap();
+        assert_eq!(p_horiz, p_vert);
+    }
+
+    #[test]
+    fn outlined_rect_has_rounded_outer_corners() {
+        let mut bitmap = Bitmap::default();
+        bitmap.shape(
+            Rect::new(100.0, 100.0, 200.0, 200.0),
+            false,
+            false,
+            10.0,
+            Paint::solid(Some(Color32::RED)),
+        );
+        // Extreme outer corner (95, 95) must be transparent because thickness=10 uses a circle mark.
+        assert_eq!(
+            bitmap.pixel(Point::new(95.0, 95.0)),
+            Some(Color32::TRANSPARENT)
+        );
+    }
+
+    #[test]
+    fn flip_canvas_mirrors_across_artboard_center() {
+        let mut bitmap = Bitmap::default();
+        bitmap.shape(
+            Rect::new(100.0, 100.0, 200.0, 200.0),
+            false,
+            true,
+            1.0,
+            Paint::solid(Some(Color32::RED)),
+        );
+        bitmap.flip_canvas(true);
+        assert_eq!(bitmap.pixel(Point::new(150.0, 150.0)), Some(Color32::TRANSPARENT));
+        assert_eq!(bitmap.pixel(Point::new(810.0, 150.0)), Some(Color32::RED));
+        bitmap.flip_canvas(false);
+        assert_eq!(bitmap.pixel(Point::new(810.0, 150.0)), Some(Color32::TRANSPARENT));
+        assert_eq!(bitmap.pixel(Point::new(810.0, 570.0)), Some(Color32::RED));
     }
 
     #[test]

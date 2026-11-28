@@ -93,6 +93,7 @@ impl OnionSkins {
         painter: &Painter,
         behind: bool,
         board: kurbo::Rect,
+        project_fonts: &crate::fonts::ProjectFonts,
         to_screen: impl Fn(kurbo::Rect) -> egui::Rect,
     ) {
         for layer in self
@@ -101,7 +102,7 @@ impl OnionSkins {
             .filter(|layer| layer.options.behind == behind)
         {
             if layer.texture.is_none()
-                && let Some((image, bounds)) = layer.render(board)
+                && let Some((image, bounds)) = layer.render(board, project_fonts)
             {
                 let texture = ui
                     .ctx()
@@ -123,14 +124,18 @@ impl OnionSkins {
 }
 
 impl Layer {
-    fn render(&self, board: kurbo::Rect) -> Option<(ColorImage, kurbo::Rect)> {
+    fn render(
+        &self,
+        board: kurbo::Rect,
+        project_fonts: &crate::fonts::ProjectFonts,
+    ) -> Option<(ColorImage, kurbo::Rect)> {
         let bytes = bitmap::decode_data_url(self.source.as_deref()?).ok()?;
         let center = kurbo::Point::new(self.asset.rotation_center_x, self.asset.rotation_center_y);
         let ws = workspace(board);
         let (mut rgba, size, bounds) = if self.asset.data_format.eq_ignore_ascii_case("svg") {
             let vector =
                 vector::Vector::import(std::str::from_utf8(&bytes).ok()?, center, board).ok()?;
-            let tree = vector.tree().ok()?;
+            let tree = vector.tree_with_fonts(project_fonts).ok()?;
             let raster = vector::render(
                 &tree,
                 ws.width() as u32,

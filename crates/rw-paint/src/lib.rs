@@ -6,6 +6,7 @@ mod editor;
 mod fonts;
 mod geometry;
 mod onion;
+mod text_raster;
 mod toolbar;
 mod vector;
 
