@@ -623,6 +623,17 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
 
     return {
         resizeMonitors,
+        // Compile the stage's WebGL programs and draw the first frame while the
+        // editor UI is still loading, so the visible stage never pays that cost.
+        // The canvas keeps its hidden 0x0 CSS layout until `setRect` runs.
+        warmup(width, height) {
+            try {
+                renderer.resize(width, height);
+                renderer.draw();
+            } catch {
+                // The project may not have produced any drawables yet.
+            }
+        },
         highlightTarget,
         setEyedropper,
         setPaintEyedropper,

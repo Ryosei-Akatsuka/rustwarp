@@ -731,6 +731,12 @@ export function createHost(editorCanvas) {
             security.clearProjectApprovedExtensions();
             holdingBinary = false;
             if (deferredBinary.length > 0) deferredBinary.length = 0;
+            // Warm the stage renderer before the editor asks for a stage rect:
+            // this overlaps its first shader compile and draw with the Wasm load.
+            stage.warmup(
+                Number(vm.runtime.stageWidth) || 480,
+                Number(vm.runtime.stageHeight) || 360,
+            );
             vm.start();
         }
     }
