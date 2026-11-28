@@ -53,10 +53,11 @@ if (profileStartup && performance.getEntriesByName('rustwarp:bundle-start').leng
 
 // web/index.html paints a static splash so the page has content before these
 // deferred bundles finish evaluating. The Wasm reports the end of the first
-// egui pass through this callback; eframe presents that pass synchronously, so
-// the next animation frame is the first one that can show the editor. RustWarp
-// only installs its first-frame path when the hook exists, so it is defined for
-// every load while the marks and measures stay `?perf=1`-only.
+// egui pass through this callback: the pass has recorded the first editor frame
+// but eframe has not submitted it yet, so removing the splash there lands in the
+// same browser commit as that frame. RustWarp only installs the first-pass path
+// when the hook exists, so it is defined for every load while the marks and
+// measures stay `?perf=1`-only.
 function hideSplash() {
     document.getElementById('rustwarp-splash')?.remove();
 }
@@ -70,10 +71,14 @@ window.__rustwarpStartupMark = name => {
         measure('first-paint-gpu', 'first-egui-pass', 'first-paint-prepared');
     }
     if (name === 'first-egui-pass') {
+        // The pass has recorded the first editor frame but eframe has not submitted
+        // it yet, so the browser composites the removal and the first frame in the
+        // same commit: the splash is never in a frame with the editor, and there is
+        // no extra frame that has to rasterize a canvas the splash was covering.
+        hideSplash();
         // eframe paints synchronously after the egui pass. The next RAF samples
         // the first frame after that render submission.
         requestAnimationFrame(() => {
-            hideSplash();
             mark('first-egui-frame');
             measure('ui-start-to-first-frame', 'ui-start', 'first-egui-frame');
             measure('first-egui-frame', 'ui-start-return', 'first-egui-frame');
