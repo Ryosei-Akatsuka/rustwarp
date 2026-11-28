@@ -5,16 +5,24 @@ const HtmlWebpackPlugin = require('html-webpack-plugin');
 
 const addons = path.join(__dirname, 'addons', 'index.js');
 const workerLoader = path.join(__dirname, 'worker-source-loader.cjs');
-const faviconPath = path.join(__dirname, 'favicon.ico');
 
-class EmitFaviconPlugin {
+const STATIC_ASSETS = [
+    ['favicon.ico', path.join(__dirname, 'favicon.ico')],
+    ['_headers', path.join(__dirname, '_headers')],
+    ['sw.js', path.join(__dirname, 'sw.js')],
+    ['og-card.png', path.join(__dirname, 'og-card.png')],
+];
+
+class EmitStaticAssetsPlugin {
     apply(compiler) {
-        compiler.hooks.thisCompilation.tap('EmitFaviconPlugin', compilation => {
+        compiler.hooks.thisCompilation.tap('EmitStaticAssetsPlugin', compilation => {
             compilation.hooks.processAssets.tap(
-                {name: 'EmitFaviconPlugin', stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL},
+                {name: 'EmitStaticAssetsPlugin', stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL},
                 () => {
-                    if (fs.existsSync(faviconPath)) {
-                        compilation.emitAsset('favicon.ico', new RawSource(fs.readFileSync(faviconPath)));
+                    for (const [assetName, filePath] of STATIC_ASSETS) {
+                        if (fs.existsSync(filePath)) {
+                            compilation.emitAsset(assetName, new RawSource(fs.readFileSync(filePath)));
+                        }
                     }
                 },
             );
@@ -22,8 +30,19 @@ class EmitFaviconPlugin {
     }
 }
 
+const htmlPages = [
+    'index.html',
+    'addons.html',
+    'embed.html',
+    'editor.html',
+    'fullscreen.html',
+];
+
 module.exports = (_env, argv = {}) => ({
-    entry: './main.js',
+    entry: {
+        'early-preload': './early-preload.js',
+        main: './main.js',
+    },
     output: {
         path: path.join(__dirname, 'dist'),
         filename: '[name].[contenthash].js',
@@ -33,6 +52,11 @@ module.exports = (_env, argv = {}) => ({
         rules: [
             {test: /\.(css|svg)$/, resourceQuery: /raw/, type: 'asset/source'},
             {test: /\.(mp3|png|gif|wav)$/, type: 'asset/resource'},
+            {
+                test: /\.wasm\.gz$/,
+                type: 'asset/resource',
+                generator: {filename: 'rw_app_bg.[contenthash].wasm.gz'},
+            },
             {test: /\.wasm$/, type: 'asset/resource'},
             {test: /\.svg$/, resourceQuery: /url/, type: 'asset/resource'},
         ],
@@ -45,12 +69,13 @@ module.exports = (_env, argv = {}) => ({
     plugins: [
         // Scratch's archive parser and legacy importers use Webpack 4's Buffer global.
         new ProvidePlugin({Buffer: ['buffer', 'Buffer']}),
-        new HtmlWebpackPlugin({template: 'index.html'}),
-        new HtmlWebpackPlugin({template: 'index.html', filename: 'addons.html'}),
-        new HtmlWebpackPlugin({template: 'index.html', filename: 'embed.html'}),
-        new HtmlWebpackPlugin({template: 'index.html', filename: 'editor.html'}),
-        new HtmlWebpackPlugin({template: 'index.html', filename: 'fullscreen.html'}),
-        new EmitFaviconPlugin(),
+        ...htmlPages.map(filename => new HtmlWebpackPlugin({
+            template: 'index.html',
+            filename,
+            chunks: ['early-preload', 'main'],
+            chunksSortMode: 'manual',
+        })),
+        new EmitStaticAssetsPlugin(),
     ],
     devServer: {
         host: '127.0.0.1',

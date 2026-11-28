@@ -3,6 +3,7 @@
 
 use bytemuck::{Pod, Zeroable};
 use egui::{Color32, Pos2, Rect, Stroke, Vec2, pos2, vec2};
+use rw_addons::theme::ShapeScale;
 use std::f32::consts::{FRAC_PI_2, PI, TAU};
 
 use crate::definitions::Shape;
@@ -23,8 +24,54 @@ pub(crate) const NOTCH: f32 = 8.0 * GRID_UNIT;
 pub(crate) const NOTCH_HEIGHT: f32 = 2.0 * GRID_UNIT;
 pub(crate) const HAT_HEIGHT: f32 = 16.0;
 pub(crate) const HAT_PEAK: f32 = 16.5;
+pub(crate) const CAT_HAT_HEIGHT: f32 = 32.0;
 pub(crate) const SOCKET_HEIGHT: f32 = 8.0 * GRID_UNIT;
 pub(crate) const CORNER: f32 = GRID_UNIT;
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct BlockMetrics {
+    pub scale: ShapeScale,
+    pub padding: f32,
+    pub stack_width: f32,
+    pub stack_height: f32,
+    pub reporter_width: f32,
+    pub reporter_height: f32,
+    pub shadow_width: f32,
+    pub shadow_height: f32,
+    pub mouth_width: f32,
+    pub mouth_height: f32,
+    pub mouth_foot: f32,
+    pub mouth_edge: f32,
+    pub notch: f32,
+    pub notch_height: f32,
+    pub socket_height: f32,
+    pub row_padding: f32,
+}
+
+impl From<ShapeScale> for BlockMetrics {
+    fn from(scale: ShapeScale) -> Self {
+        let p = scale.padding;
+        let n = scale.notch;
+        Self {
+            scale,
+            padding: PADDING * p,
+            stack_width: STACK_WIDTH * p,
+            stack_height: STACK_HEIGHT * p,
+            reporter_width: REPORTER_WIDTH * p,
+            reporter_height: REPORTER_HEIGHT * p,
+            shadow_width: SHADOW_WIDTH * p,
+            shadow_height: SHADOW_HEIGHT * p,
+            mouth_width: MOUTH_WIDTH * p,
+            mouth_height: MOUTH_HEIGHT * p,
+            mouth_foot: MOUTH_FOOT * p,
+            mouth_edge: MOUTH_EDGE * p,
+            notch: NOTCH * p,
+            notch_height: NOTCH_HEIGHT * n,
+            socket_height: SOCKET_HEIGHT * p,
+            row_padding: 2.0 * GRID_UNIT * p,
+        }
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -62,18 +109,25 @@ pub(crate) struct Outline {
     pub mouths: Vec<Mouth>,
     pub define_hat: bool,
     pub rtl: bool,
+    pub scale: ShapeScale,
+    pub cat_ears: bool,
 }
 
 impl Outline {
     pub fn bounds(&self) -> Rect {
         let top = if self.define_hat {
-            -20.0
+            if self.cat_ears { -CAT_HAT_HEIGHT } else { -20.0 }
         } else if self.shape == Shape::Hat {
-            -HAT_PEAK
+            if self.cat_ears { -CAT_HAT_HEIGHT } else { -HAT_PEAK }
         } else {
             0.0
         };
-        let bottom = self.size.y + if self.shape.next() { NOTCH_HEIGHT } else { 0.0 };
+        let bottom = self.size.y
+            + if self.shape.next() {
+                NOTCH_HEIGHT * self.scale.notch
+            } else {
+                0.0
+            };
         Rect::from_min_max(pos2(0.0, top), pos2(self.size.x, bottom))
     }
 
@@ -127,7 +181,8 @@ impl Outline {
                 }
                 if point.y < 0.0 {
                     if self.define_hat {
-                        return point.y >= -20.0;
+                        let top = if self.cat_ears { -CAT_HAT_HEIGHT } else { -20.0 };
+                        return point.y >= top;
                     }
                     if self.shape == Shape::Hat {
                         return point.x <= 96.0;
@@ -135,7 +190,8 @@ impl Outline {
                     return false;
                 }
                 if point.y > h {
-                    return self.shape.next() && point.x >= 12.0 && point.x <= 48.0;
+                    let p = self.scale.padding;
+                    return self.shape.next() && point.x >= 12.0 * p && point.x <= 48.0 * p;
                 }
                 true
             }
@@ -178,66 +234,93 @@ impl Outline {
             }
             _ => {}
         }
+        let p = self.scale.padding;
+        let n = self.scale.notch;
+        let corner = (CORNER * self.scale.corner).min(w * 0.5).min(h * 0.5);
         if self.define_hat {
-            arc(path, pos2(20.0, 0.0), 20.0, PI, PI + FRAC_PI_2);
-            arc(path, pos2(w - 20.0, 0.0), 20.0, -FRAC_PI_2, 0.0);
+            if self.cat_ears {
+                cat_hat_path(path);
+                let top_r = (20.0_f32).min((w - 96.0).max(0.0));
+                if top_r > 0.5 {
+                    arc(path, pos2(w - top_r, 0.0), top_r, -FRAC_PI_2, 0.0);
+                } else {
+                    path.push(pos2(w, 0.0));
+                }
+            } else {
+                arc(path, pos2(20.0, 0.0), 20.0, PI, PI + FRAC_PI_2);
+                arc(path, pos2(w - 20.0, 0.0), 20.0, -FRAC_PI_2, 0.0);
+            }
         } else {
             if self.shape == Shape::Hat {
-                path.push(Pos2::ZERO);
-                cubic(
-                    path,
-                    pos2(25.0, -22.0),
-                    pos2(71.0, -22.0),
-                    pos2(96.0, 0.0),
-                    20,
-                );
+                if self.cat_ears {
+                    cat_hat_path(path);
+                } else {
+                    path.push(Pos2::ZERO);
+                    cubic(
+                        path,
+                        pos2(25.0, -22.0),
+                        pos2(71.0, -22.0),
+                        pos2(96.0, 0.0),
+                        20,
+                    );
+                }
+            } else if corner > 0.01 {
+                arc(path, pos2(corner, corner), corner, PI, PI + FRAC_PI_2);
             } else {
-                arc(path, pos2(CORNER, CORNER), CORNER, PI, PI + FRAC_PI_2);
+                path.push(Pos2::ZERO);
             }
             if self.shape.previous() {
-                notch(path, pos2(12.0, 0.0), 1.0);
+                notch_scaled(path, pos2(12.0 * p, 0.0), 1.0, p, n);
             }
-            arc(path, pos2(w - CORNER, CORNER), CORNER, -FRAC_PI_2, 0.0);
+            if corner > 0.01 {
+                arc(path, pos2(w - corner, corner), corner, -FRAC_PI_2, 0.0);
+            } else {
+                path.push(pos2(w, 0.0));
+            }
         }
         for mouth in &self.mouths {
             let y = mouth.top;
             let end = y + mouth.height;
             let edge = mouth.edge;
-            arc(path, pos2(w - CORNER, y - CORNER), CORNER, 0.0, FRAC_PI_2);
-            notch(path, pos2(edge + 48.0, y), -1.0);
-            arc(
-                path,
-                pos2(edge + CORNER, y + CORNER),
-                CORNER,
-                -FRAC_PI_2,
-                -PI,
-            );
-            arc(
-                path,
-                pos2(edge + CORNER, end - CORNER),
-                CORNER,
-                PI,
-                FRAC_PI_2,
-            );
-            if mouth.bottom_notch {
-                notch(path, pos2(edge + 12.0, end), 1.0);
+            let mc = corner.min(mouth.height * 0.5);
+            if mc > 0.01 {
+                arc(path, pos2(w - mc, y - mc), mc, 0.0, FRAC_PI_2);
+            } else {
+                path.push(pos2(w, y));
             }
-            arc(
-                path,
-                pos2(w - CORNER, end + CORNER),
-                CORNER,
-                -FRAC_PI_2,
-                0.0,
-            );
+            notch_scaled(path, pos2(edge + 48.0 * p, y), -1.0, p, n);
+            if mc > 0.01 {
+                arc(path, pos2(edge + mc, y + mc), mc, -FRAC_PI_2, -PI);
+                arc(path, pos2(edge + mc, end - mc), mc, PI, FRAC_PI_2);
+            } else {
+                path.push(pos2(edge, y));
+                path.push(pos2(edge, end));
+            }
+            if mouth.bottom_notch {
+                notch_scaled(path, pos2(edge + 12.0 * p, end), 1.0, p, n);
+            }
+            if mc > 0.01 {
+                arc(path, pos2(w - mc, end + mc), mc, -FRAC_PI_2, 0.0);
+            } else {
+                path.push(pos2(w, end));
+            }
         }
-        arc(path, pos2(w - CORNER, h - CORNER), CORNER, 0.0, FRAC_PI_2);
+        if corner > 0.01 {
+            arc(path, pos2(w - corner, h - corner), corner, 0.0, FRAC_PI_2);
+        } else {
+            path.push(pos2(w, h));
+        }
         if self.shape.next() {
-            notch(path, pos2(48.0, h), -1.0);
+            notch_scaled(path, pos2(48.0 * p, h), -1.0, p, n);
         }
-        arc(path, pos2(CORNER, h - CORNER), CORNER, FRAC_PI_2, PI);
+        if corner > 0.01 {
+            arc(path, pos2(corner, h - corner), corner, FRAC_PI_2, PI);
+        } else {
+            path.push(pos2(0.0, h));
+        }
         if self.rtl {
-            for p in path.iter_mut() {
-                p.x = w - p.x;
+            for pt in path.iter_mut() {
+                pt.x = w - pt.x;
             }
             path.reverse();
         }
@@ -291,7 +374,19 @@ pub(crate) fn triangulate_outline(
         }
         _ => {
             if has_fill {
-                triangulate_block_fill(outline, offset, fill, vertices, indices, scratch);
+                if outline.cat_ears || outline.scale != ShapeScale::DEFAULT {
+                    outline.write_points(&mut scratch.path);
+                    triangulate_earclip(
+                        &scratch.path,
+                        offset,
+                        fill,
+                        vertices,
+                        indices,
+                        &mut scratch.clean,
+                    );
+                } else {
+                    triangulate_block_fill(outline, offset, fill, vertices, indices, scratch);
+                }
             }
             if has_stroke {
                 outline.write_points(&mut scratch.path);
@@ -420,6 +515,7 @@ pub(crate) fn push_dropdown_arrow(
     indices: &mut Vec<u32>,
     rect: Rect,
     opacity: f32,
+    arrow_color: Color32,
 ) {
     // dropdown-arrow.svg viewBox is 12.71 x 8.79, fitted with aspect-preserving contain inside rect (12x12).
     let vb_w = 12.71_f32;
@@ -445,7 +541,7 @@ pub(crate) fn push_dropdown_arrow(
     let shadow_col = Color32::from_rgba_unmultiplied(0x23, 0x1f, 0x20, (25.5 * opacity).round() as u8);
     triangulate_convex_fan(&shadow_pts, Vec2::ZERO, shadow_col, vertices, indices);
 
-    // Inner crisp white arrow (#ffffff)
+    // Inner arrow tinted to match block text color (white by default, dark under High Contrast / colorOnWhite)
     let arrow_pts = [
         pt(1.42, 1.45),
         pt(6.36, 1.03),
@@ -458,8 +554,8 @@ pub(crate) fn push_dropdown_arrow(
         pt(1.42, 3.45),
         pt(1.0, 2.45),
     ];
-    let white_col = Color32::WHITE.gamma_multiply(opacity);
-    triangulate_convex_fan(&arrow_pts, Vec2::ZERO, white_col, vertices, indices);
+    let fg_col = arrow_color.gamma_multiply(opacity);
+    triangulate_convex_fan(&arrow_pts, Vec2::ZERO, fg_col, vertices, indices);
 }
 
 /// Bake the 5x5 LED matrix field thumbnail directly into the solid geometry batch.
@@ -912,9 +1008,43 @@ fn cubic(path: &mut Vec<Pos2>, p1: Pos2, p2: Pos2, p3: Pos2, steps: usize) {
     }
 }
 
+/// Cat-ear start hat curve from TurboWarp's `cat-blocks` addon (`c` segments spanning x=0..94.8, y down to -31.1).
+fn cat_hat_path(path: &mut Vec<Pos2>) {
+    path.push(Pos2::ZERO);
+    let rel = |p: Pos2, dx: f32, dy: f32| pos2(p.x + dx, p.y + dy);
+    let mut cur = Pos2::ZERO;
+    for (c1, c2, end, steps) in [
+        ((0.0, -7.1), (3.7, -13.3), (9.3, -16.9), 6),
+        ((1.7, -7.5), (5.4, -13.2), (7.6, -14.2), 6),
+        ((2.6, -0.9), (9.1, 1.8), (14.1, 8.7), 6),
+        ((10.0, -2.6), (22.8, -2.6), (32.8, 0.0), 8),
+        ((5.0, -6.9), (11.5, -9.6), (14.1, -8.7), 6),
+        ((2.2, 1.0), (5.9, 6.7), (7.6, 14.2), 6),
+        ((5.6, 3.6), (9.3, 9.8), (9.3, 16.9), 6),
+    ] {
+        cubic(
+            path,
+            rel(cur, c1.0, c1.1),
+            rel(cur, c2.0, c2.1),
+            rel(cur, end.0, end.1),
+            steps,
+        );
+        cur = rel(cur, end.0, end.1);
+    }
+    path.push(pos2(96.0, 0.0));
+}
+
 fn notch(path: &mut Vec<Pos2>, at: Pos2, direction: f32) {
+    notch_scaled(path, at, direction, 1.0, 1.0);
+}
+
+fn notch_scaled(path: &mut Vec<Pos2>, at: Pos2, direction: f32, p: f32, n: f32) {
     path.push(at);
-    let point = |x, y| at + vec2(x * direction, y);
+    if n.abs() < 1e-4 {
+        path.push(at + vec2(36.0 * p * direction, 0.0));
+        return;
+    }
+    let point = |x: f32, y: f32| at + vec2(x * p * direction, y * n);
     cubic(path, point(2.0, 0.0), point(3.0, 1.0), point(4.0, 2.0), 3);
     path.push(point(8.0, 6.0));
     cubic(path, point(9.0, 7.0), point(10.0, 8.0), point(12.0, 8.0), 3);
@@ -962,6 +1092,8 @@ mod tests {
             mouths: vec![],
             define_hat: false,
             rtl: false,
+            scale: ShapeScale::DEFAULT,
+            cat_ears: false,
         };
         let points = hat.points();
         assert_eq!(points[20], pos2(96.0, 0.0));
@@ -990,6 +1122,8 @@ mod tests {
             }],
             define_hat: false,
             rtl: false,
+            scale: ShapeScale::DEFAULT,
+            cat_ears: false,
         };
         let points = outline.points();
         assert!(hit(&points, pos2(10.0, 62.0)));
@@ -1003,13 +1137,15 @@ mod tests {
     #[test]
     fn analytic_triangulation_covers_all_block_shapes_with_valid_triangles() {
         let shapes = [
-            Outline { size: vec2(120.0, 48.0), shape: Shape::Stack, mouths: vec![], define_hat: false, rtl: false },
-            Outline { size: vec2(120.0, 48.0), shape: Shape::Hat, mouths: vec![], define_hat: false, rtl: false },
-            Outline { size: vec2(120.0, 48.0), shape: Shape::Cap, mouths: vec![], define_hat: false, rtl: false },
-            Outline { size: vec2(140.0, 56.0), shape: Shape::Hat, mouths: vec![], define_hat: true, rtl: false },
-            Outline { size: vec2(80.0, 40.0), shape: Shape::Round, mouths: vec![], define_hat: false, rtl: false },
-            Outline { size: vec2(80.0, 40.0), shape: Shape::Boolean, mouths: vec![], define_hat: false, rtl: false },
-            Outline { size: vec2(80.0, 32.0), shape: Shape::Square, mouths: vec![], define_hat: false, rtl: false },
+            Outline { size: vec2(120.0, 48.0), shape: Shape::Stack, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: false },
+            Outline { size: vec2(120.0, 48.0), shape: Shape::Hat, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: false },
+            Outline { size: vec2(120.0, 48.0), shape: Shape::Hat, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: true },
+            Outline { size: vec2(120.0, 48.0), shape: Shape::Cap, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: false },
+            Outline { size: vec2(140.0, 56.0), shape: Shape::Hat, mouths: vec![], define_hat: true, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: false },
+            Outline { size: vec2(140.0, 56.0), shape: Shape::Hat, mouths: vec![], define_hat: true, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: true },
+            Outline { size: vec2(80.0, 40.0), shape: Shape::Round, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: false },
+            Outline { size: vec2(80.0, 40.0), shape: Shape::Boolean, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: false },
+            Outline { size: vec2(80.0, 32.0), shape: Shape::Square, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: false },
             Outline {
                 size: vec2(160.0, 160.0),
                 shape: Shape::Stack,
@@ -1019,6 +1155,8 @@ mod tests {
                 ],
                 define_hat: false,
                 rtl: false,
+                scale: ShapeScale::DEFAULT,
+                cat_ears: false,
             },
         ];
         let mut scratch = TriangulateScratch::default();

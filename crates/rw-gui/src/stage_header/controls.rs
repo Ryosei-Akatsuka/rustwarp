@@ -100,8 +100,10 @@ pub(super) fn show_with_addons(
         primary.push(PrimaryControl::StopAll);
     }
 
+    let btn_size = controls_rect.height().clamp(20.0, BUTTON_SIZE);
+    let icon_padding = if btn_size < 28.0 { 4.0 } else { ICON_PADDING };
     for item in primary {
-        let rect = next_rect(&mut cursor, BUTTON_SIZE, BUTTON_SIZE, 0.0);
+        let rect = next_rect(&mut cursor, btn_size, btn_size, 0.0);
         match item {
             PrimaryControl::GreenFlag => {
                 let response = ui
@@ -123,7 +125,7 @@ pub(super) fn show_with_addons(
                     Icon::GreenFlag,
                     Filter::None,
                     theme.looks_secondary,
-                    rect.shrink(ICON_PADDING),
+                    rect.shrink(icon_padding),
                 );
                 let left_clicked = response.clicked();
                 let right_clicked = response.secondary_clicked();
@@ -177,7 +179,7 @@ pub(super) fn show_with_addons(
                     Icon::StopAll,
                     Filter::None,
                     theme.looks_secondary,
-                    rect.shrink(ICON_PADDING),
+                    rect.shrink(icon_padding),
                     Color32::from_white_alpha(opacity),
                 );
                 if response.clicked() {
@@ -190,12 +192,12 @@ pub(super) fn show_with_addons(
     let remaining_rect = if flow_rtl {
         Rect::from_min_max(
             pos2(controls_rect.min.x.min(cursor), y),
-            pos2(cursor, y + HEIGHT),
+            pos2(cursor, y + btn_size),
         )
     } else {
         Rect::from_min_max(
             pos2(cursor, y),
-            pos2(controls_rect.max.x.max(cursor), y + HEIGHT),
+            pos2(controls_rect.max.x.max(cursor), y + btn_size),
         )
     };
     if !remaining_rect.is_positive() {

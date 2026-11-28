@@ -173,11 +173,12 @@ pub struct BlockAddons {
     find_was_focused: bool,
     focus_find: bool,
     select_all_find: bool,
-    selected_find: usize,
+    selected_find: Option<usize>,
     carousel: Option<FindCarousel>,
     history: Vec<Location>,
     history_index: usize,
     insert: Option<InsertPopup>,
+    insert_gen: u64,
     generation: u32,
 }
 
@@ -212,7 +213,10 @@ pub enum BlockAction {
     CopyBlock,
     CutBlock,
     CopyReporter,
-    SaveImage,
+    ExportAllSvg,
+    ExportAllPng,
+    ExportSelectedSvg,
+    ExportSelectedPng,
     RenameMessage,
 }
 
@@ -225,11 +229,68 @@ impl BlockAction {
             Self::CopyAll => "Copy All",
             Self::CopyBlock => "Copy Block",
             Self::CutBlock => "Cut Block",
-            Self::CopyReporter => "Copy reporter",
-            Self::SaveImage => "Save as image",
+            Self::CopyReporter => rw_i18n::addon_msg_or("copy-reporter/copy-value", "Copy value"),
+            Self::ExportAllSvg => {
+                rw_i18n::addon_msg_or("blocks2image/export_all_to_SVG", "Export all as SVG")
+            }
+            Self::ExportAllPng => {
+                rw_i18n::addon_msg_or("blocks2image/export_all_to_PNG", "Export all as PNG")
+            }
+            Self::ExportSelectedSvg => rw_i18n::addon_msg_or(
+                "blocks2image/export_selected_to_SVG",
+                "Export block as SVG",
+            ),
+            Self::ExportSelectedPng => rw_i18n::addon_msg_or(
+                "blocks2image/export_selected_to_PNG",
+                "Export block as PNG",
+            ),
             Self::RenameMessage => "Rename message",
         }
     }
+}
+
+pub fn copy_icon() -> egui::Image<'static> {
+    egui::Image::from_bytes(
+        "bytes://addon-icons/copy.svg",
+        include_bytes!("../assets/icons/copy.svg").as_slice(),
+    )
+}
+
+pub fn copy_text_to_clipboard(ctx: &Context, text: &str) {
+    let platform = crate::platform::Platform::new();
+    if !platform.copy_text(text) {
+        ctx.copy_text(text.to_owned());
+    }
+}
+
+pub fn download_blocks_image(svg: &str, png: bool) -> bool {
+    crate::platform::Platform::new()
+        .invoke("exportBlocksImage", &json!({ "svg": svg, "png": png }))
+        .is_some()
+}
+
+pub fn convert_variable_in_vm(
+    target_id: Option<&str>,
+    var_id: &str,
+    name: &str,
+    kind: &str,
+    is_local: bool,
+    is_cloud: bool,
+) -> bool {
+    crate::platform::Platform::new()
+        .invoke(
+            "convertVariable",
+            &json!({
+                "targetId": target_id,
+                "id": var_id,
+                "name": name,
+                "type": kind,
+                "isLocal": is_local,
+                "isCloud": is_cloud,
+            }),
+        )
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
 }
 
 #[derive(Clone, Copy)]
@@ -256,6 +317,7 @@ pub struct Zoom {
     pub start: f32,
     pub speed_multiplier: f32,
     pub autohide: bool,
+    pub speed_secs: f32,
 }
 
 pub struct Procedure<'a> {
@@ -293,6 +355,18 @@ impl SettingsStore {
             .as_u64()
     }
 
+    pub fn cat_blocks(&self) -> Option<bool> {
+        self.enabled("cat-blocks")
+            .then(|| self.bool_setting("cat-blocks", "watch"))
+    }
+
+    pub fn play_editor_sound(&self, kind: &str) {
+        if self.enabled("editor-sounds") {
+            let _ = crate::platform::Platform::new()
+                .invoke("playBlockSound", &json!({ "kind": kind }));
+        }
+    }
+
     pub fn block_menu(&self, menu: Menu) -> Vec<BlockAction> {
         let devtools = self.enabled("editor-devtools");
         let mut actions = Vec::new();
@@ -302,7 +376,7 @@ impl SettingsStore {
                     actions.push(BlockAction::Paste);
                 }
                 if self.enabled("blocks2image") {
-                    actions.push(BlockAction::SaveImage);
+                    actions.extend([BlockAction::ExportAllSvg, BlockAction::ExportAllPng]);
                 }
             }
             Menu::Block {
@@ -322,7 +396,10 @@ impl SettingsStore {
                     actions.push(BlockAction::CopyReporter);
                 }
                 if self.enabled("blocks2image") {
-                    actions.push(BlockAction::SaveImage);
+                    actions.extend([
+                        BlockAction::ExportSelectedSvg,
+                        BlockAction::ExportSelectedPng,
+                    ]);
                 }
             }
             Menu::Broadcast {
@@ -419,12 +496,19 @@ impl SettingsStore {
         let get = |key| (self.number_setting("custom-zoom", key) / 100.0) as f32;
         let min = get("minZoom").max(0.01);
         let max = get("maxZoom").max(min);
+        let speed_secs = match self.string_setting("custom-zoom", "speed") {
+            "none" => 0.0,
+            "short" => 0.25,
+            "long" => 1.0,
+            _ => 0.5,
+        };
         Some(Zoom {
             min,
             max,
             start: get("startZoom").clamp(min, max),
-            speed_multiplier: get("zoomSpeed"),
+            speed_multiplier: get("zoomSpeed").max(0.05),
             autohide: self.bool_setting("custom-zoom", "autohide"),
+            speed_secs,
         })
     }
 
@@ -469,21 +553,33 @@ impl SettingsStore {
             return false;
         };
         let Some((direction, mode)) = ui.input_mut(|input| {
-            if input.consume_key(Modifiers::SHIFT, Key::ArrowUp) {
-                Some((1_i128, "shift"))
-            } else if input.consume_key(Modifiers::SHIFT, Key::ArrowDown) {
-                Some((-1_i128, "shift"))
-            } else if input.consume_key(Modifiers::ALT, Key::ArrowUp) {
-                Some((1_i128, "alt"))
-            } else if input.consume_key(Modifiers::ALT, Key::ArrowDown) {
-                Some((-1_i128, "alt"))
-            } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                Some((1_i128, "regular"))
-            } else if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                Some((-1_i128, "regular"))
-            } else {
-                None
-            }
+            let mut found: Option<(i128, &'static str)> = None;
+            input.events.retain(|event| {
+                if found.is_none()
+                    && let egui::Event::Key {
+                        key: key @ (Key::ArrowUp | Key::ArrowDown),
+                        pressed: true,
+                        modifiers,
+                        ..
+                    } = event
+                    && !modifiers.ctrl
+                    && !modifiers.mac_cmd
+                {
+                    let dir = if *key == Key::ArrowUp { 1_i128 } else { -1_i128 };
+                    let mode = if modifiers.shift {
+                        "shift"
+                    } else if modifiers.alt {
+                        "alt"
+                    } else {
+                        "regular"
+                    };
+                    found = Some((dir, mode));
+                    false
+                } else {
+                    true
+                }
+            });
+            found
         }) else {
             return false;
         };
@@ -492,10 +588,12 @@ impl SettingsStore {
             if number.is_empty() { "0" } else { number }
         } else {
             match self.string_setting(addon, mode) {
-                "hundredth" => "0.01",
-                "tenth" => "0.1",
-                "one" => "1",
-                "ten" => "10",
+                "hundredth" | "0.01" => "0.01",
+                "tenth" | "0.1" => "0.1",
+                "one" | "1" => "1",
+                "ten" | "10" => "10",
+                "none" | "0" => "0",
+                other if decimal(other).is_some() => other,
                 _ => "0",
             }
         };
@@ -509,16 +607,20 @@ impl SettingsStore {
         let Some(current) = current.checked_mul(current_factor) else {
             return false;
         };
-        let Some(step_factor) = 10_i128.checked_pow(scale - step_places) else {
+        let Some(step_factor) = 10_u128.checked_pow(scale - step_places) else {
             return false;
         };
-        let Some(step) = step.abs().checked_mul(step_factor) else {
+        let Some(step_mag) = step.unsigned_abs().checked_mul(step_factor) else {
             return false;
         };
         let Some(unit) = 10_u128.checked_pow(scale) else {
             return false;
         };
-        let Some(next) = current.checked_add(direction * step) else {
+        let Some(next) = (if direction >= 0 {
+            current.checked_add_unsigned(step_mag)
+        } else {
+            current.checked_sub_unsigned(step_mag)
+        }) else {
             return false;
         };
         let magnitude = next.unsigned_abs();
@@ -667,13 +769,14 @@ impl BlockAddons {
         {
             if !self.find_query.is_empty() {
                 self.find_query.clear();
-                self.selected_find = 0;
+                self.selected_find = None;
                 self.carousel = None;
                 self.show_find_results = true;
                 self.focus_find = true;
                 1
             } else {
                 self.show_find_results = false;
+                self.selected_find = None;
                 self.carousel = None;
                 self.find_was_focused = false;
                 ui.memory_mut(|m| m.surrender_focus(id));
@@ -710,11 +813,13 @@ impl BlockAddons {
         if shortcut_find {
             self.focus_find = true;
             self.select_all_find = true;
+            self.selected_find = None;
             self.show_find_results = true;
         }
 
         if rw_theme::popups_dismissed(ui.ctx()) {
             self.show_find_results = false;
+            self.selected_find = None;
             self.carousel = None;
         }
 
@@ -723,10 +828,10 @@ impl BlockAddons {
         } else {
             Vec::new()
         };
-        if !choices.is_empty() {
-            self.selected_find = self.selected_find.min(choices.len() - 1);
-        } else {
-            self.selected_find = 0;
+        if choices.is_empty() {
+            self.selected_find = None;
+        } else if let Some(sel) = self.selected_find {
+            self.selected_find = Some(sel.min(choices.len() - 1));
         }
 
         // Consume keyboard navigation BEFORE TextInput runs so TextEdit::singleline does not
@@ -756,15 +861,20 @@ impl BlockAddons {
             if !choices.is_empty() {
                 ui.input_mut(|input| {
                     if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
-                        self.selected_find = (self.selected_find + 1) % choices.len();
+                        self.selected_find = Some(match self.selected_find {
+                            None => 0,
+                            Some(sel) => (sel + 1) % choices.len(),
+                        });
                         navigated_with_keys = true;
                     } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
-                        self.selected_find =
-                            (self.selected_find + choices.len() - 1) % choices.len();
+                        self.selected_find = Some(match self.selected_find {
+                            None => choices.len() - 1,
+                            Some(sel) => (sel + choices.len() - 1) % choices.len(),
+                        });
                         navigated_with_keys = true;
                     }
                     if input.consume_key(Modifiers::NONE, Key::Enter) {
-                        enter_chosen = Some(self.selected_find);
+                        enter_chosen = Some(self.selected_find.unwrap_or(0));
                     }
                 });
                 if navigated_with_keys {
@@ -868,8 +978,9 @@ impl BlockAddons {
             self.find_was_focused = is_focused;
             if (search.changed() || search.gained_focus()) && escape_stage != 2 {
                 self.show_find_results = true;
+                self.focus_find = true;
+                self.selected_find = None;
                 if search.changed() {
-                    self.selected_find = 0;
                     self.carousel = None;
                 }
                 ui.ctx().request_repaint();
@@ -893,25 +1004,20 @@ impl BlockAddons {
         let card_y = wrapper_rect.center().y - INPUT_HEIGHT * 0.5 - CARD_PAD;
         let card_pos = pos2(card_x, card_y);
 
+        // `.sa-find-dropdown { min-height: 128px; }` in find-bar/userstyle.css
+        const MIN_LIST_HEIGHT: f32 = 128.0;
         let list_top =
             card_y + CARD_PAD + INPUT_HEIGHT + DROPDOWN_MARGIN_TOP + DROPDOWN_PAD_Y;
         let max_list_h = (viewport.height() * 0.65)
             .min((viewport.bottom() - list_top - 8.0).max(ROW_HEIGHT))
             .max(ROW_HEIGHT);
-        let list_h = if choices.is_empty() {
-            0.0
-        } else {
-            (choices.len() as f32 * ROW_HEIGHT).min(max_list_h)
-        };
-        let card_h = if choices.is_empty() {
-            CARD_PAD * 2.0 + INPUT_HEIGHT
-        } else {
-            CARD_PAD * 2.0
-                + INPUT_HEIGHT
-                + DROPDOWN_MARGIN_TOP
-                + DROPDOWN_PAD_Y * 2.0
-                + list_h
-        };
+        let min_list_h = MIN_LIST_HEIGHT.min(max_list_h);
+        let list_h = (choices.len() as f32 * ROW_HEIGHT).clamp(min_list_h, max_list_h);
+        let card_h = CARD_PAD * 2.0
+            + INPUT_HEIGHT
+            + DROPDOWN_MARGIN_TOP
+            + DROPDOWN_PAD_Y * 2.0
+            + list_h;
         let card_rect = Rect::from_min_size(card_pos, vec2(card_w, card_h));
 
         let mut chosen_index = enter_chosen;
@@ -976,9 +1082,11 @@ impl BlockAddons {
                         .auto_shrink([false, false])
                         .show_rows(&mut list_ui, ROW_HEIGHT, choices.len(), |ui, row_range| {
                             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                            if navigated_with_keys {
+                            if navigated_with_keys
+                                && let Some(sel) = self.selected_find
+                            {
                                 let target_y =
-                                    ui.min_rect().top() + self.selected_find as f32 * ROW_HEIGHT;
+                                    ui.min_rect().top() + sel as f32 * ROW_HEIGHT;
                                 ui.scroll_to_rect(
                                     Rect::from_min_size(
                                         pos2(ui.min_rect().left(), target_y),
@@ -991,11 +1099,11 @@ impl BlockAddons {
                             for index in row_range {
                                 let candidate = &choices[index];
                                 let item = candidate.item;
-                                let is_selected = index == self.selected_find;
+                                let is_selected = self.selected_find == Some(index);
                                 let active_carousel = self.carousel.as_ref().filter(|c| {
                                     c.kind == item.kind
                                         && c.label == item.label
-                                        && c.instances.len() > 1
+                                        && (c.instances.is_empty() || c.instances.len() > 1)
                                 });
                                 let (rect, row_resp) = ui.allocate_exact_size(
                                     vec2(row_w, ROW_HEIGHT),
@@ -1036,11 +1144,15 @@ impl BlockAddons {
                                 // Reserve space on the trailing edge only if the interactive
                                 // carousel is active on this row (matching `.sa-find-carousel`).
                                 let carousel_layout = active_carousel.map(|carousel| {
-                                    let count_text = format!(
-                                        "{} / {}",
-                                        carousel.index + 1,
-                                        carousel.instances.len()
-                                    );
+                                    let count_text = if carousel.instances.is_empty() {
+                                        "0".to_owned()
+                                    } else {
+                                        format!(
+                                            "{} / {}",
+                                            carousel.index + 1,
+                                            carousel.instances.len()
+                                        )
+                                    };
                                     let count_w =
                                         text::measure_width(ui.ctx(), &count_text, carousel_style);
                                     let arrow_w =
@@ -1225,7 +1337,7 @@ impl BlockAddons {
                                 }
 
                                 if row_resp.clicked() && !clicked_carousel_btn {
-                                    self.selected_find = index;
+                                    self.selected_find = Some(index);
                                     chosen_index = Some(index);
                                 }
                             }
@@ -1250,7 +1362,7 @@ impl BlockAddons {
             ui.ctx().request_repaint();
         }
         if search.changed() {
-            self.selected_find = 0;
+            self.selected_find = None;
             self.carousel = None;
             ui.ctx().request_repaint();
         }
@@ -1287,6 +1399,7 @@ impl BlockAddons {
         });
         if clicked_outside && chosen_index.is_none() {
             self.show_find_results = false;
+            self.selected_find = None;
             self.carousel = None;
             self.find_was_focused = false;
             search.surrender_focus();
@@ -1296,6 +1409,18 @@ impl BlockAddons {
         rw_theme::register_foreground_popup(ui.ctx(), card_rect);
 
         let item = chosen_index.and_then(|idx| choices.get(idx)).map(|c| c.item)?;
+        if item.instances.is_empty()
+            && matches!(item.kind, FindKind::Variable | FindKind::List)
+        {
+            self.focus_find = true;
+            self.carousel = Some(FindCarousel {
+                kind: item.kind,
+                label: item.label.clone(),
+                instances: Vec::new(),
+                index: 0,
+            });
+            return None;
+        }
         if item.instances.len() > 1 {
             self.focus_find = true;
             if let Some(carousel) = &mut self.carousel
@@ -1320,6 +1445,7 @@ impl BlockAddons {
 
         let location = item.location.clone();
         self.show_find_results = false;
+        self.selected_find = None;
         self.carousel = None;
         self.find_was_focused = false;
         search.surrender_focus();
@@ -1376,6 +1502,7 @@ impl BlockAddons {
     /// whether jump-to-definition consumed a block click.
     pub fn open_insert(&mut self, settings: &SettingsStore, screen_position: Pos2) {
         if settings.enabled("middle-click-popup") {
+            self.insert_gen = self.insert_gen.wrapping_add(1);
             self.insert = Some(InsertPopup {
                 position: screen_position,
                 query: String::new(),
@@ -1442,7 +1569,7 @@ impl BlockAddons {
 
         let mut chosen: Option<(&BlockChoice, Vec<(String, String)>)> = None;
         let mut closed = false;
-        let result = egui::Area::new(id)
+        let result = egui::Area::new(id.with(self.insert_gen))
             .order(egui::Order::Foreground)
             .fixed_pos(clamped_pos)
             .constrain(true)
@@ -1451,6 +1578,7 @@ impl BlockAddons {
                     ui.set_width(width);
                     let search = ui.add(
                         TextEdit::singleline(&mut popup.query)
+                            .id(id.with("query"))
                             .desired_width(width)
                             .return_key(None)
                             .lock_focus(true)
@@ -1497,7 +1625,11 @@ impl BlockAddons {
                             }
                         });
                     }
+                    let row_est = (font_size + 8.0).max(20.0);
+                    let target_h = (ranked.len() as f32 * row_est).min(max_height);
                     egui::ScrollArea::vertical()
+                        .id_salt((id, self.insert_gen, ranked.len()))
+                        .min_scrolled_height(target_h)
                         .max_height(max_height)
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
@@ -1550,9 +1682,28 @@ impl BlockAddons {
     }
 }
 
-pub fn paint_comment_preview(ui: &Ui, anchor: Rect, text: &str, opaque: bool) {
-    let fill = Color32::from_rgba_unmultiplied(255, 235, 150, if opaque { 255 } else { 222 });
-    let text_color = Color32::from_gray(42);
+pub fn paint_comment_preview(
+    ui: &Ui,
+    anchor: Rect,
+    text: &str,
+    opaque: bool,
+    settings: &SettingsStore,
+) {
+    let alpha = if opaque { 255 } else { 222 };
+    let (fill, text_color, border) = if let Some(fields) = settings.field_colors() {
+        let [r, g, b, _] = fields.comment.to_srgba_unmultiplied();
+        (
+            Color32::from_rgba_unmultiplied(r, g, b, alpha),
+            fields.comment_text,
+            Some(fields.comment_border),
+        )
+    } else {
+        (
+            Color32::from_rgba_unmultiplied(255, 235, 150, alpha),
+            Color32::from_gray(42),
+            None,
+        )
+    };
     let galley = ui.painter().layout(
         text.to_owned(),
         egui::FontId::proportional(12.0),
@@ -1565,6 +1716,9 @@ pub fn paint_comment_preview(ui: &Ui, anchor: Rect, text: &str, opaque: bool) {
         .ctx()
         .layer_painter(egui::LayerId::new(egui::Order::Tooltip, ui.scope_id()));
     painter.rect_filled(rect, 4, fill);
+    if let Some(border) = border {
+        painter.rect_stroke(rect, 4, Stroke::new(1.0, border), StrokeKind::Inside);
+    }
     painter.galley(position + vec2(8.0, 6.0), galley, text_color);
 }
 
@@ -2403,12 +2557,13 @@ mod tests {
             full_rect.height()
         );
 
-        // Frame 2: narrow query matching 1 item ("block_11") -> shrunk height (~66px).
+        // Frame 2: narrow query matching 1 item ("block_11") -> respects TurboWarp min-height (~140px+) while smaller than full.
         addons.find_query = "block_11".into();
         let narrow_rect = run_frame(&mut addons, base_input()).expect("narrow dropdown rect");
         assert!(
-            narrow_rect.height() <= 90.0,
-            "expected narrow dropdown height <= 90px, got {}",
+            narrow_rect.height() >= 140.0 && narrow_rect.height() < full_rect.height() - 40.0,
+            "expected narrow dropdown height in [140, {}), got {}",
+            full_rect.height() - 40.0,
             narrow_rect.height()
         );
 
@@ -2429,6 +2584,197 @@ mod tests {
             "1st Escape left dropdown height clipped: {} vs full {}",
             restored_rect.height(),
             full_rect.height()
+        );
+    }
+
+    #[test]
+    fn find_bar_click_opens_and_focuses_without_preselection() {
+        let ctx = egui::Context::default();
+        let theme = Theme::new(Mode::Dark, rw_theme::Accent::Red, BlockTheme::Three);
+        theme.install(&ctx);
+
+        let mut settings = SettingsStore::default();
+        settings.force_enabled("find-bar");
+        let items = vec![dummy_item("when green flag clicked", "event", FindKind::Event)];
+        let mut addons = BlockAddons::default();
+
+        let area = Rect::from_min_size(pos2(320.0, 54.0), vec2(204.8, 32.0));
+        let click_pos = area.center();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+        // Warm-up frame so egui registers the closed find-bar widget rect.
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                addons.show_find_themed(&mut child, &settings, &theme, &items, true);
+            },
+        )
+        .drop_without_applying_deltas();
+        for pressed in [true, false] {
+            let mut raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            raw.events.push(egui::Event::PointerMoved(click_pos));
+            raw.events.push(egui::Event::PointerButton {
+                pos: click_pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            ctx.run_ui(raw, |ui| {
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+                addons.show_find_themed(&mut child, &settings, &theme, &items, true);
+            })
+            .drop_without_applying_deltas();
+        }
+        assert!(addons.show_find_results, "clicking closed find bar must open dropdown");
+        assert_eq!(addons.selected_find, None, "dropdown must not preselect row 0");
+        // Verify typing works immediately after clicking without needing a second click.
+        let mut type_raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        type_raw.events.push(egui::Event::Text("g".into()));
+        ctx.run_ui(type_raw, |ui| {
+            let mut child = ui.new_child(egui::UiBuilder::new().max_rect(area));
+            addons.show_find_themed(&mut child, &settings, &theme, &items, true);
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(
+            addons.find_query, "g",
+            "typing immediately after clicking closed find bar must insert text"
+        );
+    }
+
+    #[test]
+    fn step_number_handles_shift_arrow_up_numeric_strings_and_overflow() {
+        let ctx = egui::Context::default();
+        let mut settings = SettingsStore::default();
+        settings.set_enabled("editor-number-arrow-keys", Some(true)).unwrap();
+        settings
+            .set_setting("editor-number-arrow-keys", "regular", json!("one"))
+            .unwrap();
+        settings
+            .set_setting("editor-number-arrow-keys", "shift", json!("ten"))
+            .unwrap();
+        settings
+            .set_setting("editor-number-arrow-keys", "alt", json!("tenth"))
+            .unwrap();
+
+        let mut raw = egui::RawInput::default();
+        raw.events.push(egui::Event::Key {
+            key: Key::ArrowUp,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        });
+        let mut text = "10".to_string();
+        ctx.run_ui(raw, |ui| {
+            assert!(settings.step_number(ui, &mut text));
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(text, "20");
+
+        // Also accept numeric string values ("10") persisted in localStorage.
+        let raw_settings = SettingsStore::from_local_storage(
+            r#"{"editor-number-arrow-keys":{"enabled":true,"regular":"1","shift":"10","alt":"0.1"}}"#,
+            Default::default(),
+        );
+        let mut raw2 = egui::RawInput::default();
+        raw2.events.push(egui::Event::Key {
+            key: Key::ArrowUp,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::SHIFT,
+        });
+        let mut text2 = "10".to_string();
+        ctx.run_ui(raw2, |ui| {
+            assert!(raw_settings.step_number(ui, &mut text2));
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(text2, "20");
+
+        // Overflow safety: i128::MIN must never panic when stepping.
+        let mut huge = "-170141183460469231731687303715884105728".to_string();
+        let mut raw_down = egui::RawInput::default();
+        raw_down.events.push(egui::Event::Key {
+            key: Key::ArrowDown,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        });
+        ctx.run_ui(raw_down, |ui| {
+            let _ = settings.step_number(ui, &mut huge);
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn custom_zoom_allows_001_min_zoom() {
+        let mut settings = SettingsStore::default();
+        settings.set_enabled("custom-zoom", Some(true)).unwrap();
+        settings
+            .set_setting("custom-zoom", "minZoom", json!(1))
+            .unwrap();
+        let zoom = settings.custom_zoom().expect("custom-zoom enabled");
+        assert!((zoom.min - 0.01).abs() < 1e-4, "got {}", zoom.min);
+    }
+
+    #[test]
+    fn middle_click_popup_resizes_on_reopen_after_filter_new4() {
+        let ctx = egui::Context::default();
+        let mut settings = SettingsStore::default();
+        settings.set_enabled("middle-click-popup", Some(true)).unwrap();
+        let mut addons = BlockAddons::default();
+        let choices: Vec<BlockChoice> = (0..12)
+            .map(|i| BlockChoice {
+                opcode: format!("motion_step_{i}"),
+                label: format!("move {i} steps"),
+                category: "motion".into(),
+                parts: Vec::new(),
+                aliases: Vec::new(),
+            })
+            .collect();
+        let canvas = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+
+        let run = |addons: &mut BlockAddons| -> Option<Rect> {
+            rw_theme::begin_frame_popups(&ctx, false);
+            let raw = egui::RawInput {
+                screen_rect: Some(canvas),
+                ..Default::default()
+            };
+            ctx.run_ui(raw, |_ui| {
+                let _ = addons.show_insert(&ctx, &settings, canvas, &choices);
+            })
+            .drop_without_applying_deltas();
+            rw_theme::foreground_popups(&ctx)
+                .into_iter()
+                .next()
+                .map(|[x, y, w, h]| Rect::from_min_size(pos2(x, y), vec2(w, h)))
+        };
+
+        addons.open_insert(&settings, pos2(200.0, 200.0));
+        let initial_rect = run(&mut addons).expect("initial popup rect");
+
+        addons.insert.as_mut().unwrap().query = "move 11".into();
+        let filtered_rect = run(&mut addons).expect("filtered popup rect");
+        assert!(filtered_rect.height() < initial_rect.height() - 40.0);
+
+        // Reopening clears query and bumps insert_gen -> height must restore to initial full height.
+        addons.open_insert(&settings, pos2(200.0, 200.0));
+        let reopened_rect = run(&mut addons).expect("reopened popup rect");
+        assert!(
+            (reopened_rect.height() - initial_rect.height()).abs() < 2.0,
+            "middle-click popup stayed shrunk: {} vs {}",
+            reopened_rect.height(),
+            initial_rect.height()
         );
     }
 }

@@ -53,15 +53,79 @@ enum DebuggerTab {
     Timing,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpritePropertiesConfig {
+    pub enabled: bool,
+    pub auto_collapse: bool,
+    pub hide_by_default: bool,
+    pub transition_secs: f32,
+}
+
+impl Default for SpritePropertiesConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            auto_collapse: false,
+            hide_by_default: false,
+            transition_secs: 0.0,
+        }
+    }
+}
+
+pub fn hd_upload_icon() -> egui::ImageSource<'static> {
+    egui::ImageSource::Bytes {
+        uri: "bytes://addon-icons/hd-upload.svg".into(),
+        bytes: egui::load::Bytes::Static(include_bytes!("../assets/icons/hd-upload.svg")),
+    }
+}
+
+pub fn sprite_info_icon() -> Image<'static> {
+    Image::from_bytes(
+        "bytes://addon-icons/sprite-info.svg",
+        include_bytes!("../assets/icons/sprite-info.svg").as_slice(),
+    )
+}
+
+pub fn sprite_collapse_icon() -> Image<'static> {
+    Image::from_bytes(
+        "bytes://addon-icons/sprite-collapse.svg",
+        include_bytes!("../assets/icons/sprite-collapse.svg").as_slice(),
+    )
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct MediaRecorderModal {
+    pub secs: f64,
+    pub delay: f64,
+    pub audio_enabled: bool,
+    pub mic_enabled: bool,
+    pub wait_until_flag: bool,
+    pub use_stop_sign: bool,
+}
+
+impl Default for MediaRecorderModal {
+    fn default() -> Self {
+        Self {
+            secs: 30.0,
+            delay: 0.0,
+            audio_enabled: true,
+            mic_enabled: false,
+            wait_until_flag: true,
+            use_stop_sign: true,
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct StageAddons {
-    debugger: bool,
+    pub(crate) debugger: bool,
     debugger_tab: DebuggerTab,
-    gamepad: bool,
+    pub(crate) gamepad: bool,
     pub(crate) hide: bool,
     breakpoint_count: usize,
     controller: String,
-    capturing_gamepad_key: Option<(bool, usize, bool)>,
+    pub(crate) capturing_gamepad_key: Option<(bool, usize, bool)>,
+    pub(crate) media_recorder_modal: Option<MediaRecorderModal>,
 }
 
 impl SettingsStore {
@@ -145,9 +209,32 @@ impl SettingsStore {
     pub fn hd_upload_fitting(&self) -> &str {
         self.string_setting("better-img-uploads", "fitting")
     }
+
+    pub fn sprite_properties(&self) -> SpritePropertiesConfig {
+        if !self.enabled("sprite-properties") {
+            return SpritePropertiesConfig::default();
+        }
+        let transition_secs = match self.string_setting("sprite-properties", "transitionDuration") {
+            "none" => 0.0,
+            "short" => 0.15,
+            "long" => 0.5,
+            _ => 0.25,
+        };
+        SpritePropertiesConfig {
+            enabled: true,
+            auto_collapse: self.bool_setting("sprite-properties", "autoCollapse"),
+            hide_by_default: self.bool_setting("sprite-properties", "hideByDefault"),
+            transition_secs,
+        }
+    }
 }
 
 impl Addons {
+    pub(crate) fn open_media_recorder_modal(&mut self) {
+        if self.active.enabled("mediarecorder") && self.stage.media_recorder_modal.is_none() {
+            self.stage.media_recorder_modal = Some(MediaRecorderModal::default());
+        }
+    }
     pub fn stage_hidden(&self) -> bool {
         self.active.enabled("hide-stage") && self.stage.hide
     }
@@ -865,6 +952,105 @@ impl Addons {
             self.stage.gamepad = open;
             if !open {
                 self.stage.capturing_gamepad_key = None;
+            }
+        }
+        if self.active.enabled("mediarecorder")
+            && let Some(mut modal) = self.stage.media_recorder_modal.take()
+        {
+            let mut keep_open = true;
+            let mut start = false;
+            let title = rw_i18n::addon_msg_or("mediarecorder/record", "Record");
+            let outcome = egui::Modal::new(egui::Id::unique("sa-mediarecorder-modal")).show(
+                ctx,
+                |ui| {
+                    ui.set_min_width(340.0);
+                    ui.heading(title);
+                    ui.add_space(6.0);
+                    ui.label(rw_i18n::addon_msg_or(
+                        "mediarecorder/record-description",
+                        "Record the stage as a WebM video. You can save it to your computer after the recording is finished.",
+                    ));
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.label(rw_i18n::addon_msg_or(
+                            "mediarecorder/record-duration",
+                            "Record Duration (in seconds)",
+                        ));
+                        ui.add(
+                            egui::DragValue::new(&mut modal.secs)
+                                .range(1.0..=600.0)
+                                .speed(1.0),
+                        );
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(rw_i18n::addon_msg_or(
+                            "mediarecorder/start-delay",
+                            "Start Delay (in seconds)",
+                        ));
+                        ui.add(
+                            egui::DragValue::new(&mut modal.delay)
+                                .range(0.0..=600.0)
+                                .speed(1.0),
+                        );
+                    });
+                    ui.checkbox(
+                        &mut modal.audio_enabled,
+                        rw_i18n::addon_msg_or("mediarecorder/record-audio", "Include project sounds"),
+                    );
+                    ui.checkbox(
+                        &mut modal.mic_enabled,
+                        rw_i18n::addon_msg_or("mediarecorder/record-mic", "Include sounds from microphone"),
+                    );
+                    ui.checkbox(
+                        &mut modal.wait_until_flag,
+                        rw_i18n::addon_msg_or(
+                            "mediarecorder/record-after-flag",
+                            "Do not start recording until the Green Flag is clicked",
+                        ),
+                    );
+                    ui.checkbox(
+                        &mut modal.use_stop_sign,
+                        rw_i18n::addon_msg_or(
+                            "mediarecorder/record-until-stop",
+                            "Stop recording after the project has stopped",
+                        ),
+                    );
+                    ui.add_space(10.0);
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .button(rw_i18n::addon_msg_or("mediarecorder/start", "Start"))
+                            .clicked()
+                        {
+                            start = true;
+                            keep_open = false;
+                        }
+                        if ui
+                            .button(rw_i18n::addon_msg_or("mediarecorder/cancel", "Cancel"))
+                            .clicked()
+                        {
+                            keep_open = false;
+                        }
+                    });
+                },
+            );
+            rw_theme::register_foreground_popup(ctx, outcome.response.rect);
+            if outcome.should_close() {
+                keep_open = false;
+            }
+            if start {
+                self.invoke(
+                    "startMediaRecorder",
+                    &json!({
+                        "secs": modal.secs.clamp(1.0, 600.0),
+                        "delay": modal.delay.clamp(0.0, 600.0),
+                        "audioEnabled": modal.audio_enabled,
+                        "micEnabled": modal.mic_enabled,
+                        "waitUntilFlag": modal.wait_until_flag,
+                        "useStopSign": modal.use_stop_sign,
+                    }),
+                );
+            } else if keep_open {
+                self.stage.media_recorder_modal = Some(modal);
             }
         }
         location

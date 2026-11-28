@@ -247,6 +247,17 @@ pub struct Editor {
     addon_settings: Option<Arc<rw_addons::SettingsStore>>,
     flyout_lock: Option<bool>,
     flyout_visible: bool,
+    flyout_progress: f32,
+    flyout_close_on_release: bool,
+    hide_flyout_active: bool,
+    zoom_speed_multiplier: f32,
+    zoom_controls_alpha: f32,
+    zoom_initialized: bool,
+    cat_blinks: BTreeMap<Id, f64>,
+    cat_flicks: BTreeMap<Id, f64>,
+    pending_copy_report: Option<Id>,
+    pending_clipboard_text: Option<String>,
+    report_copy_rect: Option<Rect>,
     insert_at: Option<Pos2>,
     comment_hover: Option<(Id, f64)>,
     format: Option<wgpu::TextureFormat>,
@@ -334,6 +345,17 @@ impl Editor {
             addon_settings: None,
             flyout_lock: None,
             flyout_visible: false,
+            flyout_progress: 1.0,
+            flyout_close_on_release: false,
+            hide_flyout_active: false,
+            zoom_speed_multiplier: 1.0,
+            zoom_controls_alpha: 1.0,
+            zoom_initialized: false,
+            cat_blinks: BTreeMap::new(),
+            cat_flicks: BTreeMap::new(),
+            pending_copy_report: None,
+            pending_clipboard_text: None,
+            report_copy_rect: None,
             insert_at: None,
             comment_hover: None,
             format,
@@ -603,7 +625,14 @@ impl Editor {
             Event::ProcedureReturnsEnabled => {
                 self.flyout_dirty = true;
             }
-            Event::VisualReport { id, value } => self.report = Some((id.clone(), value.clone())),
+            Event::VisualReport { id, value } => {
+                if self.pending_copy_report.as_deref() == Some(id.as_str()) {
+                    self.pending_copy_report = None;
+                    self.pending_clipboard_text = Some(value.clone());
+                } else {
+                    self.report = Some((id.clone(), value.clone()));
+                }
+            }
             Event::MonitorsUpdate { monitors_json } => {
                 if let Ok(entries) = serde_json::from_str::<Vec<Value>>(monitors_json) {
                     self.monitors = entries
@@ -958,11 +987,55 @@ impl Editor {
         if !size.x.is_finite() || !size.y.is_finite() || size.min_elem() <= 0.0 {
             return;
         }
+        if let Some(text) = self.pending_clipboard_text.take() {
+            rw_addons::blocks::copy_text_to_clipboard(ui.ctx(), &text);
+        }
         let (outer, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let rtl = rw_i18n::is_rtl();
         // The SVG workspace sits one pixel inside the injection div's border.
         let rect = outer.translate(Vec2::splat(1.0));
-        let (categories, flyout) = if rtl {
+        let active_addons = rw_addons::Addons::settings_for(ui.ctx());
+        let columns_enabled = active_addons
+            .as_deref()
+            .is_some_and(|s| s.enabled("columns"));
+        let hide_flyout_enabled = active_addons
+            .as_deref()
+            .is_some_and(|s| s.enabled("hide-flyout"));
+        let compact = active_addons
+            .as_deref()
+            .map_or(rw_addons::theme::CompactMetrics::NORMAL, |s| s.compact());
+        let (categories, flyout_full) = if columns_enabled {
+            let col_w = FLYOUT_WIDTH.min(rect.width());
+            let cat_count = self.flyout.categories.len().max(9);
+            let rows = cat_count.div_ceil(2) as f32;
+            let row_h = if compact.active { 22.0 } else { 26.0 };
+            let ext_h = compact.toolbox_ext_btn_height.min(36.0);
+            let cat_h = (rows * row_h + 10.0 + ext_h).min(rect.height() * 0.45);
+            if rtl {
+                let categories = Rect::from_min_max(
+                    pos2((rect.right() - col_w).max(rect.left()), rect.top()),
+                    pos2(rect.right(), (rect.top() + cat_h).min(outer.bottom())),
+                );
+                let flyout = Rect::from_min_max(
+                    pos2(categories.left(), categories.bottom()),
+                    pos2(rect.right(), rect.bottom()),
+                );
+                (categories, flyout)
+            } else {
+                let categories = Rect::from_min_max(
+                    rect.min,
+                    pos2(
+                        (rect.left() + col_w).min(rect.right()),
+                        (rect.top() + cat_h).min(outer.bottom()),
+                    ),
+                );
+                let flyout = Rect::from_min_max(
+                    pos2(rect.left(), categories.bottom()),
+                    pos2(categories.right(), rect.bottom()),
+                );
+                (categories, flyout)
+            }
+        } else if rtl {
             let categories = Rect::from_min_max(
                 pos2((rect.right() - CATEGORY_WIDTH).max(rect.left()), rect.top()),
                 pos2(rect.right(), outer.bottom()),
@@ -992,13 +1065,34 @@ impl Editor {
             );
             (categories, flyout)
         };
-        self.refresh_addon_options(ui, categories, flyout);
-        let workspace = if rtl {
+        self.refresh_addon_options(ui, categories, flyout_full);
+        let flyout = if hide_flyout_enabled {
+            let slide = (1.0 - self.flyout_progress) * flyout_full.width();
+            if rtl {
+                flyout_full.translate(vec2(slide, 0.0))
+            } else {
+                flyout_full.translate(vec2(-slide, 0.0))
+            }
+        } else {
+            flyout_full
+        };
+        let workspace = if hide_flyout_enabled {
+            // Keep workspace origin constant when hide-flyout is active so scripts never jump.
+            if columns_enabled {
+                rect
+            } else if rtl {
+                Rect::from_min_max(rect.min, pos2(categories.left(), rect.bottom()))
+            } else {
+                Rect::from_min_max(categories.right_top(), rect.max)
+            }
+        } else if rtl {
             Rect::from_min_max(
                 rect.min,
                 pos2(
                     if self.options.show_flyout {
                         flyout.left()
+                    } else if columns_enabled {
+                        rect.right()
                     } else {
                         categories.left()
                     },
@@ -1009,6 +1103,8 @@ impl Editor {
             Rect::from_min_max(
                 if self.options.show_flyout {
                     flyout.right_top()
+                } else if columns_enabled {
+                    rect.min
                 } else {
                     categories.right_top()
                 },
@@ -1079,7 +1175,7 @@ impl Editor {
     }
 
     fn min_zoom(&self) -> f32 {
-        self.options.min_zoom.max(0.05)
+        self.options.min_zoom.max(0.01)
     }
     fn max_zoom(&self) -> f32 {
         self.options.max_zoom.max(self.min_zoom())
@@ -1514,6 +1610,9 @@ impl Editor {
         self.workspace.remove_tree(id);
         self.selected_block = None;
         self.finish(old, rt);
+        if let Some(settings) = self.addon_settings.as_deref() {
+            settings.play_editor_sound("delete");
+        }
     }
 
     fn heal_next(&mut self, id: &str) {
@@ -2243,6 +2342,10 @@ mod tests {
 
         // Dropdown options API checks in Japanese
         let defs = Definitions::new();
+        assert_eq!(
+            rw_i18n::addon_msg_or("_general/blocks/green-flag", "flag"),
+            "緑の旗"
+        );
         let goto_def = definitions::definition(&defs, "motion_goto_menu").unwrap();
         let goto_choices = goto_def.rows[0].1[0].choices();
         assert!(goto_choices.contains(&("どこかの場所".into(), "_random_".into())));

@@ -358,12 +358,31 @@ impl Layout {
         Self::new_with_options(viewport, custom, mode, rtl, false)
     }
 
+    #[cfg(test)]
     fn new_with_options(
         viewport: Rect,
         custom: StageSize,
         mode: StageSizeMode,
         rtl: bool,
         stage_on_left: bool,
+    ) -> Self {
+        Self::new_with_compact(
+            viewport,
+            custom,
+            mode,
+            rtl,
+            stage_on_left,
+            rw_addons::theme::CompactMetrics::NORMAL,
+        )
+    }
+
+    fn new_with_compact(
+        viewport: Rect,
+        custom: StageSize,
+        mode: StageSizeMode,
+        rtl: bool,
+        stage_on_left: bool,
+        compact: rw_addons::theme::CompactMetrics,
     ) -> Self {
         let custom = clamp_stage_size(custom);
         let unconstrained =
@@ -380,13 +399,14 @@ impl Layout {
             .height()
             .max(PAGE_MIN_HEIGHT + (custom.height - metrics::STAGE_HEIGHT).max(0.0));
 
-        let menu_bar = Rect::from_min_size(
-            viewport.min,
-            vec2(viewport.width(), metrics::MENU_BAR_HEIGHT),
-        );
+        let menu_bar_h = compact.menu_bar_height;
+        let tab_h = compact.tab_height;
+        let stage_header_h = compact.stage_header_height;
+
+        let menu_bar = Rect::from_min_size(viewport.min, vec2(viewport.width(), menu_bar_h));
         let body = Rect::from_min_size(
-            pos2(viewport.min.x, viewport.min.y + metrics::MENU_BAR_HEIGHT),
-            vec2(page_width, page_height - metrics::MENU_BAR_HEIGHT),
+            pos2(viewport.min.x, viewport.min.y + menu_bar_h),
+            vec2(page_width, page_height - menu_bar_h),
         );
 
         // `.editor-wrapper { flex-basis: calc(1024px - 408px - (($space + 1px) * 2)) }` は
@@ -419,10 +439,10 @@ impl Layout {
         let tab_list = if rtl {
             Rect::from_min_size(
                 pos2(editor.max.x - tab_list_w, editor.min.y),
-                vec2(tab_list_w, HEADER_HEIGHT),
+                vec2(tab_list_w, tab_h),
             )
         } else {
-            Rect::from_min_size(editor.min, vec2(tab_list_w, HEADER_HEIGHT))
+            Rect::from_min_size(editor.min, vec2(tab_list_w, tab_h))
         };
         let tab_panel = Rect::from_min_max(
             pos2(editor.min.x, tab_list.max.y),
@@ -435,7 +455,7 @@ impl Layout {
         );
         let stage_header = Rect::from_min_size(
             stage_wrapper.min,
-            vec2(stage_wrapper.width(), HEADER_HEIGHT),
+            vec2(stage_wrapper.width(), stage_header_h),
         );
         // `.stage { border: 1px ... }` は content-box なので、枠の外側は +2px。
         let frame_w = stage_width + STAGE_BORDER * 2.0;
@@ -720,6 +740,9 @@ impl eframe::App for RustWarpApp {
             self.fullscreen_exit = self.addons.runtime().fullscreen_exit;
             state.fullscreen = false;
         }
+        if state.tab == EditorTab::Variables && !self.addons.variable_manager_enabled() {
+            state.tab = EditorTab::Sounds;
+        }
         if state.tab != EditorTab::Sounds || state.fullscreen {
             self.sound.hide();
         }
@@ -783,13 +806,16 @@ impl eframe::App for RustWarpApp {
             let min_h = PAGE_MIN_HEIGHT + (custom.height - metrics::STAGE_HEIGHT).max(0.0);
             let needs_scroll = viewport.width() < min_w || viewport.height() < min_h;
 
+            let compact = self.addons.active().compact();
+            let variable_manager = self.addons.variable_manager_enabled();
             let mut render_editor = |ui: &mut egui::Ui, page_rect: Rect, location: &mut Option<Location>| {
-                let mut layout = Layout::new_with_options(
+                let mut layout = Layout::new_with_compact(
                     page_rect,
                     state.custom_stage_size,
                     state.stage_size,
                     rtl,
                     !stage_hidden && stage_on_left,
+                    compact,
                 );
                 if stage_hidden {
                     layout.hide_stage(rtl, stage_on_left);
@@ -899,9 +925,39 @@ impl eframe::App for RustWarpApp {
                                         .layout(egui::Layout::top_down(Align::Min)),
                                 );
                                 self.sound.set_folders_enabled(self.addons.active().enabled("folders"));
+                                self.sound.set_hide_labels(compact.hide_labels);
                                 self.sound.show(&mut child, state, rt, &theme);
                             }
                         }
+                        if kind == AssetKind::Costumes
+                            && self.addons.active().enabled("editor-devtools")
+                            && !ctx.text_edit_focused()
+                            && !state.modals.blocks_input()
+                            && let Some(target) = state.editing()
+                            && target.costumes.len() > 1
+                        {
+                            let len = target.costumes.len();
+                            let cur = selected.unwrap_or(target.current_costume).min(len - 1);
+                            let next = ctx.input_mut(|i| {
+                                if i.consume_key(egui::Modifiers::COMMAND, egui::Key::ArrowLeft) {
+                                    Some((cur + len - 1) % len)
+                                } else if i.consume_key(egui::Modifiers::COMMAND, egui::Key::ArrowRight) {
+                                    Some((cur + 1) % len)
+                                } else {
+                                    None
+                                }
+                            });
+                            if let Some(next_idx) = next {
+                                rt.send(rw_core::Command::Raw {
+                                    method: "setCostume".into(),
+                                    args_json: format!("[{next_idx}]"),
+                                });
+                                *selection = state.editing_target.clone().zip(Some(next_idx));
+                            }
+                        }
+                    }
+                    EditorTab::Variables => {
+                        self.addons.show_variable_manager(ui, state, &theme);
                     }
                 });
 
@@ -910,12 +966,12 @@ impl eframe::App for RustWarpApp {
                 }
 
                 // タブ（パネルの上に 1px 重なる）
-                let tabs_end = show_tabs(ui, state, &theme, layout.tab_list);
+                let tabs_end = show_tabs(ui, state, &theme, layout.tab_list, variable_manager, compact);
                 let (settings, tools) = self.addons.blocks();
                 if settings.enabled("find-bar")
                     && matches!(
                         state.tab,
-                        EditorTab::Code | EditorTab::Costumes | EditorTab::Sounds
+                        EditorTab::Code | EditorTab::Costumes | EditorTab::Sounds | EditorTab::Variables
                     )
                     && let Some(area) =
                         find_bar_rect(tabs_end, layout.tab_list, layout.tab_panel, rtl)
@@ -2106,8 +2162,15 @@ fn find_bar_rect(tabs_end: f32, tab_list: Rect, tab_panel: Rect, rtl: bool) -> O
     }
 }
 
-/// Code / Costumes / Sounds のタブ。react-tabs + gui.css の見た目を再現する。
-fn show_tabs(ui: &mut Ui, state: &mut AppState, theme: &Theme, list: Rect) -> f32 {
+/// Code / Costumes / Sounds (/ Variables) のタブ。react-tabs + gui.css の見た目を再現する。
+fn show_tabs(
+    ui: &mut Ui,
+    state: &mut AppState,
+    theme: &Theme,
+    list: Rect,
+    variable_manager: bool,
+    compact: rw_addons::theme::CompactMetrics,
+) -> f32 {
     let target_is_stage = state
         .editing()
         .map(|target| target.is_stage)
@@ -2117,43 +2180,57 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, theme: &Theme, list: Rect) -> f3
     } else {
         rw_i18n::t("gui.gui.costumesTab", "Costumes")
     };
-    let items: [(EditorTab, String, Icon); 3] = [
+    let mut items: Vec<(EditorTab, String, Option<Icon>)> = vec![
         (
             EditorTab::Code,
             rw_i18n::t("gui.gui.codeTab", "Code"),
-            Icon::Code,
+            Some(Icon::Code),
         ),
-        (EditorTab::Costumes, costumes_label, Icon::Costumes),
+        (EditorTab::Costumes, costumes_label, Some(Icon::Costumes)),
         (
             EditorTab::Sounds,
             rw_i18n::t("gui.gui.soundsTab", "Sounds"),
-            Icon::Sounds,
+            Some(Icon::Sounds),
         ),
     ];
+    if variable_manager {
+        items.push((
+            EditorTab::Variables,
+            rw_i18n::addon_msg_or("variable-manager/variables", "Variables").to_string(),
+            None,
+        ));
+    }
 
     // `.tab-list` の幅に対して flex-grow:1 で等分する。ただし nowrap の
     // 最小幅よりは縮まないので、だいたい内容幅で並ぶ。
     let font = TextStyle::gui(12.0).weight(Weight::Medium);
+    let icon_span = if compact.hide_tab_icons { 0.0 } else { 22.0 + 2.0 };
     let base_widths: Vec<f32> = items
         .iter()
         .map(|(_, label, _)| {
             let text_width = text::measure(ui.ctx(), label, font).x;
             // 左右 padding 20px + 左右 border 1px + アイコン 22px + margin 2px
-            42.0 + 22.0 + 2.0 + text_width
+            42.0 + icon_span + text_width
         })
         .collect();
-    let margins = [0.0_f32, -metrics::SPACE, -metrics::SPACE];
+    let margins: Vec<f32> = (0..items.len())
+        .map(|i| if i == 0 { 0.0 } else { -metrics::SPACE })
+        .collect();
     let occupied: f32 = base_widths
         .iter()
-        .zip(margins)
+        .zip(margins.iter())
         .map(|(width, margin)| width + margin)
         .sum();
     let free = list.width() - occupied;
-    let grow = if free > 0.0 { free / 3.0 } else { 0.0 };
+    let grow = if free > 0.0 {
+        free / items.len() as f32
+    } else {
+        0.0
+    };
 
     let selected = state.tab;
     let rtl = rw_i18n::is_rtl();
-    let mut rects = [Rect::ZERO; 3];
+    let mut rects = vec![Rect::ZERO; items.len()];
     let tabs_end = if rtl {
         let mut x = list.max.x;
         for (index, width) in base_widths.iter().enumerate() {
@@ -2183,15 +2260,34 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, theme: &Theme, list: Rect) -> f3
         x
     };
 
-    // z-index: 3番目のタブほど下、選択中は最前面。
-    let order = [2_usize, 1, 0];
-    for index in order {
+    // z-index: 後ろのタブほど下、選択中は最前面。
+    for index in (0..items.len()).rev() {
         if items[index].0 != selected {
-            draw_tab(ui, state, &items[index], rects[index], false, theme, font, rtl);
+            draw_tab(
+                ui,
+                state,
+                &items[index],
+                rects[index],
+                false,
+                theme,
+                font,
+                rtl,
+                compact,
+            );
         }
     }
     if let Some(index) = items.iter().position(|item| item.0 == selected) {
-        draw_tab(ui, state, &items[index], rects[index], true, theme, font, rtl);
+        draw_tab(
+            ui,
+            state,
+            &items[index],
+            rects[index],
+            true,
+            theme,
+            font,
+            rtl,
+            compact,
+        );
     }
     tabs_end
 }
@@ -2200,12 +2296,13 @@ fn show_tabs(ui: &mut Ui, state: &mut AppState, theme: &Theme, list: Rect) -> f3
 fn draw_tab(
     ui: &mut Ui,
     state: &mut AppState,
-    item: &(EditorTab, String, Icon),
+    item: &(EditorTab, String, Option<Icon>),
     rect: Rect,
     selected: bool,
     theme: &Theme,
     font: TextStyle,
     rtl: bool,
+    compact: rw_addons::theme::CompactMetrics,
 ) {
     let (tab, label, icon) = (&item.0, &item.1, item.2);
     let response = ui
@@ -2217,9 +2314,14 @@ fn draw_tab(
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = response.hovered();
 
+    let tab_radius = if compact.active {
+        compact.tab_radius as u8
+    } else {
+        TAB_RADIUS
+    };
     let radius = CornerRadius {
-        nw: TAB_RADIUS,
-        ne: TAB_RADIUS,
+        nw: tab_radius,
+        ne: tab_radius,
         sw: 0,
         se: 0,
     };
@@ -2246,33 +2348,48 @@ fn draw_tab(
         pos2(rect.max.x - 1.0 - 20.0, rect.max.y - 1.0),
     );
     let text_width = text::measure(ui.ctx(), label, font).x;
-    let group_width = 22.0 + 2.0 + text_width;
-    let group_left = content.center().x - group_width / 2.0;
     let center_y = content.center().y;
-
-    let (icon_rect, text_pos) = if rtl {
-        let icon_x = group_left + text_width + 2.0;
-        (
-            Rect::from_min_size(pos2(icon_x, center_y - 11.0), vec2(22.0, 22.0)),
-            pos2(group_left, center_y),
-        )
+    let text_pos = if compact.hide_tab_icons {
+        pos2(content.center().x - text_width / 2.0, center_y)
     } else {
-        (
-            Rect::from_min_size(pos2(group_left, center_y - 11.0), vec2(22.0, 22.0)),
-            pos2(group_left + 24.0, center_y),
-        )
+        let group_width = 22.0 + 2.0 + text_width;
+        let group_left = content.center().x - group_width / 2.0;
+        let (icon_rect, text_pos) = if rtl {
+            let icon_x = group_left + text_width + 2.0;
+            (
+                Rect::from_min_size(pos2(icon_x, center_y - 11.0), vec2(22.0, 22.0)),
+                pos2(group_left, center_y),
+            )
+        } else {
+            (
+                Rect::from_min_size(pos2(group_left, center_y - 11.0), vec2(22.0, 22.0)),
+                pos2(group_left + 24.0, center_y),
+            )
+        };
+        let filter = if selected {
+            Filter::Accent
+        } else {
+            Filter::Gray
+        };
+        if let Some(icon) = icon {
+            // `[dir="rtl"] .tab:nth-of-type(1) img, .tab:nth-of-type(3) img { transform: scaleX(-1) }`
+            if rtl && matches!(tab, EditorTab::Code | EditorTab::Sounds) {
+                icons::paint_flipped(ui, icon, filter, theme.looks_secondary, icon_rect);
+            } else {
+                icons::paint(ui, icon, filter, theme.looks_secondary, icon_rect);
+            }
+        } else {
+            let tint = if selected {
+                theme.looks_secondary
+            } else {
+                theme.text_primary.gamma_multiply(0.6)
+            };
+            rw_addons::variable_manager::tab_icon()
+                .tint(tint)
+                .paint_at(ui, icon_rect.shrink(3.0));
+        }
+        text_pos
     };
-    let filter = if selected {
-        Filter::Accent
-    } else {
-        Filter::Gray
-    };
-    // `[dir="rtl"] .tab:nth-of-type(1) img, .tab:nth-of-type(3) img { transform: scaleX(-1) }`
-    if rtl && matches!(tab, EditorTab::Code | EditorTab::Sounds) {
-        icons::paint_flipped(ui, icon, filter, theme.looks_secondary, icon_rect);
-    } else {
-        icons::paint(ui, icon, filter, theme.looks_secondary, icon_rect);
-    }
 
     let text_color = if selected {
         theme.looks_secondary

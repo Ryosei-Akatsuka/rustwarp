@@ -295,18 +295,22 @@ pub(crate) fn draw_with_thumbnail_limit(
     }
 
     // 削除ボタン（選択中だけ。padding box 基準で `top: -0.625rem (-10px)`、
-    // LTR は `right: -0.625rem`、RTL は `left: -0.625rem`、サイズ `1.75rem (28px)`）
+    // LTR は `right: -0.625rem`、RTL は `left: -0.625rem`、サイズ `1.75rem (28px)`、`editor-compact` は 16px）
     let mut delete_clicked = false;
     if selected && options.show_delete {
-        const BUTTON_SIZE: f32 = 28.0;
-        const OFFSET: f32 = 10.0;
+        let compact = rw_addons::Addons::settings_for(ui.ctx())
+            .map_or(rw_addons::theme::CompactMetrics::NORMAL, |s| s.compact());
+        let button_size = compact.delete_button_size;
+        let offset = if compact.active { 6.0 } else { 10.0 };
+        let radius = button_size * 0.5;
+        let icon_size = if compact.active { 12.0 } else { 20.0 };
         let del_x = if rtl {
-            (inner.left() - OFFSET).floor()
+            (inner.left() - offset).floor()
         } else {
-            (inner.right() + OFFSET - BUTTON_SIZE).floor()
+            (inner.right() + offset - button_size).floor()
         };
-        let del_y = (inner.top() - OFFSET).floor();
-        let visible = Rect::from_min_size(Pos2::new(del_x, del_y), Vec2::splat(BUTTON_SIZE));
+        let del_y = (inner.top() - offset).floor();
+        let visible = Rect::from_min_size(Pos2::new(del_x, del_y), Vec2::splat(button_size));
         let hit_rect = visible.intersect(painter.clip_rect());
         if hit_rect.is_positive() {
             let delete_id = id.with("delete");
@@ -318,11 +322,11 @@ pub(crate) fn draw_with_thumbnail_limit(
                 delete_clicked = true;
             }
         }
-        painter.circle_filled(visible.center(), 14.0 + 2.0, looks_transparent(theme));
-        painter.circle_filled(visible.center(), 14.0, theme.looks_secondary);
+        painter.circle_filled(visible.center(), radius + 2.0, looks_transparent(theme));
+        painter.circle_filled(visible.center(), radius, theme.looks_secondary);
         widgets::paint_icon_in(
             painter,
-            Rect::from_center_size(visible.center(), Vec2::splat(20.0)),
+            Rect::from_center_size(visible.center(), Vec2::splat(icon_size)),
             rw_theme::gui_asset!("components/delete-button/icon--delete.svg"),
         );
     }

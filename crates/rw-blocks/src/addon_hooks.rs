@@ -19,27 +19,79 @@ impl Editor {
         self.addon_settings = settings;
         self.options.clone_from(&self.base_options);
         let Some(settings) = self.addon_settings.as_deref() else {
+            self.zoom_speed_multiplier = 1.0;
+            self.zoom_controls_alpha = 1.0;
+            self.flyout_progress = 1.0;
+            self.hide_flyout_active = false;
             return;
         };
+        let rtl = rw_i18n::is_rtl();
+        let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
+
         if let Some(zoom) = settings.custom_zoom() {
             self.options.min_zoom = zoom.min;
             self.options.max_zoom = zoom.max;
             self.options.start_zoom = zoom.start;
             self.options.zoom_step = 1.0 + 0.2 * zoom.speed_multiplier;
-            self.options.show_zoom_controls &= !zoom.autohide
+            self.zoom_speed_multiplier = zoom.speed_multiplier;
+            if !self.zoom_initialized {
+                self.zoom = zoom.start;
+                self.zoom_initialized = true;
+            }
+            let corner = if rtl {
+                ui.max_rect().left_bottom()
+            } else {
+                ui.max_rect().right_bottom()
+            };
+            let target_alpha = if !zoom.autohide
                 || ui
                     .ctx()
                     .pointer_hover_pos()
-                    .is_some_and(|pointer| pointer.distance(ui.max_rect().right_bottom()) < 180.0);
+                    .is_some_and(|pointer| pointer.distance(corner) < 180.0)
+            {
+                1.0
+            } else {
+                0.0
+            };
+            if zoom.speed_secs <= 0.001 {
+                self.zoom_controls_alpha = target_alpha;
+            } else if (self.zoom_controls_alpha - target_alpha).abs() > 0.005 {
+                let step = dt / zoom.speed_secs;
+                if self.zoom_controls_alpha < target_alpha {
+                    self.zoom_controls_alpha = (self.zoom_controls_alpha + step).min(target_alpha);
+                } else {
+                    self.zoom_controls_alpha = (self.zoom_controls_alpha - step).max(target_alpha);
+                }
+                ui.ctx().request_repaint();
+            } else {
+                self.zoom_controls_alpha = target_alpha;
+            }
+            self.options.show_zoom_controls &= self.zoom_controls_alpha > 0.01;
+        } else {
+            self.zoom_speed_multiplier = 1.0;
+            self.zoom_controls_alpha = 1.0;
+            self.zoom_initialized = false;
         }
         self.zoom = self.zoom.clamp(self.min_zoom(), self.max_zoom());
 
         if !settings.enabled("hide-flyout") {
+            if self.hide_flyout_active {
+                let shift = if rtl { -FLYOUT_WIDTH } else { FLYOUT_WIDTH };
+                self.pan.x -= shift;
+                self.hide_flyout_active = false;
+            }
             self.flyout_lock = None;
+            self.flyout_progress = 1.0;
+            self.flyout_close_on_release = false;
             return;
         }
+        if !self.hide_flyout_active {
+            let shift = if rtl { -FLYOUT_WIDTH } else { FLYOUT_WIDTH };
+            self.pan.x += shift;
+            self.hide_flyout_active = true;
+        }
         let mode = settings.string_setting("hide-flyout", "toggle");
-        let locked = self
+        let mut locked = *self
             .flyout_lock
             .get_or_insert_with(|| settings.bool_setting("hide-flyout", "lockLoad"));
         let pointer = ui.ctx().pointer_hover_pos();
@@ -48,29 +100,56 @@ impl Editor {
         let was_visible = self.flyout_visible;
         let in_categories = over_categories
             && pointer.is_some_and(|point| point.y < categories.bottom() - input::EXTENSION_HEIGHT);
-        if mode == "category" {
-            if in_categories && ui.input(|input| input.pointer.primary_pressed()) {
-                *locked = !*locked
-                    || self
-                        .flyout
-                        .categories
-                        .iter()
-                        .enumerate()
-                        .any(|(i, category)| {
-                            let row = (pointer.unwrap().y - categories.top()
-                                + self.category_scroll)
-                                / input::CATEGORY_ROW;
-                            i == row.floor() as usize
-                                && (category.y * START_SCALE - self.flyout_scroll).abs() > 1.0
-                        });
+        let desired_open = if self.drag.is_some() {
+            if !locked && !over_flyout {
+                self.flyout_close_on_release = true;
             }
-            self.options.show_flyout &= *locked;
+            was_visible
         } else {
-            self.options.show_flyout &= *locked
-                || (self.drag.is_none()
-                    && (over_categories || over_flyout && (mode == "hover" || was_visible)));
+            let closing_from_drag = std::mem::take(&mut self.flyout_close_on_release);
+            if mode == "category" {
+                if in_categories && ui.input(|input| input.pointer.primary_pressed()) {
+                    let clicked_cat = self.category_index_at(categories, pointer.unwrap());
+                    let different_cat = clicked_cat.is_some_and(|idx| {
+                        self.flyout
+                            .categories
+                            .get(idx)
+                            .is_some_and(|cat| (cat.y * START_SCALE - self.flyout_scroll).abs() > 1.0)
+                    });
+                    locked = !locked || different_cat;
+                }
+                locked
+            } else if closing_from_drag && !locked && !over_categories && !over_flyout {
+                false
+            } else {
+                locked
+                    || over_categories
+                    || (over_flyout && (mode == "hover" || was_visible))
+            }
+        };
+        self.flyout_lock = Some(locked);
+        let speed_secs = match settings.string_setting("hide-flyout", "speed") {
+            "none" => 0.0,
+            "short" => 0.2,
+            "long" => 0.5,
+            _ => 0.35,
+        };
+        let target_progress = if desired_open { 1.0 } else { 0.0 };
+        if speed_secs <= 0.001 {
+            self.flyout_progress = target_progress;
+        } else if (self.flyout_progress - target_progress).abs() > 0.005 {
+            let step = dt / speed_secs;
+            if self.flyout_progress < target_progress {
+                self.flyout_progress = (self.flyout_progress + step).min(target_progress);
+            } else {
+                self.flyout_progress = (self.flyout_progress - step).max(target_progress);
+            }
+            ui.ctx().request_repaint();
+        } else {
+            self.flyout_progress = target_progress;
         }
-        self.flyout_visible = self.options.show_flyout;
+        self.flyout_visible = desired_open;
+        self.options.show_flyout &= self.flyout_progress > 0.01;
     }
 
     pub(crate) fn block_gesture(
@@ -366,24 +445,59 @@ impl Editor {
                             }
                         }
                     }
+                    let mut seen_vars: BTreeSet<String> = BTreeSet::new();
                     for (var_id, var) in &self.workspace.variables {
                         if var.kind == "broadcast_msg" {
                             continue;
                         }
-                        if let Some(locs) = var_uses.get(var_id)
-                            && !locs.is_empty()
-                        {
+                        seen_vars.insert(var_id.clone());
+                        let locs = var_uses.get(var_id).cloned().unwrap_or_default();
+                        let is_list = var.kind == "list";
+                        let detail = match (is_list, var.local) {
+                            (true, true) => "list",
+                            (true, false) => "LIST",
+                            (false, true) => "var",
+                            (false, false) => "VAR",
+                        };
+                        let location = locs.first().cloned().unwrap_or_else(|| Location::Block {
+                            target: target_id.to_owned(),
+                            block: String::new(),
+                        });
+                        items.push(FindItem {
+                            label: var.name.clone(),
+                            detail: detail.into(),
+                            kind: if is_list {
+                                FindKind::List
+                            } else {
+                                FindKind::Variable
+                            },
+                            location,
+                            instances: locs,
+                        });
+                    }
+                    // Include Stage global variables/lists even if not serialized into the sprite workspace XML.
+                    if let Some(stage) = state.targets.iter().find(|t| t.is_stage) {
+                        for var in &stage.variables {
+                            if var.kind == "broadcast_msg" || !seen_vars.insert(var.id.clone()) {
+                                continue;
+                            }
+                            let locs = var_uses.get(&var.id).cloned().unwrap_or_default();
                             let is_list = var.kind == "list";
+                            let location =
+                                locs.first().cloned().unwrap_or_else(|| Location::Block {
+                                    target: target_id.to_owned(),
+                                    block: String::new(),
+                                });
                             items.push(FindItem {
                                 label: var.name.clone(),
-                                detail: if is_list { "list" } else { "var" }.into(),
+                                detail: if is_list { "LIST" } else { "VAR" }.into(),
                                 kind: if is_list {
                                     FindKind::List
                                 } else {
                                     FindKind::Variable
                                 },
-                                location: locs[0].clone(),
-                                instances: locs.clone(),
+                                location,
+                                instances: locs,
                             });
                         }
                     }
@@ -393,37 +507,6 @@ impl Editor {
                             detail: "event".into(),
                             kind: FindKind::Broadcast,
                             location: locs[0].clone(),
-                            instances: locs,
-                        });
-                    }
-
-                    // 4. All other non-shadow blocks in current target, grouped by label
-                    let mut block_groups: BTreeMap<String, Vec<Location>> = BTreeMap::new();
-                    for script in &self.layout.scripts {
-                        for placed in &script.blocks {
-                            let Some(source) = self.workspace.blocks.get(&placed.id) else {
-                                continue;
-                            };
-                            if source.shadow
-                                || is_event_hat(&source.opcode)
-                                || source.opcode == "procedures_definition"
-                            {
-                                continue;
-                            }
-                            let label = block_label(placed, &source.opcode);
-                            block_groups.entry(label).or_default().push(Location::Block {
-                                target: target_id.to_owned(),
-                                block: placed.id.clone(),
-                            });
-                        }
-                    }
-                    for (label, locs) in block_groups {
-                        let first = locs[0].clone();
-                        items.push(FindItem {
-                            label,
-                            detail: target.name.clone(),
-                            kind: FindKind::Block,
-                            location: first,
                             instances: locs,
                         });
                     }
@@ -463,19 +546,7 @@ impl Editor {
                     }
                 }
             }
-        }
-        // Always include sprites so users can search/jump to any sprite from any tab.
-        for target in &state.targets {
-            let loc = Location::Sprite {
-                target: target.id.clone(),
-            };
-            items.push(FindItem {
-                label: target.name.clone(),
-                detail: if target.is_stage { "Stage" } else { "Sprite" }.into(),
-                kind: FindKind::Sprite,
-                location: loc.clone(),
-                instances: vec![loc],
-            });
+            rw_core::EditorTab::Variables => {}
         }
         items
     }
@@ -512,11 +583,11 @@ fn is_event_hat(opcode: &str) -> bool {
 
 fn image_token(source: &str) -> Option<&'static str> {
     if source.ends_with("rotate-right.svg") {
-        Some("↻")
+        Some(rw_i18n::addon_msg_or("_general/blocks/clockwise", "clockwise"))
     } else if source.ends_with("rotate-left.svg") {
-        Some("↺")
+        Some(rw_i18n::addon_msg_or("_general/blocks/anticlockwise", "anti-clockwise"))
     } else if source.ends_with("green-flag.svg") {
-        Some("green flag")
+        Some(rw_i18n::addon_msg_or("_general/blocks/green-flag", "flag"))
     } else {
         None
     }
@@ -753,6 +824,41 @@ impl Editor {
             }
         }
         self.finish(before, rt);
+        if make_space.is_none()
+            && self
+                .addon_settings
+                .as_deref()
+                .is_some_and(|s| s.enabled("editor-devtools"))
+        {
+            let referenced: BTreeSet<&str> = self
+                .workspace
+                .blocks
+                .values()
+                .flat_map(|b| b.fields.values())
+                .filter_map(|f| f.id.as_deref())
+                .collect();
+            let local_ids: Vec<&str> = self
+                .workspace
+                .variables
+                .iter()
+                .filter(|(_, v)| v.local && v.kind != "broadcast_msg")
+                .map(|(id, _)| id.as_str())
+                .collect();
+            let unused: Vec<Id> = rw_addons::blocks::unused_locals(local_ids, &referenced)
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            if !unused.is_empty() {
+                let names = unused
+                    .iter()
+                    .filter_map(|id| self.workspace.variables.get(id).map(|v| v.name.clone()))
+                    .collect();
+                self.dialog = Some(widgets::Dialog::DeleteUnusedLocals {
+                    ids: unused,
+                    names,
+                });
+            }
+        }
     }
 
     pub(crate) fn switch_block(
@@ -926,9 +1032,9 @@ impl Editor {
             .interact(rect, ui.scope_id().with("flyout-lock"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(if *locked {
-                "Unlock palette"
+                rw_i18n::addon_msg_or("hide-flyout/unlock", "Unlock Palette")
             } else {
-                "Lock palette"
+                rw_i18n::addon_msg_or("hide-flyout/lock", "Lock Palette")
             });
         let (fill, stroke) = if *locked {
             (theme.looks_secondary, theme.looks_secondary_dark)
@@ -1041,6 +1147,114 @@ impl Editor {
             anchor,
             &comment.text,
             settings.bool_setting("editor-comment-previews", "reduce-transparency"),
+            settings,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rw_core::{AppState, Target, TargetVariable};
+
+    #[test]
+    fn find_items_lists_events_stage_variables_and_skips_spurious_entries() {
+        let ctx = egui::Context::default();
+        let theme = rw_theme::Theme::default();
+        theme.install(&ctx);
+
+        let mut editor = Editor::default();
+        editor.workspace.blocks.insert(
+            "flag1".into(),
+            model::Block {
+                opcode: "event_whenflagclicked".into(),
+                next: Some("move1".into()),
+                ..Default::default()
+            },
+        );
+        editor.workspace.blocks.insert(
+            "move1".into(),
+            model::Block {
+                opcode: "motion_movesteps".into(),
+                ..Default::default()
+            },
+        );
+        editor.workspace.roots.push("flag1".into());
+        editor.workspace.variables.insert(
+            "v_local".into(),
+            model::Variable {
+                name: "hp".into(),
+                kind: String::new(),
+                local: true,
+                cloud: false,
+            },
+        );
+        ctx.run_ui(egui::RawInput::default(), |_ui| {
+            editor.layout = layout::Layout::build(
+                &ctx,
+                &editor.workspace,
+                &editor.definitions,
+                Palette::new(&theme, false, false),
+                None,
+                |_, _| Vec::new(),
+            );
+        })
+        .drop_without_applying_deltas();
+        let stage = Target {
+            id: "stage".into(),
+            name: "Stage".into(),
+            is_stage: true,
+            variables: vec![TargetVariable {
+                id: "v_global".into(),
+                name: "score".into(),
+                kind: String::new(),
+                is_cloud: false,
+            }],
+            ..Default::default()
+        };
+        let sprite = Target {
+            id: "sprite1".into(),
+            name: "Sprite1".into(),
+            is_stage: false,
+            variables: vec![TargetVariable {
+                id: "v_local".into(),
+                name: "hp".into(),
+                kind: String::new(),
+                is_cloud: false,
+            }],
+            ..Default::default()
+        };
+        let state = AppState {
+            targets: vec![stage, sprite],
+            editing_target: Some("sprite1".into()),
+            tab: rw_core::EditorTab::Code,
+            ..Default::default()
+        };
+
+        let items = editor.find_items(&state);
+
+        assert!(
+            items.iter().any(|item| item.kind == FindKind::Event),
+            "expected event hat in find items, got {:?}",
+            items.iter().map(|i| &i.label).collect::<Vec<_>>()
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| item.kind == FindKind::Variable && item.label.contains("score")),
+            "expected Stage global variable in find items"
+        );
+        assert!(
+            items
+                .iter()
+                .any(|item| item.kind == FindKind::Variable && item.label.contains("hp")),
+            "expected sprite local variable in find items"
+        );
+        assert!(
+            items
+                .iter()
+                .all(|item| !matches!(item.kind, FindKind::Block | FindKind::Sprite)),
+            "spurious Block/Sprite entries must not be listed"
         );
     }
 }

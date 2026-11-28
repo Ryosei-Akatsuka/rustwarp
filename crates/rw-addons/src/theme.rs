@@ -47,11 +47,61 @@ pub struct FieldColors {
     pub dark_icons: bool,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ShapeScale {
     pub padding: f32,
     pub corner: f32,
     pub notch: f32,
+}
+
+impl ShapeScale {
+    pub const DEFAULT: Self = Self {
+        padding: 1.0,
+        corner: 1.0,
+        notch: 1.0,
+    };
+}
+
+/// Metrics driven by the `editor-compact` addon (`addons/editor-compact/userstyle.css`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CompactMetrics {
+    pub active: bool,
+    pub hide_labels: bool,
+    pub menu_bar_height: f32,
+    pub stage_header_height: f32,
+    pub stage_button_size: f32,
+    pub stage_control_size: f32,
+    pub tab_height: f32,
+    pub tab_radius: f32,
+    pub hide_tab_icons: bool,
+    pub sprite_info_height: f32,
+    pub delete_button_size: f32,
+    pub action_menu_button_size: f32,
+    pub asset_selector_width: f32,
+    pub toolbox_category_padding_y: f32,
+    pub toolbox_bubble_size: f32,
+    pub toolbox_ext_btn_height: f32,
+}
+
+impl CompactMetrics {
+    pub const NORMAL: Self = Self {
+        active: false,
+        hide_labels: false,
+        menu_bar_height: 48.0,
+        stage_header_height: 44.0,
+        stage_button_size: 34.0,
+        stage_control_size: 32.0,
+        tab_height: 44.0,
+        tab_radius: 16.0,
+        hide_tab_icons: false,
+        sprite_info_height: 92.0,
+        delete_button_size: 28.0,
+        action_menu_button_size: 44.0,
+        asset_selector_width: 150.0,
+        toolbox_category_padding_y: 5.6,
+        toolbox_bubble_size: 20.0,
+        toolbox_ext_btn_height: 52.0,
+    };
 }
 
 impl SettingsStore {
@@ -83,9 +133,33 @@ impl SettingsStore {
         }
         match self.string_setting("custom-menu-bar", "menu-labels") {
             "icons" => MenuLabels::Icons,
-            "labels" if viewport_width <= 1024.0 => MenuLabels::Both,
+            "labels" if viewport_width <= 1124.0 => MenuLabels::Icons,
             "labels" => MenuLabels::Labels,
             _ => MenuLabels::Both,
+        }
+    }
+
+    pub fn compact(&self) -> CompactMetrics {
+        if !self.enabled("editor-compact") {
+            return CompactMetrics::NORMAL;
+        }
+        CompactMetrics {
+            active: true,
+            hide_labels: self.bool_setting("editor-compact", "hideLabels"),
+            menu_bar_height: 32.0,
+            stage_header_height: 36.0,
+            stage_button_size: 24.0,
+            stage_control_size: 24.0,
+            tab_height: 32.0,
+            tab_radius: 8.0,
+            hide_tab_icons: true,
+            sprite_info_height: 76.0,
+            delete_button_size: 16.0,
+            action_menu_button_size: 32.0,
+            asset_selector_width: 100.0,
+            toolbox_category_padding_y: 3.0,
+            toolbox_bubble_size: 14.0,
+            toolbox_ext_btn_height: 32.0,
         }
     }
 
@@ -241,18 +315,29 @@ impl SettingsStore {
         })
     }
 
+    /// Text color matching upstream `ScratchBlocks.Colours.text` under `editor-theme3`:
+    /// white for `"white"`, dark `#575E75` for `"black"` / `"colorOnWhite"`,
+    /// light `#CCCCCC` for `"colorOnBlack"`.
+    pub fn editor_theme3_uncolored_text(&self) -> Option<Color32> {
+        if !self.enabled("editor-theme3") {
+            return None;
+        }
+        Some(match self.string_setting("editor-theme3", "text") {
+            "black" | "colorOnWhite" => Color32::from_rgb(0x57, 0x5E, 0x75),
+            "colorOnBlack" => Color32::from_rgb(0xCC, 0xCC, 0xCC),
+            _ => Color32::WHITE,
+        })
+    }
+
     pub fn shape_scale(&self) -> ShapeScale {
-        let factor = |key| {
-            if self.enabled("custom-block-shape") {
-                (self.number_setting("custom-block-shape", key) / 100.0) as f32
-            } else {
-                1.0
-            }
-        };
+        if !self.enabled("custom-block-shape") {
+            return ShapeScale::DEFAULT;
+        }
+        let factor = |key| (self.number_setting("custom-block-shape", key) / 100.0) as f32;
         ShapeScale {
-            padding: factor("paddingSize"),
-            corner: factor("cornerSize"),
-            notch: factor("notchSize"),
+            padding: factor("paddingSize").clamp(0.5, 2.0),
+            corner: factor("cornerSize").clamp(0.0, 3.0),
+            notch: factor("notchSize").clamp(0.0, 1.5),
         }
     }
 
@@ -261,12 +346,23 @@ impl SettingsStore {
             return color;
         }
         let [r, g, b, a] = color.to_srgba_unmultiplied();
-        let factor = 1.0 - self.number_setting("zebra-striping", "intensity") / 100.0;
-        if self.string_setting("zebra-striping", "shade") == "darker" {
-            multiply([r, g, b], a, factor)
-        } else {
-            toward_white([r, g, b], a, factor)
-        }
+        let p = self.number_setting("zebra-striping", "intensity").clamp(0.0, 100.0) / 100.0;
+        let is_darker = self.string_setting("zebra-striping", "shade") == "darker";
+        let brightness = if is_darker { 1.0 - p } else { 1.0 + p };
+        let saturate = if is_darker { 1.0 + p } else { 1.0 - p };
+
+        // W3C Filter Effects Level 1: brightness(B) followed by saturate(S)
+        let (br, bg, bb) = (
+            (f64::from(r) / 255.0) * brightness,
+            (f64::from(g) / 255.0) * brightness,
+            (f64::from(b) / 255.0) * brightness,
+        );
+        let s = saturate;
+        let nr = (0.213 + 0.787 * s) * br + (0.715 - 0.715 * s) * bg + (0.072 - 0.072 * s) * bb;
+        let ng = (0.213 - 0.213 * s) * br + (0.715 + 0.285 * s) * bg + (0.072 - 0.072 * s) * bb;
+        let nb = (0.213 - 0.213 * s) * br + (0.715 - 0.715 * s) * bg + (0.072 + 0.928 * s) * bb;
+        let to_u8 = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        Color32::from_rgba_unmultiplied(to_u8(nr), to_u8(ng), to_u8(nb), a)
     }
 }
 
@@ -290,5 +386,102 @@ fn contrast(color: Color32, black: bool) -> Color32 {
         }
     } else {
         Color32::WHITE
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn shape_scale_default_and_clamped() {
+        let mut settings = SettingsStore::default();
+        assert_eq!(settings.shape_scale(), ShapeScale::DEFAULT);
+
+        settings.set_enabled("custom-block-shape", Some(true)).unwrap();
+        settings
+            .set_setting("custom-block-shape", "paddingSize", json!(200))
+            .unwrap();
+        settings
+            .set_setting("custom-block-shape", "cornerSize", json!(300))
+            .unwrap();
+        settings
+            .set_setting("custom-block-shape", "notchSize", json!(150))
+            .unwrap();
+        let scale = settings.shape_scale();
+        assert!((scale.padding - 2.0).abs() < 1e-4);
+        assert!((scale.corner - 3.0).abs() < 1e-4);
+        assert!((scale.notch - 1.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn menu_labels_uses_1124_breakpoint_guardrail_c2() {
+        let mut settings = SettingsStore::default();
+        settings.set_enabled("custom-menu-bar", Some(true)).unwrap();
+        settings
+            .set_setting("custom-menu-bar", "menu-labels", json!("labels"))
+            .unwrap();
+        assert_eq!(settings.menu_labels(1024.0), MenuLabels::Icons);
+        assert_eq!(settings.menu_labels(1124.0), MenuLabels::Icons);
+        assert_eq!(settings.menu_labels(1125.0), MenuLabels::Labels);
+        assert_eq!(settings.menu_labels(1280.0), MenuLabels::Labels);
+    }
+
+    #[test]
+    fn editor_theme3_uncolored_text_contrast() {
+        let mut settings = SettingsStore::default();
+        assert_eq!(settings.editor_theme3_uncolored_text(), None);
+
+        settings.set_enabled("editor-theme3", Some(true)).unwrap();
+        settings
+            .set_setting("editor-theme3", "text", json!("colorOnWhite"))
+            .unwrap();
+        assert_eq!(
+            settings.editor_theme3_uncolored_text(),
+            Some(Color32::from_rgb(0x57, 0x5E, 0x75))
+        );
+        settings
+            .set_setting("editor-theme3", "text", json!("colorOnBlack"))
+            .unwrap();
+        assert_eq!(
+            settings.editor_theme3_uncolored_text(),
+            Some(Color32::from_rgb(0xCC, 0xCC, 0xCC))
+        );
+    }
+
+    #[test]
+    fn zebra_color_w3c_filter_even_unchanged_odd_shaded() {
+        let mut settings = SettingsStore::default();
+        settings.set_enabled("zebra-striping", Some(true)).unwrap();
+        settings
+            .set_setting("zebra-striping", "shade", json!("lighter"))
+            .unwrap();
+        settings
+            .set_setting("zebra-striping", "intensity", json!(20))
+            .unwrap();
+        let base = Color32::from_rgb(0x4C, 0x97, 0xFF);
+        assert_eq!(settings.zebra_color(base, 0), base);
+        assert_eq!(settings.zebra_color(base, 2), base);
+        let shaded = settings.zebra_color(base, 1);
+        assert_ne!(shaded, base);
+        assert!(shaded.r() > base.r());
+    }
+
+    #[test]
+    fn compact_metrics_normal_and_active() {
+        let mut settings = SettingsStore::default();
+        let normal = settings.compact();
+        assert!(!normal.active);
+        assert_eq!(normal.menu_bar_height, 48.0);
+        assert_eq!(normal.asset_selector_width, 150.0);
+
+        settings.set_enabled("editor-compact", Some(true)).unwrap();
+        let compact = settings.compact();
+        assert!(compact.active);
+        assert_eq!(compact.menu_bar_height, 32.0);
+        assert_eq!(compact.stage_header_height, 36.0);
+        assert_eq!(compact.asset_selector_width, 100.0);
+        assert_eq!(compact.delete_button_size, 16.0);
     }
 }

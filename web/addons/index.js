@@ -226,6 +226,11 @@ export function installAddons(vm, host) {
             const { version, store } = event.data || {};
             if (version === catalog.revision) update(store);
         });
+        page.addEventListener?.("storage", event => {
+            if (event.key === storageKey) {
+                update(readStore());
+            }
+        });
     }
     page.addEventListener?.("keydown", event => {
         if (event.altKey && (event.key.toLowerCase() === "x" || event.keyCode === 88)

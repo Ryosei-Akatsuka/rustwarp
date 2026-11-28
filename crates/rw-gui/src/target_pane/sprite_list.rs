@@ -36,6 +36,7 @@ struct PendingBackpackConfirm {
     sprite_ids: Vec<String>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut Ui,
     list_rect: Rect,
@@ -44,6 +45,7 @@ pub fn show(
     rt: &mut dyn Runtime,
     theme: &Theme,
     drop_targets: &mut Vec<(String, [f32; 4])>,
+    mut sprite_props: Option<&mut bool>,
 ) {
     if list_rect.width() <= 0.0 || list_rect.height() <= 0.0 {
         return;
@@ -405,6 +407,52 @@ pub fn show(
                 };
                 let item = selector_item::draw(ui, &painter, rect, item_id, &options, theme);
 
+                let mut info_badge_clicked = false;
+                if options.selected
+                    && let Some(props_open) = sprite_props.as_deref_mut()
+                {
+                    let badge_size = 20.0;
+                    let badge_pos = if rtl {
+                        Pos2::new(rect.right() - badge_size + 4.0, rect.top() - 4.0)
+                    } else {
+                        Pos2::new(rect.left() - 4.0, rect.top() - 4.0)
+                    };
+                    let badge_rect = Rect::from_min_size(badge_pos, Vec2::splat(badge_size));
+                    let badge_hit = badge_rect.intersect(list_rect);
+                    if badge_hit.is_positive() {
+                        let badge_resp = ui
+                            .interact(badge_hit, item_id.with("sprite_props_info"), Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(rw_i18n::addon_msg_or(
+                                "sprite-properties/open-properties-panel-tooltip",
+                                "Open properties panel",
+                            ));
+                        painter.circle_filled(
+                            badge_rect.center(),
+                            badge_size * 0.5 + 1.5,
+                            widgets::looks_transparent(theme),
+                        );
+                        painter.circle_filled(
+                            badge_rect.center(),
+                            badge_size * 0.5,
+                            theme.looks_secondary,
+                        );
+                        rw_addons::stage::sprite_info_icon()
+                            .tint(Color32::WHITE)
+                            .paint_at(
+                                ui,
+                                Rect::from_center_size(badge_rect.center(), Vec2::splat(14.0)),
+                            );
+                        if badge_resp.clicked() {
+                            *props_open = !*props_open;
+                            info_badge_clicked = true;
+                        }
+                    }
+                    if !info_badge_clicked && item.response.double_clicked() {
+                        *props_open = !*props_open;
+                    }
+                }
+
                 if item.delete_clicked {
                     rt.send(raw(
                         "deleteSprite",
@@ -522,7 +570,7 @@ pub fn show(
                     drag.active = false;
                     widgets::clear_drag_preview(ui.ctx());
                 }
-                if item.response.clicked() && !item.response.dragged() {
+                if !info_badge_clicked && item.response.clicked() && !item.response.dragged() {
                     if ui.input(|input| input.modifiers.shift) {
                         rw_addons::Addons::move_sprite_to_front(ui.ctx(), &sprite.id);
                     }

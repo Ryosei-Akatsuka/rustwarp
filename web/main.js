@@ -1,5 +1,6 @@
 import init, {restart_addons, restart_ui, start, start_addons} from './pkg/rw_app.js';
-import wasm from './pkg/rw_app_bg.wasm';
+import wasmGzUrl from './pkg/rw_app_bg.wasm.gz';
+import wasmUrl from './pkg/rw_app_bg.wasm';
 import {createHost} from './host.js';
 import {
     checkInvalidEmbed,
@@ -11,6 +12,375 @@ import {
 import * as addons from 'rustwarp-addons';
 import css from './style.css?raw';
 import enterIcon from '../assets/gui/components/question/icon--enter.svg?url';
+
+async function loadWasmStreaming() {
+    if (typeof DecompressionStream === 'function' && wasmGzUrl) {
+        try {
+            const res = await fetch(wasmGzUrl);
+            if (res.ok && res.body) {
+                const encoding = (res.headers.get('content-encoding') || '').toLowerCase();
+                const stream = encoding.includes('gzip')
+                    ? res.body
+                    : res.body.pipeThrough(new DecompressionStream('gzip'));
+                const wasmResponse = new Response(stream, {
+                    status: 200,
+                    headers: {'Content-Type': 'application/wasm'},
+                });
+                return await init({module_or_path: wasmResponse});
+            }
+        } catch (error) {
+            console.warn('[RustWarp] Streaming .wasm.gz load failed; falling back to uncompressed .wasm', error);
+        }
+    }
+    return init({module_or_path: wasmUrl});
+}
+
+function registerServiceWorker() {
+    if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
+    const params = new URLSearchParams(location.search);
+    if (params.get('pixeltest') === '1' || params.get('nosw') === '1') return;
+    const isSecureOrigin = location.protocol === 'https:' || location.hostname === 'localhost';
+    if (!isSecureOrigin) return;
+    const register = () => {
+        navigator.serviceWorker.register('/sw.js', {scope: '/'}).catch(error => {
+            console.warn('[RustWarp] Service Worker registration failed', error);
+        });
+    };
+    if (document.readyState === 'complete') {
+        register();
+    } else {
+        window.addEventListener('load', register, {once: true});
+    }
+}
+
+function installPreloadStorageHelper(vm) {
+    const preload = window.__rustwarpPreload;
+    const storage = vm?.runtime?.storage;
+    if (!preload || !storage || typeof storage.addHelper !== 'function') return;
+
+    const MD5_RE = /^[0-9a-f]{32}$/i;
+    const preloadHelper = {
+        load(assetType, assetId, dataFormat) {
+            if (!assetType || assetType.name === 'Project') return null;
+            if (typeof assetId !== 'string' || !MD5_RE.test(assetId)) return null;
+            const fmt = (dataFormat || assetType.runtimeFormat || '').toLowerCase();
+            if (!fmt) return null;
+            const md5ext = `${assetId.toLowerCase()}.${fmt}`;
+
+            return (async () => {
+                const preloaded = await preload.getAsset(md5ext);
+                if (preloaded && preloaded.byteLength > 0) {
+                    return storage.createAsset(assetType, fmt, preloaded, assetId, false);
+                }
+                const asset = await storage.webHelper.load(assetType, assetId, fmt);
+                if (asset?.data?.byteLength > 0) {
+                    preload.putAsset(md5ext, asset.data);
+                }
+                return asset;
+            })();
+        },
+    };
+    // Priority 50 sits below builtinHelper (100) and above webHelper (-100).
+    storage.addHelper(preloadHelper, 50);
+}
+
+function installDeferredAudioDecode(vm) {
+    const preload = window.__rustwarpPreload;
+    const audioEngine = vm?.runtime?.audioEngine;
+    if (!preload?.deferAudioDecode || !audioEngine || typeof audioEngine.decodeSoundPlayer !== 'function') return;
+
+    const origDecodeSoundPlayer = audioEngine.decodeSoundPlayer.bind(audioEngine);
+    const defaultSampleRate = audioEngine.audioContext?.sampleRate || 44100;
+    const decodedByKey = new Map();
+    const DECODED_CACHE_MAX = 256;
+    let SoundPlayerCtor = null;
+    let lazySeq = 0;
+    let loadingProjectDepth = 0;
+
+    const wrapLoadMethod = name => {
+        if (typeof vm[name] !== 'function') return;
+        const orig = vm[name].bind(vm);
+        vm[name] = async function wrappedProjectLoad(...args) {
+            loadingProjectDepth++;
+            try {
+                return await orig(...args);
+            } finally {
+                loadingProjectDepth = Math.max(0, loadingProjectDepth - 1);
+            }
+        };
+    };
+    wrapLoadMethod('loadProject');
+    wrapLoadMethod('deserializeProject');
+
+    function rememberDecodedBuffer(key, audioBuffer) {
+        if (!key || !audioBuffer) return;
+        if (decodedByKey.size >= DECODED_CACHE_MAX) {
+            decodedByKey.delete(decodedByKey.keys().next().value);
+        }
+        decodedByKey.set(key, audioBuffer);
+    }
+
+    class DeferredSoundPlayer {
+        constructor(sound) {
+            this.id = `rw-lazy-sound-${++lazySeq}`;
+            this.audioEngine = audioEngine;
+            this.playbackRate = 1;
+            this.target = null;
+            this.initialized = false;
+            this.isPlaying = false;
+            this.startingUntil = 0;
+            this._sound = sound;
+            this._cacheKey = sound.assetId ? `${sound.assetId}:${sound.data.byteLength}` : null;
+            this._rawData = sound.data instanceof Uint8Array
+                ? sound.data.slice()
+                : new Uint8Array(sound.data);
+            this._real = null;
+            this._decodePromise = null;
+            this._disposed = false;
+            this._stopRequested = false;
+            this._listeners = new Map();
+
+            const rate = Number(sound.rate) > 0 ? Number(sound.rate) : defaultSampleRate;
+            const length = Number(sound.sampleCount) > 0 ? Math.round(Number(sound.sampleCount)) : 1;
+            this._buffer = {
+                sampleRate: rate,
+                length,
+                numberOfChannels: 1,
+                duration: length / rate,
+                getChannelData: () => new Float32Array(1),
+            };
+        }
+
+        get buffer() {
+            return this._real ? this._real.buffer : this._buffer;
+        }
+
+        set buffer(nextBuffer) {
+            this._buffer = nextBuffer;
+            if (this._real) {
+                this._real.buffer = nextBuffer;
+            }
+        }
+
+        get isStarting() {
+            return this._real ? this._real.isStarting : false;
+        }
+
+        on(event, fn) {
+            if (!this._listeners.has(event)) this._listeners.set(event, new Set());
+            this._listeners.get(event).add(fn);
+            return this;
+        }
+
+        once(event, fn) {
+            const wrapper = (...args) => {
+                this.off(event, wrapper);
+                fn(...args);
+            };
+            return this.on(event, wrapper);
+        }
+
+        off(event, fn) {
+            this._listeners.get(event)?.delete(fn);
+            return this;
+        }
+
+        removeListener(event, fn) {
+            return this.off(event, fn);
+        }
+
+        emit(event, ...args) {
+            const set = this._listeners.get(event);
+            if (!set) return false;
+            for (const fn of [...set]) {
+                try {
+                    fn(...args);
+                } catch (error) {
+                    console.error('[RustWarp] DeferredSoundPlayer listener error', error);
+                }
+            }
+            return true;
+        }
+
+        _attachReal(real) {
+            this._real = real;
+            this._buffer = real.buffer;
+            this._sound.rate = real.buffer.sampleRate;
+            this._sound.sampleCount = real.buffer.length;
+            this._rawData = null;
+            real.setPlaybackRate(this.playbackRate);
+            if (this.target) real.connect(this.target);
+            real.on('play', () => {
+                this.isPlaying = true;
+                this.emit('play');
+            });
+            real.on('stop', () => {
+                this.isPlaying = false;
+                this.emit('stop');
+            });
+            return real;
+        }
+
+        _rwEnsureDecoded() {
+            if (this._real) return Promise.resolve(this._real);
+            if (this._decodePromise) return this._decodePromise;
+            if (this._cacheKey && SoundPlayerCtor && decodedByKey.has(this._cacheKey)) {
+                const cachedBuffer = decodedByKey.get(this._cacheKey);
+                const real = new SoundPlayerCtor(audioEngine, {id: this.id, buffer: cachedBuffer});
+                this._decodePromise = Promise.resolve(this._attachReal(real));
+                return this._decodePromise;
+            }
+            const rawData = this._rawData;
+            this._decodePromise = origDecodeSoundPlayer({...this._sound, data: rawData}).then(real => {
+                if (!SoundPlayerCtor && real?.constructor) SoundPlayerCtor = real.constructor;
+                if (this._cacheKey) rememberDecodedBuffer(this._cacheKey, real.buffer);
+                return this._attachReal(real);
+            });
+            return this._decodePromise;
+        }
+
+        connect(target) {
+            this.target = target;
+            if (this._real) this._real.connect(target);
+            return this;
+        }
+
+        setPlaybackRate(value) {
+            this.playbackRate = value;
+            if (this._real) this._real.setPlaybackRate(value);
+        }
+
+        play() {
+            if (this._real) {
+                this._real.play();
+                return;
+            }
+            this._stopRequested = false;
+            this.isPlaying = true;
+            this._rwEnsureDecoded().then(real => {
+                if (this._disposed || this._stopRequested) {
+                    this.isPlaying = false;
+                    this.emit('stop');
+                    return;
+                }
+                if (this.target) real.connect(this.target);
+                real.setPlaybackRate(this.playbackRate);
+                real.play();
+            }).catch(() => {
+                this.isPlaying = false;
+                this.emit('stop');
+            });
+        }
+
+        stop() {
+            this._stopRequested = true;
+            if (this._real) {
+                this._real.stop();
+            } else if (this.isPlaying) {
+                this.isPlaying = false;
+                this.emit('stop');
+            }
+        }
+
+        stopImmediately() {
+            this._stopRequested = true;
+            if (this._real) {
+                this._real.stopImmediately();
+            } else if (this.isPlaying) {
+                this.isPlaying = false;
+                this.emit('stop');
+            }
+        }
+
+        finished() {
+            if (this._real) return this._real.finished();
+            return new Promise(resolve => this.once('stop', resolve));
+        }
+
+        take() {
+            if (this._real) return this._real.take();
+            this.stopImmediately();
+            return this;
+        }
+
+        dispose() {
+            this._disposed = true;
+            this._stopRequested = true;
+            this._rawData = null;
+            if (this._real) {
+                this._real.dispose();
+            }
+            this._listeners.clear();
+        }
+    }
+
+    audioEngine.decodeSoundPlayer = function deferredDecodeSoundPlayer(sound) {
+        // Defer audio decoding during project load until first play or Sound tab / buffer access.
+        // Interactive sound additions and library previews decode immediately.
+        if (loadingProjectDepth > 0 && sound && sound.assetId && sound.data && sound.data.byteLength > 0) {
+            return Promise.resolve(new DeferredSoundPlayer(sound));
+        }
+        return origDecodeSoundPlayer(sound);
+    };
+
+    const ensureSoundDecoded = async (targetId, index) => {
+        const target = targetId == null ? vm.editingTarget : vm.runtime.getTargetById(targetId);
+        const sound = target?.getSounds?.()?.[index];
+        const player = sound ? target.sprite?.soundBank?.soundPlayers?.[sound.soundId] : null;
+        if (player && typeof player._rwEnsureDecoded === 'function') {
+            await player._rwEnsureDecoded();
+        }
+    };
+
+    const ensureTargetSoundsDecoded = targetId => {
+        const target = targetId == null ? vm.editingTarget : vm.runtime.getTargetById(targetId);
+        if (!target) return;
+        const players = target.sprite?.soundBank?.soundPlayers;
+        if (!players) return;
+        for (const sound of target.getSounds?.() || []) {
+            const player = players[sound.soundId];
+            if (player && typeof player._rwEnsureDecoded === 'function') {
+                player._rwEnsureDecoded().catch(() => {});
+            }
+        }
+    };
+
+    const bridge = window.rustwarpHost;
+    if (bridge && typeof bridge.send === 'function') {
+        const origSend = bridge.send.bind(bridge);
+        bridge.send = json => {
+            try {
+                const command = JSON.parse(json);
+                if (command?.type === 'getSoundSamples') {
+                    return ensureSoundDecoded(command.target, command.index).then(() => origSend(json));
+                }
+                if (command?.type === 'raw' && command.method === 'getSoundBuffer') {
+                    const args = JSON.parse(command.args_json || '[]');
+                    let index;
+                    let targetId;
+                    if (Array.isArray(args)) {
+                        if (args[0] && typeof args[0] === 'object') {
+                            index = args[0].index;
+                            targetId = args[0].target ?? args[0].id ?? args[1];
+                        } else {
+                            [index, targetId] = args;
+                        }
+                    } else if (args && typeof args === 'object') {
+                        index = args.index;
+                        targetId = args.target ?? args.id;
+                    }
+                    return ensureSoundDecoded(targetId, index).then(() => {
+                        ensureTargetSoundsDecoded(targetId);
+                        return origSend(json);
+                    });
+                }
+            } catch {
+                // Fall through to original command dispatch on malformed JSON.
+            }
+            return origSend(json);
+        };
+    }
+}
 
 function enableCanvasAlpha(canvas) {
     const getContext = canvas.getContext.bind(canvas);
@@ -358,8 +728,10 @@ async function main() {
         return;
     }
 
-    // Start fetching & streaming-compiling WASM immediately while JS initializes the VM/host.
-    const wasmReady = init({module_or_path: wasm});
+    // Start fetching & streaming-compiling WASM (.wasm.gz -> DecompressionStream -> instantiateStreaming)
+    // immediately while JS initializes the VM/host.
+    const wasmReady = loadWasmStreaming();
+    registerServiceWorker();
 
     const canvas = document.getElementById('rustwarp-canvas');
     installKeyboardGuards(canvas, isAddonsPage);
@@ -399,6 +771,8 @@ async function main() {
     enableCanvasAlpha(canvas);
     const host = createHost(canvas);
     window.vm = host.vm;
+    installPreloadStorageHelper(host.vm);
+    installDeferredAudioDecode(host.vm);
 
     addons.installAddons?.(host.vm, window.rustwarpHost);
 
