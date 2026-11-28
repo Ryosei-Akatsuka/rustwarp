@@ -1429,3 +1429,210 @@ pub(crate) fn test_menu(ctx: &egui::Context, name: &str) {
     menu.sub_pinned = menu.sub.is_some();
     ctx.data_mut(|data| data.insert_temp(state_id(), menu));
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rw_core::Event;
+
+    #[derive(Default)]
+    struct RecordingRuntime {
+        commands: Vec<Command>,
+    }
+
+    impl Runtime for RecordingRuntime {
+        fn send(&mut self, cmd: Command) {
+            self.commands.push(cmd);
+        }
+        fn poll(&mut self) -> Vec<Event> {
+            Vec::new()
+        }
+        fn set_stage_rect(&mut self, _rect: Option<[f32; 4]>) {}
+    }
+
+    fn run_bar(
+        ctx: &egui::Context,
+        input: egui::RawInput,
+        state: &mut AppState,
+        rt: &mut RecordingRuntime,
+        theme: &Theme,
+        player: bool,
+    ) -> egui::FullOutput {
+        let bar_rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, metrics::MENU_BAR_HEIGHT));
+        let mut raw = input;
+        raw.screen_rect = Some(bar_rect);
+        ctx.run_ui(raw, |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(bar_rect), |ui| {
+                if player {
+                    show_player(ui, state, rt, theme);
+                } else {
+                    show(ui, state, rt, theme);
+                }
+            });
+        })
+    }
+
+    fn painted_texts(output: &egui::FullOutput) -> Vec<(String, Rect)> {
+        output
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some((t.galley.text().to_owned(), t.visual_bounding_rect())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn click_bar(
+        ctx: &egui::Context,
+        pos: Pos2,
+        state: &mut AppState,
+        rt: &mut RecordingRuntime,
+        theme: &Theme,
+        player: bool,
+    ) {
+        let mut down = egui::RawInput::default();
+        down.events.push(egui::Event::PointerMoved(pos));
+        down.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        run_bar(ctx, down, state, rt, theme, player).drop_without_applying_deltas();
+
+        let mut up = egui::RawInput::default();
+        up.events.push(egui::Event::PointerMoved(pos));
+        up.events.push(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        run_bar(ctx, up, state, rt, theme, player).drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn save_status_renders_on_1280px_menu_bar_when_dirty_and_triggers_smart_save() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState::default();
+        let mut rt = RecordingRuntime::default();
+
+        // Clean state: TWSaveStatus is hidden.
+        let clean_out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let clean_texts = painted_texts(&clean_out);
+        clean_out.drop_without_applying_deltas();
+        assert!(
+            !clean_texts.iter().any(|(t, _)| t == "Save to your computer"),
+            "TWSaveStatus should not render when project_changed == false"
+        );
+
+        // Dirty state: TWSaveStatus renders on the right side of the 1280px menu bar.
+        state.apply(&Event::ProjectChanged);
+        assert!(state.project_changed);
+        let dirty_out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let dirty_texts = painted_texts(&dirty_out);
+        dirty_out.drop_without_applying_deltas();
+
+        let (_, save_rect) = dirty_texts
+            .iter()
+            .find(|(t, _)| t == "Save to your computer")
+            .expect("TWSaveStatus 'Save to your computer' must render when project_changed == true");
+        assert!(
+            save_rect.left() > 1050.0 && save_rect.right() <= 1280.0,
+            "TWSaveStatus should render at the right edge of the 1280px menu bar, got {save_rect:?}"
+        );
+        assert!(
+            save_rect.top() >= 0.0 && save_rect.bottom() <= metrics::MENU_BAR_HEIGHT,
+            "TWSaveStatus should fit vertically inside the menu bar, got {save_rect:?}"
+        );
+
+        // Clicking TWSaveStatus triggers tw.smartSave.
+        click_bar(&ctx, save_rect.center(), &mut state, &mut rt, &theme, false);
+        assert!(
+            rt.commands.iter().any(|cmd| matches!(
+                cmd,
+                Command::Raw { method, .. } if method == "tw.smartSave"
+            )),
+            "Clicking TWSaveStatus should emit tw.smartSave, got {:?}",
+            rt.commands
+        );
+
+        // Player mode hides TWSaveStatus even when dirty.
+        state.modals.alerts.clear();
+        let player_out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, true);
+        let player_texts = painted_texts(&player_out);
+        player_out.drop_without_applying_deltas();
+        assert!(
+            !player_texts.iter().any(|(t, _)| t == "Save to your computer"),
+            "TWSaveStatus should not render in player mode"
+        );
+    }
+
+    #[test]
+    fn see_project_page_button_rect_and_click_toggle_player_mode() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState::default();
+        let mut rt = RecordingRuntime::default();
+
+        let out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let texts = painted_texts(&out);
+        out.drop_without_applying_deltas();
+
+        let (_, label_rect) = texts
+            .iter()
+            .find(|(t, _)| t == "See Project Page")
+            .expect("'See Project Page' button must render in editor mode");
+        // Button includes 12px left pad + 20px icon + 8px gap + label + 12px right pad;
+        // at 1280px it follows the 192px title input (x ~ 491..683), placing the button around x ~ 691..843.
+        let button_rect = Rect::from_min_max(
+            Pos2::new(label_rect.left() - 40.0, 8.0),
+            Pos2::new(label_rect.right() + 12.0, 40.0),
+        );
+        assert!(
+            button_rect.contains(Pos2::new(767.0, 24.0)),
+            "'See Project Page' button rect {button_rect:?} should contain canonical click point (767, 24)"
+        );
+        assert!(
+            !button_rect.contains(Pos2::new(595.0, 24.0)),
+            "x=595 lies inside the 192px title input, not the 'See Project Page' button ({button_rect:?})"
+        );
+
+        // Clicking 'See Project Page' switches to player mode and sends tw.setInEditor([false]).
+        click_bar(&ctx, Pos2::new(767.0, 24.0), &mut state, &mut rt, &theme, false);
+        assert!(state.player_only, "Clicking 'See Project Page' must set state.player_only = true");
+        assert!(
+            rt.commands.iter().any(|cmd| matches!(
+                cmd,
+                Command::Raw { method, args_json } if method == "tw.setInEditor" && args_json == "[false]"
+            )),
+            "Expected tw.setInEditor([false]), got {:?}",
+            rt.commands
+        );
+
+        // In player mode, clicking 'See inside' switches back to editor mode and sends tw.setInEditor([true]).
+        rt.commands.clear();
+        let player_out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, true);
+        let player_texts = painted_texts(&player_out);
+        player_out.drop_without_applying_deltas();
+        let (_, see_inside_rect) = player_texts
+            .iter()
+            .find(|(t, _)| t == "See inside")
+            .expect("'See inside' button must render in player mode");
+        click_bar(&ctx, see_inside_rect.center(), &mut state, &mut rt, &theme, true);
+        assert!(!state.player_only, "Clicking 'See inside' must set state.player_only = false");
+        assert!(state.has_started, "Clicking 'See inside' must set state.has_started = true");
+        assert!(
+            rt.commands.iter().any(|cmd| matches!(
+                cmd,
+                Command::Raw { method, args_json } if method == "tw.setInEditor" && args_json == "[true]"
+            )),
+            "Expected tw.setInEditor([true]), got {:?}",
+            rt.commands
+        );
+    }
+}
