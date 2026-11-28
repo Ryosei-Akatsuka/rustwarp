@@ -169,6 +169,18 @@ export function installEditorRuntime(vm, host) {
             break;
         case "stageColor":
             return runtime.renderer?.extractColor(args.x, args.y, 20)?.color;
+        case "stageColorPatch": {
+            const radius = Math.max(1, Math.min(40, Number(args.radius) || 20));
+            const res = runtime.renderer?.extractColor(args.x, args.y, radius);
+            if (!res) return null;
+            const c = res.color || {r: 0, g: 0, b: 0, a: 0};
+            return {
+                width: res.width,
+                height: res.height,
+                rgba: [c.r, c.g, c.b, c.a],
+                pixels: Array.from(res.data),
+            };
+        }
         case "moveSpriteToFront": {
             const target = runtime.getTargetById(args.target);
             if (!target || target.isStage) return false;
