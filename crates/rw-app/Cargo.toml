@@ -38,6 +38,7 @@ rw-host-core = { path = "../rw-host-core" }
 rw-native-extensions = { path = "../rw-native-extensions" }
 rw-native-runtime = { path = "../rw-native-runtime" }
 rw-stage-render = { path = "../rw-stage-render" }
+serde.workspace = true
 wgpu.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

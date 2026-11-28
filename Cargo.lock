@@ -3025,6 +3025,7 @@ dependencies = [
  "rw-sound",
  "rw-stage-render",
  "rw-theme",
+ "serde",
  "serde_json",
  "wasm-bindgen",
  "wasm-bindgen-futures",

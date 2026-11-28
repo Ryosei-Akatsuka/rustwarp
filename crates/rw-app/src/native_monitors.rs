@@ -117,7 +117,7 @@ impl StageMonitors {
         stage: Rect,
         layout: &mut MonitorLayout,
     ) -> Vec<Shape> {
-        let mode = if painter.ctx().style().visuals.dark_mode {
+        let mode = if painter.ctx().global_style().visuals.dark_mode {
             Mode::Dark
         } else {
             Mode::Light
