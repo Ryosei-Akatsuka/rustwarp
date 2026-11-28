@@ -126,6 +126,7 @@ pub fn is_rtl() -> bool {
 pub fn init_locale(locale: Locale) {
     CURRENT.store(locale.0 as usize, Ordering::Relaxed);
     sync_document_lang_dir(locale);
+    notify_locale_needed(locale);
 }
 
 /// Switches the editor language and remembers it (`tw:language` in
@@ -134,7 +135,76 @@ pub fn set_locale(locale: Locale) {
     CURRENT.store(locale.0 as usize, Ordering::Relaxed);
     detect::store(locale.code());
     sync_document_lang_dir(locale);
+    notify_locale_needed(locale);
 }
+
+/// Maps a normalized locale code (such as `"ja"`, `"zh-cn"`, `"ja-Hira"`) to the
+/// filename stem in `crates/rw-i18n/data/{gui,blocks,addons}/<slug>.bin`.
+pub fn locale_file_slug(lang: &str) -> Option<&'static str> {
+    Locale::from_code(lang).map(|locale| data::LOCALES[locale.0 as usize].file)
+}
+
+/// Installs dynamically loaded `gui`, `blocks`, and `addons` binary tables for
+/// `lang` (used on `wasm32` where non-English tables are externalized out of `.wasm`).
+pub fn install_locale_pack(lang: &str, gui: Vec<u8>, blocks: Vec<u8>, addons: Vec<u8>) {
+    let Some(locale) = Locale::from_code(lang) else {
+        return;
+    };
+    if locale == Locale::ENGLISH {
+        return;
+    }
+    let idx = locale.0 as usize;
+    GUI.install_dynamic(idx, gui);
+    BLOCKS.install_dynamic(idx, blocks);
+    ADDONS.install_dynamic(idx, addons);
+}
+
+/// Returns `true` if translation tables for `lang` are available in memory.
+/// Always `true` for English and for any supported locale on native builds.
+pub fn has_locale_pack(lang: &str) -> bool {
+    let Some(locale) = Locale::from_code(lang) else {
+        return false;
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = locale;
+        true
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        if locale == Locale::ENGLISH {
+            return true;
+        }
+        let idx = locale.0 as usize;
+        GUI.has_dynamic(idx) && BLOCKS.has_dynamic(idx) && ADDONS.has_dynamic(idx)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+fn notify_locale_needed(locale: Locale) {
+    use wasm_bindgen::{JsCast, JsValue};
+    if has_locale_pack(locale.code()) {
+        return;
+    }
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let Ok(assets) = js_sys::Reflect::get(&window, &JsValue::from_str("rustwarpExternalAssets"))
+    else {
+        return;
+    };
+    if assets.is_undefined() || assets.is_null() {
+        return;
+    }
+    if let Ok(func) = js_sys::Reflect::get(&assets, &JsValue::from_str("onLocaleRequested"))
+        && let Some(func) = func.dyn_ref::<js_sys::Function>()
+    {
+        let _ = func.call1(&assets, &JsValue::from_str(locale.code()));
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn notify_locale_needed(_locale: Locale) {}
 
 /// Syncs `<html lang="..." dir="...">` on wasm32.
 pub fn sync_document_lang_dir(locale: Locale) {
@@ -524,5 +594,52 @@ mod tests {
         // A few sanity checks on the English tables (block/addon lookups use them as fallback).
         assert!(BLOCKS.parsed_entries(Locale::ENGLISH.0 as usize).is_some_and(|n| n > 200));
         assert!(ADDONS.parsed_entries(Locale::ENGLISH.0 as usize).is_some_and(|n| n > 500));
+    }
+
+    #[test]
+    fn locale_file_slug_maps_known_and_unknown_codes() {
+        assert_eq!(locale_file_slug("en"), Some("en"));
+        assert_eq!(locale_file_slug("ja"), Some("ja"));
+        assert_eq!(locale_file_slug("zh-cn"), Some("zh-cn"));
+        assert_eq!(locale_file_slug("zh_CN"), Some("zh-cn"));
+        assert_eq!(locale_file_slug("pt-BR"), Some("pt-br"));
+        assert_eq!(locale_file_slug("ja-Hira"), Some("ja-hira"));
+        assert_eq!(locale_file_slug("xx-invalid"), None);
+    }
+
+    #[test]
+    fn dynamic_locale_pack_install_and_lookup() {
+        fn encode_single(key_index: usize, value: &str) -> Vec<u8> {
+            let mut buf = Vec::new();
+            buf.extend_from_slice(&1u32.to_le_bytes());
+            buf.extend_from_slice(&(key_index as u16).to_le_bytes());
+            buf.extend_from_slice(&(value.len() as u16).to_le_bytes());
+            buf.extend_from_slice(value.as_bytes());
+            buf
+        }
+
+        let target = Locale::from_code("ab").expect("ab locale exists");
+        let idx = target.0 as usize;
+        let gui_key = GUI.key_index_pub("gui.menuBar.file").expect("gui key");
+        let block_key = BLOCKS.key_index_pub("MOTION_MOVESTEPS").expect("block key");
+        let addon_key = ADDONS.key_index_pub("find-bar/@name").expect("addon key");
+
+        with_locale("ab", || {
+            install_locale_pack(
+                "ab",
+                encode_single(gui_key, "DynFile"),
+                encode_single(block_key, "DynMove %1"),
+                encode_single(addon_key, "DynFindBar"),
+            );
+            assert!(has_locale_pack("ab"));
+            assert!(has_locale_pack("en"));
+            assert!(!has_locale_pack("xx-invalid"));
+            assert_eq!(t("gui.menuBar.file", "File"), "DynFile");
+            assert_eq!(block_msg("MOTION_MOVESTEPS"), "DynMove %1");
+            assert_eq!(addon_msg("find-bar/@name"), "DynFindBar");
+            GUI.remove_dynamic(idx);
+            BLOCKS.remove_dynamic(idx);
+            ADDONS.remove_dynamic(idx);
+        });
     }
 }
