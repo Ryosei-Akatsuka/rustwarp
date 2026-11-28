@@ -26,6 +26,8 @@ const FEATURED_WIDTH: f32 = 300.0;
 const FILTER_BAR_HEIGHT: f32 = 72.0;
 const FILTER_HEIGHT: f32 = 40.0;
 const TAG_HEIGHT: f32 = 40.0;
+const TAG_GAP_X: f32 = 12.0;
+const TAG_GAP_Y: f32 = 8.0;
 const SOUND_PRIMARY: Color32 = Color32::from_rgb(0xCF, 0x63, 0xCF);
 
 thread_local! {
@@ -188,12 +190,22 @@ pub fn show(
         }
 
         frame::modal(ctx, theme, "library-modal", &spec, |ui, body| {
-            let filter_changed = filter_bar(ui, body, tags, lib, &pal, &mut action);
+            let (filter_changed, bar_height) = filter_bar(ui, body, tags, lib, &pal, &mut action);
             if lib.can_display && !gallery_waiting {
-                grid(ui, body, items, kind, lib, &pal, filter_changed, &mut action);
+                grid(
+                    ui,
+                    body,
+                    bar_height,
+                    items,
+                    kind,
+                    lib,
+                    &pal,
+                    filter_changed,
+                    &mut action,
+                );
             } else {
                 let grid_rect = Rect::from_min_max(
-                    pos2(body.left(), body.top() + FILTER_BAR_HEIGHT),
+                    pos2(body.left(), body.top() + bar_height),
                     body.max,
                 );
                 super::paint_spinner(
@@ -414,6 +426,24 @@ fn cells(items: &[Item], lib: &LibraryUiState) -> Vec<Option<(usize, bool)>> {
 // フィルターバー
 // ---------------------------------------------------------------------------
 
+/// Wrap tag pills across rows within `available_width` (matching `.tag-wrapper` `flex-wrap: wrap`).
+/// Returns `(row_index, x_offset)` for every tag plus total row count (>= 1).
+fn layout_tag_rows(widths: &[f32], available_width: f32) -> (Vec<(usize, f32)>, usize) {
+    let mut positions = Vec::with_capacity(widths.len());
+    let mut row = 0usize;
+    let mut row_x = 0.0f32;
+    for &w in widths {
+        if row_x > 0.0 && row_x + w > available_width + 0.01 {
+            row += 1;
+            row_x = 0.0;
+        }
+        positions.push((row, row_x));
+        row_x += w + TAG_GAP_X;
+    }
+    let rows = if widths.is_empty() { 1 } else { row + 1 };
+    (positions, rows)
+}
+
 fn filter_bar(
     ui: &mut Ui,
     body: Rect,
@@ -421,13 +451,9 @@ fn filter_bar(
     lib: &mut LibraryUiState,
     pal: &Palette,
     action: &mut Option<Action>,
-) -> bool {
+) -> (bool, f32) {
     let mut filter_changed = false;
     let rtl = rw_i18n::is_rtl();
-    let bar = Rect::from_min_size(body.min, vec2(body.width(), FILTER_BAR_HEIGHT));
-    ui.painter().rect_filled(bar, 0, pal.looks_transparent);
-
-    let y = bar.center().y - FILTER_HEIGHT / 2.0;
 
     // 検索フィールド。フォーカス中か入力があると 11.5rem → 18.75rem に伸びる。
     let focused = ui.memory(|m| m.has_focus(egui::Id::unique("library-search")));
@@ -436,11 +462,68 @@ fn filter_bar(
     } else {
         184.0
     };
-    let width = ui.ctx().animate_value_with_time(
-        egui::Id::unique("library-search-width"),
-        target_width,
-        0.2,
-    );
+    let width = ui
+        .ctx()
+        .animate_value_with_time(
+            egui::Id::unique("library-search-width"),
+            target_width,
+            0.2,
+        )
+        .min((body.width() - 32.0).max(80.0));
+
+    // タグボタン（`library.css` `.filter-bar { font-size: .875rem; }` = 14px、`tag-button.css` `color: white`）
+    let divider_x = if rtl {
+        body.right() - 16.0 - width - 12.0
+    } else {
+        body.left() + 16.0 + width + 12.0
+    };
+    let tag_start_x = if rtl {
+        divider_x - 12.0
+    } else {
+        divider_x + 12.0
+    };
+    let tag_area_width = if rtl {
+        (tag_start_x - (body.left() + 16.0)).max(0.0)
+    } else {
+        ((body.right() - 16.0) - tag_start_x).max(0.0)
+    };
+
+    let font = TextStyle::gui(14.0);
+    let measured_tags: Vec<(&'static data::Tag, text::TextLayout, f32)> =
+        std::iter::once(&data::ALL_TAG)
+            .chain(tags.iter())
+            .map(|tag| {
+                let label = if tag.tag == "tw" {
+                    rw_i18n::t(tag.id, "TurboWarp")
+                } else {
+                    rw_i18n::t(tag.id, tag.default)
+                };
+                let natural = text::layout(ui.ctx(), &label, font, Overflow::Visible);
+                let natural_w = natural.size.x + 32.0;
+                if tag_area_width >= 48.0 && natural_w > tag_area_width {
+                    let elided = text::layout(
+                        ui.ctx(),
+                        &label,
+                        font,
+                        Overflow::Ellipsis((tag_area_width - 32.0).max(16.0)),
+                    );
+                    let w = (elided.size.x + 32.0).min(tag_area_width);
+                    (tag, elided, w)
+                } else {
+                    (tag, natural, natural_w)
+                }
+            })
+            .collect();
+    let tag_widths: Vec<f32> = measured_tags.iter().map(|(_, _, w)| *w).collect();
+    let (tag_positions, tag_rows) = layout_tag_rows(&tag_widths, tag_area_width);
+    let tags_total_h =
+        tag_rows as f32 * TAG_HEIGHT + tag_rows.saturating_sub(1) as f32 * TAG_GAP_Y;
+    let bar_height = FILTER_BAR_HEIGHT.max(tags_total_h + 32.0);
+
+    let bar = Rect::from_min_size(body.min, vec2(body.width(), bar_height));
+    ui.painter().rect_filled(bar, 0, pal.looks_transparent);
+
+    let y = bar.center().y - FILTER_HEIGHT / 2.0;
     let filter_rect = if rtl {
         Rect::from_min_size(pos2(bar.right() - 16.0 - width, y), vec2(width, FILTER_HEIGHT))
     } else {
@@ -541,11 +624,6 @@ fn filter_bar(
 
     // 区切り線（`transform: scaleY(1.39)` で 55.6px）
     let divider_height = FILTER_HEIGHT * 1.39;
-    let divider_x = if rtl {
-        filter_rect.left() - 12.0
-    } else {
-        filter_rect.right() + 12.0
-    };
     let mut dy = bar.center().y - divider_height / 2.0;
     while dy < bar.center().y + divider_height / 2.0 {
         ui.painter().line_segment(
@@ -554,41 +632,17 @@ fn filter_bar(
         );
         dy += 6.0;
     }
-    let mut x = if rtl {
-        divider_x - 12.0
-    } else {
-        divider_x + 12.0
-    };
 
-    // タグボタン（`library.css` `.filter-bar { font-size: .875rem; }` = 14px、`tag-button.css` `color: white`）
-    let font = TextStyle::gui(14.0);
-    let all_tags = std::iter::once(&data::ALL_TAG).chain(tags.iter());
-    for tag in all_tags {
-        let label = if tag.tag == "tw" {
-            rw_i18n::t(tag.id, "TurboWarp")
-        } else {
-            rw_i18n::t(tag.id, tag.default)
-        };
-        let galley = text::layout(ui.ctx(), &label, font, Overflow::Visible);
-        let btn_w = galley.size.x + 32.0;
+    let tags_top = bar.top() + 16.0;
+    for ((tag, galley, btn_w), (row, offset_x)) in measured_tags.into_iter().zip(tag_positions) {
+        let btn_y = tags_top + row as f32 * (TAG_HEIGHT + TAG_GAP_Y);
         let button = if rtl {
-            let b = Rect::from_min_size(
-                pos2(x - btn_w, bar.center().y - TAG_HEIGHT / 2.0),
+            Rect::from_min_size(
+                pos2(tag_start_x - offset_x - btn_w, btn_y),
                 vec2(btn_w, TAG_HEIGHT),
-            );
-            if b.left() < bar.left() + 16.0 {
-                break;
-            }
-            b
+            )
         } else {
-            let b = Rect::from_min_size(
-                pos2(x, bar.center().y - TAG_HEIGHT / 2.0),
-                vec2(btn_w, TAG_HEIGHT),
-            );
-            if b.right() > bar.right() - 16.0 {
-                break;
-            }
-            b
+            Rect::from_min_size(pos2(tag_start_x + offset_x, btn_y), vec2(btn_w, TAG_HEIGHT))
         };
         let active = lib.selected_tag.eq_ignore_ascii_case(tag.tag);
         let resp = ui
@@ -621,13 +675,8 @@ fn filter_bar(
                 *action = Some(Action::Stop);
             }
         }
-        if rtl {
-            x = button.left() - 12.0;
-        } else {
-            x = button.right() + 12.0;
-        }
     }
-    filter_changed
+    (filter_changed, bar_height)
 }
 
 // ---------------------------------------------------------------------------
@@ -638,6 +687,7 @@ fn filter_bar(
 fn grid(
     ui: &mut Ui,
     body: Rect,
+    filter_bar_height: f32,
     items: &[Item],
     kind: LibraryKind,
     lib: &mut LibraryUiState,
@@ -645,7 +695,8 @@ fn grid(
     filter_changed: bool,
     action: &mut Option<Action>,
 ) {
-    let grid_rect = Rect::from_min_max(pos2(body.left(), body.top() + FILTER_BAR_HEIGHT), body.max);
+    let grid_rect =
+        Rect::from_min_max(pos2(body.left(), body.top() + filter_bar_height), body.max);
     let width = grid_rect.width();
 
     let cells = cells(items, lib);
@@ -1876,5 +1927,32 @@ mod tests {
             assert_eq!(credit_tokens, 3);
         })
         .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn tag_bar_stays_single_row_when_all_tags_fit() {
+        let widths = [52.0, 86.0, 74.0, 84.0, 78.0, 68.0];
+        let (positions, rows) = layout_tag_rows(&widths, 1000.0);
+        assert_eq!(rows, 1);
+        assert_eq!(positions.len(), widths.len());
+        assert!(positions.iter().all(|(row, _)| *row == 0));
+        assert_eq!(positions[0].1, 0.0);
+        assert_eq!(positions[1].1, 52.0 + TAG_GAP_X);
+    }
+
+    #[test]
+    fn tag_bar_wraps_instead_of_dropping_trailing_tags() {
+        // Simulates 1024px viewport with 10 verbose German sprite tags (~900px total > ~760px available).
+        let widths = [62.0, 68.0, 96.0, 88.0, 98.0, 80.0, 76.0, 84.0, 92.0, 114.0];
+        let (positions, rows) = layout_tag_rows(&widths, 760.0);
+        assert_eq!(positions.len(), widths.len());
+        assert!(rows >= 2, "expected multi-row wrap, got {rows}");
+        assert!(positions.last().unwrap().0 >= 1);
+        for ((row, x), &w) in positions.iter().zip(&widths) {
+            assert!(
+                *x + w <= 760.01,
+                "tag on row {row} at x={x} w={w} overflowed 760px"
+            );
+        }
     }
 }
