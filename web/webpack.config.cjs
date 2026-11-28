@@ -9,6 +9,7 @@ const workerLoader = path.join(__dirname, 'worker-source-loader.cjs');
 const STATIC_ASSETS = [
     ['favicon.ico', path.join(__dirname, 'favicon.ico')],
     ['_headers', path.join(__dirname, '_headers')],
+    ['_redirects', path.join(__dirname, '_redirects')],
     ['sw.js', path.join(__dirname, 'sw.js')],
     ['og-card.png', path.join(__dirname, 'og-card.png')],
 ];
@@ -81,6 +82,15 @@ module.exports = (_env, argv = {}) => ({
     output: {
         path: path.join(__dirname, 'dist'),
         filename: '[name].[contenthash].js',
+        // Root-absolute public path, like TurboWarp's `publicPath: root` with ROOT='/'
+        // (scratch-gui webpack.config.js:63) and its `__webpack_public_path__ = process.env.ROOT`
+        // (scratch-gui src/playground/public-path.js). Cloudflare Pages serves the SPA shell at any
+        // depth (`/10128407`, `/10128407/editor`, `/10128407/fullscreen`, `/10128407/embed`,
+        // `/editor`, `/fullscreen`, `/embed`, `/addons`), so every emitted URL (JS, WASM,
+        // asset/resource images and fonts) must come from the origin root instead of the
+        // document's directory. `RUSTWARP_PUBLIC_PATH` allows a relative build for a static
+        // export opened from the filesystem.
+        publicPath: process.env.RUSTWARP_PUBLIC_PATH ?? '/',
         clean: true,
     },
     module: {

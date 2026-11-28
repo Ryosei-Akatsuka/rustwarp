@@ -312,8 +312,9 @@ add('Routes', 'route_embed', '`/embed` runs the transparent player',
         expect('no autoplay without the parameter', measured.projectStarts === 0);
     });
 
-add('Routes', 'route_hash_project', '`/#104` loads Scratch project 104',
-    'title "Weekend - RustWarp", editor mode, >=2 targets', async (session, measured, expect) => {
+add('Routes', 'route_hash_project', '`/#104` loads Scratch project 104 and rewrites to `/104`',
+    'title "Weekend - RustWarp", project page, hash normalised to the wildcard path',
+    async (session, measured, expect) => {
         const page = await session.openRoute('/#104');
         await softWait(() => page.waitForFunction(
             title => document.title === title,
@@ -322,10 +323,67 @@ add('Routes', 'route_hash_project', '`/#104` loads Scratch project 104',
         ), 91_000);
         Object.assign(measured, await measure(page));
         expect('project title', measured.title === `${PROJECT_104_TITLE} - RustWarp`);
-        expect('editor mode', measured.playerOnly === false);
         expect('project targets >= 2', measured.targets.length >= 2);
-        expect('hash preserved', measured.hash === '#104');
+        // `WildcardRouter.onhashchange` (scratch-gui lib/tw-state-manager-hoc.jsx:160-172)
+        // replaces the legacy hash with the wildcard path instead of keeping it, and
+        // `index.html` is the player document upstream, so `/#104` is the project page.
+        expect('hash rewritten to the wildcard path', measured.pathname === '/104', measured.pathname);
+        expect('hash cleared', measured.hash === '', measured.hash);
+        expect('project page (player) mode', measured.playerOnly === true, String(measured.playerOnly));
         expect('editing target selected', typeof measured.editingTarget === 'string');
+    });
+
+add('Routes', 'route_wildcard_player', '`/104` is the project page',
+    'player mode, title "Weekend - RustWarp", >=2 targets', async (session, measured, expect) => {
+        const page = await session.openRoute('/104');
+        await softWait(() => page.waitForFunction(
+            title => document.title === title,
+            `${PROJECT_104_TITLE} - RustWarp`,
+            {timeout: 90_000}
+        ), 91_000);
+        Object.assign(measured, await measure(page));
+        expect('player mode', measured.playerOnly === true, String(measured.playerOnly));
+        expect('pathname /104', measured.pathname === '/104', measured.pathname);
+        expect('project title', measured.title === `${PROJECT_104_TITLE} - RustWarp`);
+        expect('targets >= 2', measured.targets.length >= 2);
+    });
+
+add('Routes', 'route_wildcard_editor', '`/104/editor` is the editor for project 104',
+    'editor mode, pathname /104/editor, >=2 targets', async (session, measured, expect) => {
+        const page = await session.openRoute('/104/editor');
+        await softWait(() => page.waitForFunction(
+            title => document.title === title,
+            `${PROJECT_104_TITLE} - RustWarp`,
+            {timeout: 90_000}
+        ), 91_000);
+        Object.assign(measured, await measure(page));
+        expect('editor mode', measured.playerOnly === false, String(measured.playerOnly));
+        expect('pathname /104/editor', measured.pathname === '/104/editor', measured.pathname);
+        expect('targets >= 2', measured.targets.length >= 2);
+    });
+
+add('Routes', 'route_wildcard_fullscreen', '`/104/fullscreen` is the fullscreen player',
+    'player mode + fullscreen layout, pathname unchanged', async (session, measured, expect) => {
+        const page = await session.openRoute('/104/fullscreen');
+        Object.assign(measured, await measure(page));
+        expect('player mode', measured.playerOnly === true, String(measured.playerOnly));
+        expect('pathname /104/fullscreen', measured.pathname === '/104/fullscreen', measured.pathname);
+        expect('stage rendered', measured.stageVisible === true);
+    });
+
+add('Routes', 'route_deep_reload', 'Reloading `/104/editor` keeps every asset reachable',
+    'pathname unchanged, no local asset 404s, editor still up', async (session, measured, expect) => {
+        const page = await session.openRoute('/104/editor');
+        const capture = page.__capture;
+        const before = (capture?.badResponses ?? []).length;
+        await page.reload({waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+        await waitForEditor(page);
+        Object.assign(measured, await measure(page));
+        expect('pathname kept', measured.pathname === '/104/editor', measured.pathname);
+        expect('editor still up', measured.hasVm === true && measured.targets.length >= 2);
+        expect('no local 404s after reload',
+            (capture?.badResponses ?? []).length === before,
+            JSON.stringify(capture?.badResponses?.slice(-5) ?? []));
     });
 
 add('Routes', 'route_addons', '`/addons` opens Addon Settings (not the editor)',

@@ -64,11 +64,26 @@ impl UrlConfig {
         let editor_hash = hash_lower == "editor"
             || hash_lower.starts_with("editor/")
             || hash_lower.ends_with("/editor");
+        // Wildcard routing (`web/routing.js`, port of scratch-gui `WildcardRouter`):
+        // a numeric first path segment is a project page, so `/10128407` is the player
+        // and `/10128407/editor` / `/10128407/fullscreen` select their own modes.
+        let (wildcard_id, wildcard_segment) = wildcard_route(&path_lower);
+        // Legacy `#<id>` URLs. Upstream serves the player from `index.html`, so
+        // `/#104` is the project page; `#104/editor` and `#embed/104` spell their own
+        // mode and are handled by the hash checks above.
+        let hash_has_bare_id = !hash_lower.is_empty()
+            && hash_lower.trim_start_matches('/').bytes().all(|b| b.is_ascii_digit());
+        let player_path = player_path
+            || hash_has_bare_id
+            || (wildcard_id && wildcard_segment.is_empty())
+            || wildcard_segment == "player";
+        let editor_path = editor_path || wildcard_segment == "editor";
         config.player_only = config.embedded
             || (!editor_path && !editor_hash && (player_path || player_hash || param_truthy("player")));
 
-        let fullscreen_path =
-            path_lower.ends_with("/fullscreen") || path_lower.ends_with("/fullscreen.html");
+        let fullscreen_path = path_lower.ends_with("/fullscreen")
+            || path_lower.ends_with("/fullscreen.html")
+            || wildcard_segment == "fullscreen";
         let fullscreen_hash = hash_lower == "fullscreen" || hash_lower.ends_with("/fullscreen");
         if !config.embedded && (fullscreen_path || fullscreen_hash || param_truthy("fullscreen")) {
             config.fullscreen = true;
@@ -98,6 +113,25 @@ impl UrlConfig {
 
         config
     }
+}
+
+/// Splits a wildcard route like `web/routing.js`'s `splitWildcardPath`.
+///
+/// Returns `(has_numeric_id, mode_segment)` for `/`, `/<id>`, `/<mode>`,
+/// `/<id>/<mode>` and the `*.html` spellings. Mirrors scratch-gui
+/// `lib/tw-state-manager-hoc.jsx` `WildcardRouter.parseURL`: the first path
+/// segment is the project id when it is numeric, and the next segment (or the
+/// first when there is no id) is the page type.
+fn wildcard_route(path_lower: &str) -> (bool, &str) {
+    let path = path_lower.trim_start_matches('/').trim_end_matches('/');
+    if path.is_empty() {
+        return (false, "");
+    }
+    let mut parts = path.split('/');
+    let first = parts.next().unwrap_or("");
+    let has_id = !first.is_empty() && first.bytes().all(|b| b.is_ascii_digit());
+    let segment = (if has_id { parts.next() } else { Some(first) }).unwrap_or("");
+    (has_id, segment.trim_end_matches(".html"))
 }
 
 fn parse_query(search: &str) -> Vec<(String, String)> {
@@ -537,6 +571,61 @@ mod tests {
         assert!(cfg.fullscreen);
         assert!(cfg.player_only);
         assert_eq!(cfg.fullscreen_background, Some([0, 0, 0, 255]));
+    }
+
+    /// Wildcard routes, matching `web/routing.js` and scratch-gui's `WildcardRouter`.
+    #[test]
+    fn parses_wildcard_project_routes() {
+        // `/<id>` is the project page (player), like turbowarp.org.
+        let cfg = UrlConfig::parse("/10128407", "", "");
+        assert!(cfg.player_only);
+        assert!(!cfg.embedded);
+        assert!(!cfg.fullscreen);
+
+        // A legacy `#<id>` inherits the player `index.html` document upstream.
+        let cfg = UrlConfig::parse("/", "", "#10128407");
+        assert!(cfg.player_only);
+        // ...but an explicit hash mode wins.
+        let cfg = UrlConfig::parse("/", "", "#10128407/editor");
+        assert!(!cfg.player_only);
+        let cfg = UrlConfig::parse("/", "", "#embed/10128407");
+        assert!(cfg.embedded);
+
+        let cfg = UrlConfig::parse("/10128407/", "", "");
+        assert!(cfg.player_only);
+
+        let cfg = UrlConfig::parse("/10128407/editor", "", "");
+        assert!(!cfg.player_only);
+        assert!(!cfg.fullscreen);
+
+        let cfg = UrlConfig::parse("/10128407/fullscreen", "", "");
+        assert!(cfg.player_only);
+        assert!(cfg.fullscreen);
+
+        let cfg = UrlConfig::parse("/10128407/embed", "", "");
+        assert!(cfg.embedded);
+        assert!(cfg.player_only);
+
+        // Default-project page types stay put.
+        let cfg = UrlConfig::parse("/editor", "", "");
+        assert!(!cfg.player_only);
+        let cfg = UrlConfig::parse("/fullscreen", "", "");
+        assert!(cfg.fullscreen);
+        let cfg = UrlConfig::parse("/embed", "", "");
+        assert!(cfg.embedded);
+    }
+
+    #[test]
+    fn wildcard_route_segments() {
+        assert_eq!(wildcard_route("/"), (false, ""));
+        assert_eq!(wildcard_route("/editor"), (false, "editor"));
+        assert_eq!(wildcard_route("/editor.html"), (false, "editor"));
+        assert_eq!(wildcard_route("/10128407"), (true, ""));
+        assert_eq!(wildcard_route("/10128407/"), (true, ""));
+        assert_eq!(wildcard_route("/10128407/editor"), (true, "editor"));
+        assert_eq!(wildcard_route("/10128407/fullscreen"), (true, "fullscreen"));
+        // Non-numeric first segments are page types, not project ids.
+        assert_eq!(wildcard_route("/addons"), (false, "addons"));
     }
 
     #[test]

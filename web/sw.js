@@ -2,16 +2,24 @@
 // RustWarp Service Worker:
 // - Cache-First for content-hashed immutable bundles and legacy .wasm.gz assets
 // - Browser HTTP cache for .wasm so it can retain compiled code alongside the response
-// - Network-First (with cache fallback) for HTML app shell routes
+// - Network-First (with cache fallback) for the HTML app shell at every router route
 // - Shared MD5 asset Cache Storage (`rustwarp-md5-assets-v1`) for assets.scratch.mit.edu
+//
+// URLs are matched against `location.pathname`, so the content-hashed bundles
+// resolve identically whether the document came from `/`, `/10128407/editor`
+// or `/10128407/embed` (`output.publicPath: '/'` in webpack.config.cjs).
 
-const STATIC_CACHE = 'rustwarp-static-v1';
-const SHELL_CACHE = 'rustwarp-shell-v1';
+const CACHE_VERSION = 'v2';
+const STATIC_CACHE = `rustwarp-static-${CACHE_VERSION}`;
+const SHELL_CACHE = `rustwarp-shell-${CACHE_VERSION}`;
 const MD5_ASSET_CACHE = 'rustwarp-md5-assets-v1';
 const KEEP_CACHES = new Set([STATIC_CACHE, SHELL_CACHE, MD5_ASSET_CACHE]);
 
 const HASHED_ASSET_RE = /\/(?:(?:main|early-preload|external-assets|rw_app_bg)\.[0-9a-f]{8,}\.(?:js|css|wasm\.gz|wasm)|[0-9a-f]{16,}\.(?:wasm|png|svg|gif|mp3|wav|woff2?))$/i;
-const SHELL_PATH_RE = /^\/(?:|index\.html|addons\.html|embed\.html|editor\.html|fullscreen\.html|favicon\.ico|og-card\.png)$/i;
+// `SHELL_PATH_RE` also covers the router's page-type routes. Cloudflare Pages
+// answers `/10128407/editor` with `index.html`, so every route is the same app
+// shell and must be cached network-first under its own URL.
+const SHELL_PATH_RE = /^\/(?:|index\.html|addons(?:\.html)?|embed(?:\.html)?|editor(?:\.html)?|fullscreen(?:\.html)?|player(?:\.html)?|favicon\.ico|og-card\.png|\d+(?:\/(?:embed|editor|fullscreen|player))?)\/?$/i;
 const SCRATCH_MD5_ASSET_RE = /^https:\/\/assets\.scratch\.mit\.edu\/internalapi\/asset\/[0-9a-f]{32}\.[a-z0-9]+\/get\/$/i;
 
 self.addEventListener('install', event => {

@@ -18,6 +18,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { withStaticSite } from '../../pixeldiff/static-site.mjs';
 import {
+    capturePngSafe,
     DEFAULT_BUILD_DIR,
     DEFAULT_OUT_DIR,
     PNG,
@@ -367,12 +368,7 @@ async function waitForSoundAssetChange(page, idx, prevAssetId, timeoutMs = 4000)
 }
 
 async function capturePng(page, savePath = null) {
-    const buf = await page.screenshot({ type: 'png', scale: 'css' });
-    if (savePath) {
-        await mkdir(dirname(savePath), { recursive: true });
-        await writeFile(savePath, buf);
-    }
-    return PNG.sync.read(buf);
+    return capturePngSafe(page, { savePath });
 }
 
 function diffRegion(pngA, pngB, rect, threshold = 18) {

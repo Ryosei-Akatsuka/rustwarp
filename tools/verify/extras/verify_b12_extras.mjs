@@ -10,6 +10,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { withStaticSite } from '../../pixeldiff/static-site.mjs';
 import {
+    capturePngSafe,
     DEFAULT_BUILD_DIR as DEFAULT_BUILD,
     DEFAULT_OUT_DIR,
     PNG,
@@ -171,12 +172,8 @@ async function getTextTelemetry(page) {
 }
 
 async function capturePng(page, shotName = null, { scale = 'css' } = {}) {
-    const buf = await page.screenshot({ type: 'png', scale });
-    if (OPTS.shots && shotName) {
-        await mkdir(SHOTS_DIR, { recursive: true });
-        await writeFile(join(SHOTS_DIR, `${shotName}.png`), buf);
-    }
-    return PNG.sync.read(buf);
+    const savePath = OPTS.shots && shotName ? join(SHOTS_DIR, `${shotName}.png`) : null;
+    return capturePngSafe(page, { savePath, scale });
 }
 
 function getPixel(png, x, y) {

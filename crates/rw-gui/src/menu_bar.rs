@@ -17,6 +17,7 @@
 mod assets;
 mod dropdown;
 mod file_load;
+mod label_text;
 mod settings;
 
 use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -218,6 +219,42 @@ fn bar_font() -> TextStyle {
 fn text_width(ctx: &egui::Context, text: &str) -> f32 {
     text::measure(ctx, text, bar_font()).x
 }
+
+/// The flat colour a menu bar run sits on, when the bar fill is a solid colour.
+///
+/// The reference always paints the flat `$menu-bar-background`
+/// (scratch-gui components/menu-bar/menu-bar.css:31-33); only the rainbow accent adds a
+/// gradient, and then the surface under a glyph is not a single colour.
+fn bar_surface(theme: &Theme) -> Option<Color32> {
+    theme
+        .menu_bar_background_image
+        .is_none()
+        .then_some(theme.menu_bar_background)
+}
+
+/// Paint a menu bar run on its opaque CSS surface.
+///
+/// `background` is the composited surface colour under the glyphs (bar fill, hovered bar
+/// fill, title field fill or the white feedback button). Chromium uses LCD subpixel
+/// antialiasing for the same text in the reference DOM, so painting through the opaque
+/// tile in `label_text` reproduces the coloured fringes instead of grayscale coverage.
+fn paint_run(
+    painter: &egui::Painter,
+    anchor: Pos2,
+    align: Align2,
+    value: &str,
+    style: TextStyle,
+    foreground: Color32,
+    surface: Option<label_text::Surface>,
+) {
+    if let Some(surface) = surface
+        && label_text::paint_opaque_aligned(painter, anchor, align, value, style, surface).is_some()
+    {
+        return;
+    }
+    text::paint_aligned(painter, anchor, align, value, style, foreground);
+}
+
 
 pub fn show(
     ui: &mut egui::Ui,
@@ -597,6 +634,17 @@ fn show_mode(
         let item_start = if rtl { rect.right() } else { rect.left() };
         let item_end = if rtl { rect.left() } else { rect.right() };
         let y = rect.center().y;
+        let highlighted = response.hovered() || open;
+        let label_surface = bar_surface(theme).map(|background| {
+            let background = if highlighted {
+                // `.menu-bar-item.hoverable:hover { background-color: $ui-black-transparent }`
+                // (scratch-gui components/menu-bar/menu-bar.css:70-76).
+                label_text::over(background, theme.ui_black_transparent)
+            } else {
+                background
+            };
+            label_text::Surface::new(fg, background, *rect)
+        });
         if let Some(icon) = icon {
             icon.paint(
                 ui,
@@ -615,13 +663,14 @@ fn show_mode(
             // CSS px lower than at DPR=1 (see `text::hidpi_centered_offset`); icons and
             // carets are unaffected, so only the label anchor moves.
             let label_y = y + text::hidpi_centered_offset(ui.painter().pixels_per_point());
-            text::paint_aligned(
+            paint_run(
                 ui.painter(),
                 Pos2::new(item_start + direction * label_offset, label_y),
                 text_align,
                 label,
                 font,
                 fg,
+                label_surface,
             );
         }
         if *show_caret {
@@ -709,13 +758,14 @@ fn show_mode(
         } else {
             (Pos2::new(bar_rect.right() - 8.0, bar_rect.center().y), Align2::RIGHT_CENTER)
         };
-        text::paint_aligned(
+        paint_run(
             ui.painter(),
             pos,
             align,
             &count_text,
             font,
             fg,
+            bar_surface(theme).map(|bar| label_text::Surface::new(fg, bar, bar_rect)),
         );
         right_inset += text_width(&ctx, &count_text) + 16.0;
     }
@@ -740,13 +790,14 @@ fn show_mode(
         let pad = INLINE_MESSAGE_PAD_X;
         if rtl {
             let text_left = bar_rect.left() + right_inset + pad;
-            text::paint_aligned(
+            paint_run(
                 ui.painter(),
                 Pos2::new(text_left, bar_rect.center().y),
                 Align2::LEFT_CENTER,
                 &label,
                 style,
                 color,
+                bar_surface(theme).map(|bar| label_text::Surface::new(color, bar, bar_rect)),
             );
             if has_spinner {
                 let x = text_left + text::measure(&ctx, &label, style).x + 15.0;
@@ -760,13 +811,14 @@ fn show_mode(
             }
         } else {
             let text_right = bar_rect.right() - right_inset - pad;
-            text::paint_aligned(
+            paint_run(
                 ui.painter(),
                 Pos2::new(text_right, bar_rect.center().y),
                 Align2::RIGHT_CENTER,
                 &label,
                 style,
                 color,
+                bar_surface(theme).map(|bar| label_text::Surface::new(color, bar, bar_rect)),
             );
             if has_spinner {
                 let x = text_right - text::measure(&ctx, &label, style).x - 15.0;
@@ -808,13 +860,23 @@ fn show_mode(
             ui.painter()
                 .rect_filled(save_rect, 0.0, theme.ui_black_transparent);
         }
-        text::paint_aligned(
+        // `.save-now:hover { background-color: $ui-black-transparent }` (save-status.css:9-11).
+        let save_surface = bar_surface(theme).map(|background| {
+            let background = if save_resp.hovered() {
+                label_text::over(background, theme.ui_black_transparent)
+            } else {
+                background
+            };
+            label_text::Surface::new(fg, background, save_rect)
+        });
+        paint_run(
             ui.painter(),
             save_rect.center(),
             Align2::CENTER_CENTER,
             &save_label,
             font,
             fg,
+            save_surface,
         );
         if save_resp.clicked() {
             ms.close();
@@ -1411,11 +1473,12 @@ fn draw_title(
         );
         return;
     }
+    let title_style = TextStyle::gui(TITLE_FONT_SIZE).bold();
     let response = ui.add(
         TextInput::unframed(
             &mut state.project_title,
             content,
-            TextStyle::gui(TITLE_FONT_SIZE).bold(),
+            title_style,
             text_color,
         )
         .id(id)
@@ -1423,6 +1486,31 @@ fn draw_title(
         .char_limit(100),
     );
     truncate_utf16(&mut state.project_title, 100);
+
+    // The reference `<input>` is DOM text on the opaque title-field fill, so Chromium
+    // rasterizes it with LCD subpixel antialiasing (`project-title-input.css:21-33`).
+    // Repaint the same run through the opaque tile used for the rest of the menu bar; the
+    // widget's grayscale run sits underneath and is fully covered by the tile.
+    // Focused fields keep the widget's own run so the caret and selection stay visible.
+    if !focused && !response.has_focus() && !state.project_title.is_empty() {
+        let layout = text::layout(
+            ui.ctx(),
+            &state.project_title,
+            title_style,
+            text::Overflow::Ellipsis(content.width()),
+        );
+        let position = Pos2::new(
+            if rtl { content.right() - layout.size.x } else { content.left() },
+            content.center().y - layout.size.y * 0.5,
+        );
+        // `background-clip: padding-box` composites the fill (which may be the translucent
+        // `$project-title-inactive`) over `$menu-bar-background` before the glyphs land.
+        let surface = bar_surface(theme).map(|bar| label_text::over(bar, background));
+        if let Some(background) = surface {
+            let surface = label_text::Surface::new(text_color, background, padding_box);
+            label_text::paint_opaque_at(ui.painter(), position, &layout, title_style, surface);
+        }
+    }
 
     // WP-9.2: Select all on focus (scratch-gui components/menu-bar/project-title-input.jsx:23-25)
     // and track original title so unchanged blur does not mark project dirty or re-send.
@@ -1682,7 +1770,7 @@ fn draw_community(
             ),
             None,
         );
-        text::paint_aligned(
+        paint_run(
             ui.painter(),
             Pos2::new(
                 rect.right() - BUTTON_PAD_X - COMMUNITY_ICON_SIZE - BUTTON_ICON_GAP,
@@ -1692,6 +1780,9 @@ fn draw_community(
             label,
             bar_font(),
             theme.menu_bar_foreground,
+            bar_surface(theme).map(|bar| {
+                label_text::Surface::new(theme.menu_bar_foreground, bar, rect)
+            }),
         );
     } else {
         Icon::Community.paint(
@@ -1705,7 +1796,7 @@ fn draw_community(
             ),
             None,
         );
-        text::paint_aligned(
+        paint_run(
             ui.painter(),
             Pos2::new(
                 rect.left() + BUTTON_PAD_X + COMMUNITY_ICON_SIZE + BUTTON_ICON_GAP,
@@ -1715,6 +1806,9 @@ fn draw_community(
             label,
             bar_font(),
             theme.menu_bar_foreground,
+            bar_surface(theme).map(|bar| {
+                label_text::Surface::new(theme.menu_bar_foreground, bar, rect)
+            }),
         );
     }
     let response = ui.interact(
@@ -1741,13 +1835,20 @@ fn draw_community(
 fn draw_feedback(ui: &mut egui::Ui, rect: Rect, label: &str, theme: &Theme) {
     // `.feedback-button { background-color: white; height: 34px }` (scratch-gui components/menu-bar/menu-bar.css:108-112)
     ui.painter().rect_filled(rect, 4.0, Color32::WHITE);
-    text::paint_aligned(
+    // `.feedback-link { color: $menu-bar-background }` (menu-bar.css:101-104): the run sits
+    // on the opaque white button, so Chromium rasterizes it with LCD subpixel antialiasing.
+    paint_run(
         ui.painter(),
         Pos2::new(rect.left() + BUTTON_PAD_X, rect.center().y),
         Align2::LEFT_CENTER,
         label,
         bar_font(),
         theme.menu_bar_background,
+        Some(label_text::Surface::new(
+            theme.menu_bar_background,
+            Color32::WHITE,
+            rect,
+        )),
     );
     let response = ui.interact(
         rect,
