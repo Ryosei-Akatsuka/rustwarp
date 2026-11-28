@@ -169,7 +169,8 @@ pub enum Event {
     SoundRecorderReady { sample_rate: u32 },
     SoundRecorderError { message: String },
     SoundRecorderLevel { level: f32 },
-    SoundRecorderStopped { samples: Vec<f32>, levels: Vec<f32>, sample_rate: u32, trim_start: f32, trim_end: f32 },
+    SoundRecorderStopped { samples: Vec<f32>, levels: Vec<f32>, sample_rate: u32, trim_start: f64, trim_end: f64 },
+    SoundRecorderPlaybackEnded,
     SoundRecorderEncoded { name: String, wav: Vec<u8> },
     TargetsUpdate { targets: Vec<Target>, editing_target: Option<TargetId> },
     WorkspaceUpdate { target: TargetId, xml: String },
@@ -421,20 +422,52 @@ impl AppState {
                 self.modals.recorder = SoundRecorderState::default();
                 self.modals.open(ModalKind::SoundRecorder);
             }
-            Event::SoundRecorderReady { .. } => self.modals.recorder.ready = true,
+            Event::SoundRecorderReady { sample_rate } => {
+                let recorder = &mut self.modals.recorder;
+                recorder.ready = true;
+                recorder.sample_rate = *sample_rate;
+                recorder.error = None;
+            }
             Event::SoundRecorderError { message } => {
                 self.modals.recorder.error = Some(message.clone());
             }
-            Event::SoundRecorderLevel { level } => self.modals.recorder.level = *level,
-            Event::SoundRecorderStopped { samples, levels, trim_start, trim_end, .. } => {
+            Event::SoundRecorderLevel { level } => {
+                let recorder = &mut self.modals.recorder;
+                recorder.level = *level;
+                if recorder.recording {
+                    recorder.live_levels.push(*level);
+                }
+            }
+            Event::SoundRecorderStopped { samples, levels, sample_rate, trim_start, trim_end } => {
                 let recorder = &mut self.modals.recorder;
                 recorder.recording = false;
-                recorder.has_samples = !samples.is_empty();
-                recorder.levels.clone_from(levels);
-                recorder.trim_start = *trim_start;
-                recorder.trim_end = *trim_end;
+                recorder.playing = false;
+                recorder.playhead = None;
+                recorder.playback_started_at = None;
+                if samples.is_empty() || levels.is_empty() {
+                    recorder.has_samples = false;
+                    recorder.live_levels.clear();
+                    recorder.levels.clear();
+                    recorder.sample_count = 0;
+                    recorder.trim_start = 0.0;
+                    recorder.trim_end = 1.0;
+                } else {
+                    recorder.has_samples = true;
+                    recorder.levels.clone_from(levels);
+                    recorder.sample_rate = *sample_rate;
+                    recorder.sample_count = samples.len();
+                    recorder.trim_start = *trim_start;
+                    recorder.trim_end = *trim_end;
+                }
+            }
+            Event::SoundRecorderPlaybackEnded => {
+                let recorder = &mut self.modals.recorder;
+                recorder.playing = false;
+                recorder.playhead = None;
+                recorder.playback_started_at = None;
             }
             Event::SoundRecorderEncoded { .. } => {
+                self.modals.recorder.encoding = false;
                 if self.modals.top() == Some(ModalKind::SoundRecorder) {
                     self.modals.close();
                     self.tab = EditorTab::Sounds;

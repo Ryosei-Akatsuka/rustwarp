@@ -366,6 +366,7 @@ pub struct Editor {
     name_input_active: bool,
     editing_target: Option<TargetId>,
     sound_count: usize,
+    skip_auto_select_count: usize,
     asset_id: Option<String>,
     sound_id: Option<String>,
     pending_edits: VecDeque<(usize, u32)>,
@@ -399,6 +400,7 @@ impl Default for Editor {
             name_input_active: false,
             editing_target: None,
             sound_count: 0,
+            skip_auto_select_count: 0,
             asset_id: None,
             sound_id: None,
             pending_edits: VecDeque::new(),
@@ -488,6 +490,17 @@ impl Editor {
         self.folders_enabled = enabled;
     }
 
+    /// Consumes a pending skip-auto-select flag set by Copy to New (which keeps the
+    /// currently selected sound in TurboWarp, unlike Library/Surprise/Upload/Record).
+    pub fn take_skip_auto_select(&mut self) -> bool {
+        if self.skip_auto_select_count > 0 {
+            self.skip_auto_select_count -= 1;
+            true
+        } else {
+            false
+        }
+    }
+
     /// サウンド一覧から選択が変わったときに呼ぶ。undo/redo・選択範囲をリセットする。
     pub fn set_selected_index(&mut self, index: usize) {
         if index == self.selected {
@@ -521,6 +534,7 @@ impl Editor {
                 self.selected = 0;
                 self.last_key = None;
                 self.copy_buffer = None;
+                self.skip_auto_select_count = 0;
                 self.reset_for_sound_change(false);
             }
             Event::TargetsUpdate {
@@ -530,6 +544,7 @@ impl Editor {
                 if &self.editing_target != editing_target {
                     self.selected = 0;
                     self.last_key = None;
+                    self.skip_auto_select_count = 0;
                     self.reset_for_sound_change(false);
                     self.editing_target.clone_from(editing_target);
                 }
@@ -1078,6 +1093,7 @@ impl Editor {
                 sample_rate: copy.sample_rate,
                 samples: &copy.samples,
             };
+            self.skip_auto_select_count += 1;
             send_json(rt, "addSound", &(sound, &loaded.target));
         }
     }
