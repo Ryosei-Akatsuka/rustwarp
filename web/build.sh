@@ -43,6 +43,11 @@ build() {
             -o pkg/rw_app_bg.wasm.opt pkg/rw_app_bg.wasm
         mv pkg/rw_app_bg.wasm.opt pkg/rw_app_bg.wasm
     fi
+    if [ "$profile" = release ]; then
+        gzip -9 -c pkg/rw_app_bg.wasm > pkg/rw_app_bg.wasm.gz
+    else
+        gzip -1 -c pkg/rw_app_bg.wasm > pkg/rw_app_bg.wasm.gz
+    fi
 }
 
 case "$mode" in

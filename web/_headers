@@ -1,0 +1,54 @@
+# Cloudflare Pages static headers for RustWarp (no Functions / Workers / R2).
+# Rules are ordered from general to specific so exact paths override wildcards cleanly.
+
+/*
+  Document-Isolation-Policy: isolate-and-credentialless
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
+# HTML entrypoints and Service Worker must always revalidate.
+/
+  Cache-Control: no-cache
+
+/index.html
+  Cache-Control: no-cache
+
+/addons.html
+  Cache-Control: no-cache
+
+/embed.html
+  Cache-Control: no-cache
+
+/editor.html
+  Cache-Control: no-cache
+
+/fullscreen.html
+  Cache-Control: no-cache
+
+/sw.js
+  Cache-Control: no-cache
+  Service-Worker-Allowed: /
+
+# Pre-compressed WASM binary: intentionally omit Content-Encoding so the browser
+# streams raw gzip bytes into DecompressionStream('gzip') -> instantiateStreaming.
+/*.wasm.gz
+  Content-Type: application/octet-stream
+  Cache-Control: public, max-age=31536000, immutable
+
+/*.wasm
+  Content-Type: application/wasm
+  Cache-Control: public, max-age=31536000, immutable
+
+# Content-hashed JS bundles (excludes /sw.js by explicit prefix).
+/main.*.js
+  Cache-Control: public, max-age=31536000, immutable
+
+/early-preload.*.js
+  Cache-Control: public, max-age=31536000, immutable
+
+# Static unhashed icons / social card.
+/favicon.ico
+  Cache-Control: public, max-age=86400
+
+/og-card.png
+  Cache-Control: public, max-age=86400
