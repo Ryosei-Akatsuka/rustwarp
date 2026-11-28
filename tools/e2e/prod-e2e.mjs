@@ -275,6 +275,7 @@ add('Routes', 'route_root', '`/` loads the editor with the default project',
     'playerOnly=false, stage visible, >=2 targets, no crash', async (session, measured, expect) => {
         const page = await session.openRoute('/');
         Object.assign(measured, await measure(page));
+        expect('pathname /', measured.pathname === '/', measured.pathname);
         expect('player mode', measured.playerOnly === false);
         expect('stage rendered', measured.stageVisible === true);
         expect('targets >= 2', measured.targets.length >= 2);
@@ -284,18 +285,25 @@ add('Routes', 'route_root', '`/` loads the editor with the default project',
     });
 
 add('Routes', 'route_editor', '`/editor` loads the editor',
-    'playerOnly=false, stage visible, >=2 targets', async (session, measured, expect) => {
+    'playerOnly=false, stage visible, >=2 targets, pathname /editor', async (session, measured, expect) => {
         const page = await session.openRoute('/editor');
         Object.assign(measured, await measure(page));
+        // `/editor` must not be redirected: an `_redirects` 200 rewrite to
+        // `/index.html` used to answer `308 /` on Pages, and both `/` and
+        // `/editor` are the editor, so only the pathname catches it.
+        expect('pathname /editor', measured.pathname === '/editor', measured.pathname);
         expect('player mode', measured.playerOnly === false);
         expect('stage rendered', measured.stageVisible === true);
         expect('targets >= 2', measured.targets.length >= 2);
     });
 
 add('Routes', 'route_fullscreen', '`/fullscreen` runs the player full screen',
-    'playerOnly=true, stage visible, compiler on, warp timer off', async (session, measured, expect) => {
+    'playerOnly=true, stage visible, compiler on, warp timer off, pathname /fullscreen',
+    async (session, measured, expect) => {
         const page = await session.openRoute('/fullscreen');
         Object.assign(measured, await measure(page));
+        // A redirect to `/` would load the editor instead of the player page.
+        expect('pathname /fullscreen', measured.pathname === '/fullscreen', measured.pathname);
         expect('player only', measured.playerOnly === true);
         expect('stage rendered', measured.stageVisible === true);
         expect('compiler enabled', measured.compilerEnabled === true);
@@ -303,9 +311,12 @@ add('Routes', 'route_fullscreen', '`/fullscreen` runs the player full screen',
     });
 
 add('Routes', 'route_embed', '`/embed` runs the transparent player',
-    'playerOnly=true, transparent body, stage visible', async (session, measured, expect) => {
+    'playerOnly=true, transparent body, stage visible, pathname /embed',
+    async (session, measured, expect) => {
         const page = await session.openRoute('/embed');
         Object.assign(measured, await measure(page));
+        // A redirect to `/` would load the opaque editor page instead.
+        expect('pathname /embed', measured.pathname === '/embed', measured.pathname);
         expect('player only', measured.playerOnly === true);
         expect('body transparent', measured.bodyBackground === 'rgba(0, 0, 0, 0)');
         expect('stage rendered', measured.stageVisible === true);
@@ -390,6 +401,7 @@ add('Routes', 'route_addons', '`/addons` opens Addon Settings (not the editor)',
     'title "Addon Settings - RustWarp", no VM, stage hidden, egui canvas 1280x720', async (session, measured, expect) => {
         const page = await session.openAddonsRoute('/addons');
         Object.assign(measured, await measure(page));
+        expect('pathname /addons', measured.pathname === '/addons', measured.pathname);
         expect('settings title', measured.title === 'Addon Settings - RustWarp');
         expect('no VM booted', measured.hasVm === false);
         expect('stage hidden', measured.stageVisible === false);

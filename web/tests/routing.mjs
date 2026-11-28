@@ -7,9 +7,12 @@
 // (developers.cloudflare.com/pages/configuration/serving-pages/):
 //
 //   - a real file always wins (`/main.<hash>.js`, `/static/**`, `/sw.js`, …)
-//   - `X.html` is 308-redirected to `X`
+//   - `_redirects` runs before assets; a `200` rewrite to `/index.html`
+//     answers `308 /` because Pages canonicalises that document
+//   - `X.html` is 308-redirected to `X`, `/index.html` to `/`
 //   - `.html` is attached for an extensionless name that has one
-//   - anything else falls back to the root `index.html` (SPA fallback)
+//   - anything else falls back to the root `index.html` (SPA fallback), unless
+//     the build ships a top-level `404.html`
 //
 // against the `_redirects` and `_headers` files emitted into `web/dist`, so the
 // production configuration is what gets exercised.
@@ -166,42 +169,56 @@ async function startPagesServer(build) {
                 createReadStream(file).on('error', () => response.destroy()).pipe(response);
             }
         };
+        const redirect = (status, location) => {
+            response.writeHead(status, {...base, Location: location}).end();
+        };
+        // Pages canonicalises any real `…/index.html` document to its directory,
+        // `/index.html` included (`308 Location: /`). A `200` rewrite whose
+        // destination is `/index.html` is served through that same
+        // normalisation, so it answers `308 /` rather than the shell.
+        const isIndexDocument = target => target === '/index.html' || target.endsWith('/index.html');
+        const directoryOf = target => target.slice(0, -'index.html'.length) || '/';
 
-        // 1. Pages strips `.html` with a 308 (`/editor.html` → `/editor`) *before*
-        //    serving, so the real `editor.html` file existing does not prevent the
-        //    redirect. The production E2E asserts that redirect.
-        if (pathname.endsWith('.html') && files.has(pathname)) {
-            response.writeHead(308, {...base, Location: pathname.slice(0, -5)}).end();
-            return;
+        // 1. `_redirects` runs before static assets on Pages, so a rule for a
+        //    path that also has a file (e.g. `/addons` → `/index.html`, with
+        //    `addons.html` in the build) is what decides the response.
+        for (const rule of redirects) {
+            const splat = matchRule(rule.source, pathname);
+            if (splat === false) continue;
+            const destination = rule.destination.replace(':splat', splat ?? '');
+            // `200` is a rewrite: serve the destination at the original URL.
+            // Anything else is a redirect; 404/451 are not supported by Pages.
+            if (rule.code !== 200) return redirect(rule.code, destination);
+            const target = destination.split('?')[0];
+            if (isIndexDocument(target)) return redirect(308, directoryOf(target));
+            if (files.has(target)) return send(200, join(build, target));
+            // A rewrite to a missing asset is not a match; keep looking.
         }
 
-        // 2. Real files win over rewrites, exactly like Pages.
+        // 2. Pages strips `.html` with a 308 (`/editor.html` → `/editor`), so the
+        //    real `editor.html` file existing does not prevent the redirect. The
+        //    production E2E asserts that redirect and the `200` it lands on.
+        if (isIndexDocument(pathname) && files.has(pathname)) {
+            return redirect(308, directoryOf(pathname));
+        }
+        if (pathname.endsWith('.html') && files.has(pathname)) {
+            return redirect(308, pathname.slice(0, -5));
+        }
+
+        // 3. Real files win over the fallback.
         if (pathname.endsWith('/') && files.has(`${pathname}index.html`)) {
             return send(200, join(build, `${pathname}index.html`));
         }
         if (files.has(pathname)) return send(200, join(build, pathname));
 
-        // 3. Extensionless name that has an `.html` file (`/editor` → editor.html).
+        // 4. Extensionless name that has an `.html` file (`/editor` → editor.html).
         if (!extname(pathname) && files.has(`${pathname}.html`)) {
             return send(200, join(build, `${pathname}.html`));
         }
 
-        // 4. `_redirects` rules, in file order (Cloudflare applies them regardless
-        // of whether an asset matched, so this is not reached for real files above).
-        for (const rule of redirects) {
-            const splat = matchRule(rule.source, pathname);
-            if (splat === false) continue;
-            const destination = rule.destination.replace(':splat', splat ?? '');
-            // `200` is a proxy: serve the destination content at the original URL.
-            // Anything else is a redirect, and 404/451 would be a "not found" stub,
-            // which Cloudflare does not support in `_redirects` either.
-            if (rule.code !== 200) continue;
-            const target = destination.split('?')[0];
-            const file = files.has(target) ? join(build, target) : join(build, 'index.html');
-            return send(200, file);
-        }
-
-        // 5. SPA fallback: any other path is the app shell.
+        // 5. SPA fallback: any other path is the app shell — but only while the
+        //    build has no top-level `404.html`, which takes over unmatched paths.
+        if (files.has('/404.html')) return send(404, join(build, '404.html'));
         if (files.has('/index.html')) return send(200, join(build, 'index.html'));
 
         missing.push(pathname);
@@ -440,6 +457,99 @@ async function main() {
         expect('player default', generateRoutePath({projectId: DEFAULT_PROJECT_ID, playerOnly: true}) === '/');
         return {ok: true};
     });
+
+    // ---- Cloudflare Pages serving rules (HTTP only) --------------------
+    // The browser checks below run against the mirror, so these assert the
+    // emitted `_redirects` artifact against production's rules: Pages applies
+    // `_redirects` before static assets and `308`s a `200` rewrite to
+    // `/index.html` back to `/`. That combination silently sent `/editor`,
+    // `/fullscreen`, `/embed` and `/addons` to the editor root in production.
+    const request = async pathname => {
+        const response = await fetch(`${site.origin}${pathname}`, {redirect: 'manual'});
+        return {
+            status: response.status,
+            location: response.headers.get('location'),
+            type: response.headers.get('content-type') ?? '',
+            body: await response.text(),
+        };
+    };
+
+    await add('Pages', 'no_index_redirect_targets',
+        '`_redirects` never rewrites to `/index.html` (a `308 /` on Pages)', async () => {
+            const rules = await parseRedirects(join(BUILD, '_redirects'));
+            const bad = rules.filter(rule => {
+                const target = rule.destination.split('?')[0];
+                return rule.code === 200 && (target === '/index.html' || target.endsWith('/index.html'));
+            });
+            expect('no `/index.html` 200 rewrites', bad.length === 0,
+                bad.map(rule => `${rule.source} ${rule.destination} ${rule.code}`).join(', '));
+            return {rules: rules.map(rule => `${rule.source} ${rule.destination} ${rule.code}`)};
+        });
+
+    await add('Pages', 'top_level_pages_200',
+        '`/editor`, `/fullscreen`, `/embed`, `/addons` answer 200 at their own URL', async () => {
+            const answered = [];
+            for (const pathname of ['/editor', '/fullscreen', '/embed', '/addons']) {
+                const response = await request(pathname);
+                expect(`${pathname} status`, response.status === 200,
+                    `${response.status} → ${response.location ?? ''}`.trim());
+                expect(`${pathname} no redirect`, response.location === null, String(response.location));
+                expect(`${pathname} is html`, response.type.includes('text/html'), response.type);
+                answered.push({pathname, status: response.status});
+            }
+            return {answered};
+        });
+
+    await add('Pages', 'top_level_pages_own_document',
+        'each top-level page serves its own `*.html` document', async () => {
+            const documents = [];
+            for (const name of ['editor', 'fullscreen', 'embed', 'addons']) {
+                const response = await request(`/${name}`);
+                const expected = await readFile(join(BUILD, `${name}.html`), 'utf8');
+                expect(`${name} document`, response.body === expected,
+                    `${response.body.length} bytes served, ${expected.length} in ${name}.html`);
+                documents.push(`/${name} → ${name}.html`);
+            }
+            return {documents};
+        });
+
+    await add('Pages', 'html_extension_redirects',
+        '`/X.html` 308-redirects to `/X`, which serves 200', async () => {
+            const redirects = [];
+            for (const name of ['editor', 'fullscreen', 'embed', 'addons']) {
+                const response = await request(`/${name}.html`);
+                expect(`${name}.html status`, response.status === 308, String(response.status));
+                expect(`${name}.html location`, response.location === `/${name}`, String(response.location));
+                const final = await request(`/${name}`);
+                expect(`${name} final status`, final.status === 200, String(final.status));
+                redirects.push(`/${name}.html → ${response.location} → ${final.status}`);
+            }
+            return {redirects};
+        });
+
+    await add('Pages', 'index_html_canonicalises',
+        '`/index.html` 308-redirects to `/` (the rule the bug relied on)', async () => {
+            const response = await request('/index.html');
+            expect('status', response.status === 308, String(response.status));
+            expect('location', response.location === '/', String(response.location));
+            return {status: response.status, location: response.location};
+        });
+
+    await add('Pages', 'spa_fallback_nested',
+        'nested `/<id>…` routes fall back to the shell without a redirect', async () => {
+            const shell = await readFile(join(BUILD, 'index.html'), 'utf8');
+            for (const pathname of ['/', '/104', '/104/editor', '/104/fullscreen', '/104/embed']) {
+                const response = await request(pathname);
+                expect(`${pathname} status`, response.status === 200,
+                    `${response.status} → ${response.location ?? ''}`.trim());
+                expect(`${pathname} no redirect`, response.location === null, String(response.location));
+                expect(`${pathname} shell`, response.body === shell);
+            }
+            // A top-level `404.html` would disable the fallback above.
+            const notFound = await stat(join(BUILD, '404.html')).catch(() => null);
+            expect('no top-level 404.html', notFound === null);
+            return {ok: true};
+        });
 
     const browser = await chromium.launch({
         channel: 'chromium',
