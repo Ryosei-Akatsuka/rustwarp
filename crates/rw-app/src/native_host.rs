@@ -1191,6 +1191,13 @@ impl DesktopRuntimeState {
                     self.project_changed_since_restore = true;
                     out.push(Event::ProjectChanged);
                 }
+                Event::ProjectLoaded => {
+                    // `virtual-machine.js:913` emits PROJECT_CHANGED while loading; re-loading a
+                    // project is not a user edit, matching `projectLoaded()` in
+                    // `web/editor-actions.js:246-251`.
+                    self.project_changed_since_restore = false;
+                    out.push(Event::ProjectLoaded);
+                }
                 Event::FramerateChanged { fps } if fps > 0.0 => {
                     self.fps = (fps.round() as u32).clamp(MIN_FPS, MAX_FPS);
                     out.push(Event::FramerateChanged { fps });
