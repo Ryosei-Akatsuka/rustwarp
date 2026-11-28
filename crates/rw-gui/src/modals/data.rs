@@ -503,6 +503,7 @@ const RETURN_SVG: ImageAsset = asset!("lib/libraries/extensions/custom/return.sv
 const CUSTOM_SVG: ImageAsset = asset!("lib/libraries/extensions/custom/custom.svg");
 const GALLERY_SVG: ImageAsset = asset!("lib/libraries/extensions/gallery/gallery.svg");
 const SOUND_ICON: ImageAsset = asset!("components/library-item/lib-icon--sound.svg");
+const SOUND_ICON_RTL: ImageAsset = asset!("components/library-item/lib-icon--sound-rtl.svg");
 const SPRITE_ICON: ImageAsset = asset!("components/action-menu/icon--sprite.svg");
 
 fn ext(
@@ -779,6 +780,11 @@ pub fn extensions() -> Vec<Item> {
 /// サウンドライブラリのサムネイル（サウンドアイコン）。
 pub fn sound_icon() -> &'static ImageAsset {
     &SOUND_ICON
+}
+
+/// RTL 時のサウンドライブラリサムネイル。
+pub fn sound_icon_rtl() -> &'static ImageAsset {
+    &SOUND_ICON_RTL
 }
 
 /// アイコンが無い拡張機能用（`action-menu/icon--sprite.svg`）。

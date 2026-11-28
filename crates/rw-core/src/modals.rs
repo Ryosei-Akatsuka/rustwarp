@@ -540,6 +540,10 @@ pub struct LibraryUiState {
     pub can_display: bool,
     pub hovered: Option<usize>,
     pub playing: Option<usize>,
+    /// Sound Library card index hovered on the previous frame (edge-triggered preview).
+    pub last_hovered_sound: Option<usize>,
+    /// Last ready sprite thumbnail URL on the hovered card (prevents white flash while pending).
+    pub last_sprite_tex_url: Option<String>,
     /// ホバー中に 300ms ごとに切り替わるコマのインデックス。
     pub icon_index: usize,
     /// `ctx.input(|i| i.time)` と同じ時計。
@@ -560,6 +564,8 @@ impl Default for LibraryUiState {
             can_display: false,
             hovered: None,
             playing: None,
+            last_hovered_sound: None,
+            last_sprite_tex_url: None,
             icon_index: 0,
             next_rotate_at: 0.0,
             scroll_to_top: true,
