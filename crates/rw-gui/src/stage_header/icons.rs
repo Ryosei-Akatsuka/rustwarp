@@ -284,7 +284,7 @@ fn strip_layout_attrs(tag: &str) -> String {
         {
             i += 1;
         }
-        let name = &tag[name_start..i];
+        let name = tag[name_start..i].trim_end();
         if i >= bytes.len() || bytes[i] != b'=' {
             out.push_str(&tag[start..i]);
             continue;
