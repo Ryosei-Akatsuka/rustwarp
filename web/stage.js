@@ -2,6 +2,7 @@
 // container (Copyright Scratch Foundation and TurboWarp contributors, GPL-3.0).
 import {connectMonitors} from './monitors.js';
 import {animateDrop} from './dom-drop.js';
+import {attachRustStageRendererIfRequested} from './rust-stage-bridge.js';
 import micIcon from '../assets/gui/components/mic-indicator/mic-indicator.svg?url';
 
 const STAGE_OVERLAY_STYLE_ID = 'rw-stage-overlay-styles';
@@ -59,7 +60,7 @@ const DRAG_THRESHOLD = 3;
 const DRAG_DELAY = 400;
 
 export function connectStage(vm, editorCanvas, emit, reportError) {
-    const renderer = vm.renderer;
+    const renderer = attachRustStageRendererIfRequested(vm) || vm.renderer;
     const stage = document.getElementById('stage');
     const overlays = document.getElementById('stage-overlays');
     const dragPreview = document.getElementById('drag-preview');
