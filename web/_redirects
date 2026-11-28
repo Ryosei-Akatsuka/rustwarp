@@ -1,0 +1,30 @@
+# Cloudflare Pages redirects / rewrites for RustWarp.
+#
+# RustWarp boots the editor, the player, fullscreen and every `/<id>/…` route
+# from the same document shell, so the router needs the shell back at any depth.
+# Proxying with `200` serves the destination at the original URL and keeps
+# `location.pathname` intact, which is what `web/routing.js` parses; a redirect
+# would rewrite the URL and drop the project id.
+#
+# Cloudflare Pages already falls back to the root `index.html` for unmatched
+# paths (developers.cloudflare.com/pages/configuration/serving-pages/), so no
+# catch-all `/*` rule is needed here — and none is wanted: a catch-all would
+# proxy real asset requests (`/main.<hash>.js`, `/static/**`) to the HTML shell
+# and turn a broken asset URL into a confusing 200 text/html response instead of
+# a 404. These explicit rules only name the page-type entry points, which is
+# also what `wrangler pages dev` and the CI Pages mirror honour.
+
+# App shell page types: turbowarp.org `/`, `/<id>`, `/<id>/editor`, `/<id>/…`.
+/editor /index.html 200
+/fullscreen /index.html 200
+/embed /index.html 200
+/addons /index.html 200
+
+# Legacy file-style entry points. Pages redirects `X.html` to `X` on its own;
+# these rewrites cover builds served without that redirect (previews, local
+# static servers, and the `file://` export).
+/editor.html /index.html 200
+/fullscreen.html /index.html 200
+/embed.html /index.html 200
+/addons.html /index.html 200
+/player.html /index.html 200

@@ -24,6 +24,14 @@ import {
     ProjectUnavailableLegalReasons,
     ProjectUnsharedError,
 } from './projects.js';
+import {
+    canonicalProjectUrl,
+    canonicalizeHashRoute,
+    generateRoutePath,
+    resolveRoute,
+    runtimeSearchParams,
+    searchParamsToString,
+} from './routing.js';
 import {installSecurityManager} from './security-manager.js';
 import {connectStage} from './stage.js';
 import {VideoProvider} from './video-provider.js';
@@ -371,6 +379,21 @@ export function createHost(editorCanvas) {
     vm.on('PROJECT_RUN_START', () => {
         renderer._rwPrioritizeRunSkins?.(vm, 0);
     });
+    // `tw-state-manager-hoc.jsx:401-481` mirrors runtime settings into `location.search`.
+    // `syncUrlParams` is hoisted below; the listeners fire after startup, so the ordering
+    // is safe even though `host` is still being built here.
+    for (const event of [
+        'FRAMERATE_CHANGED',
+        'INTERPOLATION_CHANGED',
+        'STAGE_SIZE_CHANGED',
+        'RUNTIME_OPTIONS_CHANGED',
+        'COMPILER_OPTIONS_CHANGED',
+        'TURBO_MODE_ON',
+        'TURBO_MODE_OFF',
+    ]) {
+        vm.on(event, () => window.rustwarpHost?.syncUrlParams?.());
+    }
+    vm.renderer.on('UseHighQualityRenderChanged', () => window.rustwarpHost?.syncUrlParams?.());
     let fileHandle = null;
     const isFileSystemAccessSupported = () =>
         typeof window.showSaveFilePicker === 'function' && window.self === window.top;
@@ -402,26 +425,22 @@ export function createHost(editorCanvas) {
 
     const urlParams = new URLSearchParams(location.search);
     const isPixelTest = urlParams.get('pixeltest') === '1';
-    const pathLower = location.pathname.replace(/\/+$/, '').toLowerCase();
-    const hashLower = location.hash.replace(/^#/, '').split('?')[0].toLowerCase();
+    // The route comes from `web/routing.js` (port of scratch-gui's `WildcardRouter`),
+    // so the pathname/query/hash rules live in one place for the preloader, the host
+    // and the tests. `/addons` is a separate document upstream (`playground/addons`),
+    // and `main.js` never boots the VM there.
+    const route = isPixelTest
+        ? {embedded: false, fullscreen: false, playerOnly: false, projectId: null, addons: false}
+        : resolveRoute({
+            pathname: location.pathname,
+            search: location.search,
+            hash: location.hash,
+            protocol: location.protocol,
+        });
     const truthyParam = name => urlParams.has(name) && !['0', 'false', 'no', 'off'].includes((urlParams.get(name) || '').toLowerCase());
-    const isEmbedded = !isPixelTest && (
-        pathLower.endsWith('/embed') || pathLower.endsWith('/embed.html') ||
-        hashLower === 'embed' || hashLower.startsWith('embed/') || hashLower.endsWith('/embed') ||
-        truthyParam('embed')
-    );
-    const isFullscreenRoute = !isPixelTest && (
-        pathLower.endsWith('/fullscreen') || pathLower.endsWith('/fullscreen.html') ||
-        hashLower === 'fullscreen' || hashLower.startsWith('fullscreen/') || hashLower.endsWith('/fullscreen') ||
-        truthyParam('fullscreen')
-    );
-    const isPlayerOnly = !isPixelTest && (
-        isEmbedded ||
-        isFullscreenRoute ||
-        pathLower.endsWith('/player') || pathLower.endsWith('/player.html') ||
-        hashLower === 'player' || hashLower.startsWith('player/') || hashLower.endsWith('/player') ||
-        truthyParam('player')
-    );
+    const isEmbedded = route.embedded;
+    const isFullscreenRoute = route.fullscreen;
+    const isPlayerOnly = route.playerOnly;
     const isFullscreenInit = isFullscreenRoute;
     const urlProjectTitle = !isPixelTest && urlParams.get('project_title') ? urlParams.get('project_title') : null;
     const forcedWarpTimer = !isPixelTest && (urlParams.has('stuck') || urlParams.has('warp_timer'));
@@ -430,33 +449,38 @@ export function createHost(editorCanvas) {
     let inEditor = !isPlayerOnly;
     let isFullscreenState = isFullscreenInit;
     let applyingPopstate = false;
-    let lastRoutedHash = location.hash;
 
+    /**
+     * `WildcardRouter.generateURL` + the `history.pushState` in
+     * `tw-state-manager-hoc.jsx:384-399`: the pathname carries the project id and
+     * mode, `location.search` is preserved verbatim, and the hash is only kept for
+     * the url-parameter documentation links.
+     */
     const buildRouteUrl = ({pid, isPlayer, isFullscreen}) => {
-        const cleanId = pid && pid !== '0' ? pid : null;
-        const hashQueryIndex = location.hash.indexOf('?');
-        const hashQuery = hashQueryIndex >= 0 ? location.hash.slice(hashQueryIndex) : '';
-        const hasPlayerQuery = truthyParam('player');
-        let nextHash = '';
-        if (isFullscreen) {
-            nextHash = cleanId ? `#${cleanId}/fullscreen` : '#fullscreen';
-        } else if (isPlayer) {
-            if (cleanId) {
-                nextHash = hasPlayerQuery ? `#${cleanId}` : `#player/${cleanId}`;
-            } else {
-                nextHash = hasPlayerQuery ? '' : '#player';
-            }
-        } else if (cleanId) {
-            nextHash = hasPlayerQuery ? `#${cleanId}/editor` : `#${cleanId}`;
+        const path = generateRoutePath({
+            projectId: pid && pid !== '0' ? pid : null,
+            playerOnly: isPlayer,
+            fullscreen: isFullscreen,
+        });
+        const canonical = canonicalProjectUrl({projectId: pid, origin: location.origin});
+        const link = document.querySelector('link[rel=canonical]');
+        if (link) {
+            link.href = canonical;
         } else {
-            nextHash = hasPlayerQuery ? '#editor' : '';
+            const element = document.createElement('link');
+            element.rel = 'canonical';
+            element.href = canonical;
+            document.head.append(element);
         }
-        if (hashQuery) {
-            nextHash = `${nextHash || '#'}${hashQuery}`;
-        }
-        return `${location.pathname}${location.search}${nextHash}`;
+        return `${path}${location.search}`;
     };
 
+    /**
+     * Pushes the current mode into `history` like upstream, which runs on every
+     * project-id / player-only / fullscreen change. Embedded documents have
+     * `routingStyle="none"` and never rewrite their URL
+     * (scratch-gui `playground/embed.jsx:66`).
+     */
     const syncHistoryUrl = () => {
         if (isEmbedded || isPixelTest || applyingPopstate || typeof history?.pushState !== 'function') return;
         const nextUrl = buildRouteUrl({
@@ -472,7 +496,6 @@ export function createHost(editorCanvas) {
                     '',
                     nextUrl,
                 );
-                lastRoutedHash = location.hash;
             } catch {
                 // Ignore history restrictions in opaque/sandboxed origins.
             }
@@ -1357,6 +1380,37 @@ export function createHost(editorCanvas) {
         get playerOnly() {
             return playerOnly;
         },
+        /**
+         * `tw-state-manager-hoc.jsx:401-481`: whenever a runtime setting changes,
+         * mirror it into `location.search` with `history.replaceState` so the URL
+         * stays shareable. Shared by every mode, like upstream.
+         */
+        syncUrlParams() {
+            if (isPixelTest || applyingPopstate || typeof history?.replaceState !== 'function') return;
+            const runtime = vm.runtime;
+            const ro = runtime.runtimeOptions || {};
+            const co = runtime.compilerOptions || {};
+            const width = runtime.stageWidth || 480;
+            const height = runtime.stageHeight || 360;
+            const next = runtimeSearchParams({
+                params: new URLSearchParams(location.search),
+                customStageSize: width === 480 && height === 360 ? null : {width, height},
+                framerate: runtime.frameLoop?.framerate ?? 30,
+                interpolation: Boolean(runtime.interpolationEnabled),
+                turbo: Boolean(runtime.turboMode),
+                highQualityPen: Boolean(renderer.useHighQualityRender),
+                compilerOptions: co,
+                runtimeOptions: ro,
+                isPlayerOnly: playerOnly,
+            });
+            const search = searchParamsToString(next);
+            if (location.search === search) return;
+            try {
+                history.replaceState(history.state, '', `${location.pathname}${search}${location.hash}`);
+            } catch {
+                // Ignore restricted history APIs (e.g. sandboxed iframes).
+            }
+        },
         setCloudEnabled(enabled, opts) {
             editor.setCloudEnabled(enabled, opts);
         },
@@ -1479,7 +1533,6 @@ export function createHost(editorCanvas) {
 
             const applyBrowserRoute = () => {
                 if (isEmbedded || isPixelTest) return;
-                lastRoutedHash = location.hash;
                 const route = parseRouteFromLocation();
                 applyingPopstate = true;
                 try {
@@ -1511,11 +1564,27 @@ export function createHost(editorCanvas) {
                 }
             };
 
+            // `WildcardRouter.onhashchange` (tw-state-manager-hoc.jsx:160-172): a legacy
+            // `#<id>` URL loads that project and is then rewritten to the wildcard path with
+            // `history.replaceState`, so the address bar stops showing the hash.
+            if (!isEmbedded && !isPixelTest) {
+                const canonical = canonicalizeHashRoute({
+                    pathname: location.pathname,
+                    search: location.search,
+                    hash: location.hash,
+                    protocol: location.protocol,
+                });
+                if (canonical !== null) {
+                    try {
+                        history.replaceState(history.state, '', canonical);
+                    } catch {
+                        // Ignore restricted history APIs (e.g. sandboxed iframes).
+                    }
+                }
+            }
+
             window.addEventListener('popstate', applyBrowserRoute);
-            window.addEventListener('hashchange', () => {
-                if (location.hash === lastRoutedHash) return;
-                applyBrowserRoute();
-            });
+            window.addEventListener('hashchange', applyBrowserRoute);
             return initial;
         },
     };
