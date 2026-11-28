@@ -268,17 +268,37 @@ try {
      * left of the 480px column so nested scroll areas (the description box) do not
      * swallow the scroll, then return the element's on-screen rect.
      */
+    // egui animates wheel scrolling, so a rect read right after `mouse.wheel` is still
+    // moving and a click at its centre misses small targets. Wait until two reads agree.
+    const settleRect = async getRect => {
+        let previous = await getRect();
+        for (let attempt = 0; attempt < 25; attempt++) {
+            await page.waitForTimeout(120);
+            const next = await getRect();
+            const moved = Math.abs(next[0] - previous[0]) + Math.abs(next[1] - previous[1]);
+            if (moved < 0.5) return next;
+            previous = next;
+        }
+        return previous;
+    };
+
     const scrollToRect = async getRect => {
         let rect = await getRect();
         for (let attempt = 0; attempt < 30; attempt++) {
             const centerY = rect[1] + rect[3] / 2;
-            if (centerY > 100 && centerY < 680) return rect;
+            if (centerY > 100 && centerY < 680) return settleRect(getRect);
             await page.mouse.move(100, 600);
             await page.mouse.wheel(0, centerY >= 680 ? 400 : -400);
-            await page.waitForTimeout(250);
-            rect = await getRect();
+            rect = await settleRect(getRect);
         }
         throw new Error(`could not scroll into view: ${JSON.stringify(rect)}`);
+    };
+
+    /** Scrolls `getRect` into view and clicks its centre. */
+    const clickRect = async getRect => {
+        const rect = await scrollToRect(getRect);
+        await page.mouse.click(rect[0] + rect[2] / 2, rect[1] + rect[3] / 2);
+        return rect;
     };
 
     // =================================================================================
@@ -348,11 +368,7 @@ try {
         {painted: painted.filter(t => /featured/i.test(t))},
         'featured-projects.jsx:52-70 (tw.viewFeaturedProjects)',
     );
-    const openerRect = await scrollToRect(async () => (await probeNow()).featured);
-    await page.mouse.click(
-        openerRect[0] + openerRect[2] / 2,
-        openerRect[1] + openerRect[3] / 2,
-    );
+    await clickRect(async () => (await probeNow()).featured);
     try {
         await page.waitForFunction(() => {
             const data = JSON.parse(window.__rustwarpProjectPage());
@@ -425,14 +441,18 @@ try {
     const mention = probe.links.find(entry => entry.url.endsWith('/users/griffpatch/'));
     check('@mention link rect is inside the description box', Boolean(mention), {links: probe.links});
     if (mention) {
-        const [rx, ry, rw, rh] = await scrollToRect(async () => {
+        const mentionRect = async () => {
             const links = (await probeNow()).links;
             const found = links.find(entry => entry.url.endsWith('/users/griffpatch/'));
             return found ? found.rect : mention.rect;
-        });
-        await page.mouse.click(rx + rw / 2, ry + rh / 2);
-        await page.waitForTimeout(800);
-        const urls = await openedUrls();
+        };
+        let urls = [];
+        for (let attempt = 0; attempt < 3; attempt++) {
+            await clickRect(mentionRect);
+            await page.waitForTimeout(500);
+            urls = await openedUrls();
+            if (urls.includes('https://scratch.mit.edu/users/griffpatch/')) break;
+        }
         check(
             '@mention opens https://scratch.mit.edu/users/<name>/',
             urls.includes('https://scratch.mit.edu/users/griffpatch/'),
@@ -445,11 +465,10 @@ try {
     // 3. Clicking a card loads that project (featured-projects.jsx:43-45 -> setProjectId)
     // =================================================================================
     const before = await page.evaluate(() => location.hash);
-    const card = await scrollToRect(async () => {
+    const card = await clickRect(async () => {
         const live = (await probeNow()).cards;
         return live.length > 1 ? live[1].rect : cards[1].rect;
     });
-    await page.mouse.click(card[0] + card[2] / 2, card[1] + card[3] / 2);
     await page.waitForFunction(
         previous => location.hash !== previous || window.vm?.runtime?.projectId === '7001',
         before,
@@ -466,18 +485,27 @@ try {
     // =================================================================================
     // 4. Project input: paste a URL and press Enter -> navigates
     // =================================================================================
-    await page.mouse.move(stageFrame[0] + 20, stageFrame[1] + 20);
-    const inputRect = await scrollToRect(async () => (await probeNow()).projectInput);
-    await page.mouse.click(inputRect[0] + inputRect[2] / 2, inputRect[1] + inputRect[3] / 2);
-    await page.keyboard.press('ControlOrMeta+A');
-    await page.keyboard.type('https://scratch.mit.edu/projects/123456789/');
-    await page.keyboard.press('Enter');
-    await page.waitForFunction(
-        () => location.hash.includes('123456789') ||
-            window.vm?.runtime?.projectId === '123456789',
-        null,
-        {timeout: TIMEOUT},
-    );
+    let typedLoaded = false;
+    for (let attempt = 0; attempt < 3 && !typedLoaded; attempt++) {
+        await clickRect(async () => (await probeNow()).projectInput);
+        await page.waitForTimeout(250);
+        await page.keyboard.press('ControlOrMeta+A');
+        await page.keyboard.type('https://scratch.mit.edu/projects/123456789/');
+        await page.keyboard.press('Enter');
+        try {
+            await page.waitForFunction(() => location.hash.includes('123456789'), null, {timeout: 20000});
+            typedLoaded = true;
+        } catch {
+            // The click may have landed before the input took focus; try again.
+        }
+    }
+    if (!typedLoaded) {
+        const diagnostic = await page.evaluate(() => ({
+            hash: location.hash,
+            probe: window.__rustwarpProjectPage?.() ?? null,
+        })).catch(reason => ({evaluateFailed: String(reason)}));
+        console.error('project input diagnostic: ' + JSON.stringify(diagnostic));
+    }
     check(
         'typing a Scratch URL + Enter loads that project',
         (await page.evaluate(() => location.hash)).includes('123456789'),
