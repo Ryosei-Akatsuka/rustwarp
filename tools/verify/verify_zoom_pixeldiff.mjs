@@ -186,41 +186,42 @@ const FREEZE_STYLE = `
 const DIFF_CHANNEL_THRESHOLD = 16; // > 16/255 per channel (matches tools/pixeldiff/diff.mjs:47)
 const MAX_ZOOM_SWEEP_FRAME_MS = 2500; // Software SwiftShader hang guard
 
-// Strict visual parity target for workspace `>16/255` diff percentage.
-// "MATCH" / "OK" wording is reserved strictly for cases at or below this target;
-// cases above this target are NEVER called a parity "PASS" even when within their ratchet cap.
+// Interim target for workspace `>16/255` diff percentage. Cases at or below it are reported as
+// `BELOW_TARGET` with their measured diff. Nothing is labeled "PASS" / "MATCH" / "OK": parity
+// means ~0% outside the structural regions listed in docs/pixel-parity.md, not <= 2.0%.
 const PARITY_TARGET_WORKSPACE_DIFF_PCT = 2.0;
 
 // Ratchet-down upper-bound ceilings for workspace `>16/255` diff percentage per matrix case.
-// Verify run 46135428741 measured all 20 cases with the fixture watermark ready.
-// Each ceiling adds 0.25 percentage points to its measurement and rounds up to 0.01.
+// Verify run 46137701114 (PR #46 merged onto #45, fixture watermark ready) measured all 20 cases.
+// Each ceiling adds 0.25 percentage points to its measurement and rounds up to 0.01, and never
+// rises above the previous ceiling.
 //
 // RATCHET POLICY: Every Pixel Parity PR MUST ratchet these numbers downward after measuring
 // its new CI diff. Passing a ratchet cap means "no regression above the current ceiling",
 // NOT "UI parity achieved".
 const RATCHET_MAX_WORKSPACE_DIFF_PCT = {
-    light_en_zmin: 2.34,
-    light_ja_zmin: 2.42,
-    dark_en_zmin: 2.22,
-    dark_ja_zmin: 2.29,
+    light_en_zmin: 2.24,
+    light_ja_zmin: 2.33,
+    dark_en_zmin: 2.13,
+    dark_ja_zmin: 2.21,
 
-    light_en_zdefault: 3.87,
-    dark_en_zdefault: 3.88,
-    light_ja_zdefault: 4.17,
-    dark_ja_zdefault: 3.92,
+    light_en_zdefault: 3.86,
+    dark_en_zdefault: 3.87,
+    light_ja_zdefault: 4.16,
+    dark_ja_zdefault: 3.91,
 
-    'light_en_z1.0': 4.41,
-    'light_ja_z1.0': 4.67,
-    'dark_en_z1.0': 5.11,
-    'dark_ja_z1.0': 5.52,
+    'light_en_z1.0': 1.95,
+    'light_ja_z1.0': 1.58,
+    'dark_en_z1.0': 2.65,
+    'dark_ja_z1.0': 2.47,
 
-    'light_en_z2.0': 3.22,
+    'light_en_z2.0': 3.19,
     'light_ja_z2.0': 3.14,
     'dark_en_z2.0': 3.31,
     'dark_ja_z2.0': 3.34,
 
-    light_en_zmax: 1.02,
-    light_ja_zmax: 0.79,
+    light_en_zmax: 1.00,
+    light_ja_zmax: 0.78,
     dark_en_zmax: 1.18,
     dark_ja_zmax: 1.03,
 };
@@ -243,7 +244,7 @@ function evaluateRatchetCeiling(caseId, workspaceDiffPct) {
     if (!withinCeiling) {
         status = 'REGRESSED';
     } else if (withinParityTarget) {
-        status = 'MATCH';
+        status = 'BELOW_TARGET';
     } else {
         status = 'WITHIN_CAP';
     }
@@ -1739,7 +1740,7 @@ function renderMarkdownSummary(report, mdPath) {
         `- **Average Workspace Diff (>16/255):** ${fmt(report.summary.avgWorkspaceDiffAbove16Pct, '%')}`,
         `- **Max Workspace Diff (>16/255):** ${fmt(report.summary.maxWorkspaceDiffAbove16Pct, '%')} (${report.summary.worstCaseId ?? 'n/a'})`,
         `- **Ratchet Ceilings (regression gate only, not parity):** ${ratchetWithinCap}/${ratchetChecked} within cap (${ratchetViolationsCount} regressed)`,
-        `- **Strict Parity Target (<=${parityTargetPct.toFixed(1)}% workspace >16/255):** ${parityMatched}/${ratchetChecked} MATCH`,
+        `- **Strict Parity Target (<=${parityTargetPct.toFixed(1)}% workspace >16/255):** ${parityMatched}/${ratchetChecked} at or below target (measured diff, not parity)`,
         `- **Defect Sanity Guards (non-parity):** ${report.summary.p0ChecksPassed}/${report.summary.p0ChecksTotal} clear`,
         `- **Runtime Errors / Panics:** consoleErrors=${report.summary.totalConsoleErrors}, pageErrors=${report.summary.totalPageErrors}, panics=${report.summary.totalPanics}`,
         '',
@@ -1857,8 +1858,8 @@ function runSelfTest() {
     const withinCapText = `workspace>16=${withinCapPct.toFixed(2)}% (cap<=${lightCap.toFixed(2)}%)`;
     const regressedText = `workspace>16=${regressedPct.toFixed(2)}% (cap<=${darkCap.toFixed(2)}%)`;
     const rMatch = evaluateRatchetCeiling(lightCase, 1.25);
-    if (!rMatch || !rMatch.withinCeiling || !rMatch.withinParityTarget || rMatch.status !== 'MATCH') {
-        throw new Error(`Expected MATCH below parity target, got ${JSON.stringify(rMatch)}`);
+    if (!rMatch || !rMatch.withinCeiling || !rMatch.withinParityTarget || rMatch.status !== 'BELOW_TARGET') {
+        throw new Error(`Expected BELOW_TARGET below parity target, got ${JSON.stringify(rMatch)}`);
     }
     const rWithinCap = evaluateRatchetCeiling(lightCase, withinCapPct);
     if (!rWithinCap || !rWithinCap.withinCeiling || rWithinCap.withinParityTarget || rWithinCap.status !== 'WITHIN_CAP') {
