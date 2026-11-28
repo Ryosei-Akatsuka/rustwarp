@@ -15,6 +15,7 @@
 //! Runtime commands are documented in docs/bridge.md.
 
 mod assets;
+mod browser_icon;
 mod dropdown;
 mod file_load;
 mod label_text;
@@ -1766,6 +1767,15 @@ fn draw_community(
         Stroke::new(1.0, theme.ui_black_transparent),
         StrokeKind::Outside,
     );
+    // 参照実装の `.community-button` ラベルだけは、ワークスペースのズームが 2.0 以上に
+    // なると LCD サブピクセル被覆を失ってグレースケールになる（同じ撮影の
+    // `light_en_z2.0` / `dark_ja_z2.0` で、このボタンのグリフ端は G==B になり、他の
+    // メニューバーラベルは色フリンジが残る。インク量は 407→343 に落ちる）。
+    // `rw_theme::text::lcd_text_enabled` がその閾値（ズーム < 2.0）を持つ。
+    let label_surface = rw_theme::text::lcd_text_enabled(ui.ctx())
+        .then_some(bar_surface(theme))
+        .flatten()
+        .map(|bar| label_text::Surface::new(theme.menu_bar_foreground, bar, rect));
     if rtl {
         Icon::Community.paint(
             ui,
@@ -1788,9 +1798,7 @@ fn draw_community(
             label,
             bar_font(),
             theme.menu_bar_foreground,
-            bar_surface(theme).map(|bar| {
-                label_text::Surface::new(theme.menu_bar_foreground, bar, rect)
-            }),
+            label_surface,
         );
     } else {
         Icon::Community.paint(
@@ -1814,9 +1822,7 @@ fn draw_community(
             label,
             bar_font(),
             theme.menu_bar_foreground,
-            bar_surface(theme).map(|bar| {
-                label_text::Surface::new(theme.menu_bar_foreground, bar, rect)
-            }),
+            label_surface,
         );
     }
     let response = ui.interact(
