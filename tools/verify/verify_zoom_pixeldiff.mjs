@@ -283,7 +283,7 @@ function formatWorkspaceDiffWithCap(workspaceDiffPct, ratchet) {
 // Per-(case, region) ratchet ceilings & structural allow-list
 //
 // Ceilings live in tools/verify/zoom_pixeldiff_ceilings.json (see docs/pixel-parity.md
-// "Region ratchet ceilings"). Each entry records the measured percentage from the run that
+// "Region goal and ratchet ceilings"). Each entry records the measured percentage from the run that
 // initialised it plus its ceiling: `ceil(measured + 0.25 pt to 0.01)`, never above the previous
 // value. The legacy workspace ceilings in RATCHET_MAX_WORKSPACE_DIFF_PCT remain an upper bound
 // for the `workspace` region of every case, so initialising the table can only tighten them.
