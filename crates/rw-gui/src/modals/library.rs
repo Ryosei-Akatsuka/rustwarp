@@ -219,8 +219,10 @@ pub fn show(
                 super::paint_spinner(
                     ui.painter(),
                     grid_rect.center(),
-                    40.0,
-                    pal.ui_white_transparent,
+                    // scratch-gui components/library/library.jsx:354-359 and
+                    // components/spinner/spinner.css:10,43-50,86-90 (40px plus two 3px borders).
+                    46.0,
+                    pal.looks_transparent,
                     pal.looks_secondary,
                 );
             }
@@ -589,9 +591,9 @@ fn filter_bar(
         filter_changed = true;
         lib.scroll_to_top = true;
         lib.selected_tag = "all".to_string();
-        if lib.playing.is_some() {
-            lib.playing = None;
-            lib.playing_started_at = None;
+        // scratch-gui components/library/library.jsx:156-169 stops the preview
+        // before replacing the results. Cancel any pending hover load as well.
+        if lib.playing.is_some() || lib.last_hovered_sound.is_some() {
             *action = Some(Action::Stop);
         }
     }
