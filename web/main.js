@@ -855,7 +855,7 @@ async function main() {
         return;
     }
 
-    // Compile the Wasm stream while JavaScript initializes the VM/host.
+    // Consume the early Wasm compilation while JavaScript initializes the VM/host.
     const wasmReady = loadWasmStreaming();
     registerServiceWorker();
 
@@ -949,18 +949,17 @@ async function main() {
     await start(canvas.id);
     mark('ui-start-return');
     measure('wasm-start', 'ui-start', 'ui-start-return');
-    // Let eframe submit its first frame before costume fonts compete with it.
-    const paintFonts = new Promise(resolve => {
-        requestAnimationFrame(() => requestAnimationFrame(resolve));
-    }).then(async () => {
-        mark('paint-fonts-start');
-        await window.rustwarpExternalAssets?.preloadPaintFonts?.(wasmAssetsApi);
-        mark('paint-fonts-end');
-        measure('paint-font-preload', 'paint-fonts-start', 'paint-fonts-end');
-    });
+    mark('paint-fonts-start');
+    const paintFonts = window.rustwarpExternalAssets?.preloadPaintFonts?.(wasmAssetsApi);
     await (projectReady || loadInitialProject());
     if (profileStartup) {
-        await Promise.all([editorReady, paintFonts]);
+        await Promise.all([
+            editorReady,
+            Promise.resolve(paintFonts).then(() => {
+                mark('paint-fonts-end');
+                measure('paint-font-preload', 'paint-fonts-start', 'paint-fonts-end');
+            }),
+        ]);
         console.table(performance.getEntriesByType('measure')
             .filter(entry => entry.name.startsWith('rustwarp:'))
             .map(({name, startTime, duration}) => ({
