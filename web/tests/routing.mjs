@@ -307,33 +307,45 @@ function trackResponses(page, origin) {
 async function driveRoute(page, command, accept, timeout = 20_000) {
     const deadline = Date.now() + timeout;
     let state = null;
-    await page.evaluate(payload => {
+    // Sample immediately, after a microtask, and after the command settles: a push
+    // that is reverted by the UI (`tw.setInEditor` echo) shows up as an intermediate
+    // pathname, while a never-executed `syncHistoryUrl` shows nothing at all.
+    const trace = await page.evaluate(async payload => {
         window.__routingErrors = [];
-        const poll = window.rustwarpHost.poll;
-        window.rustwarpHost.poll = () => {
-            const result = poll();
-            for (const event of JSON.parse(result)) {
-                if (event.type === 'error') window.__routingErrors.push(event.message);
-            }
-            return result;
-        };
+        const snap = () => ({
+            pathname: location.pathname,
+            search: location.search,
+            hash: location.hash,
+            playerOnly: window.rustwarpHost?.playerOnly ?? null,
+            canonical: document.querySelector('link[rel=canonical]')?.getAttribute('href') ?? null,
+            historyLength: history.length,
+            historyState: history.state,
+            bodyBg: getComputedStyle(document.body).backgroundColor,
+            htmlStyleBg: document.documentElement.style.background,
+            errors: [...window.__routingErrors],
+        });
+        const before = snap();
         window.rustwarpHost.send(JSON.stringify(payload));
+        const immediate = snap();
+        await Promise.resolve();
+        const microtask = snap();
+        await new Promise(resolve => setTimeout(resolve, 150));
+        return {before, immediate, microtask, settled: snap()};
     }, command);
+    state = trace.settled;
     while (Date.now() < deadline) {
+        if (accept(state)) return Object.assign(state, {trace});
+        await page.waitForTimeout(50);
         state = await page.evaluate(() => ({
             pathname: location.pathname,
             search: location.search,
             hash: location.hash,
             playerOnly: window.rustwarpHost?.playerOnly ?? null,
-            // `buildRouteUrl` writes `link[rel=canonical]` from the live project id
-            // (scratch-gui tw-state-manager-hoc.jsx:227), so it doubles as a probe.
             canonical: document.querySelector('link[rel=canonical]')?.getAttribute('href') ?? null,
             errors: window.__routingErrors ?? [],
         }));
-        if (accept(state)) return state;
-        await page.waitForTimeout(50);
     }
-    throw new Error(`route did not update: ${JSON.stringify(state)}`);
+    throw new Error(`route did not update: ${JSON.stringify({state, trace})}`);
 }
 
 const ROUTES = [
