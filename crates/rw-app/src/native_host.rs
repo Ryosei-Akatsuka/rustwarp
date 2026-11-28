@@ -875,6 +875,11 @@ impl DesktopRuntimeState {
         let Some(session) = self.cloud.session.as_ref() else {
             return;
         };
+        // TurboWarp only queues create/rename/delete while the socket is closed; `set`
+        // messages are dropped (cloud-provider.js:172-178).
+        if method == "set" && !session.is_connected() {
+            return;
+        }
         let message = native_cloud::cloud_message(
             &method,
             &native_cloud::anonymize_username(&self.cloud.username),

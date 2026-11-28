@@ -110,6 +110,7 @@ pub enum CloudEvent {
 
 struct Shared {
     stop: AtomicBool,
+    connected: AtomicBool,
     outgoing: Mutex<VecDeque<String>>,
     events: Mutex<Vec<CloudEvent>>,
 }
@@ -136,6 +137,7 @@ impl CloudSession {
     pub fn start(host: &str, username: &str, project_id: &str) -> Self {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
+            connected: AtomicBool::new(false),
             outgoing: Mutex::new(VecDeque::new()),
             events: Mutex::new(Vec::new()),
         });
@@ -148,6 +150,11 @@ impl CloudSession {
             .spawn(move || worker(worker_shared, host, username, project_id))
             .ok();
         Self { shared, handle }
+    }
+
+    /// Whether the WebSocket handshake has completed and the socket is open.
+    pub fn is_connected(&self) -> bool {
+        self.shared.connected.load(Ordering::Relaxed)
     }
 
     /// Queue one newline-terminated JSON message.
@@ -201,6 +208,7 @@ fn worker(shared: Arc<Shared>, host: String, username: String, project_id: Strin
                     sleep_checked(&shared, Duration::from_millis(100));
                     continue;
                 }
+                shared.connected.store(true, Ordering::Relaxed);
                 shared.push_event(CloudEvent::Connected);
                 let mut last_send = Instant::now()
                     .checked_sub(SEND_INTERVAL)
@@ -208,6 +216,7 @@ fn worker(shared: Arc<Shared>, host: String, username: String, project_id: Strin
                 loop {
                     if shared.stop.load(Ordering::Relaxed) {
                         let _ = connection.close(None);
+                        shared.connected.store(false, Ordering::Relaxed);
                         return;
                     }
                     if last_send.elapsed() >= SEND_INTERVAL {
@@ -235,10 +244,12 @@ fn worker(shared: Arc<Shared>, host: String, username: String, project_id: Strin
                         Ok(Some(WsMessage::Close(code))) => {
                             match code {
                                 Some(4002) => {
+                                    shared.connected.store(false, Ordering::Relaxed);
                                     shared.push_event(CloudEvent::InvalidUsername);
                                     return;
                                 }
                                 Some(4003) | Some(4004) => {
+                                    shared.connected.store(false, Ordering::Relaxed);
                                     shared.push_event(CloudEvent::Stopped {
                                         code: code.unwrap_or(0),
                                     });
@@ -254,6 +265,7 @@ fn worker(shared: Arc<Shared>, host: String, username: String, project_id: Strin
                         Err(_) => break,
                     }
                 }
+                shared.connected.store(false, Ordering::Relaxed);
             }
             Err(err) => {
                 log::debug!("[native-cloud] connection to {host} failed: {err}");
