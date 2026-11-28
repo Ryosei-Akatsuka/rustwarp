@@ -269,7 +269,7 @@ impl Addons {
             data.insert_temp(egui::Id::unique("rw-addon-block-count"), self.block_count())
         });
         #[cfg(not(target_arch = "wasm32"))]
-        let wants_input = ctx.egui_wants_keyboard_input();
+        let wants_input = ctx.text_edit_focused();
         #[cfg(not(target_arch = "wasm32"))]
         if !wants_input
             && self.active.enabled("pause")

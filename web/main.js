@@ -21,6 +21,115 @@ function enableCanvasAlpha(canvas) {
     };
 }
 
+function installKeyboardGuards(canvas, isAddonsPage) {
+    let findBarEnabled = true;
+    const syncFindBarFromStorage = () => {
+        if (isAddonsPage) {
+            findBarEnabled = true;
+            return;
+        }
+        try {
+            const raw = localStorage.getItem('tw:addons');
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed['find-bar'] === 'object' && parsed['find-bar'] !== null) {
+                    if (typeof parsed['find-bar'].enabled === 'boolean') {
+                        findBarEnabled = parsed['find-bar'].enabled;
+                        return;
+                    }
+                }
+            }
+        } catch {
+            // Fall back to TurboWarp default (find-bar is enabledByDefault).
+        }
+        findBarEnabled = true;
+    };
+    syncFindBarFromStorage();
+    window.addEventListener('rustwarp:addon-settings', event => {
+        try {
+            const detail = typeof event.detail === 'string' ? JSON.parse(event.detail) : event.detail;
+            if (detail && typeof detail['find-bar'] === 'object' && detail['find-bar'] !== null) {
+                if (typeof detail['find-bar'].enabled === 'boolean') {
+                    findBarEnabled = detail['find-bar'].enabled;
+                }
+            }
+        } catch {
+            // ignore
+        }
+    });
+    window.addEventListener('storage', event => {
+        if (event.key === 'tw:addons') syncFindBarFromStorage();
+    });
+
+    const isEframeTextAgent = el =>
+        Boolean(el && el.tagName === 'INPUT' && el.previousElementSibling === canvas && el.style.pointerEvents === 'none');
+    const isRealDomInput = el => {
+        if (!el || el === document.body || el === document.documentElement || el === canvas) return false;
+        if (isEframeTextAgent(el)) return false;
+        return el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable;
+    };
+
+    document.addEventListener('keydown', event => {
+        const active = document.activeElement;
+        if (isRealDomInput(active)) return;
+
+        const mod = event.ctrlKey || event.metaKey;
+        const key = (event.key || '').toLowerCase();
+        const bodyOrCanvas = !active
+            || active === document.body
+            || active === document.documentElement
+            || active === canvas;
+
+        const forwardToCanvas = () => {
+            if (active === document.body || active === document.documentElement || !active) {
+                canvas.focus({preventScroll: true});
+                if (event.target !== canvas) {
+                    // eframe attaches keydown directly to #rustwarp-canvas, so a keydown
+                    // targeting document.body never reaches canvas unless forwarded.
+                    canvas.dispatchEvent(new KeyboardEvent('keydown', {
+                        key: event.key,
+                        code: event.code,
+                        keyCode: event.keyCode,
+                        which: event.which,
+                        ctrlKey: event.ctrlKey,
+                        metaKey: event.metaKey,
+                        shiftKey: event.shiftKey,
+                        altKey: event.altKey,
+                        repeat: event.repeat,
+                        bubbles: false,
+                        cancelable: true,
+                    }));
+                }
+            }
+        };
+
+        if (mod && !event.altKey) {
+            const isFind = key === 'f' && !event.shiftKey && (isAddonsPage || findBarEnabled);
+            const isSaveOrOpen = !isAddonsPage && !event.shiftKey && (key === 's' || key === 'o');
+            if (isSaveOrOpen || isFind) {
+                event.preventDefault();
+                forwardToCanvas();
+                return;
+            }
+            if ((bodyOrCanvas || isEframeTextAgent(active)) && (key === 'z' || key === 'y' || key === 'a' || key === 'g')) {
+                event.preventDefault();
+                forwardToCanvas();
+                return;
+            }
+            if (bodyOrCanvas && !isAddonsPage && (key === 'arrowleft' || key === 'arrowright' || key === ' ')) {
+                event.preventDefault();
+                forwardToCanvas();
+                return;
+            }
+        }
+
+        if (!mod && !event.altKey && (bodyOrCanvas || isEframeTextAgent(active)) && (event.key === 'Delete' || (bodyOrCanvas && event.key === 'Backspace'))) {
+            event.preventDefault();
+            forwardToCanvas();
+        }
+    }, {capture: true});
+}
+
 async function main() {
     const stylesheet = document.createElement('style');
     stylesheet.textContent = css;
@@ -30,6 +139,8 @@ async function main() {
     const wasmReady = init({module_or_path: wasm});
 
     const canvas = document.getElementById('rustwarp-canvas');
+    const isAddonsPage = location.pathname.endsWith('/addons.html');
+    installKeyboardGuards(canvas, isAddonsPage);
     canvas.addEventListener('webglcontextlost', event => {
         event.preventDefault();
         console.warn('[RustWarp] UI WebGL context lost');
@@ -38,7 +149,7 @@ async function main() {
         console.info('[RustWarp] UI WebGL context restored');
         window.rustwarpHost?.notify?.();
     }, false);
-    if (location.pathname.endsWith('/addons.html')) {
+    if (isAddonsPage) {
         document.title = 'Addon Settings - TurboWarp';
         await wasmReady;
         await start_addons(canvas.id);

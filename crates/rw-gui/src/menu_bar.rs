@@ -218,12 +218,18 @@ fn show_mode(
     theme.paint_menu_bar(ui.painter(), bar_rect);
 
     // menu-bar.jsx の handleKeyPress と同じ（Cmd+S / Ctrl+S, Cmd+O / Ctrl+O）。
-    if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::S)) {
+    let (save_key, open_key) = ctx.input_mut(|input| {
+        (
+            input.consume_key(egui::Modifiers::COMMAND, egui::Key::S),
+            input.consume_key(egui::Modifiers::COMMAND, egui::Key::O),
+        )
+    });
+    if save_key {
         ms.close();
         state.modals.show_standard_alert("saving");
         rt.send(Command::SaveProject);
     }
-    if ctx.input(|input| input.modifiers.command && input.key_pressed(egui::Key::O)) {
+    if open_key {
         ms.close();
         file_load::pick_and_load(rt);
     }

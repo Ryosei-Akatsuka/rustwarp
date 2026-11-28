@@ -1817,78 +1817,77 @@ impl Editor {
     }
 
     pub(crate) fn keys(&mut self, ui: &mut Ui, visible: Rect) {
-        use egui::Key;
-        if ui.memory(|memory| memory.focused().is_some()) || self.text.is_some() {
+        use egui::{Key, Modifiers};
+        if ui.ctx().text_edit_focused() || self.text.is_some() {
             return;
         }
         let mut action = None;
         let mut delta = Vec2::ZERO;
         ui.input_mut(|input| {
-            let m = input.modifiers;
-            if m.command {
-                for (key, mapped) in [
-                    (Key::Z, if m.shift { Action::Redo } else { Action::Undo }),
-                    (Key::Y, Action::Redo),
-                    (Key::C, Action::Copy),
-                    (Key::V, Action::Paste),
-                    (
-                        Key::G,
-                        if m.shift {
-                            Action::Ungroup
-                        } else {
-                            Action::Group
-                        },
-                    ),
-                ] {
-                    if input.consume_key(m, key) {
-                        action = Some(mapped);
-                    }
+            let cmd = Modifiers::COMMAND;
+            let cmd_shift = Modifiers::COMMAND | Modifiers::SHIFT;
+            if input.consume_key(cmd_shift, Key::Z) || input.consume_key(cmd, Key::Y) {
+                action = Some(Action::Redo);
+            } else if input.consume_key(cmd, Key::Z) {
+                action = Some(Action::Undo);
+            }
+            if input.consume_key(cmd, Key::C) {
+                action = Some(Action::Copy);
+            }
+            if input.consume_key(cmd, Key::V) {
+                action = Some(Action::Paste);
+            }
+            if input.consume_key(cmd_shift, Key::G) {
+                action = Some(Action::Ungroup);
+            } else if input.consume_key(cmd, Key::G) {
+                action = Some(Action::Group);
+            }
+            if input.consume_key(cmd, Key::A) {
+                if self.mode != Mode::Reshape {
+                    self.set_mode(Mode::Select);
                 }
-                if input.consume_key(m, Key::A) {
-                    if self.mode != Mode::Reshape {
-                        self.set_mode(Mode::Select);
-                    }
-                    self.select_all();
+                self.select_all();
+            }
+            if input.consume_key(cmd, Key::X) {
+                self.action(Action::Copy);
+                action = Some(Action::Delete);
+            }
+            if input.consume_key(Modifiers::NONE, Key::Escape) {
+                self.cancel();
+            }
+            if input.consume_key(Modifiers::NONE, Key::Delete)
+                || input.consume_key(Modifiers::NONE, Key::Backspace)
+            {
+                action = Some(Action::Delete);
+            }
+            for (key, mode) in [
+                (Key::S, Mode::Select),
+                (Key::A, Mode::Reshape),
+                (Key::B, Mode::Brush),
+                (Key::E, Mode::Eraser),
+                (Key::F, Mode::Fill),
+                (Key::T, Mode::Text),
+                (Key::L, Mode::Line),
+                (Key::C, Mode::Oval),
+                (Key::R, Mode::Rectangle),
+            ] {
+                if (mode != Mode::Reshape || !self.document.is_bitmap())
+                    && (input.consume_key(Modifiers::NONE, key)
+                        || input.consume_key(Modifiers::SHIFT, key))
+                {
+                    self.set_mode(mode);
                 }
-                if input.consume_key(m, Key::X) {
-                    self.action(Action::Copy);
-                    action = Some(Action::Delete);
-                }
-            } else {
-                if input.consume_key(m, Key::Escape) {
-                    self.cancel();
-                }
-                if input.consume_key(m, Key::Delete) || input.consume_key(m, Key::Backspace) {
-                    action = Some(Action::Delete);
-                }
-                if !m.alt && !m.ctrl && !m.mac_cmd {
-                    for (key, mode) in [
-                        (Key::S, Mode::Select),
-                        (Key::A, Mode::Reshape),
-                        (Key::B, Mode::Brush),
-                        (Key::E, Mode::Eraser),
-                        (Key::F, Mode::Fill),
-                        (Key::T, Mode::Text),
-                        (Key::L, Mode::Line),
-                        (Key::C, Mode::Oval),
-                        (Key::R, Mode::Rectangle),
-                    ] {
-                        if (mode != Mode::Reshape || !self.document.is_bitmap())
-                            && input.consume_key(m, key)
-                        {
-                            self.set_mode(mode);
-                        }
-                    }
-                }
-                for (key, direction) in [
-                    (Key::ArrowUp, Vec2::new(0.0, -1.0)),
-                    (Key::ArrowDown, Vec2::new(0.0, 1.0)),
-                    (Key::ArrowLeft, Vec2::new(-1.0, 0.0)),
-                    (Key::ArrowRight, Vec2::new(1.0, 0.0)),
-                ] {
-                    if input.consume_key(m, key) {
-                        delta += direction * if m.shift { 15.0 } else { 1.0 } / self.view.zoom;
-                    }
+            }
+            for (key, direction) in [
+                (Key::ArrowUp, Vec2::new(0.0, -1.0)),
+                (Key::ArrowDown, Vec2::new(0.0, 1.0)),
+                (Key::ArrowLeft, Vec2::new(-1.0, 0.0)),
+                (Key::ArrowRight, Vec2::new(1.0, 0.0)),
+            ] {
+                if input.consume_key(Modifiers::SHIFT, key) {
+                    delta += direction * 15.0 / self.view.zoom;
+                } else if input.consume_key(Modifiers::NONE, key) {
+                    delta += direction / self.view.zoom;
                 }
             }
         });

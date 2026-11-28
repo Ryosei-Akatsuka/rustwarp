@@ -1129,47 +1129,44 @@ impl Editor {
             || state.modals.blocks_input()
             || self.name_input_focused(ui)
             || self.name_input_active
-            || ui.ctx().memory(|m| m.focused().is_some())
-            || ui.ctx().egui_wants_keyboard_input()
+            || ui.ctx().text_edit_focused()
         {
             return None;
         }
-        let modifiers = ui.input(|i| i.modifiers);
-        let command = modifiers.command || modifiers.ctrl;
-        let shift = modifiers.shift;
-        let mut action = None;
+        use egui::{Key, Modifiers};
+        let cmd = Modifiers::COMMAND;
+        let cmd_shift = cmd | Modifiers::SHIFT;
+        let playing = self.playhead.is_some() || self.player.is_playing();
+        let has_redo = !self.redo_stack.is_empty();
+        let has_undo = !self.undo_stack.is_empty();
 
-        if ui.input(|i| i.key_pressed(egui::Key::Space)) {
-            action = Some(if self.playhead.is_some() || self.player.is_playing() {
-                Action::Stop
+        ui.input_mut(|input| {
+            if input.consume_key(cmd_shift, Key::Z) || input.consume_key(cmd, Key::Y) {
+                has_redo.then_some(Action::Redo)
+            } else if input.consume_key(cmd, Key::Z) {
+                has_undo.then_some(Action::Undo)
+            } else if input.consume_key(cmd, Key::C) {
+                Some(Action::Copy)
+            } else if input.consume_key(cmd, Key::V) {
+                Some(Action::Paste)
+            } else if input.consume_key(cmd, Key::A) {
+                Some(Action::SelectAll)
+            } else if input.consume_key(Modifiers::SHIFT, Key::Delete)
+                || input.consume_key(Modifiers::SHIFT, Key::Backspace)
+            {
+                Some(Action::DeleteInverse)
+            } else if input.consume_key(Modifiers::NONE, Key::Delete)
+                || input.consume_key(Modifiers::NONE, Key::Backspace)
+            {
+                Some(Action::Delete)
+            } else if input.consume_key(Modifiers::NONE, Key::Space) {
+                Some(if playing { Action::Stop } else { Action::Play })
+            } else if input.consume_key(Modifiers::NONE, Key::Escape) {
+                Some(Action::ClearSelection)
             } else {
-                Action::Play
-            });
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::Delete) || i.key_pressed(egui::Key::Backspace)) {
-            action = Some(if shift { Action::DeleteInverse } else { Action::Delete });
-        }
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            action = Some(Action::ClearSelection);
-        }
-        if command {
-            if shift && ui.input(|i| i.key_pressed(egui::Key::Z)) {
-                if !self.redo_stack.is_empty() {
-                    action = Some(Action::Redo);
-                }
-            } else if ui.input(|i| i.key_pressed(egui::Key::Z)) {
-                if !self.undo_stack.is_empty() {
-                    action = Some(Action::Undo);
-                }
-            } else if ui.input(|i| i.key_pressed(egui::Key::C)) {
-                action = Some(Action::Copy);
-            } else if ui.input(|i| i.key_pressed(egui::Key::V)) {
-                action = Some(Action::Paste);
-            } else if ui.input(|i| i.key_pressed(egui::Key::A)) {
-                action = Some(Action::SelectAll);
+                None
             }
-        }
-        action
+        })
     }
 
     fn handle_pointer(&mut self, ui: &mut egui::Ui, layout: &Layout, alerts: &[Rect]) {

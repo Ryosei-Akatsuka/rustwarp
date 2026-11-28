@@ -450,7 +450,11 @@ impl Editor {
             self.press = None;
         }
         if self.drag.is_none()
-            && (response.has_focus() || (inside && ui.memory(|memory| memory.focused().is_none())))
+            && !state.fullscreen
+            && !state.modals.blocks_input()
+            && self.field.is_none()
+            && self.dialog.is_none()
+            && !ui.ctx().text_edit_focused()
         {
             self.shortcuts(ui, rt);
         }
@@ -601,6 +605,7 @@ impl Editor {
                 .unwrap_or_else(|| field.arg.default_value());
             self.field = Some(FieldEdit {
                 search: String::new(),
+                highlighted: None,
                 block: block.id.clone(),
                 from_flyout,
                 field: field.clone(),
