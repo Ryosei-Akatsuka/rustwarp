@@ -138,8 +138,24 @@ impl Namespace {
     }
 
     /// Translation in this locale, falling back to English.
+    #[allow(dead_code)]
     pub(crate) fn message(&self, locale_index: usize, id: &str) -> Option<&'static str> {
+        self.message_with_fallback(locale_index, None, id)
+    }
+
+    /// Translation in this locale, optionally trying a regional parent locale before English.
+    pub(crate) fn message_with_fallback(
+        &self,
+        locale_index: usize,
+        fallback_index: Option<usize>,
+        id: &str,
+    ) -> Option<&'static str> {
         if let Some(value) = self.translation(locale_index, id) {
+            return Some(value);
+        }
+        if let Some(parent) = fallback_index
+            && let Some(value) = self.translation(parent, id)
+        {
             return Some(value);
         }
         let key = self.key_index(id)?;

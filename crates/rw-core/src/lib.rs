@@ -157,6 +157,13 @@ pub enum Command {
     Raw { method: String, args_json: String },
 }
 
+/// Compiler error reported by scratch-vm's `COMPILE_ERROR` event.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompileError {
+    pub sprite: String,
+    pub error: String,
+}
+
 /// ランタイムから UI に届く通知。
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
@@ -165,10 +172,59 @@ pub enum Event {
     ProjectChanged,
     DismissPopups,
     CostumeFontsChanged { fonts: Vec<CostumeFont> },
-    ProjectMetadata { title: String, project_id: Option<String> },
+    ProjectMetadata {
+        title: String,
+        project_id: Option<String>,
+        #[serde(default)]
+        is_default: Option<bool>,
+    },
     UsernameChanged { username: String },
-    CloudVariablesChanged { enabled: bool },
+    OpenUsernameModal {
+        #[serde(default)]
+        must_change: bool,
+    },
+    CloudVariablesChanged {
+        enabled: bool,
+        #[serde(default)]
+        available: Option<bool>,
+    },
     DeletionChanged { kind: Option<String> },
+    SecurityManagerPrompt {
+        id: u64,
+        kind: SecurityPromptKind,
+        #[serde(default)]
+        url: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        unsandboxed: bool,
+        #[serde(default)]
+        can_change_unsandboxed: bool,
+    },
+    SecurityManagerClose { id: u64 },
+    UnknownPlatformPrompt {
+        id: u64,
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        url: Option<String>,
+    },
+    UnknownPlatformClose { id: u64 },
+    ProjectLoadStart {
+        #[serde(default)]
+        creating: bool,
+    },
+    ProjectLoadEnd,
+    ExtensionLoadError { message: String },
+    AssetProgress { loaded: usize, total: usize },
+    CompileError { sprite: String, error: String },
+    ClearCompileErrors,
+    FileSystemAccessChanged {
+        available: bool,
+        #[serde(default)]
+        handle_name: Option<String>,
+    },
+    WindowFullscreenChanged { fullscreen: bool },
     RestorePointsUpdated { points: Vec<RestorePoint>, interval_minutes: u32, total_size: usize },
     RestorePointThumbnail { id: u64, png: Option<Vec<u8>> },
     RestorePointsError { message: String },
@@ -262,7 +318,10 @@ pub enum Event {
         sample_rate: u32,
         channels: Vec<Vec<f32>>,
     },
-    ProjectSaved { bytes: Vec<u8> },
+    ProjectSaved {
+        #[serde(default)]
+        bytes: Vec<u8>,
+    },
     ProjectLoadError {
         #[serde(default)]
         kind: ProjectLoadErrorKind,
@@ -271,7 +330,11 @@ pub enum Event {
         #[serde(default)]
         more_url: Option<String>,
     },
-    Error { message: String },
+    Error {
+        message: String,
+        #[serde(default)]
+        operation: Option<String>,
+    },
     /// サウンド編集用の PCM データ。`getSoundBuffer` 要求への応答。
     /// samples はモノラル（scratch-vm の AudioBuffer の 0 チャンネル）。
     SoundData {
@@ -316,11 +379,17 @@ pub struct AppState {
     /// プレイヤー / 埋め込みで一度でもプロジェクトを開始したか（緑の旗オーバーレイ制御）。
     pub has_started: bool,
     pub project_title: String,
+    pub is_default_title: bool,
     pub project_id: Option<String>,
     pub username: String,
     pub procedure_returns_enabled: bool,
     pub deleted_asset_kind: Option<String>,
     pub cloud_variables_enabled: bool,
+    pub can_use_cloud_variables: bool,
+    pub fs_access_available: bool,
+    pub fs_handle_name: Option<String>,
+    pub compile_errors: Vec<CompileError>,
+    pub pixel_test_mode: bool,
     pub audio_supported: bool,
     pub gui_dark: Option<bool>,
     pub blocks_theme: Option<String>,
@@ -370,11 +439,17 @@ impl Default for AppState {
             project_changed: false,
             has_started: false,
             project_title: String::new(),
+            is_default_title: false,
             project_id: None,
             username: String::new(),
             procedure_returns_enabled: false,
             deleted_asset_kind: None,
             cloud_variables_enabled: false,
+            can_use_cloud_variables: false,
+            fs_access_available: false,
+            fs_handle_name: None,
+            compile_errors: Vec::new(),
+            pixel_test_mode: false,
             audio_supported: true,
             gui_dark: None,
             blocks_theme: None,
@@ -420,6 +495,8 @@ impl AppState {
                 self.thumbnail_project_gen = self.thumbnail_project_gen.wrapping_add(1);
                 self.select_last_sound_on_next_update = false;
                 self.project_changed = false;
+                self.compile_errors.clear();
+                self.modals.hide_loader();
                 self.procedure_returns_enabled = false;
                 self.has_started = !self.player_only && !self.embedded;
                 self.project_load_error = None;
@@ -443,13 +520,119 @@ impl AppState {
                 self.project_changed = false;
                 self.modals.show_standard_alert("twSaveToDiskSuccess");
             }
-            Event::ProjectMetadata { title, project_id } => {
+            Event::ProjectMetadata { title, project_id, is_default } => {
                 self.project_title.clone_from(title);
                 self.project_id.clone_from(project_id);
+                if let Some(default_flag) = is_default {
+                    self.is_default_title = *default_flag;
+                } else {
+                    self.is_default_title = title.is_empty() || title == "Project";
+                }
             }
             Event::UsernameChanged { username } => self.username.clone_from(username),
-            Event::CloudVariablesChanged { enabled } => self.cloud_variables_enabled = *enabled,
+            Event::OpenUsernameModal { must_change } => {
+                let current = self.username.clone();
+                self.modals.show_username(&current, *must_change);
+            }
+            Event::CloudVariablesChanged { enabled, available } => {
+                self.cloud_variables_enabled = *enabled;
+                if let Some(avail) = available {
+                    self.can_use_cloud_variables = *avail;
+                }
+            }
             Event::DeletionChanged { kind } => self.deleted_asset_kind.clone_from(kind),
+            Event::SecurityManagerPrompt {
+                id,
+                kind,
+                url,
+                name,
+                unsandboxed,
+                can_change_unsandboxed,
+            } => {
+                self.modals.show_security_manager(SecurityManagerState {
+                    id: *id,
+                    kind: *kind,
+                    url: url.clone(),
+                    name: name.clone(),
+                    unsandboxed: *unsandboxed,
+                    can_change_unsandboxed: *can_change_unsandboxed,
+                    opened_at: None,
+                });
+            }
+            Event::SecurityManagerClose { id } => {
+                self.modals.close_security_manager(*id);
+            }
+            Event::UnknownPlatformPrompt { id, name, url } => {
+                self.modals.show_unknown_platform(*id, name.clone(), url.clone());
+            }
+            Event::UnknownPlatformClose { id } => {
+                self.modals.close_unknown_platform(*id);
+            }
+            Event::ProjectLoadStart { creating } => {
+                if !self.pixel_test_mode {
+                    let title = if *creating {
+                        LoaderTitle::CreatingProject
+                    } else {
+                        LoaderTitle::LoadingProject
+                    };
+                    self.modals.show_loader(title, "", 0.0);
+                }
+            }
+            Event::ProjectLoadEnd => {
+                self.modals.hide_loader();
+            }
+            Event::ExtensionLoadError { message } => {
+                self.modals.alert(Alert::warn(format!("Could not load extension: {message}")));
+            }
+            Event::AssetProgress { loaded, total } => {
+                if self.modals.loader.visible && *total > 0 {
+                    let frac = (*loaded as f32 / *total as f32).clamp(0.0, 1.0);
+                    self.modals.loader.progress = frac;
+                    self.modals.loader.message = format!("({loaded}/{total})");
+                }
+            }
+            Event::CompileError { sprite, error } => {
+                let entry = CompileError {
+                    sprite: sprite.clone(),
+                    error: error.clone(),
+                };
+                if self.compile_errors.len() < 100 && !self.compile_errors.contains(&entry) {
+                    self.compile_errors.push(entry);
+                }
+            }
+            Event::ClearCompileErrors => {
+                self.compile_errors.clear();
+            }
+            Event::FileSystemAccessChanged { available, handle_name } => {
+                self.fs_access_available = *available;
+                self.fs_handle_name.clone_from(handle_name);
+            }
+            Event::WindowFullscreenChanged { fullscreen } => {
+                self.fullscreen = *fullscreen;
+            }
+            Event::Error { message, operation } => {
+                let op = operation.as_deref().unwrap_or("");
+                if matches!(
+                    op,
+                    "loadProject"
+                        | "loadProjectUrl"
+                        | "loadProjectId"
+                        | "Load project file"
+                        | "Load initial project"
+                        | "Drop project file"
+                        | "restorePoints.load"
+                ) {
+                    self.modals.hide_loader();
+                    self.modals.show_invalid_project(message.clone());
+                } else if matches!(
+                    op,
+                    "saveProject" | "tw.saveToHandle" | "tw.saveAsNew" | "tw.smartSave"
+                ) {
+                    self.modals.show_standard_alert("savingError");
+                } else {
+                    self.modals.alert(Alert::warn(message.clone()));
+                }
+            }
             Event::ProcedureReturnsEnabled => self.procedure_returns_enabled = true,
             Event::AudioSupportChanged { supported } => self.audio_supported = *supported,
             Event::SoundPreviewEnded => self.modals.library.playing = None,

@@ -1,4 +1,5 @@
 import RestorePoints from './restore-points.js';
+import CloudProvider from './cloud-provider.js';
 import {download, withExtension} from './download.js';
 
 const PACKAGER = 'https://packager.turbowarp.org';
@@ -19,47 +20,135 @@ function openURL(value) {
     window.open(url.href, '_blank', 'noopener,noreferrer');
 }
 
-export function editorActions(vm, stage, emit, enqueue, {loadProject, title, projectId, isEmbedded = false, urlUsername = null}) {
-    const trusted = new Set();
+function randomUsername() {
+    return `player${Math.floor(1000 + Math.random() * 9000)}`;
+}
+
+export function editorActions(
+    vm,
+    stage,
+    emit,
+    enqueue,
+    {
+        loadProject,
+        title,
+        projectId,
+        isEmbedded = false,
+        isPlayerOnly = false,
+        urlUsername = null,
+        cloudHost = null,
+        security = null,
+    },
+) {
     let packager;
     let deletion;
     let changed = false;
     let restoreTimer;
-    let cloudEnabled = readPreference(CLOUD_KEY) !== 'false';
+    let hasEverEnteredEditor = !isPlayerOnly;
+    let currentUsername = '';
+    let hasCloudData = false;
     let cloudForceDisabled = false;
+    let cloudEnabled = readPreference(CLOUD_KEY) !== 'false';
+    let cloudProvider = null;
+
+    const effectiveCloudHost = () => {
+        if (cloudHost !== null) return cloudHost || null;
+        return projectId() ? 'wss://clouddata.turbowarp.org' : null;
+    };
+
+    const canUseCloudVariables = () => Boolean(
+        effectiveCloudHost() && !hasEverEnteredEditor && !cloudForceDisabled
+    );
+
+    const emitCloudState = () => {
+        const available = canUseCloudVariables();
+        emit('cloudVariablesChanged', {
+            enabled: cloudEnabled,
+            available,
+        });
+    };
+
+    function disconnectCloud() {
+        if (cloudProvider) {
+            cloudProvider.requestCloseConnection();
+            cloudProvider = null;
+            vm.setCloudProvider(null);
+        }
+    }
+
+    function syncCloudProvider() {
+        const host = effectiveCloudHost();
+        const pid = projectId();
+        const shouldConnect = Boolean(
+            host &&
+            pid &&
+            hasCloudData &&
+            cloudEnabled &&
+            !hasEverEnteredEditor &&
+            !cloudForceDisabled
+        );
+        if (!shouldConnect) {
+            disconnectCloud();
+            emitCloudState();
+            return;
+        }
+        if (cloudProvider &&
+            cloudProvider.cloudHost.endsWith(host.replace(/^wss?:\/\//, '')) &&
+            cloudProvider.projectId === String(pid)) {
+            emitCloudState();
+            return;
+        }
+        disconnectCloud();
+        cloudProvider = new CloudProvider(host, vm, currentUsername, pid);
+        cloudProvider.onInvalidUsername = () => {
+            disconnectCloud();
+            emit('openUsernameModal', {must_change: true});
+        };
+        vm.setCloudProvider(cloudProvider);
+        emitCloudState();
+    }
+
     function setCloudEnabled(enabled, opts = {}) {
-        const persist = typeof opts === 'boolean' ? opts : Boolean(opts?.persist);
+        const persist = typeof opts === 'boolean' ? opts : (opts?.persist ?? true);
         const forceDisable = typeof opts === 'object' && opts !== null && Boolean(opts.forceDisable);
         if (forceDisable) {
             cloudForceDisabled = !enabled;
         }
         cloudEnabled = cloudForceDisabled ? false : Boolean(enabled);
-        if (!cloudEnabled) vm.setCloudProvider(null);
-        if (persist) writePreference(CLOUD_KEY, cloudEnabled);
-        emit('cloudVariablesChanged', {enabled: cloudEnabled});
+        if (persist && !forceDisable) {
+            writePreference(CLOUD_KEY, String(cloudEnabled));
+        }
+        syncCloudProvider();
     }
-    const isTrusted = url => {
-        if (trusted.has(url)) return true;
-        try { return new URL(url).origin === 'https://extensions.turbowarp.org'; } catch { return false; }
-    };
-    vm.securityManager.getSandboxMode = url => isTrusted(url) ? 'unsandboxed' : 'iframe';
-    vm.securityManager.canLoadExtensionFromProject = isTrusted;
 
     function setUsername(username, persist = true) {
         if (typeof username !== 'string') throw new Error('Expected a username');
+        if (username.length > 20 || !/^[a-zA-Z0-9_-]*$/.test(username)) {
+            throw new Error('Invalid username');
+        }
+        currentUsername = username;
         vm.postIOData('userData', {username});
         if (persist) writePreference(USERNAME_KEY, username);
         emit('usernameChanged', {username});
+        if (cloudProvider) {
+            disconnectCloud();
+            syncCloudProvider();
+        }
     }
-    if (urlUsername !== null) {
+
+    if (urlUsername !== null && urlUsername.length <= 20 && /^[a-zA-Z0-9_-]*$/.test(urlUsername)) {
         setUsername(urlUsername, false);
     } else if (isEmbedded) {
-        setUsername(`player${Math.floor(Math.random() * 10000)}`, false);
+        setUsername(randomUsername(), false);
     } else {
-        setUsername(readPreference(USERNAME_KEY) ?? `player${Math.floor(Math.random() * 10000)}`, true);
+        setUsername(readPreference(USERNAME_KEY) ?? randomUsername(), true);
     }
-    // No remote cloud provider is configured. The VM keeps all cloud values local.
-    emit('cloudVariablesChanged', {enabled: cloudEnabled});
+
+    vm.runtime.on('HAS_CLOUD_DATA_UPDATE', has => {
+        hasCloudData = Boolean(has);
+        syncCloudProvider();
+    });
+    emitCloudState();
 
     function rememberDeletion(restore, kind) {
         if (typeof restore === 'function') {
@@ -105,17 +194,31 @@ export function editorActions(vm, stage, emit, enqueue, {loadProject, title, pro
 
     function scheduleRestore() {
         clearTimeout(restoreTimer);
+        if (!hasEverEnteredEditor) return;
         const interval = RestorePoints.readInterval();
         if (interval <= 0) return;
         restoreTimer = setTimeout(async () => {
-            if (changed) {
+            if (hasEverEnteredEditor && changed) {
                 await enqueue(() => createRestorePoint(RestorePoints.TYPE_AUTOMATIC), 'Automatic restore point');
             }
             scheduleRestore();
         }, interval);
     }
-    vm.on('PROJECT_CHANGED', () => { changed = true; });
-    scheduleRestore();
+
+    function markEnteredEditor() {
+        if (hasEverEnteredEditor) return;
+        hasEverEnteredEditor = true;
+        scheduleRestore();
+        syncCloudProvider();
+    }
+
+    vm.on('PROJECT_CHANGED', () => {
+        if (!hasEverEnteredEditor) return;
+        changed = true;
+    });
+    if (hasEverEnteredEditor) {
+        scheduleRestore();
+    }
 
     window.addEventListener('message', event => {
         if (event.origin !== PACKAGER || !packager || event.source !== packager ||
@@ -136,11 +239,14 @@ export function editorActions(vm, stage, emit, enqueue, {loadProject, title, pro
 
     return {
         rememberDeletion,
+        markEnteredEditor,
         setCloudEnabled,
+        emitCloudState,
         projectLoaded() {
             deletion = null;
             changed = false;
             emit('deletionChanged', {kind: null});
+            syncCloudProvider();
         },
         raw: {
             openURL,
@@ -159,6 +265,8 @@ export function editorActions(vm, stage, emit, enqueue, {loadProject, title, pro
                 emit('deletionChanged', {kind: null});
             },
             'tw.changeUsername': setUsername,
+            'tw.setUsername': setUsername,
+            'tw.resetUsername': () => setUsername(randomUsername(), true),
             'tw.toggleCloudVariables': () => {
                 setCloudEnabled(!cloudEnabled, {persist: true});
             },
@@ -166,7 +274,7 @@ export function editorActions(vm, stage, emit, enqueue, {loadProject, title, pro
                 if (urls.some(url => typeof url !== 'string' || !url.startsWith('data:'))) {
                     throw new Error('Explicit unsandboxed trust requires a local extension');
                 }
-                urls.forEach(url => trusted.add(url));
+                urls.forEach(url => security?.trustCustomExtension?.(url, true));
             },
             'procedures.enableReturn': () => emit('procedureReturnsEnabled'),
             'restorePoints.list': updateRestorePoints,

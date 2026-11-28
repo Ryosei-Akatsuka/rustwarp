@@ -32,8 +32,10 @@ mod library;
 mod loader;
 pub mod project_load_error;
 mod prompt;
+mod security_manager;
 mod settings;
 mod sound_recorder;
+mod unknown_platform;
 
 use rw_bridge::Runtime;
 use rw_core::{AppState, LibraryKind, ModalKind, PromptRequest};
@@ -82,11 +84,14 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             ModalKind::Settings => settings::show(ctx, state, rt, theme),
             ModalKind::Prompt => prompt::show(ctx, state, rt, theme),
             ModalKind::CustomExtension => custom_extension::show(ctx, state, rt, theme),
+            ModalKind::SecurityManager => security_manager::show(ctx, state, rt, theme),
+            ModalKind::UnknownPlatform => unknown_platform::show(ctx, state, rt, theme),
             ModalKind::Fonts => fonts::show(ctx, state, rt, theme),
             ModalKind::Confirm
             | ModalKind::RestorePoints
             | ModalKind::InvalidProject
-            | ModalKind::About => dialogs::show(ctx, state, rt, theme, kind),
+            | ModalKind::About
+            | ModalKind::Username => dialogs::show(ctx, state, rt, theme, kind),
         }
     }
 }

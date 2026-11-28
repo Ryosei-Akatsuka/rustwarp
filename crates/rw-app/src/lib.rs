@@ -98,69 +98,84 @@ pub struct RustWarpApp {
     pixel_test: Option<pixel_test::Driver>,
     #[cfg(target_arch = "wasm32")]
     canvas: Option<web_sys::HtmlCanvasElement>,
+    #[cfg(target_arch = "wasm32")]
+    pending_system_prefs: std::rc::Rc<std::cell::Cell<Option<Preferences>>>,
+    #[cfg(target_arch = "wasm32")]
+    _system_pref_listener: Option<rw_theme::preferences::SystemPreferenceListener>,
+    #[cfg(target_arch = "wasm32")]
+    last_doc_title_key: (String, bool, &'static str),
 }
 
 impl RustWarpApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        rw_i18n::set_locale(rw_i18n::detect_locale());
+        let locale = rw_i18n::detect_locale();
+        rw_i18n::init_locale(locale);
         rw_theme::text::set_rtl(rw_i18n::is_rtl());
-        let theme = Theme::detect(&cc.egui_ctx);
-        theme.install(&cc.egui_ctx);
         #[cfg(target_arch = "wasm32")]
         let url_config = url_params::UrlConfig::from_browser();
         #[cfg(not(target_arch = "wasm32"))]
         let url_config = url_params::UrlConfig::default();
 
+        // Embedded players always use the light theme unless explicitly overridden.
+        let theme = if url_config.embedded {
+            Theme::default()
+        } else {
+            Theme::detect(&cc.egui_ctx)
+        };
+        theme.install(&cc.egui_ctx);
+
         let mut rt = rw_bridge::default_runtime();
-        let locale = rw_i18n::locale_code();
-        if locale != "en" {
-            fn push_json_str(out: &mut String, s: &str) {
-                out.push('"');
-                for ch in s.chars() {
-                    match ch {
-                        '"' => out.push_str("\\\""),
-                        '\\' => out.push_str("\\\\"),
-                        '\n' => out.push_str("\\n"),
-                        '\r' => out.push_str("\\r"),
-                        '\t' => out.push_str("\\t"),
-                        c if (c as u32) < 0x20 => {
-                            out.push_str(&format!("\\u{:04x}", c as u32));
-                        }
-                        c => out.push(c),
-                    }
-                }
-                out.push('"');
+        let messages = rw_i18n::vm_locale_messages_json(locale);
+        rt.send(rw_core::Command::Raw {
+            method: "tw.setLocale".into(),
+            args_json: format!("[{},{}]", serde_json::json!(locale.code()), messages),
+        });
+
+        let (project_title, is_default_title) = match url_config.project_title {
+            Some(title) => (title, false),
+            None => (rw_i18n::t("tw.gui.defaultProjectTitle", "Project"), true),
+        };
+
+        let state = AppState {
+            project_title,
+            is_default_title,
+            pixel_test_mode: url_config.pixel_test,
+            player_only: url_config.player_only,
+            embedded: url_config.embedded,
+            fullscreen: url_config.fullscreen,
+            settings_button: url_config.settings_button,
+            fullscreen_background: url_config.fullscreen_background,
+            has_started: !url_config.player_only && !url_config.embedded,
+            ..Default::default()
+        };
+
+        #[cfg(target_arch = "wasm32")]
+        let (pending_system_prefs, system_pref_listener, last_doc_title_key) = {
+            if !state.embedded {
+                sync_document_title(&state);
             }
-            let mut args_json = String::from("[");
-            push_json_str(&mut args_json, locale);
-            args_json.push_str(",{");
-            for (i, (k, v)) in rw_i18n::extension_messages().into_iter().enumerate() {
-                if i > 0 {
-                    args_json.push(',');
-                }
-                push_json_str(&mut args_json, k);
-                args_json.push(':');
-                push_json_str(&mut args_json, v);
-            }
-            args_json.push_str("}]");
-            rt.send(rw_core::Command::Raw {
-                method: "tw.setLocale".into(),
-                args_json,
-            });
-        }
+            let pending = std::rc::Rc::new(std::cell::Cell::new(None));
+            let listener = if url_config.embedded {
+                None
+            } else {
+                let slot = std::rc::Rc::clone(&pending);
+                let ctx = cc.egui_ctx.clone();
+                rw_theme::preferences::SystemPreferenceListener::new(move |prefs| {
+                    slot.set(Some(prefs));
+                    ctx.request_repaint();
+                })
+            };
+            let key = (
+                state.project_title.clone(),
+                state.is_default_title,
+                rw_i18n::locale_code(),
+            );
+            (pending, listener, key)
+        };
 
         Self {
-            state: AppState {
-                project_title: "Project".into(),
-                player_only: url_config.player_only,
-                embedded: url_config.embedded,
-                fullscreen: url_config.fullscreen,
-                settings_button: url_config.settings_button,
-                fullscreen_background: url_config.fullscreen_background,
-                has_started: !url_config.player_only && !url_config.embedded,
-                ..Default::default()
-            },
+            state,
             rt,
             theme,
             blocks: rw_blocks::Editor::new(
@@ -187,6 +202,12 @@ impl RustWarpApp {
             pixel_test: pixel_test::Driver::register(&cc.egui_ctx),
             #[cfg(target_arch = "wasm32")]
             canvas: None,
+            #[cfg(target_arch = "wasm32")]
+            pending_system_prefs,
+            #[cfg(target_arch = "wasm32")]
+            _system_pref_listener: system_pref_listener,
+            #[cfg(target_arch = "wasm32")]
+            last_doc_title_key,
         }
     }
 
@@ -248,6 +269,9 @@ impl RustWarpApp {
                     width: width as f32,
                     height: height as f32,
                 };
+            }
+            if let rw_core::Event::WindowFullscreenChanged { fullscreen } = ev {
+                self.last_embedded_fullscreen = fullscreen;
             }
             self.state.apply(&ev);
             if matches!(ev, rw_core::Event::TargetsUpdate { .. }) {
@@ -660,7 +684,26 @@ impl eframe::App for RustWarpApp {
         let capture = pixel_test::prepare(self, &ctx);
         #[cfg(not(target_arch = "wasm32"))]
         let capture: Option<String> = None;
+        #[cfg(target_arch = "wasm32")]
+        if !self.state.embedded
+            && capture.is_none()
+            && let Some(prefs) = self.pending_system_prefs.take()
+        {
+            self.apply_theme(&ctx, prefs);
+        }
         self.apply_appearance(&ctx);
+        #[cfg(target_arch = "wasm32")]
+        if !self.state.embedded {
+            let title_key = (
+                self.state.project_title.clone(),
+                self.state.is_default_title,
+                rw_i18n::locale_code(),
+            );
+            if title_key != self.last_doc_title_key {
+                self.last_doc_title_key = title_key;
+                sync_document_title(&self.state);
+            }
+        }
         self.addons
             .before_frame(&ctx, &mut self.state, self.rt.as_mut());
         if capture.as_deref() == Some("stage-running") {
@@ -1218,6 +1261,79 @@ fn draw_green_flag_overlay(
     }
 }
 
+fn is_fullscreen_enabled() -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web_sys::window()
+            .and_then(|w| w.document())
+            .map(|d| d.fullscreen_enabled())
+            .unwrap_or(true)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        true
+    }
+}
+
+/// Renders the embedded stage header without a fullscreen button when
+/// `document.fullscreenEnabled` is `false` (e.g. `<iframe allowfullscreen="false">`).
+fn show_embed_header_no_fullscreen(
+    ui: &mut Ui,
+    state: &mut AppState,
+    rt: &mut dyn Runtime,
+    theme: &Theme,
+    menu_rect: Rect,
+) {
+    let rtl = rw_i18n::is_rtl();
+    let controls_y =
+        menu_rect.min.y + (menu_rect.height() - rw_gui::stage_header::controls::HEIGHT) / 2.0;
+    let controls_x = if rtl { menu_rect.max.x } else { menu_rect.min.x };
+    rw_gui::stage_header::controls::show(
+        ui,
+        state,
+        rt,
+        theme,
+        pos2(controls_x, controls_y),
+        false,
+    );
+    if state.settings_button {
+        const BUTTON_SIZE: f32 = 34.0;
+        const STAGE_BUTTON_PADDING: f32 = 7.0;
+        let btn_x = if rtl {
+            menu_rect.min.x
+        } else {
+            menu_rect.max.x - BUTTON_SIZE
+        };
+        let btn_y = menu_rect.min.y + (menu_rect.height() - BUTTON_SIZE) / 2.0;
+        let btn_rect = Rect::from_min_size(pos2(btn_x, btn_y), vec2(BUTTON_SIZE, BUTTON_SIZE));
+        let resp = ui
+            .interact(
+                btn_rect,
+                ui.scope_id().with("embed_settings_btn_no_fs"),
+                Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.painter()
+            .rect_filled(btn_rect, CornerRadius::same(4), theme.ui_white);
+        ui.painter().rect_stroke(
+            btn_rect,
+            CornerRadius::same(4),
+            Stroke::new(1.0, theme.ui_black_transparent),
+            StrokeKind::Inside,
+        );
+        icons::paint(
+            ui,
+            Icon::Settings,
+            Filter::None,
+            theme.looks_secondary,
+            btn_rect.shrink(STAGE_BUTTON_PADDING),
+        );
+        if resp.clicked() {
+            state.modals.open(rw_core::ModalKind::Settings);
+        }
+    }
+}
+
 /// 埋め込みモード（`playground/embed.jsx`、`?embed` / `#embed`）。
 fn show_embed(
     ui: &mut egui::Ui,
@@ -1260,8 +1376,11 @@ fn show_embed(
     }
 
     let header_layout = StageHeaderLayout::embedded(menu_rect);
+    let fs_allowed = is_fullscreen_enabled();
     component_ui(ui, header_rect, |ui| {
-        if use_addons {
+        if !fs_allowed {
+            show_embed_header_no_fullscreen(ui, state, rt, theme, menu_rect);
+        } else if use_addons {
             rw_gui::stage_header::show_with_addons(ui, state, rt, theme, header_layout, addons);
         } else {
             rw_gui::stage_header::show(ui, state, rt, theme, header_layout);
@@ -1370,15 +1489,25 @@ fn show_player(
         );
         true
     } else {
-        let mut text_val = ui
-            .ctx()
-            .data(|d| d.get_temp::<String>(input_id))
-            .unwrap_or_else(|| {
-                format!(
-                    "https://scratch.mit.edu/projects/{}",
-                    state.project_id.as_deref().unwrap_or("")
-                )
-            });
+        let last_id_key = input_id.with("last_project_id");
+        let last_id = ui.ctx().data(|d| d.get_temp::<Option<String>>(last_id_key));
+        let mut text_val = if last_id.as_ref() != Some(&state.project_id) {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(last_id_key, state.project_id.clone()));
+            format!(
+                "https://scratch.mit.edu/projects/{}",
+                state.project_id.as_deref().unwrap_or("")
+            )
+        } else {
+            ui.ctx()
+                .data(|d| d.get_temp::<String>(input_id))
+                .unwrap_or_else(|| {
+                    format!(
+                        "https://scratch.mit.edu/projects/{}",
+                        state.project_id.as_deref().unwrap_or("")
+                    )
+                })
+        };
         let bg_resp = ui
             .interact(
                 project_input,
@@ -1482,18 +1611,157 @@ fn show_player(
         "{APP_NAME} is a Scratch mod that compiles projects to JavaScript to make them run really fast. Try it out by inputting a project ID or URL above or choosing a featured project below.",
         &[("APP_NAME", "TurboWarp")],
     );
-    let description = text::layout(
+    let description_layout = text::layout(
         ui.ctx(),
         &description,
         TextStyle::gui(16.0).line_height(24.0),
         text::Overflow::Wrap(width + 2.0),
     );
-    description.paint(
-        ui.painter(),
-        pos2(frame.left(), project_input.bottom() + 8.0),
-        theme.page_foreground,
-    );
+    if pixel_capture {
+        description_layout.paint(
+            ui.painter(),
+            pos2(frame.left(), project_input.bottom() + 8.0),
+            theme.page_foreground,
+        );
+    } else {
+        let below_rect = Rect::from_min_max(
+            pos2(viewport.left(), project_input.bottom() + 8.0),
+            viewport.max,
+        );
+        if below_rect.is_positive() {
+            component_ui(ui, below_rect, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("tw_player_below_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let col_w = width + 2.0;
+                        let col_x = frame.left();
+                        let top_y = ui.cursor().top();
+                        description_layout.paint(
+                            ui.painter(),
+                            pos2(col_x, top_y),
+                            theme.page_foreground,
+                        );
+                        let mut y = top_y + description_layout.size.y + 24.0;
+                        y = paint_player_footer(ui, col_x, y, col_w, theme);
+                        ui.allocate_exact_size(
+                            vec2(viewport.width(), (y - top_y + 16.0).max(0.0)),
+                            Sense::hover(),
+                        );
+                    });
+            });
+        }
+    }
     changed_theme
+}
+
+fn paint_player_footer(ui: &mut Ui, col_x: f32, mut y: f32, col_w: f32, theme: &Theme) -> f32 {
+    let muted = theme.page_foreground.gamma_multiply(0.75);
+    let link_color = theme.link_color;
+    let body_style = TextStyle::gui(13.0).line_height(18.0);
+
+    ui.painter().line_segment(
+        [pos2(col_x, y), pos2(col_x + col_w, y)],
+        Stroke::new(1.0, theme.ui_black_transparent),
+    );
+    y += 14.0;
+
+    let disclaimer = rw_i18n::t_args(
+        "tw.footer.disclaimer",
+        "{APP_NAME} is not affiliated with Scratch, the Scratch Team, or the Scratch Foundation.",
+        &[("APP_NAME", "TurboWarp")],
+    );
+    let d1 = text::layout(ui.ctx(), &disclaimer, body_style, text::Overflow::Wrap(col_w));
+    d1.paint(ui.painter(), pos2(col_x, y), muted);
+    y += d1.size.y + 8.0;
+
+    let scratch_disclaimer = rw_i18n::t_args(
+        "tw.footer.scratchDisclaimer",
+        "Scratch is a project of the Scratch Foundation. It is available for free at {scratchDotOrg}.",
+        &[("scratchDotOrg", "https://scratch.org/")],
+    );
+    let d2 = text::layout(
+        ui.ctx(),
+        &scratch_disclaimer,
+        body_style,
+        text::Overflow::Wrap(col_w),
+    );
+    d2.paint(ui.painter(), pos2(col_x, y), muted);
+    y += d2.size.y + 14.0;
+
+    let cols: [Vec<(String, &'static str)>; 3] = [
+        vec![(
+            rw_i18n::t("tw.footer.credits", "Credits"),
+            "https://turbowarp.org/credits.html",
+        )],
+        vec![
+            ("TurboWarp Desktop".into(), "https://desktop.turbowarp.org/"),
+            ("TurboWarp Packager".into(), "https://packager.turbowarp.org/"),
+            (
+                rw_i18n::t("tw.footer.embed", "Embedding"),
+                "https://docs.turbowarp.org/embedding",
+            ),
+            (
+                rw_i18n::t("tw.footer.parameters", "URL Parameters"),
+                "https://docs.turbowarp.org/url-parameters",
+            ),
+            (
+                rw_i18n::t("tw.footer.documentation", "Documentation"),
+                "https://docs.turbowarp.org/",
+            ),
+        ],
+        vec![
+            (
+                rw_i18n::t("tw.feedback", "Feedback & Bugs"),
+                "https://scratch.mit.edu/users/GarboMuffin/#comments",
+            ),
+            (
+                rw_i18n::t("tw.code", "Source Code"),
+                "https://github.com/TurboWarp/",
+            ),
+            (
+                rw_i18n::t("tw.privacy", "Privacy Policy"),
+                "https://turbowarp.org/privacy.html",
+            ),
+        ],
+    ];
+
+    let col_step = col_w / 3.0;
+    let mut max_col_y = y;
+    for (ci, items) in cols.iter().enumerate() {
+        let cx = col_x + ci as f32 * col_step;
+        let mut cy = y;
+        for (li, (label, url)) in items.iter().enumerate() {
+            let size = text::measure(ui.ctx(), label, body_style);
+            let rect = Rect::from_min_size(pos2(cx, cy), vec2(size.x.min(col_step - 8.0), 20.0));
+            let resp = ui
+                .interact(rect, ui.scope_id().with(("tw_footer_link", ci, li)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            text::paint_aligned(
+                ui.painter(),
+                pos2(rect.left(), rect.center().y),
+                egui::Align2::LEFT_CENTER,
+                label,
+                body_style,
+                link_color,
+            );
+            if resp.hovered() {
+                ui.painter().line_segment(
+                    [
+                        pos2(rect.left(), rect.bottom() - 2.0),
+                        pos2(rect.right(), rect.bottom() - 2.0),
+                    ],
+                    Stroke::new(1.0, link_color),
+                );
+            }
+            if resp.clicked() {
+                ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
+            }
+            cy += 22.0;
+        }
+        max_col_y = max_col_y.max(cy);
+    }
+    max_col_y + 12.0
 }
 
 fn extract_scratch_id(input: &str) -> Option<String> {
@@ -2092,6 +2360,53 @@ mod tests {
 }
 
 #[cfg(target_arch = "wasm32")]
+thread_local! {
+    static ACTIVE_RUNNER: std::cell::RefCell<Option<eframe::WebRunner>> =
+        const { std::cell::RefCell::new(None) };
+    static ACTIVE_ADDONS_RUNNER: std::cell::RefCell<Option<eframe::WebRunner>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(target_arch = "wasm32")]
+fn sync_document_title(state: &AppState) {
+    let Some(document) = web_sys::window().and_then(|w| w.document()) else {
+        return;
+    };
+    let title = if state.is_default_title || state.project_title.trim().is_empty() {
+        let default_desc = rw_i18n::t("tw.guiDefaultTitle", "Run Scratch projects faster");
+        format!("TurboWarp - {default_desc}")
+    } else {
+        format!("{} - TurboWarp", state.project_title)
+    };
+    document.set_title(&title);
+}
+
+#[cfg(target_arch = "wasm32")]
+fn web_options() -> eframe::WebOptions {
+    use eframe::{egui_wgpu, wgpu};
+    let mut options = eframe::WebOptions::default();
+    if let egui_wgpu::WgpuSetup::CreateNew(ref mut create_new) = options.wgpu_options.wgpu_setup {
+        create_new.device_descriptor = std::sync::Arc::new(|adapter| {
+            let base_limits = if adapter.get_info().backend == wgpu::Backend::Gl {
+                wgpu::Limits::downlevel_webgl2_defaults()
+            } else {
+                wgpu::Limits::default()
+            };
+            let adapter_limits = adapter.limits();
+            wgpu::DeviceDescriptor {
+                label: Some("egui wgpu device"),
+                required_limits: wgpu::Limits {
+                    max_texture_dimension_2d: 8192.min(adapter_limits.max_texture_dimension_2d),
+                    ..base_limits
+                },
+                ..Default::default()
+            }
+        });
+    }
+    options
+}
+
+#[cfg(target_arch = "wasm32")]
 fn register_pagehide_destroy(runner: eframe::WebRunner) {
     use wasm_bindgen::{JsCast, JsValue, closure::Closure};
     let Some(window) = web_sys::window() else {
@@ -2140,11 +2455,16 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
         .ok_or("canvas not found")?
         .dyn_into::<web_sys::HtmlCanvasElement>()?;
     let runner = eframe::WebRunner::new();
+    ACTIVE_RUNNER.with(|slot| {
+        if let Some(prev) = slot.borrow_mut().replace(runner.clone()) {
+            prev.destroy();
+        }
+    });
     register_pagehide_destroy(runner.clone());
     runner
         .start(
             canvas.clone(),
-            eframe::WebOptions::default(),
+            web_options(),
             Box::new(move |cc| {
                 let context = cc.egui_ctx.clone();
                 rw_bridge::web::wake_on_events(move || context.request_repaint());
@@ -2156,23 +2476,56 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
         .await
 }
 
+/// Destroy the existing egui runner (e.g. after WebGL context loss) and mount a fresh one.
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub async fn restart_ui(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
+    ACTIVE_RUNNER.with(|slot| {
+        if let Some(prev) = slot.borrow_mut().take() {
+            prev.destroy();
+        }
+    });
+    start(canvas_id).await
+}
+
 #[cfg(target_arch = "wasm32")]
 struct AddonsPageApp {
     theme: Theme,
     addons: rw_addons::Addons,
+    pending_system_prefs: std::rc::Rc<std::cell::Cell<Option<Preferences>>>,
+    _system_pref_listener: Option<rw_theme::preferences::SystemPreferenceListener>,
 }
 
 #[cfg(target_arch = "wasm32")]
 impl AddonsPageApp {
     fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        rw_i18n::set_locale(rw_i18n::detect_locale());
+        let locale = rw_i18n::detect_locale();
+        rw_i18n::init_locale(locale);
         rw_theme::text::set_rtl(rw_i18n::is_rtl());
         let theme = Theme::detect(&cc.egui_ctx);
         theme.install(&cc.egui_ctx);
+        if let Some(document) = web_sys::window().and_then(|w| w.document()) {
+            let title = rw_i18n::t_args(
+                "tw.addons.settingsTitle",
+                "Addon Settings - {APP_NAME}",
+                &[("APP_NAME", "TurboWarp")],
+            );
+            document.set_title(&title);
+        }
+        let pending_system_prefs = std::rc::Rc::new(std::cell::Cell::new(None));
+        let slot = std::rc::Rc::clone(&pending_system_prefs);
+        let ctx = cc.egui_ctx.clone();
+        let system_pref_listener =
+            rw_theme::preferences::SystemPreferenceListener::new(move |prefs| {
+                slot.set(Some(prefs));
+                ctx.request_repaint();
+            });
         Self {
             theme,
             addons: rw_addons::Addons::default(),
+            pending_system_prefs,
+            _system_pref_listener: system_pref_listener,
         }
     }
 }
@@ -2189,6 +2542,13 @@ impl eframe::App for AddonsPageApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if let Some(prefs) = self.pending_system_prefs.take()
+            && Preferences::from(&self.theme) != prefs
+        {
+            self.theme = prefs.theme();
+            self.theme.apply(&ctx);
+            ctx.request_repaint();
+        }
         self.addons.before_frame_settings(&ctx);
         self.addons
             .show_settings(ui, &self.theme, rw_i18n::locale_code());
@@ -2208,12 +2568,28 @@ pub async fn start_addons(canvas_id: String) -> Result<(), wasm_bindgen::JsValue
         .ok_or("canvas not found")?
         .dyn_into::<web_sys::HtmlCanvasElement>()?;
     let runner = eframe::WebRunner::new();
+    ACTIVE_ADDONS_RUNNER.with(|slot| {
+        if let Some(prev) = slot.borrow_mut().replace(runner.clone()) {
+            prev.destroy();
+        }
+    });
     register_pagehide_destroy(runner.clone());
     runner
         .start(
             canvas,
-            eframe::WebOptions::default(),
+            web_options(),
             Box::new(|cc| Ok(Box::new(AddonsPageApp::new(cc)))),
         )
         .await
+}
+
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub async fn restart_addons(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
+    ACTIVE_ADDONS_RUNNER.with(|slot| {
+        if let Some(prev) = slot.borrow_mut().take() {
+            prev.destroy();
+        }
+    });
+    start_addons(canvas_id).await
 }

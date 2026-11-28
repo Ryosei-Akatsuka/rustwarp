@@ -13,6 +13,25 @@ const WAV_TYPES = new Set(['audio/wav', 'audio/wave', 'audio/x-wav', 'audio/x-pn
 const random = list => list[Math.floor(Math.random() * list.length)];
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2" viewBox="0 0 2 2"></svg>';
 
+const IMAGE_EXTENSIONS = new Set(['svg', 'png', 'bmp', 'jpg', 'jpeg', 'jfif', 'webp', 'gif']);
+
+function hasSpriteMagic(bytes) {
+    if (bytes.length >= 2 && bytes[0] === 0x50 && bytes[1] === 0x4B) return true; // ZIP (.sprite2/.sprite3)
+    if (bytes.length >= 8 &&
+        bytes[0] === 0x53 && bytes[1] === 0x63 && bytes[2] === 0x72 && bytes[3] === 0x61 &&
+        bytes[4] === 0x74 && bytes[5] === 0x63 && bytes[6] === 0x68 && bytes[7] === 0x56) {
+        return true; // ScratchV (.sprite)
+    }
+    let i = 0;
+    if (bytes.length >= 3 && bytes[0] === 0xEF && bytes[1] === 0xBB && bytes[2] === 0xBF) i = 3;
+    while (i < bytes.length && (bytes[i] === 0x20 || bytes[i] === 0x09 || bytes[i] === 0x0A || bytes[i] === 0x0D)) i++;
+    return i < bytes.length && bytes[i] === 0x7B; // '{' JSON sprite
+}
+
+function isKnownImageFile(file, format) {
+    return (file.type || '').toLowerCase().startsWith('image/') || IMAGE_EXTENSIONS.has(format);
+}
+
 let cachedPopWav = null;
 function defaultPopWavBytes() {
     if (cachedPopWav) return cachedPopWav;
@@ -276,6 +295,54 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
         }
     }
 
+    async function importSpriteFile(file, name, format, options = {}) {
+        const buffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        const isSprite = /^sprite[23]?$/.test(format) ||
+            /scratch.*sprite/i.test(file.type || '') ||
+            hasSpriteMagic(bytes) ||
+            !isKnownImageFile(file, format);
+        if (isSprite) {
+            await vm.addSprite(buffer);
+            return;
+        }
+        const storage = vm.runtime.storage;
+        const descriptors = await importImageAsCostumes(file, name, format, options);
+        const builtCostumes = descriptors.map(desc => {
+            const assetType = desc.dataFormat === 'svg'
+                ? storage.AssetType.ImageVector
+                : storage.AssetType.ImageBitmap;
+            const asset = storage.createAsset(assetType, desc.dataFormat, desc.bytes, null, true);
+            storage.cache(assetType, desc.dataFormat, asset.data, asset.assetId);
+            return {
+                name: desc.name,
+                assetId: asset.assetId,
+                md5ext: `${asset.assetId}.${desc.dataFormat}`,
+                dataFormat: desc.dataFormat,
+                bitmapResolution: desc.bitmapResolution ?? 1,
+                rotationCenterX: desc.rotationCenterX,
+                rotationCenterY: desc.rotationCenterY,
+            };
+        });
+        await addSprite({
+            name: name || 'Sprite',
+            isStage: false,
+            visible: true,
+            size: 100,
+            direction: 90,
+            draggable: false,
+            rotationStyle: 'all around',
+            currentCostume: 0,
+            blocks: {},
+            variables: {},
+            lists: {},
+            broadcasts: {},
+            comments: {},
+            sounds: [],
+            costumes: builtCostumes,
+        });
+    }
+
     function dropFiles(zone, files, options = {}, loadProjectFile) {
         const list = Array.from(files || []);
         if (list.length === 0) return;
@@ -291,45 +358,7 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
             for (const file of list) {
                 const {name, format} = splitFilename(file.name);
                 if (zone === 'sprite') {
-                    if (/^sprite[23]?$/.test(format) || /scratch.*sprite/i.test(file.type)) {
-                        await vm.addSprite(await file.arrayBuffer());
-                    } else {
-                        const storage = vm.runtime.storage;
-                        const descriptors = await importImageAsCostumes(file, name, format, options);
-                        const builtCostumes = descriptors.map(desc => {
-                            const assetType = desc.dataFormat === 'svg'
-                                ? storage.AssetType.ImageVector
-                                : storage.AssetType.ImageBitmap;
-                            const asset = storage.createAsset(assetType, desc.dataFormat, desc.bytes, null, true);
-                            storage.cache(assetType, desc.dataFormat, asset.data, asset.assetId);
-                            return {
-                                name: desc.name,
-                                assetId: asset.assetId,
-                                md5ext: `${asset.assetId}.${desc.dataFormat}`,
-                                dataFormat: desc.dataFormat,
-                                bitmapResolution: desc.bitmapResolution ?? 1,
-                                rotationCenterX: desc.rotationCenterX,
-                                rotationCenterY: desc.rotationCenterY,
-                            };
-                        });
-                        await addSprite({
-                            name: name || 'Sprite',
-                            isStage: false,
-                            visible: true,
-                            size: 100,
-                            direction: 90,
-                            draggable: false,
-                            rotationStyle: 'all around',
-                            currentCostume: 0,
-                            blocks: {},
-                            variables: {},
-                            lists: {},
-                            broadcasts: {},
-                            comments: {},
-                            sounds: [],
-                            costumes: builtCostumes,
-                        });
-                    }
+                    await importSpriteFile(file, name, format, options);
                 } else if (zone === 'stage') {
                     const stageId = vm.runtime.getTargetForStage()?.id;
                     await loadImage('Backdrop', file, name, format, stageId, options);
@@ -360,8 +389,11 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
         deleteSprite: id => rememberDeletion(vm.deleteSprite(id), 'sprite'),
         deleteCostume: (...args) => rememberDeletion(assets.deleteCostume(...args), 'costume'),
         deleteSound: (...args) => rememberDeletion(assets.deleteSound(...args), 'sound'),
-        uploadSprite: () => picker('Sprite', '.sprite,.sprite2,.sprite3', async file =>
-            vm.addSprite(await file.arrayBuffer())),
+        uploadSprite: () => picker(
+            'Sprite',
+            '.svg,.png,.bmp,.jpg,.jpeg,.jfif,.webp,.gif,.sprite,.sprite2,.sprite3',
+            (file, name, format) => importSpriteFile(file, name, format),
+        ),
         uploadCostume: () => picker('Costume', 'image/*', (...args) => loadImage('Costume', ...args)),
         uploadBackdrop: () => picker('Backdrop', 'image/*', async (...args) => {
             const stage = vm.runtime.getTargetForStage();

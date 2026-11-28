@@ -32,6 +32,15 @@ const ALL_STORES = [METADATA_STORE, PROJECT_STORE, ASSET_STORE, THUMBNAIL_STORE]
 /** @type {IDBDatabase|null} */
 let _cachedDB = null;
 
+const attachTransactionHandlers = (transaction, label, reject) => {
+    transaction.onerror = event => {
+        reject(new Error(`${label}: ${transaction.error || event.target?.error || 'unknown'}`));
+    };
+    transaction.onabort = event => {
+        reject(new Error(`${label} aborted: ${transaction.error || event.target?.error || 'unknown'}`));
+    };
+};
+
 /**
  * @returns {Promise<IDBDatabase>} IDB database with all stores created.
  */
@@ -40,12 +49,24 @@ const openDB = () => {
         return Promise.resolve(_cachedDB);
     }
 
-    if (typeof indexedDB === 'undefined') {
-        return Promise.resolve(null);
+    let idb;
+    try {
+        idb = typeof indexedDB === 'undefined' ? null : indexedDB;
+    } catch (err) {
+        return Promise.reject(new Error(`IndexedDB is not available: ${err?.message || err}`));
+    }
+    if (!idb) {
+        return Promise.reject(new Error('IndexedDB is not available'));
     }
 
     return new Promise((resolve, reject) => {
-        const request = indexedDB.open(DATABASE_NAME, DATABASE_VERSION);
+        let request;
+        try {
+            request = idb.open(DATABASE_NAME, DATABASE_VERSION);
+        } catch (err) {
+            reject(new Error(`Could not open database: ${err?.message || err}`));
+            return;
+        }
 
         request.onupgradeneeded = () => {
             const db = request.result;
@@ -67,6 +88,9 @@ const openDB = () => {
 
         request.onerror = () => {
             reject(new Error(`Could not open database: ${request.error}`));
+        };
+        request.onblocked = () => {
+            reject(new Error('Could not open database: blocked'));
         };
     });
 };
@@ -107,23 +131,27 @@ const parseMetadata = obj => {
  * @param {Set<IDBValidKey>} keysToKeep IDB keys that should continue to exist. Type sensitive.
  * @returns {Promise<void>} Resolves when unused items have been deleted
  */
-const deleteUnknownKeys = (objectStore, keysToKeep) => new Promise(resolve => {
+const deleteUnknownKeys = (objectStore, keysToKeep) => new Promise((resolve, reject) => {
     const keysRequest = objectStore.getAllKeys();
+    keysRequest.onerror = () => reject(keysRequest.error || new Error('getAllKeys failed'));
     keysRequest.onsuccess = async () => {
-        const allKeys = keysRequest.result;
+        try {
+            const allKeys = keysRequest.result;
 
-        for (const key of allKeys) {
-            if (!keysToKeep.has(key)) {
-                await new Promise(innerResolve => {
-                    const deleteRequest = objectStore.delete(key);
-                    deleteRequest.onsuccess = () => {
-                        innerResolve();
-                    };
-                });
+            for (const key of allKeys) {
+                if (!keysToKeep.has(key)) {
+                    await new Promise((innerResolve, innerReject) => {
+                        const deleteRequest = objectStore.delete(key);
+                        deleteRequest.onsuccess = () => innerResolve();
+                        deleteRequest.onerror = () => innerReject(deleteRequest.error || new Error('delete failed'));
+                    });
+                }
             }
-        }
 
-        resolve();
+            resolve();
+        } catch (err) {
+            reject(err);
+        }
     };
 });
 
@@ -131,7 +159,7 @@ const deleteUnknownKeys = (objectStore, keysToKeep) => new Promise(resolve => {
  * @param {IDBTransaction} transaction readwrite transaction with access to all stores
  * @returns {Promise<void>} Resolves when data has finished being removed.
  */
-const removeExtraneousData = transaction => new Promise(resolve => {
+const removeExtraneousData = transaction => new Promise((resolve, reject) => {
     const metadataStore = transaction.objectStore(METADATA_STORE);
     const projectStore = transaction.objectStore(PROJECT_STORE);
     const assetStore = transaction.objectStore(ASSET_STORE);
@@ -141,6 +169,7 @@ const removeExtraneousData = transaction => new Promise(resolve => {
     const requiredAssetIDs = new Set();
 
     const request = metadataStore.openCursor();
+    request.onerror = () => reject(request.error || new Error('openCursor failed'));
     request.onsuccess = () => {
         const cursor = request.result;
         if (cursor) {
@@ -151,11 +180,10 @@ const removeExtraneousData = transaction => new Promise(resolve => {
             }
             cursor.continue();
         } else {
-            // errors will bubble to transaction onerror
             deleteUnknownKeys(projectStore, requiredProjects)
                 .then(() => deleteUnknownKeys(assetStore, requiredAssetIDs))
                 .then(() => deleteUnknownKeys(thumbnailStore, requiredProjects))
-                .then(() => resolve());
+                .then(() => resolve(), reject);
         }
     };
 });
@@ -165,9 +193,7 @@ const removeExtraneousData = transaction => new Promise(resolve => {
  */
 const removeExtraneousRestorePoints = () => openDB().then(db => new Promise((resolveTransaction, rejectTransaction) => {
     const transaction = db.transaction(ALL_STORES, 'readwrite');
-    transaction.onerror = event => {
-        rejectTransaction(new Error(`Removing extraneous: ${event.target.error}`));
-    };
+    attachTransactionHandlers(transaction, 'Removing extraneous', rejectTransaction);
 
     // Figuring out which restore points to keep and which to remove is non-trivial.
     // We want to keep the most recent restore points for obvious reasons, but we also want to keep some old ones
@@ -262,9 +288,8 @@ const removeExtraneousRestorePoints = () => openDB().then(db => new Promise((res
             }
             cursor.continue();
         } else {
-            // errors will bubble to transaction onerror
             removeExtraneousData(transaction)
-                .then(() => resolveTransaction());
+                .then(() => resolveTransaction(), rejectTransaction);
         }
     };
 }));
@@ -274,24 +299,46 @@ const removeExtraneousRestorePoints = () => openDB().then(db => new Promise((res
  * @param {VirtualMachine} vm scratch-vm instance
  * @returns {Promise<{type: string; data: ArrayBuffer;}>} Thumbnail data
  */
-const generateThumbnail = vm => new Promise(resolve => {
+const generateThumbnail = vm => new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (fn, val) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(drawTimeout);
+        clearTimeout(failTimeout);
+        fn(val);
+    };
+
     // Piggyback off of the next draw if we can, otherwise just force it to render
     const drawTimeout = setTimeout(() => {
-        vm.renderer.draw();
+        try {
+            vm.renderer.draw();
+        } catch (err) {
+            finish(reject, err);
+        }
     }, 100);
 
-    vm.renderer.requestSnapshot(dataURL => {
-        clearTimeout(drawTimeout);
+    const failTimeout = setTimeout(() => {
+        finish(reject, new Error('Timed out generating restore point thumbnail'));
+    }, 5000);
 
-        const index = dataURL.indexOf(',');
-        const base64 = dataURL.substring(index + 1);
-        const arrayBuffer = base64ToArrayBuffer(base64);
-        const type = 'image/png';
-        resolve({
-            type,
-            data: arrayBuffer
+    try {
+        vm.renderer.requestSnapshot(dataURL => {
+            try {
+                const index = String(dataURL || '').indexOf(',');
+                const base64 = index >= 0 ? dataURL.substring(index + 1) : '';
+                const arrayBuffer = base64 ? base64ToArrayBuffer(base64) : new ArrayBuffer(0);
+                finish(resolve, {
+                    type: 'image/png',
+                    data: arrayBuffer
+                });
+            } catch (err) {
+                finish(reject, err);
+            }
         });
-    });
+    } catch (err) {
+        finish(reject, err);
+    }
 });
 
 /**
@@ -315,9 +362,7 @@ const createRestorePoint = (
 
     generateThumbnail(vm).then(thumbnailData => {
         const transaction = db.transaction(ALL_STORES, 'readwrite');
-        transaction.onerror = event => {
-            rejectTransaction(new Error(`Creating restore point: ${event.target.error}`));
-        };
+        attachTransactionHandlers(transaction, 'Creating restore point', rejectTransaction);
 
         // Will be generated by database
         /** @type {IDBValidKey} */
@@ -329,22 +374,25 @@ const createRestorePoint = (
             request.onsuccess = () => {
                 resolveTransaction();
             };
+            request.onerror = () => rejectTransaction(request.error || new Error('writeThumbnail failed'));
         };
 
         const writeMissingAssets = async missingAssets => {
-            const assetStore = transaction.objectStore(ASSET_STORE);
-            for (const assetId of missingAssets) {
-                await new Promise(resolveAsset => {
-                    // TODO: should we insert arraybuffer or uint8array?
-                    const assetData = projectFiles[assetId];
-                    const request = assetStore.add(assetData, assetId);
-                    request.onsuccess = () => {
-                        resolveAsset();
-                    };
-                });
-            }
+            try {
+                const assetStore = transaction.objectStore(ASSET_STORE);
+                for (const assetId of missingAssets) {
+                    await new Promise((resolveAsset, rejectAsset) => {
+                        const assetData = projectFiles[assetId];
+                        const request = assetStore.add(assetData, assetId);
+                        request.onsuccess = () => resolveAsset();
+                        request.onerror = () => rejectAsset(request.error || new Error('writeAsset failed'));
+                    });
+                }
 
-            writeThumbnail();
+                writeThumbnail();
+            } catch (err) {
+                rejectTransaction(err);
+            }
         };
 
         const checkMissingAssets = () => {
@@ -355,6 +403,7 @@ const createRestorePoint = (
                 const missingAssets = projectAssetIDs.filter(assetId => !savedAssets.includes(assetId));
                 writeMissingAssets(missingAssets);
             };
+            keyRequest.onerror = () => rejectTransaction(keyRequest.error || new Error('checkMissingAssets failed'));
         };
 
         const writeProjectJSON = () => {
@@ -363,6 +412,7 @@ const createRestorePoint = (
             request.onsuccess = () => {
                 checkMissingAssets();
             };
+            request.onerror = () => rejectTransaction(request.error || new Error('writeProjectJSON failed'));
         };
 
         const writeMetadata = () => {
@@ -390,10 +440,11 @@ const createRestorePoint = (
                 generatedId = request.result;
                 writeProjectJSON();
             };
+            request.onerror = () => rejectTransaction(request.error || new Error('writeMetadata failed'));
         };
 
         writeMetadata();
-    });
+    }).catch(rejectTransaction);
 }));
 
 /**
@@ -402,16 +453,15 @@ const createRestorePoint = (
  */
 const deleteRestorePoint = id => openDB().then(db => new Promise((resolve, reject) => {
     const transaction = db.transaction(ALL_STORES, 'readwrite');
-    transaction.onerror = event => {
-        reject(new Error(`Deleting restore point: ${event.target.error}`));
-    };
+    attachTransactionHandlers(transaction, 'Deleting restore point', reject);
 
     const metadataStore = transaction.objectStore(METADATA_STORE);
     const request = metadataStore.delete(id);
     request.onsuccess = () => {
         removeExtraneousData(transaction)
-            .then(() => resolve());
+            .then(() => resolve(), reject);
     };
+    request.onerror = () => reject(request.error || new Error('deleteRestorePoint failed'));
 }));
 
 /**
@@ -419,22 +469,23 @@ const deleteRestorePoint = id => openDB().then(db => new Promise((resolve, rejec
  */
 const deleteAllRestorePoints = () => openDB().then(db => new Promise((resolveTransaction, rejectTransaction) => {
     const transaction = db.transaction(ALL_STORES, 'readwrite');
-    transaction.onerror = event => {
-        rejectTransaction(new Error(`Deleting all restore points: ${event.target.error}`));
-    };
+    attachTransactionHandlers(transaction, 'Deleting all restore points', rejectTransaction);
 
     const deleteEverything = async () => {
-        for (const storeName of ALL_STORES) {
-            await new Promise(resolve => {
-                const store = transaction.objectStore(storeName);
-                const request = store.clear();
-                request.onsuccess = () => {
-                    resolve();
-                };
-            });
-        }
+        try {
+            for (const storeName of ALL_STORES) {
+                await new Promise((resolve, reject) => {
+                    const store = transaction.objectStore(storeName);
+                    const request = store.clear();
+                    request.onsuccess = () => resolve();
+                    request.onerror = () => reject(request.error || new Error('clear failed'));
+                });
+            }
 
-        resolveTransaction();
+            resolveTransaction();
+        } catch (err) {
+            rejectTransaction(err);
+        }
     };
 
     deleteEverything();
@@ -452,9 +503,7 @@ const exportRestorePoint = async id => {
      */
     const getMetadata = () => new Promise((resolve, reject) => {
         const transaction = db.transaction([METADATA_STORE], 'readonly');
-        transaction.onerror = event => {
-            reject(new Error(`Getting restore point metadata: ${event.target.error}`));
-        };
+        attachTransactionHandlers(transaction, 'Getting restore point metadata', reject);
 
         const metadataStore = transaction.objectStore(METADATA_STORE);
         const request = metadataStore.get(id);
@@ -472,9 +521,7 @@ const exportRestorePoint = async id => {
      */
     const getProjectJSON = () => new Promise((resolve, reject) => {
         const transaction = db.transaction([PROJECT_STORE], 'readonly');
-        transaction.onerror = event => {
-            reject(new Error(`Getting restore point project: ${event.target.error}`));
-        };
+        attachTransactionHandlers(transaction, 'Getting restore point project', reject);
 
         const projectStore = transaction.objectStore(PROJECT_STORE);
         const request = projectStore.get(id);
@@ -493,15 +540,14 @@ const exportRestorePoint = async id => {
      */
     const getAssets = md5exts => new Promise((resolveAssets, rejectAssets) => {
         const transaction = db.transaction([ASSET_STORE], 'readonly');
-        transaction.onerror = event => {
-            rejectAssets(new Error(`Getting asset: ${event.target.error}`));
-        };
+        attachTransactionHandlers(transaction, 'Getting asset', rejectAssets);
 
         const projectStore = transaction.objectStore(ASSET_STORE);
         const promises = [];
         for (const md5ext of md5exts) {
-            promises.push(new Promise(resolveRequest => {
+            promises.push(new Promise((resolveRequest, rejectRequest) => {
                 const request = projectStore.get(md5ext);
+                request.onerror = () => rejectRequest(request.error || new Error('get asset failed'));
                 request.onsuccess = () => {
                     if (request.result) {
                         resolveRequest({
@@ -509,15 +555,12 @@ const exportRestorePoint = async id => {
                             data: request.result
                         });
                     } else {
-                        // We'll ignore this, so that a single asset missing somehow does not
-                        // completely break exporting the restore point.
                         resolveRequest(null);
                     }
                 };
             }));
         }
 
-        // Don't resolve/reject the getAssets() promise until we're done so the transaction error handler still works.
         Promise.all(promises)
             .then(assets => {
                 resolveAssets(assets.filter(i => i !== null));
@@ -554,9 +597,7 @@ const exportRestorePoint = async id => {
  */
 const getAllRestorePoints = () => openDB().then(db => new Promise((resolve, reject) => {
     const transaction = db.transaction([METADATA_STORE], 'readonly');
-    transaction.onerror = event => {
-        reject(new Error(`Getting all restore points: ${event.target.error}`));
-    };
+    attachTransactionHandlers(transaction, 'Getting all restore points', reject);
 
     /** @type {Metadata[]} */
     const restorePoints = [];
@@ -598,9 +639,7 @@ const getAllRestorePoints = () => openDB().then(db => new Promise((resolve, reje
  */
 const getThumbnail = id => openDB().then(db => new Promise((resolve, reject) => {
     const transaction = db.transaction([THUMBNAIL_STORE], 'readonly');
-    transaction.onerror = event => {
-        reject(new Error(`Getting thumbnail: ${event.target.error}`));
-    };
+    attachTransactionHandlers(transaction, 'Getting thumbnail', reject);
 
     const thumbnailStore = transaction.objectStore(THUMBNAIL_STORE);
     const request = thumbnailStore.get(id);
@@ -672,14 +711,8 @@ const setInterval = interval => {
  * @returns {Promise<Uint8Array>} Raw thumbnail bytes (PNG)
  */
 const getThumbnailBytes = id => openDB().then(db => new Promise((resolve, reject) => {
-    if (!db) {
-        reject(new Error('IndexedDB unavailable'));
-        return;
-    }
     const transaction = db.transaction([THUMBNAIL_STORE], 'readonly');
-    transaction.onerror = event => {
-        reject(new Error(`Getting thumbnail: ${event.target.error}`));
-    };
+    attachTransactionHandlers(transaction, 'Getting thumbnail', reject);
 
     const thumbnailStore = transaction.objectStore(THUMBNAIL_STORE);
     const request = thumbnailStore.get(id);

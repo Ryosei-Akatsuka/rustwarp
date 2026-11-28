@@ -110,17 +110,23 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             );
             ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
                 ui.set_width(content.width());
+                let rtl = rw_i18n::is_rtl();
                 let mut y = content.top();
 
                 // タイプセレクタ
                 let margin = 16.0;
                 let tab_width = (content.width() - margin * 6.0) / 3.0;
-                let mut x = content.left() + margin;
-                for (tab, label) in [
+                let tabs = [
                     (CustomExtensionTab::Url, rw_i18n::t("tw.customExtensionModal.url", "URL")),
                     (CustomExtensionTab::File, rw_i18n::t("tw.customExtensionModal.file", "Files")),
                     (CustomExtensionTab::Text, rw_i18n::t("tw.customExtensionModal.text", "Text")),
-                ] {
+                ];
+                let mut x = if rtl {
+                    content.right() - margin - tab_width
+                } else {
+                    content.left() + margin
+                };
+                for (tab, label) in tabs {
                     let rect = Rect::from_min_size(pos2(x, y), vec2(tab_width, 40.0));
                     let resp = ui.interact(
                         rect,
@@ -138,7 +144,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     if resp.clicked() {
                         switch = Some(tab);
                     }
-                    x += tab_width + margin * 2.0;
+                    if rtl {
+                        x -= tab_width + margin * 2.0;
+                    } else {
+                        x += tab_width + margin * 2.0;
+                    }
                 }
                 y += 40.0;
 
@@ -158,19 +168,43 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                         ui.painter().rect(
                             input,
                             CornerRadius::same(4),
-                            pal.ui_white,
+                            theme.input_background,
                             Stroke::new(1.0, pal.ui_black_transparent),
                             StrokeKind::Inside,
                         );
-                        ui.add(TextInput::unframed(&mut ext.url, input.shrink2(vec2(8.0, 0.0)), TextStyle::gui(16.0), pal.text_primary)
-            .id(egui::Id::unique("custom-extension-url")).hint_text("https://extensions.turbowarp.org/..."));
+                        let url_resp = ui.add(
+                            TextInput::unframed(
+                                &mut ext.url,
+                                input.shrink2(vec2(8.0, 0.0)),
+                                TextStyle::gui(16.0),
+                                pal.text_primary,
+                            )
+                            .id(egui::Id::unique("custom-extension-url"))
+                            .hint_text("https://extensions.turbowarp.org/..."),
+                        );
+                        if (url_resp.has_focus() || url_resp.lost_focus())
+                            && ui.input(|i| i.key_pressed(egui::Key::Enter))
+                            && has_valid_input(ext)
+                        {
+                            load = true;
+                        }
                         y += 48.0;
                         y += 16.0;
-                        let text = rw_i18n::t(
-                            "tw.customExtensionModal.untrusted",
-                            "Extensions from untrusted URLs will always be loaded with the sandbox for security.",
-                        );
-                        y += paragraph(ui, content, y, &text, &pal);
+                        let is_trusted_url = ext.url.starts_with("https://extensions.turbowarp.org/")
+                            || ext.url.starts_with("http://localhost:8000/");
+                        if is_trusted_url {
+                            let trusted_text = rw_i18n::t(
+                                "tw.customExtensionModal.trusted",
+                                "This extension is trusted and will run without a sandbox.",
+                            );
+                            y += warning_box(ui, content, y, &trusted_text, &pal, false);
+                        } else {
+                            let text = rw_i18n::t(
+                                "tw.customExtensionModal.untrusted",
+                                "Extensions from untrusted URLs will always be loaded with the sandbox for security.",
+                            );
+                            y += paragraph(ui, content, y, &text, &pal);
+                        }
                     }
                     CustomExtensionTab::File => {
                         y += paragraph(
@@ -195,25 +229,26 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                         ui.painter().rect(
                             drop,
                             CornerRadius::same(4),
-                            pal.ui_white,
+                            theme.input_background,
                             Stroke::new(2.0, drop_border),
                             StrokeKind::Inside,
                         );
                         let label = if ext.file_names.is_empty() {
-                            rw_i18n::t(
-                                "tw.customExtensionModal.drop",
-                                "Click to select or drop .js files here",
-                            )
+                            rw_i18n::t("tw.fileInput.none", "No file selected.")
                         } else {
-                            ext.file_names.join(", ")
+                            let joined = ext.file_names.join(", ");
+                            rw_i18n::t_args(
+                                "tw.fileInput.selected",
+                                "Selected: {file}",
+                                &[("file", &joined)],
+                            )
                         };
                         frame::text_center(ui, drop.shrink(16.0), &label, 16.0, pal.text_primary);
                         if drop_resp.clicked() {
                             pick_extension_files(ui.ctx());
                         }
                         y += 90.0 + 16.0;
-                        unsandboxed(ui, content, y, ext, &pal);
-                        y += 46.0;
+                        y += unsandboxed(ui, content, y, ext, &pal, rtl);
                         if ext.unsandboxed {
                             let text = format!(
                                 "{} {}",
@@ -244,15 +279,14 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                         ui.painter().rect(
                             area,
                             CornerRadius::same(4),
-                            pal.ui_white,
+                            theme.input_background,
                             Stroke::new(1.0, pal.ui_black_transparent),
                             StrokeKind::Inside,
                         );
                         ui.add(TextInput::unframed(&mut ext.text, area.shrink(8.0), TextStyle::new(text::Font::Monospace, 16.0), pal.text_primary)
             .id(egui::Id::unique("custom-extension-text")).multiline_rows(5).hint_text("class Extension {\n  // ...\n}\nScratch.extensions.register(new Extension());"));
                         y += 128.0 + 16.0;
-                        unsandboxed(ui, content, y, ext, &pal);
-                        y += 46.0;
+                        y += unsandboxed(ui, content, y, ext, &pal, rtl);
                         if ext.unsandboxed {
                             let text = format!(
                                 "{} {}",
@@ -271,9 +305,18 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 }
 
                 // Load ボタン
+                let load_label = rw_i18n::t("tw.customExtensionModal.load", "Load");
+                let load_w = (text::measure(ui.ctx(), &load_label, TextStyle::gui(14.0).bold()).x + 32.0)
+                    .max(60.0)
+                    .min(content.width());
+                let load_x = if rtl {
+                    content.left()
+                } else {
+                    content.right() - load_w
+                };
                 let button = Rect::from_min_size(
-                    pos2(content.right() - 60.0, content.top().max(y + 8.0)),
-                    vec2(60.0, 44.0),
+                    pos2(load_x, content.top().max(y + 8.0)),
+                    vec2(load_w, 44.0),
                 );
                 let valid = has_valid_input(ext);
                 let resp = ui.interact(button, ui.scope_id().with("load-extension"), Sense::click());
@@ -294,9 +337,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 text::paint_aligned(ui.painter(),
                     button.center(),
                     Align2::CENTER_CENTER,
-                    rw_i18n::t("tw.customExtensionModal.load", "Load"),
+                    &load_label,
                     TextStyle::gui(13.6),
-                    pal.ui_white,
+                    Color32::WHITE,
                 );
                 if resp.clicked() && valid {
                     load = true;
@@ -332,16 +375,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 percent_encode(&ext.text)
             )],
         };
-        if ext.unsandboxed && ext.tab != CustomExtensionTab::Url {
-            rt.send(Command::Raw {
-                method: "setExtensionUnsandboxed".into(),
-                args_json: serde_json::to_string(&urls).unwrap_or_default(),
-            });
-        }
+        let allow_unsandboxed = ext.unsandboxed && ext.tab != CustomExtensionTab::Url;
         for url in urls {
             rt.send(Command::Raw {
                 method: "extensionManager.loadExtensionURL".into(),
-                args_json: serde_json::to_string(&[url]).unwrap_or_default(),
+                args_json: serde_json::to_string(&(&url, allow_unsandboxed)).unwrap_or_default(),
             });
         }
         state.modals.close();
@@ -361,6 +399,7 @@ fn has_valid_input(ext: &rw_core::CustomExtensionState) -> bool {
 }
 
 fn paragraph(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f32 {
+    let rtl = rw_i18n::is_rtl();
     let galley = text::layout(
         ui.ctx(),
         &text,
@@ -368,7 +407,12 @@ fn paragraph(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f32 {
         Overflow::Wrap(content.width()),
     );
     let height = galley.size.y;
-    galley.paint(ui.painter(), pos2(content.left(), y), pal.text_primary);
+    let x = if rtl {
+        content.right() - galley.size.x
+    } else {
+        content.left()
+    };
+    galley.paint(ui.painter(), pos2(x, y), pal.text_primary);
     height + 16.0
 }
 
@@ -378,27 +422,46 @@ fn unsandboxed(
     y: f32,
     ext: &mut rw_core::CustomExtensionState,
     pal: &Palette,
-) {
-    let check = Rect::from_min_size(pos2(content.left(), y + 3.0), vec2(18.0, 18.0));
-    if frame::checkbox(ui, check, ext.unsandboxed, pal, "ext-unsandboxed") {
+    rtl: bool,
+) -> f32 {
+    let label = rw_i18n::t("tw.customExtensionModal.unsandboxed", "Run without sandbox");
+    let max_label_w = (content.width() - 26.0).max(60.0);
+    let galley = text::layout(
+        ui.ctx(),
+        &label,
+        TextStyle::gui(16.0),
+        Overflow::Wrap(max_label_w),
+    );
+    let row_h = galley.size.y.max(24.0);
+    let (check, text_x, row_hit) = if rtl {
+        let check = Rect::from_min_size(pos2(content.right() - 18.0, y + 3.0), vec2(18.0, 18.0));
+        let tx = check.left() - 8.0 - galley.size.x;
+        let hit = Rect::from_min_max(pos2(tx.max(content.left()), y), pos2(check.right(), y + row_h));
+        (check, tx.max(content.left()), hit)
+    } else {
+        let check = Rect::from_min_size(pos2(content.left(), y + 3.0), vec2(18.0, 18.0));
+        let tx = check.right() + 8.0;
+        let hit = Rect::from_min_max(pos2(check.left(), y), pos2((tx + galley.size.x).min(content.right()), y + row_h));
+        (check, tx, hit)
+    };
+    let row_resp = ui
+        .interact(row_hit, ui.scope_id().with("ext-unsandboxed-row"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let chk = frame::checkbox(ui, check, ext.unsandboxed, pal, "ext-unsandboxed");
+    if row_resp.clicked() || chk {
         ext.unsandboxed = !ext.unsandboxed;
     }
-    text::paint_aligned(
-        ui.painter(),
-        pos2(check.right() + 8.0, y),
-        Align2::LEFT_TOP,
-        rw_i18n::t("tw.customExtensionModal.unsandboxed", "Run without sandbox"),
-        TextStyle::gui(16.0),
-        pal.text_primary,
-    );
+    galley.paint(ui.painter(), pos2(text_x, y), pal.text_primary);
+    row_h + 16.0
 }
 
 fn warning_box(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette, danger: bool) -> f32 {
+    let rtl = rw_i18n::is_rtl();
     let galley = text::layout(
         ui.ctx(),
         &text,
         TextStyle::gui(16.0),
-        Overflow::Wrap(content.width() - 16.0),
+        Overflow::Wrap((content.width() - 16.0).max(60.0)),
     );
     let height = galley.size.y + 16.0;
     let rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), height));
@@ -420,11 +483,12 @@ fn warning_box(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette, danger
         Stroke::new(1.0, border),
         StrokeKind::Inside,
     );
-    galley.paint(
-        ui.painter(),
-        pos2(rect.left() + 8.0, rect.top() + 8.0),
-        pal.text_primary,
-    );
+    let gx = if rtl {
+        rect.right() - 8.0 - galley.size.x
+    } else {
+        rect.left() + 8.0
+    };
+    galley.paint(ui.painter(), pos2(gx, rect.top() + 8.0), pal.text_primary);
     height + 16.0
 }
 

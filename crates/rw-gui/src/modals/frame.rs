@@ -33,6 +33,7 @@ pub struct Palette {
     pub ui_secondary: Color32,
     pub ui_tertiary: Color32,
     pub ui_white: Color32,
+    pub input_background: Color32,
     pub ui_white_transparent: Color32,
     pub ui_black_transparent: Color32,
     pub looks_secondary: Color32,
@@ -57,6 +58,7 @@ pub fn palette(theme: &Theme) -> Palette {
         ui_secondary: theme.ui_secondary,
         ui_tertiary: theme.ui_tertiary,
         ui_white: theme.ui_white,
+        input_background: theme.input_background,
         ui_white_transparent: theme.ui_white_transparent,
         ui_black_transparent: theme.ui_black_transparent,
         looks_secondary: theme.looks_secondary,
@@ -85,6 +87,8 @@ pub struct ModalSpec {
     pub body_fill: Option<Color32>,
     /// 上端の余白。既定は `.modal-content` の `margin-top: 100px`。
     pub top: f32,
+    /// Whether pressing Escape closes this modal.
+    pub close_on_escape: bool,
 }
 
 impl ModalSpec {
@@ -96,6 +100,7 @@ impl ModalSpec {
             help: false,
             body_fill: None,
             top: TOP_MARGIN,
+            close_on_escape: true,
         }
     }
 
@@ -111,6 +116,11 @@ impl ModalSpec {
 
     pub fn top(mut self, top: f32) -> Self {
         self.top = top;
+        self
+    }
+
+    pub fn close_on_escape(mut self, allow: bool) -> Self {
+        self.close_on_escape = allow;
         self
     }
 }
@@ -140,9 +150,16 @@ pub fn modal<R>(
     let width = if fullscreen {
         screen.width()
     } else {
-        spec.width.unwrap_or(750.0) + BORDER * 2.0
+        (spec.width.unwrap_or(750.0) + BORDER * 2.0)
+            .min((screen.width() - BORDER * 2.0).max(120.0))
     };
-    let top = if fullscreen { 0.0 } else { spec.top };
+    let top = if fullscreen {
+        0.0
+    } else if screen.height() <= 600.0 {
+        spec.top.min(40.0)
+    } else {
+        spec.top
+    };
 
     let area = if fullscreen {
         egui::Modal::default_area(Id::unique(id)).anchor(Align2::LEFT_TOP, Vec2::ZERO)
@@ -326,7 +343,10 @@ pub fn modal<R>(
         });
 
     if response.should_close() {
-        close = true;
+        let escape_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if spec.close_on_escape || !escape_pressed {
+            close = true;
+        }
     }
 
     ModalFrame {
@@ -350,12 +370,16 @@ pub fn close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str) -> bool 
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = resp.hovered();
     let size = if hovered { 30.0 } else { 28.0 };
-    let shadow = if hovered { 4.0 } else { 2.0 };
     let center = button.center();
     ui.painter()
-        .circle_filled(center, size / 2.0 + shadow, pal.ui_black_transparent);
-    ui.painter()
         .circle_filled(center, size / 2.0, pal.ui_black_transparent);
+    if hovered {
+        ui.painter().circle_stroke(
+            center,
+            size / 2.0 + 2.0,
+            Stroke::new(2.0, pal.ui_black_transparent),
+        );
+    }
 
     // icon--close.svg は「＋」で、CSS で 45° 回転される。12x12 の × を直接描く。
     let r = 6.0;
@@ -383,7 +407,7 @@ pub fn checkbox(ui: &mut Ui, rect: Rect, checked: bool, pal: &Palette, id: &str)
     let fill = if checked {
         pal.looks_secondary
     } else {
-        pal.ui_white
+        pal.input_background
     };
     if resp.hovered() || resp.has_focus() {
         ui.painter().rect_filled(
@@ -410,7 +434,7 @@ pub fn checkbox(ui: &mut Ui, rect: Rect, checked: bool, pal: &Palette, id: &str)
         let p = |x: f32, y: f32| pos2(rect.left() + x * s, rect.top() + y * s);
         ui.painter().add(egui::Shape::line(
             vec![p(0.22, 0.52), p(0.42, 0.72), p(0.78, 0.30)],
-            Stroke::new(2.0, pal.ui_white),
+            Stroke::new(2.0, Color32::WHITE),
         ));
     }
     resp.clicked()

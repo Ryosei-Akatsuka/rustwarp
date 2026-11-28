@@ -4,34 +4,50 @@ export class VideoProvider {
         this.video = document.createElement('video');
         this.video.muted = true;
         this.video.playsInline = true;
+        this.enabled = false;
+        this.pending = null;
         this.frames = new Map();
     }
 
-    enableVideo() {
-        if (this.pending) return this.pending;
+    get videoReady() {
+        return Boolean(
+            this.enabled &&
+            this.video &&
+            this.video.srcObject &&
+            this.video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA
+        );
+    }
 
-        this.pending = (async () => {
-            const stream = await navigator.mediaDevices.getUserMedia({video: true, audio: false});
-            if (this.pending !== pending) {
-                stream.getTracks().forEach(track => track.stop());
-                return;
-            }
-            this.video.srcObject = stream;
-            try {
+    enableVideo() {
+        this.enabled = true;
+        if (this.video.srcObject) return Promise.resolve();
+        if (!navigator.mediaDevices || typeof navigator.mediaDevices.getUserMedia !== 'function') {
+            this.enabled = false;
+            return Promise.resolve();
+        }
+        if (!this.pending) {
+            const current = navigator.mediaDevices.getUserMedia({
+                video: {width: {ideal: 480}, height: {ideal: 360}},
+                audio: false,
+            }).then(async stream => {
+                if (!this.enabled || this.pending !== current) {
+                    stream.getTracks().forEach(track => track.stop());
+                    return;
+                }
+                this.video.srcObject = stream;
                 await this.video.play();
-            } catch (error) {
-                if (this.pending !== pending) return;
-                throw error;
-            }
-        })();
-        const pending = this.pending;
-        pending.catch(() => {
-            if (this.pending === pending) this.disableVideo();
-        });
-        return pending;
+            }).catch(() => {
+                this.disableVideo();
+            }).finally(() => {
+                if (this.pending === current) this.pending = null;
+            });
+            this.pending = current;
+        }
+        return this.pending;
     }
 
     disableVideo() {
+        this.enabled = false;
         this.pending = null;
         this.video.srcObject?.getTracks().forEach(track => track.stop());
         this.video.srcObject = null;

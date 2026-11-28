@@ -89,6 +89,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 }
                 y += 48.0 + 24.0;
 
+                let rtl = rw_i18n::is_rtl();
+                let focus_ring = Stroke::new(2.0, Color32::from_rgb(0, 95, 204));
                 match &mut request.kind {
                     PromptKind::Text => {}
                     PromptKind::Variable {
@@ -114,51 +116,99 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 };
                                 y += info_message(ui, content, y, &message, &pal);
                             } else {
-                                let row = Rect::from_min_size(
-                                    pos2(content.left(), y),
-                                    vec2(content.width(), 19.0),
+                                let col_gap = 12.0;
+                                let half_w = ((content.width() - col_gap) / 2.0).max(40.0);
+                                let text_w = (half_w - 22.0).max(30.0);
+                                let global_label = rw_i18n::t(
+                                    "gui.gui.variableScopeOptionAllSprites",
+                                    "For all sprites",
                                 );
-                                radio(ui, pos2(row.left() + 9.5, row.center().y), request.global_selected, true);
-                                text::paint_aligned(ui.painter(),
-                                    pos2(row.left() + 19.0, row.center().y + 0.5),
-                                    Align2::LEFT_CENTER,
-                                    rw_i18n::t("gui.gui.variableScopeOptionAllSprites", "For all sprites"),
+                                let local_label = rw_i18n::t(
+                                    "gui.gui.variableScopeOptionSpriteOnly",
+                                    "For this sprite only",
+                                );
+                                let global_galley = text::layout(
+                                    ui.ctx(),
+                                    &global_label,
                                     TextStyle::gui(16.0),
-                                    pal.text_primary,
+                                    Overflow::Wrap(text_w),
                                 );
-                                let local_label =
-                                    rw_i18n::t("gui.gui.variableScopeOptionSpriteOnly", "For this sprite only");
-                                let width = text::measure(ui.ctx(), &local_label, TextStyle::gui(16.0)).x;
-                                let local_x = row.right() - width - 19.0;
-                                radio(ui, pos2(local_x + 9.5, row.center().y), !request.global_selected, !request.cloud_selected);
-                                text::paint_aligned(ui.painter(),
-                                    pos2(local_x + 19.0, row.center().y + 0.5),
-                                    Align2::LEFT_CENTER,
+                                let local_galley = text::layout(
+                                    ui.ctx(),
                                     &local_label,
                                     TextStyle::gui(16.0),
-                                    pal.text_primary.gamma_multiply(if request.cloud_selected { 0.5 } else { 1.0 }),
+                                    Overflow::Wrap(text_w),
                                 );
-                                if ui
-                                    .interact(
-                                        Rect::from_min_size(pos2(row.left(), y - 4.0), vec2(row.width() / 2.0, 30.0)),
-                                        ui.scope_id().with("prompt-global-hit"),
-                                        Sense::click(),
+                                let row_h = global_galley.size.y.max(local_galley.size.y).max(19.0);
+                                let (global_col, local_col) = if rtl {
+                                    (
+                                        Rect::from_min_size(pos2(content.right() - half_w, y), vec2(half_w, row_h)),
+                                        Rect::from_min_size(pos2(content.left(), y), vec2(half_w, row_h)),
                                     )
-                                    .clicked()
-                                {
+                                } else {
+                                    (
+                                        Rect::from_min_size(pos2(content.left(), y), vec2(half_w, row_h)),
+                                        Rect::from_min_size(pos2(content.left() + half_w + col_gap, y), vec2(half_w, row_h)),
+                                    )
+                                };
+
+                                let global_resp = ui.interact(
+                                    global_col.expand2(vec2(0.0, 4.0)),
+                                    ui.scope_id().with("prompt-global-hit"),
+                                    Sense::click(),
+                                );
+                                let local_resp = ui.interact(
+                                    local_col.expand2(vec2(0.0, 4.0)),
+                                    ui.scope_id().with("prompt-local-hit"),
+                                    Sense::click(),
+                                );
+                                let space_pressed = ui.input(|i| i.key_pressed(egui::Key::Space));
+                                if global_resp.clicked() || (global_resp.has_focus() && space_pressed) {
                                     request.global_selected = true;
                                 }
-                                if ui
-                                    .interact(
-                                        Rect::from_min_size(pos2(row.center().x, y - 4.0), vec2(row.width() / 2.0, 30.0)),
-                                        ui.scope_id().with("prompt-local-hit"),
-                                        Sense::click(),
-                                    )
-                                    .clicked() && !request.cloud_selected
+                                if (local_resp.clicked() || (local_resp.has_focus() && space_pressed))
+                                    && !request.cloud_selected
                                 {
                                     request.global_selected = false;
                                 }
-                                y += 19.0 + 24.0;
+
+                                let global_radio_center = if rtl {
+                                    pos2(global_col.right() - 9.5, global_col.top() + 9.5)
+                                } else {
+                                    pos2(global_col.left() + 9.5, global_col.top() + 9.5)
+                                };
+                                radio(ui, global_radio_center, request.global_selected, true);
+                                if global_resp.has_focus() {
+                                    ui.painter().circle_stroke(global_radio_center, 9.0, focus_ring);
+                                }
+                                let global_text_x = if rtl {
+                                    global_col.right() - 20.0 - global_galley.size.x
+                                } else {
+                                    global_col.left() + 20.0
+                                };
+                                global_galley.paint(ui.painter(), pos2(global_text_x, global_col.top()), pal.text_primary);
+
+                                let local_radio_center = if rtl {
+                                    pos2(local_col.right() - 9.5, local_col.top() + 9.5)
+                                } else {
+                                    pos2(local_col.left() + 9.5, local_col.top() + 9.5)
+                                };
+                                radio(ui, local_radio_center, !request.global_selected, !request.cloud_selected);
+                                if local_resp.has_focus() {
+                                    ui.painter().circle_stroke(local_radio_center, 9.0, focus_ring);
+                                }
+                                let local_text_x = if rtl {
+                                    local_col.right() - 20.0 - local_galley.size.x
+                                } else {
+                                    local_col.left() + 20.0
+                                };
+                                local_galley.paint(
+                                    ui.painter(),
+                                    pos2(local_text_x, local_col.top()),
+                                    pal.text_primary.gamma_multiply(if request.cloud_selected { 0.5 } else { 1.0 }),
+                                );
+
+                                y += row_h + 24.0;
                             }
                         }
 
@@ -176,21 +226,31 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 "gui.gui.cloudVariableOption",
                                 "Cloud variable (stored on server)",
                             );
-                            let check_rect = Rect::from_min_size(pos2(content.left() + 3.0, y + 20.0), vec2(13.0, 13.0));
-                            let label_pos = pos2(content.left() + 19.0, y + 26.5);
                             let label_style = TextStyle::gui(16.0);
                             let width = 19.0 + text::measure(ui.ctx(), &label, label_style).x;
-                            let target = Rect::from_min_size(pos2(content.left(), y + 17.0), vec2(width, 19.0));
-                            if ui.interact(target, ui.scope_id().with("prompt-cloud"), Sense::click()).clicked() && can {
+                            let (check_rect, label_pos, label_align, target) = if rtl {
+                                let chk = Rect::from_min_size(pos2(content.right() - 16.0, y + 20.0), vec2(13.0, 13.0));
+                                let tgt = Rect::from_min_size(pos2(content.right() - width.min(content.width()), y + 17.0), vec2(width.min(content.width()), 20.0));
+                                (chk, pos2(content.right() - 19.0, y + 26.5), Align2::RIGHT_CENTER, tgt)
+                            } else {
+                                let chk = Rect::from_min_size(pos2(content.left() + 3.0, y + 20.0), vec2(13.0, 13.0));
+                                let tgt = Rect::from_min_size(pos2(content.left(), y + 17.0), vec2(width.min(content.width()), 20.0));
+                                (chk, pos2(content.left() + 19.0, y + 26.5), Align2::LEFT_CENTER, tgt)
+                            };
+                            let cloud_resp = ui.interact(target, ui.scope_id().with("prompt-cloud"), Sense::click());
+                            if (cloud_resp.clicked() || (cloud_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Space)))) && can {
                                 request.cloud_selected = !request.cloud_selected;
                                 if request.cloud_selected {
                                     request.global_selected = true;
                                 }
                             }
+                            if cloud_resp.has_focus() {
+                                ui.painter().rect_stroke(check_rect.expand(2.0), CornerRadius::same(3), focus_ring, StrokeKind::Outside);
+                            }
                             let blue = Color32::from_rgb(0, 117, 255);
                             ui.painter().rect(
                                 check_rect, 2.0,
-                                if request.cloud_selected { blue } else { Color32::WHITE },
+                                if request.cloud_selected { blue } else { pal.input_background },
                                 Stroke::new(1.0, Color32::from_gray(if can { 118 } else { 180 })),
                                 StrokeKind::Inside,
                             );
@@ -200,7 +260,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     Stroke::new(1.5, Color32::WHITE),
                                 ));
                             }
-                            text::paint_aligned(ui.painter(), label_pos, Align2::LEFT_CENTER, &label, label_style,
+                            text::paint_aligned(ui.painter(), label_pos, label_align, &label, label_style,
                                 pal.text_primary.gamma_multiply(if can { 1.0 } else { 0.5 }));
                             y += 52.0;
 
@@ -209,9 +269,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     ui,
                                     content,
                                     y,
-                                    &rw_i18n::t(
+                                    &rw_i18n::t_args(
                                         "tw.scratchUnsafeCloud",
-                                        "If you make this cloud variable, the project will exceed Scratch's limit of 10 variables, and some variables will not function if you upload the project to Scratch.",
+                                        "If you make this cloud variable, the project will exceed Scratch's limit of {number} variables, and some variables will not function if you upload the project to Scratch.",
+                                        &[("number", "10")],
                                     ),
                                     &pal,
                                 );
@@ -220,9 +281,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     ui,
                                     content,
                                     y,
-                                    &rw_i18n::t(
+                                    &rw_i18n::t_args(
                                         "tw.cantUseCloud",
-                                        "Although you can create cloud variables, they won't work unless this project is uploaded to Scratch or converted using a tool like the TurboWarp Packager.",
+                                        "Although you can create cloud variables, they won't work unless this project is uploaded to Scratch or converted using a tool like the {packager}.",
+                                        &[("packager", "TurboWarp Packager")],
                                     ),
                                     &pal,
                                 );
@@ -231,23 +293,47 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     }
                 }
 
-                // ボタン
+                // ボタン（Tab順: Cancel -> OK）
                 let ok_label = rw_i18n::t("gui.prompt.ok", "OK");
                 let cancel_label = rw_i18n::t("gui.prompt.cancel", "Cancel");
                 let button_style = TextStyle::gui(13.6).weight(text::Weight::SemiBold);
                 let ok_width = text::measure(ui.ctx(), &ok_label, button_style).x + 32.0;
                 let cancel_width = text::measure(ui.ctx(), &cancel_label, button_style).x + 34.0;
                 let button_y = content.top().max(y) + 1.0;
-                let ok_rect = Rect::from_min_size(
-                    pos2(content.right() - ok_width, button_y),
-                    vec2(ok_width, 40.0),
+                let (cancel_rect, ok_rect) = if rtl {
+                    let ok_r = Rect::from_min_size(pos2(content.left(), button_y), vec2(ok_width, 40.0));
+                    let cancel_r = Rect::from_min_size(pos2(ok_r.right() + 8.0, button_y - 1.0), vec2(cancel_width, 42.0));
+                    (cancel_r, ok_r)
+                } else {
+                    let ok_r = Rect::from_min_size(pos2(content.right() - ok_width, button_y), vec2(ok_width, 40.0));
+                    let cancel_r = Rect::from_min_size(pos2(ok_r.left() - 8.0 - cancel_width, button_y - 1.0), vec2(cancel_width, 42.0));
+                    (cancel_r, ok_r)
+                };
+
+                let cancel_resp = ui.interact(cancel_rect, ui.scope_id().with("prompt-cancel"), Sense::click());
+                ui.painter().rect(
+                    cancel_rect,
+                    CornerRadius::same(4),
+                    pal.input_background,
+                    Stroke::new(1.0, pal.ui_black_transparent),
+                    StrokeKind::Inside,
                 );
-                let cancel_rect = Rect::from_min_size(
-                    pos2(ok_rect.left() - 8.0 - cancel_width, button_y - 1.0),
-                    vec2(cancel_width, 42.0),
+                if cancel_resp.has_focus() {
+                    ui.painter().rect_stroke(cancel_rect, CornerRadius::same(4), focus_ring, StrokeKind::Outside);
+                }
+                text::paint_aligned(ui.painter(),
+                    cancel_rect.center(),
+                    Align2::CENTER_CENTER,
+                    &cancel_label,
+                    button_style,
+                    pal.text_primary,
                 );
+
                 let ok_resp = ui.interact(ok_rect, ui.scope_id().with("prompt-ok"), Sense::click());
                 ui.painter().rect_filled(ok_rect, CornerRadius::same(4), pal.looks_secondary);
+                if ok_resp.has_focus() {
+                    ui.painter().rect_stroke(ok_rect, CornerRadius::same(4), focus_ring, StrokeKind::Outside);
+                }
                 text::paint_aligned(ui.painter(),
                     ok_rect.center(),
                     Align2::CENTER_CENTER,
@@ -255,25 +341,16 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     button_style,
                     Color32::WHITE,
                 );
-                let cancel_resp = ui.interact(cancel_rect, ui.scope_id().with("prompt-cancel"), Sense::click());
-                ui.painter().rect(
-                    cancel_rect,
-                    CornerRadius::same(4),
-                    Color32::WHITE,
-                    Stroke::new(1.0, pal.ui_black_transparent),
-                    StrokeKind::Inside,
-                );
-                text::paint_aligned(ui.painter(),
-                    cancel_rect.center(),
-                    Align2::CENTER_CENTER,
-                    &cancel_label,
-                    button_style,
-                    Color32::BLACK,
-                );
-                if ok_resp.clicked() {
+
+                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let space = ui.input(|i| i.key_pressed(egui::Key::Space));
+                if ok_resp.clicked()
+                    || (ok_resp.has_focus() && (enter || space))
+                    || (enter && !cancel_resp.has_focus() && !request.value.trim().is_empty())
+                {
                     ok = true;
                 }
-                if cancel_resp.clicked() {
+                if cancel_resp.clicked() || (cancel_resp.has_focus() && (enter || space)) {
                     cancel = true;
                 }
                 let used_height = (button_y + 41.0 + 24.0 - content.top()).max(0.0);

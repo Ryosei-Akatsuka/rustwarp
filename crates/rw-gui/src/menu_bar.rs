@@ -20,8 +20,8 @@ mod settings;
 use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use rw_bridge::Runtime;
 use rw_core::{
-    AddonSettingsRequest, AlertIcon, AlertLevel, AlertType, AppState, Command, ModalKind,
-    PromptRequest,
+    AddonSettingsRequest, AlertIcon, AlertLevel, AlertType, AppState, Command, ConfirmRequest,
+    ModalKind,
 };
 use rw_theme::{
     Accent, Mode, REM, TextInput, Theme,
@@ -41,8 +41,6 @@ const TITLE_FONT_SIZE: f32 = 12.8; // .8rem
 const TITLE_MAX_WIDTH: f32 = 12.0 * REM; // $menu-bar-item-max-width
 /// `$project-title-inactive` = rgba(255,255,255,.25)
 const WHITE_25: Color32 = Color32::from_rgba_unmultiplied_const(255, 255, 255, 64);
-/// `$ui-black-transparent` = hsla(0,0%,0%,0.15)
-const BLACK_15: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 38);
 const FEEDBACK_URL: &str = "https://scratch.mit.edu/users/GarboMuffin/#comments";
 
 /// 設定メニューの中のサブメニュー。
@@ -58,6 +56,9 @@ pub(crate) enum SubMenuId {
 pub(crate) enum Action {
     NewProject,
     LoadFromComputer,
+    SmartSave,
+    SaveToHandle,
+    SaveAsNew,
     SaveProject,
     PackageProject,
     RestorePoints,
@@ -68,10 +69,17 @@ pub(crate) enum Action {
     ToggleCloudVariables,
     OpenAdvancedSettings,
     OpenAddonSettings(&'static str),
+    OpenFeedback,
     SetLanguage(&'static str),
     SetGuiTheme(Mode),
     SetBlocksTheme(BlockTheme),
     SetAccent(Accent),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum PendingFileAction {
+    NewProject,
+    LoadFromComputer,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -117,7 +125,7 @@ struct MenuBarState {
     /// scratch-l10n のロケールコード。
     locale: &'static str,
     fps: u32,
-    username_prompt: Option<u64>,
+    pending_file_confirm: Option<(u64, PendingFileAction)>,
 }
 
 impl Default for MenuBarState {
@@ -132,7 +140,7 @@ impl Default for MenuBarState {
             preferences: Preferences::default(),
             locale: rw_i18n::locale_code(),
             fps: 30,
-            username_prompt: None,
+            pending_file_confirm: None,
         }
     }
 }
@@ -203,15 +211,24 @@ fn show_mode(
     if rw_theme::popups_dismissed(&ctx) {
         ms.close();
     }
-    if let Some(id) = ms.username_prompt {
-        if let Some(outcome) = state.modals.take_prompt_result_matching(id) {
-            raw(rt, "tw.changeUsername", &serde_json::json!([outcome.value]).to_string());
-            ms.username_prompt = None;
-        } else if !state.modals.is_open(ModalKind::Prompt) {
-            ms.username_prompt = None;
-        }
+    // GAP-3: Escape closes any open Menu Bar dropdown (File/Edit/Settings/Compiler and submenus).
+    if ms.open.is_some()
+        && !state.modals.any_modal_open()
+        && ctx.input(|input| input.key_pressed(egui::Key::Escape))
+    {
+        ms.close();
     }
 
+    if let Some((id, action)) = ms.pending_file_confirm {
+        if let Some(outcome) = state.modals.take_confirm_result_matching(id) {
+            ms.pending_file_confirm = None;
+            if outcome.confirmed {
+                execute_file_action(action, rt);
+            }
+        } else if !state.modals.is_open(ModalKind::Confirm) {
+            ms.pending_file_confirm = None;
+        }
+    }
 
     // wasm のファイル選択は非同期なので、完了したものをここで拾う。
     for bytes in file_load::take_pending() {
@@ -249,11 +266,11 @@ fn show_mode(
     if save_key {
         ms.close();
         state.modals.show_standard_alert("saving");
-        rt.send(Command::SaveProject);
+        raw(rt, "tw.smartSave", "[]");
     }
     if open_key {
         ms.close();
-        file_load::pick_and_load(rt);
+        trigger_file_action(PendingFileAction::LoadFromComputer, &mut ms, state, rt);
     }
 
     let rtl = rw_i18n::is_rtl();
@@ -261,9 +278,15 @@ fn show_mode(
     let fg = theme.menu_bar_foreground;
     use rw_addons::{Addons, theme::MenuLabels};
     let settings = Addons::settings_for(&ctx);
+    let custom_menu_bar = settings.as_ref().is_some_and(|s| s.enabled("custom-menu-bar"));
     let labels_mode = settings.as_ref().map_or(MenuLabels::Both, |settings| settings.menu_labels(bar_rect.width()));
     let show_icons = labels_mode != MenuLabels::Labels;
-    let show_labels = labels_mode != MenuLabels::Icons;
+    // Contradiction #2: upstream menu-bar.css:222 collapses labels to icons-only at <= 1124px.
+    let show_labels = if custom_menu_bar {
+        labels_mode != MenuLabels::Icons
+    } else {
+        labels_mode != MenuLabels::Icons && bar_rect.width() > 1124.0
+    };
     let show_feedback = settings.as_ref().is_none_or(|settings| !settings.enabled("tw-remove-feedback"));
 
     // ---- メニュー項目 -------------------------------------------------------
@@ -290,10 +313,12 @@ fn show_mode(
     let mut has_caret = vec![true, true, true, false, false];
     // `.file-group .menu-bar-item { padding: 0 0.5rem }` とラベルの左右マージン。
     let mut label_margin_right = vec![8.0, 4.0, 4.0, 4.0, 4.0];
-    if crate::is_pixel_state(&ctx, "menu-compiler-errors") {
+    let show_compiler_errors =
+        !state.compile_errors.is_empty() || crate::is_pixel_state(&ctx, "menu-compiler-errors");
+    if show_compiler_errors {
         labels.insert(0, (BarKind::Compiler, String::new()));
         icons.insert(0, Icon::Compiler);
-        has_caret.insert(0, false);
+        has_caret.insert(0, !state.compile_errors.is_empty());
         label_margin_right.insert(0, 0.0);
     }
 
@@ -350,7 +375,7 @@ fn show_mode(
     );
     for shape in egui::Shape::dashed_line(
         &[divider_rect.center_top(), divider_rect.center_bottom()],
-        Stroke::new(1.0, BLACK_15),
+        Stroke::new(1.0, theme.ui_black_transparent),
         3.0,
         2.0,
     ) {
@@ -371,8 +396,39 @@ fn show_mode(
     let community_width = 12.0 + 20.0 + 8.0 + text_width(&ctx, &community_label) + 12.0;
     let feedback_width = 12.0 + text_width(&ctx, &feedback_label) + 12.0;
 
+    // LV-06: Reserve width for trailing items (block-count, inline alert, save-status)
+    // so they never collide with the Feedback button in long locales (ru/de/ja) at 1125..1280px.
+    let mut trailing_width = 0.0_f32;
+    if let Some(count) = Addons::block_count_for(&ctx) {
+        trailing_width += text_width(&ctx, &format!("Blocks: {count}")) + 12.0;
+    }
+    if let Some(inline) = state
+        .modals
+        .alerts
+        .iter()
+        .rev()
+        .find(|a| a.alert_type == AlertType::Inline)
+    {
+        let label = crate::modals::localized_alert_message(inline);
+        let w = text::measure(&ctx, &label, TextStyle::gui(13.0)).x
+            + if inline.icon == Some(AlertIcon::Spinner) {
+                28.0
+            } else {
+                0.0
+            };
+        trailing_width += w + GAP;
+    } else if !player && state.project_changed {
+        let save_label = if let Some(name) = &state.fs_handle_name {
+            rw_i18n::t_args("tw.menuBar.saveAs", "Save as {file}", &[("file", name)])
+        } else {
+            rw_i18n::t("gui.menuBar.downloadToComputer", "Save to your computer")
+        };
+        trailing_width += text_width(&ctx, &save_label) + 16.0 + GAP;
+    }
+
     let available = bar_rect.width()
         - 8.0
+        - trailing_width
         - (items_span + 1.0 + GAP)
         - (GAP + community_width + if show_feedback { GAP + feedback_width } else { 0.0 });
     let title_width = TITLE_MAX_WIDTH.min(available.max(32.0));
@@ -546,7 +602,9 @@ fn show_mode(
             theme,
         );
     }
+    let mut right_inset = 8.0_f32;
     if let Some(count) = Addons::block_count_for(&ctx) {
+        let count_text = format!("Blocks: {count}");
         let (pos, align) = if rtl {
             (Pos2::new(bar_rect.left() + 8.0, bar_rect.center().y), Align2::LEFT_CENTER)
         } else {
@@ -556,13 +614,14 @@ fn show_mode(
             ui.painter(),
             pos,
             align,
-            format!("Blocks: {count}"),
+            &count_text,
             font,
             fg,
         );
+        right_inset += text_width(&ctx, &count_text) + 12.0;
     }
 
-    // インラインアラート（`components/alerts/inline-message.jsx`）
+    // インラインアラート（`components/alerts/inline-message.jsx`）または未保存ステータス（`tw-save-status.jsx`）
     if let Some(inline) = state
         .modals
         .alerts
@@ -579,7 +638,7 @@ fn show_mode(
         };
         let has_spinner = inline.icon == Some(AlertIcon::Spinner);
         if rtl {
-            let text_left = bar_rect.left() + GAP;
+            let text_left = bar_rect.left() + right_inset;
             text::paint_aligned(
                 ui.painter(),
                 Pos2::new(text_left, bar_rect.center().y),
@@ -599,7 +658,7 @@ fn show_mode(
                 );
             }
         } else {
-            let text_right = bar_rect.right() - GAP;
+            let text_right = bar_rect.right() - right_inset;
             text::paint_aligned(
                 ui.painter(),
                 Pos2::new(text_right, bar_rect.center().y),
@@ -619,23 +678,56 @@ fn show_mode(
                 );
             }
         }
+    } else if !player && state.project_changed {
+        let save_label = if let Some(name) = &state.fs_handle_name {
+            rw_i18n::t_args("tw.menuBar.saveAs", "Save as {file}", &[("file", name)])
+        } else {
+            rw_i18n::t("gui.menuBar.downloadToComputer", "Save to your computer")
+        };
+        let save_w = text_width(&ctx, &save_label) + 16.0;
+        let save_rect = if rtl {
+            Rect::from_min_size(
+                Pos2::new(bar_rect.left() + right_inset, bar_rect.top()),
+                Vec2::new(save_w, bar_rect.height()),
+            )
+        } else {
+            Rect::from_min_size(
+                Pos2::new(bar_rect.right() - right_inset - save_w, bar_rect.top()),
+                Vec2::new(save_w, bar_rect.height()),
+            )
+        };
+        let save_resp = ui.interact(
+            save_rect,
+            ui.scope_id().with("rw_menu_bar_save_status"),
+            Sense::click(),
+        );
+        if save_resp.hovered() {
+            ctx.set_cursor_icon(CursorIcon::PointingHand);
+            ui.painter()
+                .rect_filled(save_rect, 0.0, theme.ui_black_transparent);
+        }
+        text::paint_aligned(
+            ui.painter(),
+            save_rect.center(),
+            Align2::CENTER_CENTER,
+            &save_label,
+            font,
+            fg,
+        );
+        if save_resp.clicked() {
+            ms.close();
+            state.modals.show_standard_alert("saving");
+            raw(rt, "tw.smartSave", "[]");
+        }
     }
 
     // ---- ドロップダウン ------------------------------------------------------
     if let Some(top) = ms.open {
         let (entries, style, max_height) = match top {
             TopMenu::Settings => (settings::entries(&ms), MenuStyle::Settings, None),
-            TopMenu::File => (file_entries(), MenuStyle::Plain, None),
+            TopMenu::File => (file_entries(state), MenuStyle::Plain, None),
             TopMenu::Edit => (edit_entries(state, &ms), MenuStyle::Plain, None),
-            TopMenu::Compiler => (
-                vec![
-                    Entry::item("Some scripts encountered errors."),
-                    Entry::item("This is a bug. Please report it."),
-                    Entry::item("Sprite1: Example compiler error").section(),
-                ],
-                MenuStyle::Plain,
-                None,
-            ),
+            TopMenu::Compiler => (compiler_entries(state), MenuStyle::Plain, None),
         };
         let anchor = bar_items
             .iter()
@@ -780,8 +872,35 @@ fn language_scroll(entries: &[Entry], visible_height: f32) -> f32 {
         .clamp(0.0, (content - visible_height).max(0.0))
 }
 
-fn file_entries() -> Vec<Entry> {
-    vec![
+fn compiler_entries(state: &AppState) -> Vec<Entry> {
+    let mut entries = vec![
+        Entry::item(rw_i18n::t(
+            "tw.menuBar.reportError1",
+            "Some scripts encountered errors.",
+        )),
+        Entry::action(
+            rw_i18n::t("tw.menuBar.reportError2", "This is a bug. Please report it."),
+            Action::OpenFeedback,
+        ),
+    ];
+    if state.compile_errors.is_empty() {
+        entries.push(Entry::item("Sprite1: Example compiler error").section());
+    } else {
+        for (idx, err) in state.compile_errors.iter().enumerate() {
+            let label = if err.sprite.is_empty() {
+                err.error.clone()
+            } else {
+                format!("{}: {}", err.sprite, err.error)
+            };
+            let entry = Entry::item(label);
+            entries.push(if idx == 0 { entry.section() } else { entry });
+        }
+    }
+    entries
+}
+
+fn file_entries(state: &AppState) -> Vec<Entry> {
+    let mut entries = vec![
         Entry::action(rw_i18n::t("gui.menuBar.new", "New"), Action::NewProject),
         Entry::action(
             rw_i18n::t(
@@ -791,21 +910,43 @@ fn file_entries() -> Vec<Entry> {
             Action::LoadFromComputer,
         )
         .section(),
-        Entry::action(
-            rw_i18n::t("gui.menuBar.downloadToComputer", "Save to your computer"),
+    ];
+    if state.fs_access_available
+        && let Some(name) = &state.fs_handle_name
+    {
+        entries.push(Entry::action(
+            rw_i18n::t_args("tw.saveTo", "Save to {file}", &[("file", name)]),
+            Action::SaveToHandle,
+        ));
+        entries.push(Entry::action(
+            rw_i18n::t("tw.saveAs", "Save as..."),
+            Action::SaveAsNew,
+        ));
+        entries.push(Entry::action(
+            rw_i18n::t("tw.oldDownload", "Save to separate file..."),
             Action::SaveProject,
-        ),
+        ));
+    } else {
+        entries.push(Entry::action(
+            rw_i18n::t("gui.menuBar.downloadToComputer", "Save to your computer"),
+            Action::SmartSave,
+        ));
+    }
+    entries.push(
         Entry::action(
             rw_i18n::t("tw.menuBar.package", "Package project"),
             Action::PackageProject,
         )
         .section(),
+    );
+    entries.push(
         Entry::action(
             rw_i18n::t("tw.menuBar.restorePoints", "Restore points"),
             Action::RestorePoints,
         )
         .section(),
-    ]
+    );
+    entries
 }
 
 fn edit_entries(state: &AppState, menu: &MenuBarState) -> Vec<Entry> {
@@ -827,6 +968,22 @@ fn edit_entries(state: &AppState, menu: &MenuBarState) -> Vec<Entry> {
     };
     let restore = Entry::action(restore_label, Action::RestoreDeleted);
     let restore = if state.deleted_asset_kind.is_none() { restore.disabled() } else { restore };
+    let cloud_entry = if !state.can_use_cloud_variables {
+        Entry::item(rw_i18n::t(
+            "tw.menuBar.cloudUnavailable",
+            "Cloud Variables are not Available",
+        ))
+        .disabled()
+    } else {
+        Entry::action(
+            if state.cloud_variables_enabled {
+                rw_i18n::t("tw.menuBar.cloudOff", "Disable Cloud Variables")
+            } else {
+                rw_i18n::t("tw.menuBar.cloudOn", "Enable Cloud Variables")
+            },
+            Action::ToggleCloudVariables,
+        )
+    };
     vec![
         restore,
         // TurboWarp では MenuSection の最初の子がコンポーネントなので、
@@ -837,14 +994,7 @@ fn edit_entries(state: &AppState, menu: &MenuBarState) -> Vec<Entry> {
             rw_i18n::t("tw.menuBar.changeUsername", "Change Username"),
             Action::ChangeUsername,
         ),
-        Entry::action(
-            if state.cloud_variables_enabled {
-                rw_i18n::t("tw.menuBar.cloudOff", "Disable Cloud Variables")
-            } else {
-                rw_i18n::t("tw.menuBar.cloudOn", "Enable Cloud Variables")
-            },
-            Action::ToggleCloudVariables,
-        ),
+        cloud_entry,
         Entry::action(
             rw_i18n::t("tw.menuBar.moreSettings", "Advanced Settings"),
             Action::OpenAdvancedSettings,
@@ -853,16 +1003,69 @@ fn edit_entries(state: &AppState, menu: &MenuBarState) -> Vec<Entry> {
     ]
 }
 
+fn execute_file_action(action: PendingFileAction, rt: &mut dyn Runtime) {
+    match action {
+        PendingFileAction::NewProject => raw(rt, "tw.newProject", "[]"),
+        PendingFileAction::LoadFromComputer => file_load::pick_and_load(rt),
+    }
+}
+
+fn trigger_file_action(
+    action: PendingFileAction,
+    ms: &mut MenuBarState,
+    state: &mut AppState,
+    rt: &mut dyn Runtime,
+) {
+    if state.project_changed {
+        let title = match action {
+            PendingFileAction::NewProject => rw_i18n::t("gui.menuBar.new", "New"),
+            PendingFileAction::LoadFromComputer => rw_i18n::t(
+                "gui.sharedMessages.loadFromComputerTitle",
+                "Load from your computer",
+            ),
+        };
+        let id = state.modals.request_confirm(ConfirmRequest {
+            id: 0,
+            title,
+            message: rw_i18n::t(
+                "gui.sharedMessages.replaceProjectWarning",
+                "Replace contents of the current project?",
+            ),
+            confirm_label: rw_i18n::t("gui.prompt.ok", "OK"),
+            danger: false,
+        });
+        ms.pending_file_confirm = Some((id, action));
+    } else {
+        execute_file_action(action, rt);
+    }
+}
+
 fn run_action(
     action: Action,
-    _ctx: &egui::Context,
+    ctx: &egui::Context,
     ms: &mut MenuBarState,
     state: &mut AppState,
     rt: &mut dyn Runtime,
 ) {
     match action {
-        Action::NewProject => raw(rt, "tw.newProject", "[]"),
-        Action::LoadFromComputer => file_load::pick_and_load(rt),
+        Action::NewProject => {
+            trigger_file_action(PendingFileAction::NewProject, ms, state, rt);
+        }
+        Action::LoadFromComputer => {
+            trigger_file_action(PendingFileAction::LoadFromComputer, ms, state, rt);
+        }
+        Action::SmartSave => {
+            state.modals.show_standard_alert("saving");
+            raw(rt, "tw.smartSave", "[]");
+        }
+        Action::SaveToHandle => {
+            state.modals.show_standard_alert("saving");
+            raw(rt, "tw.saveToHandle", "[]");
+        }
+        Action::SaveAsNew => {
+            state.modals.show_standard_alert("saving");
+            raw(rt, "tw.saveAsNew", "[]");
+        }
         Action::SaveProject => {
             state.modals.show_standard_alert("saving");
             rt.send(Command::SaveProject);
@@ -885,16 +1088,15 @@ fn run_action(
             rt.send(Command::SetFramerate { fps });
         }
         Action::ChangeUsername => {
-            let title = rw_i18n::t("tw.menuBar.changeUsername", "Change Username");
-            let label = rw_i18n::t("tw.usernameModal.new", "New username:");
-            ms.username_prompt = Some(state.modals.request_prompt(
-                PromptRequest::text(0, title, label, &state.username),
-            ));
+            state.modals.show_username(&state.username, false);
         }
         Action::ToggleCloudVariables => raw(rt, "tw.toggleCloudVariables", "[]"),
         Action::OpenAdvancedSettings => state.modals.open(ModalKind::Settings),
         Action::OpenAddonSettings(addon) => {
             state.addon_settings = Some(AddonSettingsRequest::Addon(addon.to_owned()));
+        }
+        Action::OpenFeedback => {
+            ctx.open_url(egui::OpenUrl::new_tab(FEEDBACK_URL));
         }
         Action::SetLanguage(code) => {
             ms.locale = code;
@@ -905,6 +1107,9 @@ fn run_action(
                 .collect();
             let args = serde_json::json!([code, messages]).to_string();
             raw(rt, "tw.setLocale", &args);
+            if state.is_default_title {
+                state.project_title = rw_i18n::t("tw.gui.defaultProjectTitle", "Project");
+            }
         }
         Action::SetGuiTheme(mode) => ms.preferences.mode = mode,
         Action::SetBlocksTheme(blocks) => ms.preferences.blocks = blocks,
@@ -919,6 +1124,22 @@ fn raw(rt: &mut dyn Runtime, method: &str, args_json: &str) {
     });
 }
 
+fn truncate_utf16(s: &mut String, max_units: usize) {
+    let mut units = 0;
+    let mut cutoff = s.len();
+    for (idx, ch) in s.char_indices() {
+        let w = ch.len_utf16();
+        if units + w > max_units {
+            cutoff = idx;
+            break;
+        }
+        units += w;
+    }
+    if cutoff < s.len() {
+        s.truncate(cutoff);
+    }
+}
+
 fn draw_title(
     ui: &mut egui::Ui,
     item_rect: Rect,
@@ -927,17 +1148,32 @@ fn draw_title(
     theme: &Theme,
     pointer: Option<Pos2>,
 ) {
-    // `.title-field { padding: .5rem; border: 1px dashed; height: auto }` (13px line + 16px padding + 2px border = 31px)
+    // `.title-field { padding: .5rem; border: 1px dashed; height: 33px }`
     let input_rect = Rect::from_min_size(
-        Pos2::new(item_rect.left() + 1.0, item_rect.top() + 8.5),
-        Vec2::new((item_rect.width() - 2.0).max(16.0), 31.0),
+        Pos2::new(item_rect.left() + 1.0, item_rect.top() + 7.5),
+        Vec2::new((item_rect.width() - 2.0).max(16.0), 33.0),
     );
     let id = egui::Id::unique(TITLE_ID);
     let focused = ui.memory(|memory| memory.has_focus(id));
     let hovered = pointer.is_some_and(|p| input_rect.contains(p));
 
+    // In browser <input>, pressing Escape does not blur or commit the title.
+    if focused {
+        ui.ctx().input_mut(|input| {
+            input.events.retain(|ev| {
+                !matches!(
+                    ev,
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        ..
+                    }
+                )
+            });
+        });
+    }
+
     let background = if focused {
-        theme.ui_white
+        theme.input_background
     } else if hovered {
         theme.project_title_hover
     } else {
@@ -957,7 +1193,7 @@ fn draw_title(
             StrokeKind::Inside,
         );
     } else {
-        dashed_rounded_rect(ui.painter(), input_rect, 4.0, BLACK_15);
+        dashed_rounded_rect(ui.painter(), input_rect, 4.0, theme.ui_black_transparent);
     }
 
     let content = input_rect.shrink2(Vec2::new(8.0, 6.0));
@@ -1012,8 +1248,10 @@ fn draw_title(
             text_color,
         )
         .id(id)
+        .right_aligned(rtl)
         .char_limit(100),
     );
+    truncate_utf16(&mut state.project_title, 100);
 
     if state.project_title.is_empty() && !focused {
         text::paint_aligned(
@@ -1027,6 +1265,7 @@ fn draw_title(
     }
 
     if response.lost_focus() {
+        state.is_default_title = false;
         let args = serde_json::json!([state.project_title]).to_string();
         raw(rt, "tw.setProjectTitle", &args);
     }
@@ -1045,8 +1284,12 @@ fn draw_community(
     ms: &mut MenuBarState,
 ) {
     // `.community-button { box-shadow: 0 0 0 1px $ui-black-transparent }`
-    ui.painter()
-        .rect_stroke(rect, 4.0, Stroke::new(1.0, BLACK_15), StrokeKind::Outside);
+    ui.painter().rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(1.0, theme.ui_black_transparent),
+        StrokeKind::Outside,
+    );
     if rtl {
         Icon::Community.paint(
             ui,
@@ -1097,7 +1340,8 @@ fn draw_community(
             state.has_started = true;
             raw(rt, "tw.setInEditor", "[true]");
         } else {
-            raw(rt, "tw.openProjectPage", "[]");
+            state.player_only = true;
+            raw(rt, "tw.setInEditor", "[false]");
         }
     }
 }

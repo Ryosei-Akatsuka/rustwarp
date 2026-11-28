@@ -9,22 +9,6 @@ const pendingBitmapAssets = new WeakMap();
 // (hundreds in massive projects) never re-decode or re-rasterize.
 const thumbnailCache = new Map();
 const THUMBNAIL_CACHE_MAX = 256;
-let sharedThumbCanvas = null;
-let sharedThumbCtx = null;
-
-function getThumbCanvas(width, height) {
-    if (!sharedThumbCanvas) {
-        sharedThumbCanvas = document.createElement('canvas');
-        sharedThumbCtx = sharedThumbCanvas.getContext('2d');
-    }
-    if (sharedThumbCanvas.width !== width || sharedThumbCanvas.height !== height) {
-        sharedThumbCanvas.width = width;
-        sharedThumbCanvas.height = height;
-    } else {
-        sharedThumbCtx.clearRect(0, 0, width, height);
-    }
-    return {canvas: sharedThumbCanvas, ctx: sharedThumbCtx};
-}
 
 export function getTarget(vm, id) {
     const target = id == null ? vm.editingTarget : vm.runtime.getTargetById(id);
@@ -115,7 +99,9 @@ async function thumbnailPngBytes(costume, customFonts) {
         const scale = 96 / Math.max(width, height, 1);
         const w = Math.max(1, Math.round(width * scale));
         const h = Math.max(1, Math.round(height * scale));
-        const {canvas, ctx} = getThumbCanvas(w, h);
+        const canvas = canvasFor(w, h);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('2D canvas context unavailable');
         ctx.drawImage(source, 0, 0, w, h);
         const outBlob = await new Promise((resolve, reject) => {
             canvas.toBlob(b => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
@@ -190,14 +176,21 @@ export function emitSoundData(vm, emitBinary, index, id) {
 
 async function imageData(bitmap) {
     if (typeof bitmap !== 'string') {
+        if (!bitmap || !bitmap.width || !bitmap.height || bitmap.width <= 0 || bitmap.height <= 0) {
+            throw new Error('Empty image dimensions');
+        }
         return new ImageData(Uint8ClampedArray.from(bitmap.data), bitmap.width, bitmap.height);
     }
     if (!/^data:image\/png[;,]/i.test(bitmap)) throw new Error('Expected a PNG data URL');
     const image = new Image();
     image.src = bitmap;
     await image.decode();
+    if (!image.naturalWidth || !image.naturalHeight) {
+        throw new Error('Empty image dimensions');
+    }
     const canvas = canvasFor(image.naturalWidth, image.naturalHeight);
     const context = canvas.getContext('2d', {willReadFrequently: true});
+    if (!context) throw new Error('2D canvas context unavailable');
     context.drawImage(image, 0, 0);
     return context.getImageData(0, 0, canvas.width, canvas.height);
 }

@@ -1,10 +1,26 @@
 const path = require('node:path');
 const fs = require('node:fs');
-const {ProvidePlugin} = require('webpack');
+const {ProvidePlugin, sources: {RawSource}} = require('webpack');
 const HtmlWebpackPlugin = require('html-webpack-plugin');
 
 const addons = path.join(__dirname, 'addons', 'index.js');
 const workerLoader = path.join(__dirname, 'worker-source-loader.cjs');
+const faviconPath = path.join(__dirname, 'favicon.ico');
+
+class EmitFaviconPlugin {
+    apply(compiler) {
+        compiler.hooks.thisCompilation.tap('EmitFaviconPlugin', compilation => {
+            compilation.hooks.processAssets.tap(
+                {name: 'EmitFaviconPlugin', stage: compiler.webpack.Compilation.PROCESS_ASSETS_STAGE_ADDITIONAL},
+                () => {
+                    if (fs.existsSync(faviconPath)) {
+                        compilation.emitAsset('favicon.ico', new RawSource(fs.readFileSync(faviconPath)));
+                    }
+                },
+            );
+        });
+    }
+}
 
 module.exports = (_env, argv = {}) => ({
     entry: './main.js',
@@ -32,6 +48,9 @@ module.exports = (_env, argv = {}) => ({
         new HtmlWebpackPlugin({template: 'index.html'}),
         new HtmlWebpackPlugin({template: 'index.html', filename: 'addons.html'}),
         new HtmlWebpackPlugin({template: 'index.html', filename: 'embed.html'}),
+        new HtmlWebpackPlugin({template: 'index.html', filename: 'editor.html'}),
+        new HtmlWebpackPlugin({template: 'index.html', filename: 'fullscreen.html'}),
+        new EmitFaviconPlugin(),
     ],
     devServer: {
         host: '127.0.0.1',

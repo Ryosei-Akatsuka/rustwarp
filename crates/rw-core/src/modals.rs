@@ -49,8 +49,60 @@ pub enum ModalKind {
     InvalidProject,
     /// About / Credits。
     About,
+    /// `tw-security-manager-modal` (extension / fetch / download / etc. permission prompt).
+    SecurityManager,
+    /// `tw-username-modal` (Change Username with 20-char validation & Reset).
+    Username,
+    /// `tw-unknown-platform-modal` (PLATFORM_MISMATCH warning).
+    UnknownPlatform,
     /// Custom font manager (`tw-fonts-modal`).
     Fonts,
+}
+
+/// `lib/tw-security-manager-constants.js` prompt kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SecurityPromptKind {
+    LoadExtension,
+    Fetch,
+    OpenWindow,
+    Redirect,
+    RecordAudio,
+    RecordVideo,
+    ReadClipboard,
+    Notify,
+    Geolocate,
+    Embed,
+    Download,
+}
+
+/// Active `tw-security-manager-modal` prompt state.
+#[derive(Clone, Debug)]
+pub struct SecurityManagerState {
+    pub id: u64,
+    pub kind: SecurityPromptKind,
+    pub url: String,
+    pub name: String,
+    pub unsandboxed: bool,
+    pub can_change_unsandboxed: bool,
+    pub opened_at: Option<f64>,
+}
+
+/// Active `tw-username-modal` state.
+#[derive(Clone, Debug, Default)]
+pub struct UsernameModalState {
+    pub value: String,
+    pub must_change: bool,
+    pub initialized: bool,
+}
+
+/// Active `tw-unknown-platform-modal` (`PLATFORM_MISMATCH`) state.
+#[derive(Clone, Debug, Default)]
+pub struct UnknownPlatformState {
+    pub id: u64,
+    pub name: Option<String>,
+    pub url: Option<String>,
+    pub opened_at: Option<f64>,
 }
 
 /// 変数のスコープ。scratch-vm の `addVariable` と同じ。
@@ -701,6 +753,7 @@ pub struct RestorePointState {
     pub loading: bool,
     pub error: Option<String>,
     pub thumbnails: std::collections::HashMap<u64, RestorePointThumbnail>,
+    pub loaded_thumb_uris: Vec<String>,
     pub exporting: Vec<u64>,
     pub pending_confirm: Option<(u64, RestorePointPendingAction)>,
 }
@@ -714,6 +767,7 @@ impl Default for RestorePointState {
             loading: false,
             error: None,
             thumbnails: std::collections::HashMap::new(),
+            loaded_thumb_uris: Vec::new(),
             exporting: Vec::new(),
             pending_confirm: None,
         }
@@ -811,6 +865,9 @@ pub struct Modals {
     pub invalid_project: Option<String>,
     pub restore_points: RestorePointState,
     pub recorder: SoundRecorderState,
+    pub security_manager: Option<SecurityManagerState>,
+    pub username_modal: UsernameModalState,
+    pub unknown_platform: Option<UnknownPlatformState>,
     pub fonts: FontsModalState,
 }
 
@@ -860,6 +917,8 @@ impl Modals {
             ModalKind::Prompt => self.prompt = None,
             ModalKind::Confirm => self.confirm = None,
             ModalKind::InvalidProject => self.invalid_project = None,
+            ModalKind::SecurityManager => self.security_manager = None,
+            ModalKind::UnknownPlatform => self.unknown_platform = None,
             ModalKind::Fonts => self.fonts = FontsModalState::default(),
             _ => {}
         }
@@ -942,6 +1001,11 @@ impl Modals {
         }
     }
 
+    pub fn take_confirm_result_matching(&mut self, id: u64) -> Option<ConfirmOutcome> {
+        let pos = self.confirm_results.iter().position(|o| o.id == id)?;
+        Some(self.confirm_results.remove(pos))
+    }
+
     pub fn push_confirm_result(&mut self, outcome: ConfirmOutcome) {
         self.confirm_results.push(outcome);
     }
@@ -1009,6 +1073,44 @@ impl Modals {
     pub fn show_invalid_project(&mut self, message: impl Into<String>) {
         self.invalid_project = Some(message.into());
         self.open(ModalKind::InvalidProject);
+    }
+
+    pub fn show_security_manager(&mut self, state: SecurityManagerState) {
+        self.security_manager = Some(state);
+        self.open(ModalKind::SecurityManager);
+    }
+
+    pub fn close_security_manager(&mut self, id: u64) {
+        if self.security_manager.as_ref().is_some_and(|s| s.id == id) {
+            self.security_manager = None;
+            self.stack.retain(|k| *k != ModalKind::SecurityManager);
+        }
+    }
+
+    pub fn show_username(&mut self, current: &str, must_change: bool) {
+        self.username_modal = UsernameModalState {
+            value: current.to_owned(),
+            must_change,
+            initialized: false,
+        };
+        self.open(ModalKind::Username);
+    }
+
+    pub fn show_unknown_platform(&mut self, id: u64, name: Option<String>, url: Option<String>) {
+        self.unknown_platform = Some(UnknownPlatformState {
+            id,
+            name,
+            url,
+            opened_at: None,
+        });
+        self.open(ModalKind::UnknownPlatform);
+    }
+
+    pub fn close_unknown_platform(&mut self, id: u64) {
+        if self.unknown_platform.as_ref().is_some_and(|s| s.id == id) {
+            self.unknown_platform = None;
+            self.stack.retain(|k| *k != ModalKind::UnknownPlatform);
+        }
     }
 }
 
