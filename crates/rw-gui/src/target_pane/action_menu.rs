@@ -18,7 +18,7 @@ use std::time::Duration;
 use egui::{Color32, CornerRadius, ImageSource, Pos2, Rect, Sense, Ui, Vec2};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, EditorTab};
-use rw_theme::Theme;
+use rw_theme::{REM, Theme};
 
 use super::widgets::{
     self, MAIN_BUTTON, MORE_BUTTON, TooltipPlace, extensions_primary, looks_secondary_dark,
@@ -150,6 +150,18 @@ fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     let ay = 1.0 - cy - by;
     ((ay * t + by) * t + cy) * t
 }
+
+/// `.more-icon { width: calc($more-button-size - 1rem) }` (`action-menu.css:121-124`): the SCSS
+/// `$more-button-size` is baked into the stylesheet as 2.25rem, so the 36px - 16px = 20px icon is
+/// **constant** — `editor-compact` shrinks the button to 2rem but does not touch `.more-icon`
+/// (`addons/editor-compact/userstyle.css:212-217`).
+const MORE_ICON_SIZE: f32 = MORE_BUTTON - REM;
+/// `.main-icon` under `editor-compact` (`addons/editor-compact/userstyle.css:200-203`).
+const MAIN_ICON_COMPACT: f32 = 24.0;
+/// `.main-icon { width: calc($main-button-size - 1rem) }` (`action-menu.css:58-61`): 44px - 16px
+/// = 28px. `editor-compact` overrides the image to 1.5rem (24px) alongside its 2rem button
+/// (`addons/editor-compact/userstyle.css:196-203`).
+const MAIN_ICON_SIZE: f32 = MAIN_BUTTON - REM;
 
 fn lerp_color(from: Color32, to: Color32, t: f32) -> Color32 {
     let t = t.clamp(0.0, 1.0);
@@ -303,8 +315,8 @@ pub fn show(
                 css_ease,
             );
             buttons_painter.rect_filled(rect, radius, lerp_color(dark, hover_color, hover_t));
-            let icon_rect =
-                Rect::from_center_size(rect.center(), Vec2::splat((more_size - 14.0).max(12.0)));
+            // `.more-icon { width/height: calc($more-button-size - 1rem) }` (`action-menu.css:121-124`).
+            let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(MORE_ICON_SIZE));
             widgets::paint_icon_in(&buttons_painter, icon_rect, button.icon.clone());
             if is_hovered {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -347,8 +359,19 @@ pub fn show(
         main_size / 2.0 * scale,
         lerp_color(accent, hover_color, hover_t),
     );
-    let icon_rect =
-        Rect::from_center_size(center, Vec2::splat(((main_size - 16.0).max(14.0)) * scale));
+    // `.main-icon { width/height: calc($main-button-size - 1rem) }` (`action-menu.css:58-61`); the
+    // icon rides the button's `transform: scale(1.1)` on hover (`action-menu.css:49-55`).
+    // `editor-compact` restates it as `1.5rem` for its 2rem button
+    // (`addons/editor-compact/userstyle.css:196-203`).
+    let compact = rw_addons::Addons::settings_for(ui.ctx())
+        .map_or(rw_addons::theme::CompactMetrics::NORMAL, |settings| settings.compact())
+        .active;
+    let main_icon = if compact {
+        MAIN_ICON_COMPACT
+    } else {
+        MAIN_ICON_SIZE
+    };
+    let icon_rect = Rect::from_center_size(center, Vec2::splat(main_icon * scale));
     if rw_i18n::is_rtl() {
         paint_icon_flipped(ui, icon_rect, spec.main_icon.clone());
     } else {
@@ -485,6 +508,23 @@ mod tests {
             (0.50..=0.62).contains(&close_ms),
             "expected ~555ms to hide 144px, got {close_ms}"
         );
+    }
+
+    /// `.main-button` 44px / `.more-button` 36px, icons one `1rem` smaller
+    /// (`action-menu.css:9-10,58-61,121-124`).
+    #[test]
+    fn button_and_icon_sizes_match_action_menu_css() {
+        assert_eq!(MAIN_BUTTON, 44.0);
+        assert_eq!(MORE_BUTTON, 36.0);
+        assert_eq!(MORE_ICON_SIZE, 20.0);
+        assert_eq!(MAIN_ICON_SIZE, 28.0);
+        // `editor-compact`: 2rem main button with a 1.5rem icon, 2rem fly-out buttons that keep
+        // the 20px `.more-icon` (`addons/editor-compact/userstyle.css:196-217`).
+        assert_eq!(MAIN_ICON_COMPACT, 24.0);
+        assert_eq!(32.0 - MORE_ICON_SIZE, 12.0);
+        // The 44px main button derives the 36px fly-out the same way `show` does.
+        let more_size = (MAIN_BUTTON * (MORE_BUTTON / MAIN_BUTTON)).round().max(18.0);
+        assert_eq!(more_size, MORE_BUTTON);
     }
 
     #[test]
