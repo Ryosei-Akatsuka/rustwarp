@@ -459,6 +459,8 @@ export function createHost(editorCanvas) {
     let precompileTimer = null;
     let startingGreenFlag = false;
     let audio = null;
+    let projectLoading = false;
+    let pendingLoadEndConfirm = false;
 
     async function loadProject(data, nextTitle = 'Project', nextId = null, opts = {}) {
         const creating = data === defaultProject;
@@ -471,7 +473,12 @@ export function createHost(editorCanvas) {
                 return;
             }
         }
+        let emittedLoadStart = false;
+        let loadHadError = false;
         if (!isPixelTest && !creating) {
+            emittedLoadStart = true;
+            projectLoading = true;
+            pendingLoadEndConfirm = false;
             emit('projectLoadStart', {creating});
         }
         projectGen++;
@@ -532,6 +539,7 @@ export function createHost(editorCanvas) {
                 for (let i = 0; i < pending.length; i++) emitBinary(pending[i]);
             }
         } catch (error) {
+            loadHadError = true;
             if (vm.runtime.targets.length === 0) {
                 try {
                     if (vm.runtime._monitorState?.clear) {
@@ -547,6 +555,19 @@ export function createHost(editorCanvas) {
             }
             emit('projectLoadError', {message: String(error?.message || error)});
         } finally {
+            if (emittedLoadStart) {
+                projectLoading = false;
+                pendingLoadEndConfirm = !loadHadError;
+                if (pendingLoadEndConfirm) {
+                    const finishedGen = projectGen;
+                    setTimeout(() => {
+                        if (pendingLoadEndConfirm && !projectLoading && finishedGen === projectGen &&
+                                !events.some(ev => ev.type === 'projectLoadEnd' || ev.type === 'projectLoaded')) {
+                            emit('projectLoadEnd');
+                        }
+                    }, 0);
+                }
+            }
             security.clearProjectApprovedExtensions();
             holdingBinary = false;
             if (deferredBinary.length > 0) deferredBinary.length = 0;
@@ -1016,6 +1037,16 @@ export function createHost(editorCanvas) {
             }
         },
         setStageInputBlocked(modalOpen, popupOpen, popupRectsJson = '[]') {
+            const blocked = Boolean(modalOpen);
+            if (!blocked) {
+                pendingLoadEndConfirm = false;
+            } else if (pendingLoadEndConfirm && !projectLoading) {
+                // If an external poll() consumer drained projectLoaded before Rust polled it,
+                // re-emit projectLoadEnd so the loading overlay cannot stay stuck blocking stage input.
+                if (!events.some(ev => ev.type === 'projectLoadEnd' || ev.type === 'projectLoaded')) {
+                    emit('projectLoadEnd');
+                }
+            }
             let rects = [];
             if (Array.isArray(popupRectsJson)) {
                 rects = popupRectsJson;
@@ -1027,7 +1058,7 @@ export function createHost(editorCanvas) {
                     rects = [];
                 }
             }
-            stage.setInputBlocked(Boolean(modalOpen), Boolean(popupOpen), rects);
+            stage.setInputBlocked(blocked, Boolean(popupOpen), rects);
         },
         get playerOnly() {
             return playerOnly;
@@ -1041,12 +1072,6 @@ export function createHost(editorCanvas) {
         },
         notify() {
             onEvents?.();
-        },
-        get playerOnly() {
-            return !inEditor;
-        },
-        setCloudEnabled(enabled, opts) {
-            editor.setCloudEnabled(enabled, opts);
         },
         resyncState() {
             emit('projectMetadata', {title, project_id: projectId});
