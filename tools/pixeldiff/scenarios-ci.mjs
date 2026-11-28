@@ -418,13 +418,13 @@ function captureMetadata() {
 async function buildReport(results, { missingReference, missingRustwarp }) {
     const byName = new Map(results.map(result => [result.state, result]));
     const rows = [];
+    const regionErrors = [];
     for (const scenario of scenarios) {
         const result = byName.get(scenario.name) ?? { state: scenario.name, status: 'missing' };
         const missing = [
             missingReference.includes(scenario.name) || !result.reference ? 'reference' : null,
             missingRustwarp.includes(scenario.name) || !result.rustwarp ? 'RustWarp' : null,
         ].filter(Boolean);
-        const recorded = ceilings.unimplemented[scenario.name] ?? null;
         const row = {
             name: scenario.name,
             status: missing.length ? 'missing' : result.status,
@@ -439,9 +439,9 @@ async function buildReport(results, { missingReference, missingRustwarp }) {
             gt16Pct: result.percentageAbove16 ?? null,
             error: result.error ?? null,
             errorMessage: result.error ?? null,
-            unimplemented: recorded,
+            unimplemented: null,
             regions: [],
-            ceilingPct: storedCeiling(ceilings.ceilings, scenario.name),
+            ceilingPct: null,
             deltaVsCeilingPct: null,
             withinCeiling: null,
         };
@@ -451,17 +451,12 @@ async function buildReport(results, { missingReference, missingRustwarp }) {
                 row.regions = await regionBreakdown(scenario.name, scenario.regions);
             } catch (error) {
                 row.errorMessage = `region breakdown: ${error.message}`;
+                regionErrors.push({ name: scenario.name, error: error.message });
             }
-        }
-        if (row.gt16Pct != null && row.ceilingPct != null) {
-            row.deltaVsCeilingPct = Number((row.gt16Pct - row.ceilingPct).toFixed(4));
-            row.withinCeiling = row.gt16Pct <= row.ceilingPct;
         }
         rows.push(row);
     }
-    const measured = rows.filter(row => row.gt16Pct != null);
-    const worst = [...measured].sort((a, b) => b.gt16Pct - a.gt16Pct)[0] ?? null;
-    return {
+    const report = {
         schema: REPORT_SCHEMA,
         generatedAt: new Date().toISOString(),
         environment: {
@@ -479,22 +474,54 @@ async function buildReport(results, { missingReference, missingRustwarp }) {
         threshold: THRESHOLD,
         reference: captureMetadata(),
         scenarioCount: rows.length,
-        measuredCount: measured.length,
-        withinCeilingCount: measured.filter(row => row.withinCeiling).length,
-        unceilingedCount: measured.filter(row => row.ceilingPct == null).length,
-        overCeiling: measured.filter(row => row.withinCeiling === false).map(row => row.name),
-        unimplemented: rows.filter(row => row.gt16Pct == null && row.unimplemented).map(row => row.name),
-        notMeasured: rows
-            .filter(row => row.gt16Pct == null && !row.unimplemented)
-            .map(row => ({
-                name: row.name,
-                status: row.status,
-                missingCapture: row.missingCapture,
-                error: row.errorMessage,
-            })),
-        worst: worst ? { name: worst.name, gt16Pct: worst.gt16Pct } : null,
+        measuredCount: 0,
+        withinCeilingCount: 0,
+        unceilingedCount: 0,
+        overCeiling: [],
+        unimplemented: [],
+        regionErrors,
+        notMeasured: [],
+        worst: null,
         scenarios: rows,
     };
+    return refreshCeilings(report);
+}
+
+// Applies the current ceiling table to an already-built report. Pure in-memory so the seed path can
+// re-apply ceilings after writing them without reading the captures again (the reference folder is
+// restored, and the committed references are not the ones this run measured).
+function refreshCeilings(report) {
+    const measured = [];
+    for (const row of report.scenarios) {
+        row.unimplemented = ceilings.unimplemented[row.name] ?? null;
+        row.ceilingPct = storedCeiling(ceilings.ceilings, row.name);
+        row.deltaVsCeilingPct = null;
+        row.withinCeiling = null;
+        if (row.gt16Pct == null) continue;
+        measured.push(row);
+        if (row.ceilingPct != null) {
+            row.deltaVsCeilingPct = Number((row.gt16Pct - row.ceilingPct).toFixed(4));
+            row.withinCeiling = row.gt16Pct <= row.ceilingPct;
+        }
+    }
+    const worst = [...measured].sort((a, b) => b.gt16Pct - a.gt16Pct)[0] ?? null;
+    report.measuredCount = measured.length;
+    report.withinCeilingCount = measured.filter(row => row.withinCeiling).length;
+    report.unceilingedCount = measured.filter(row => row.ceilingPct == null).length;
+    report.overCeiling = measured.filter(row => row.withinCeiling === false).map(row => row.name);
+    report.unimplemented = report.scenarios
+        .filter(row => row.gt16Pct == null && row.unimplemented)
+        .map(row => row.name);
+    report.notMeasured = report.scenarios
+        .filter(row => row.gt16Pct == null && !row.unimplemented)
+        .map(row => ({
+            name: row.name,
+            status: row.status,
+            missingCapture: row.missingCapture,
+            error: row.errorMessage,
+        }));
+    report.worst = worst ? { name: worst.name, gt16Pct: worst.gt16Pct } : null;
+    return report;
 }
 
 function escapeCell(value) {
@@ -679,8 +706,9 @@ if (INIT) {
         report.scenarios.filter(row => typeof row.gt16Pct === 'number'),
         { ...ceilings.unimplemented, ...unimplemented },
     );
-    // Rebuild so the summary reports the ceilings and allow-list this run just wrote.
-    report = await buildReport(measuredResults.results, measuredResults);
+    // Re-apply in memory: the reference folder is restored, so re-running the region diff here would
+    // pair this run's RustWarp shots with the committed macOS references.
+    report = refreshCeilings(report);
 }
 const markdown = renderMarkdown(report, { initCeilings: INIT });
 await writeFile(MD_PATH, markdown + '\n');
