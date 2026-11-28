@@ -376,6 +376,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             )],
         };
         let allow_unsandboxed = ext.unsandboxed && ext.tab != CustomExtensionTab::Url;
+        if !urls.is_empty() {
+            state.pending_select_category = Some("*".to_owned());
+        }
         for url in urls {
             rt.send(Command::Raw {
                 method: "extensionManager.loadExtensionURL".into(),

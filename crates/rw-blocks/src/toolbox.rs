@@ -7,7 +7,9 @@ use rw_bridge::Runtime;
 use rw_core::{AppState, Target};
 
 use crate::{
-    definitions::{Arg, Definitions, Palette, block_msg_or, definition, message, parse_color},
+    definitions::{
+        Arg, Definitions, Palette, block_msg_or, darken, definition, message, parse_color,
+    },
     geometry::HAT_HEIGHT,
     layout::{Layout, is_menu, text_width},
     model::{Field, Id, ProcPart, Variable, Workspace, escape, is_valid_xml_char, parse_proccode},
@@ -38,6 +40,8 @@ pub(crate) struct Category {
     pub name: String,
     pub color: [Color32; 2],
     pub icon_uri: Option<String>,
+    #[allow(dead_code)]
+    pub show_status_button: bool,
     pub y: f32,
     entries: Vec<Entry>,
 }
@@ -46,6 +50,8 @@ pub(crate) struct Label {
     pub text: String,
     pub rect: Rect,
     pub action: Option<FlyoutAction>,
+    #[allow(dead_code)]
+    pub status_extension_id: Option<String>,
 }
 
 pub(crate) struct Checkbox {
@@ -140,25 +146,27 @@ impl Flyout {
             .chars()
             .filter(|&c| is_valid_xml_char(c))
             .collect();
-        let extension_xml = format!("<xml>{safe_ext}</xml>");
         let Ok(builtins) = Document::parse(&xml) else {
             return result;
         };
-        let extensions = Document::parse(&extension_xml).ok();
-        let extended = extensions
-            .as_ref()
-            .map(|xml| {
-                let inner = xml
-                    .root_element()
-                    .children()
-                    .find(|node| node.has_tag_name("xml"));
-                inner
-                    .unwrap_or_else(|| xml.root_element())
-                    .children()
-                    .filter(|n| n.has_tag_name("category"))
-                    .collect::<Vec<_>>()
+        // Parse each extension's `<category>...</category>` independently (and sanitize bare `&`)
+        // so one malformed `BlockType.XML` extension can never wipe all other extension categories.
+        let ext_chunks = prepare_extension_category_chunks(&safe_ext);
+        let ext_docs: Vec<Document<'_>> = ext_chunks
+            .iter()
+            .filter_map(|chunk| Document::parse(chunk).ok())
+            .collect();
+        let extended: Vec<Node<'_, '_>> = ext_docs
+            .iter()
+            .filter_map(|doc| {
+                let root = doc.root_element();
+                if root.has_tag_name("category") {
+                    Some(root)
+                } else {
+                    root.children().find(|n| n.has_tag_name("category"))
+                }
             })
-            .unwrap_or_default();
+            .collect();
         let mut used = Vec::new();
         for node in builtins
             .root_element()
@@ -227,6 +235,7 @@ impl Flyout {
                 text: cat.name.clone(),
                 rect: Rect::from_min_size(pos2(label_x, y), vec2(0.0, 40.0)),
                 action: None,
+                status_extension_id: cat.show_status_button.then(|| cat.id.clone()),
             });
             y += 40.0 + MARGIN;
             for entry in std::mem::take(&mut cat.entries) {
@@ -286,6 +295,7 @@ impl Flyout {
                             text,
                             rect: Rect::from_min_size(pos2(lx, y), vec2(0.0, 40.0)),
                             action: None,
+                            status_extension_id: None,
                         });
                         y += 40.0 + MARGIN;
                     }
@@ -300,6 +310,7 @@ impl Flyout {
                             text,
                             rect: Rect::from_min_size(pos2(bx, y), vec2(width, 40.0)),
                             action: Some(action),
+                            status_extension_id: None,
                         });
                         y += 40.0 + MARGIN;
                     }
@@ -455,16 +466,20 @@ impl Flyout {
                 }
             }
         }
+        let show_status_button = node
+            .attribute("showStatusButton")
+            .or_else(|| node.attribute("showstatusbutton"))
+            .is_some_and(|v| v.eq_ignore_ascii_case("true"));
         // A trailing category separator already provides room for this category's next heading.
         let color = if extension {
-            [
-                node.attribute("colour")
-                    .and_then(parse_color)
-                    .unwrap_or(colors[0]),
-                node.attribute("secondaryColour")
-                    .and_then(parse_color)
-                    .unwrap_or(colors[2]),
-            ]
+            let primary = node.attribute("colour").and_then(parse_color);
+            let secondary = node.attribute("secondaryColour").and_then(parse_color);
+            match (primary, secondary) {
+                (Some(p), Some(s)) => [p, s],
+                (Some(p), None) => [p, darken(p, 0.1)],
+                (None, Some(s)) => [colors[0], s],
+                (None, None) => [colors[0], colors[2]],
+            }
         } else {
             [colors[0], colors[2]]
         };
@@ -473,6 +488,7 @@ impl Flyout {
             name,
             color,
             icon_uri,
+            show_status_button,
             y: 0.0,
             entries,
         });
@@ -1122,4 +1138,414 @@ fn monitored_value_id(base: &str, block: &crate::model::Block) -> String {
 
 fn first_height(script: &crate::layout::Script) -> f32 {
     script.blocks[0].measure.stack_height
+}
+
+/// Extract individual `<category ...>...</category>` (or self-closing `<category .../>`) chunks
+/// from concatenated extension toolbox XML so each extension parses in isolation (`NEW-EXT-1`).
+fn split_extension_categories(raw: &str) -> Vec<&str> {
+    let bytes = raw.as_bytes();
+    let mut chunks = Vec::new();
+    let mut pos = 0;
+    while let Some(rel) = raw[pos..].find("<category") {
+        let start = pos + rel;
+        let after_tag = start + "<category".len();
+        if let Some(&next) = bytes.get(after_tag)
+            && !matches!(next, b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'/')
+        {
+            pos = after_tag;
+            continue;
+        }
+        // Scan opening `<category ...>` tag respecting quoted attribute values.
+        let mut i = after_tag;
+        let mut quote: Option<u8> = None;
+        let mut open_end = None;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+            } else if b == b'"' || b == b'\'' {
+                quote = Some(b);
+            } else if b == b'>' {
+                open_end = Some(i);
+                break;
+            }
+            i += 1;
+        }
+        let Some(gt) = open_end else {
+            break;
+        };
+        let self_closing = gt > after_tag && bytes[gt - 1] == b'/';
+        if self_closing {
+            chunks.push(&raw[start..=gt]);
+            pos = gt + 1;
+            continue;
+        }
+        if let Some(close_rel) = raw[gt + 1..].find("</category>") {
+            let end = gt + 1 + close_rel + "</category>".len();
+            chunks.push(&raw[start..end]);
+            pos = end;
+        } else {
+            break;
+        }
+    }
+    chunks
+}
+
+/// Escape bare `&` characters that are not part of a valid XML entity reference (`NEW-EXT-1`).
+pub(crate) fn sanitize_xml_ampersands(xml: &str) -> String {
+    if !xml.contains('&') {
+        return xml.to_owned();
+    }
+    let bytes = xml.as_bytes();
+    let mut out = String::with_capacity(xml.len() + 16);
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'&' {
+            if let Some(semi_rel) = xml[i + 1..].find(';') {
+                let entity = &xml[i + 1..i + 1 + semi_rel];
+                let valid = matches!(entity, "amp" | "lt" | "gt" | "quot" | "apos")
+                    || entity
+                        .strip_prefix("#x")
+                        .or_else(|| entity.strip_prefix("#X"))
+                        .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+                    || entity
+                        .strip_prefix('#')
+                        .is_some_and(|dec| !dec.is_empty() && dec.bytes().all(|b| b.is_ascii_digit()));
+                if valid {
+                    out.push('&');
+                    i += 1;
+                    continue;
+                }
+            }
+            out.push_str("&amp;");
+            i += 1;
+        } else {
+            let ch = xml[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+/// Prepare each `<category>` chunk independently: keep chunks that parse as-is, fall back to
+/// escaping bare `&` (`NEW-EXT-1`), and drop only individual malformed categories.
+fn prepare_extension_category_chunks(safe_ext: &str) -> Vec<String> {
+    let mut valid = Vec::new();
+    for chunk in split_extension_categories(safe_ext) {
+        if Document::parse(chunk).is_ok() {
+            valid.push(chunk.to_owned());
+        } else {
+            let sanitized = sanitize_xml_ampersands(chunk);
+            if Document::parse(&sanitized).is_ok() {
+                valid.push(sanitized);
+            }
+        }
+    }
+    valid
+}
+
+impl Flyout {
+    /// Compute `(flyout_scroll, category_scroll)` to jump directly to `category_id` (`WP-7`).
+    #[allow(dead_code)]
+    pub(crate) fn category_scroll_target(
+        &self,
+        category_id: &str,
+        flyout_height: f32,
+        rail_height: f32,
+        row_height: f32,
+        current_category_scroll: f32,
+    ) -> Option<(f32, f32)> {
+        let (idx, cat) = self
+            .categories
+            .iter()
+            .enumerate()
+            .find(|(_, c)| c.id == category_id)?;
+        let max_flyout = (self.scroll_height * START_SCALE - flyout_height).max(0.0);
+        let flyout_scroll = (cat.y * START_SCALE).clamp(0.0, max_flyout);
+        let category_scroll = ensure_category_visible(
+            idx,
+            row_height,
+            rail_height,
+            current_category_scroll,
+            self.categories.len(),
+        );
+        Some((flyout_scroll, category_scroll))
+    }
+}
+
+/// Adjust `category_scroll` so `category_index` stays inside the visible rail viewport (`NEW-EXT-6`).
+#[allow(dead_code)]
+pub(crate) fn ensure_category_visible(
+    category_index: usize,
+    row_height: f32,
+    rail_height: f32,
+    current_scroll: f32,
+    total_categories: usize,
+) -> f32 {
+    if total_categories == 0 || rail_height <= 0.0 || row_height <= 0.0 {
+        return 0.0;
+    }
+    let idx = category_index.min(total_categories - 1);
+    let max_scroll = (total_categories as f32 * row_height - rail_height).max(0.0);
+    let row_top = idx as f32 * row_height;
+    let row_bottom = row_top + row_height;
+    let next = if row_top < current_scroll {
+        row_top
+    } else if row_bottom > current_scroll + rail_height {
+        row_bottom - rail_height
+    } else {
+        current_scroll
+    };
+    next.clamp(0.0, max_scroll)
+}
+
+/// Compute category rail row height matching Reference TurboWarp (~46px single-line EN,
+/// ~49px when wrapped 2-line Japanese labels like `ブロック定義` appear).
+#[allow(dead_code)]
+pub(crate) fn category_row_height(ctx: &Context, categories: &[Category]) -> f32 {
+    let style = rw_theme::text::TextStyle::gui(10.4);
+    let mut max_lines = 1usize;
+    let mut max_text_h = 0.0_f32;
+    for cat in categories {
+        let layout =
+            rw_theme::text::layout(ctx, &cat.name, style, rw_theme::text::Overflow::Wrap(56.0));
+        max_lines = max_lines.max(layout.lines.len());
+        max_text_h = max_text_h.max(layout.size.y);
+    }
+    if max_lines >= 2 {
+        // 26px top (6px pad + 20px icon) + wrapped label height + 3px bottom pad (~49px for `ja`).
+        (26.0 + max_text_h + 3.0).clamp(49.0, 56.0).round()
+    } else {
+        46.0
+    }
+}
+
+/// Paint a wrapped category label with each line centered around `center_x`
+/// (centers wrapped 2nd-line CJK characters such as `義` in `ブロック定義`).
+#[allow(dead_code)]
+pub(crate) fn paint_centered_category_label(
+    painter: &egui::Painter,
+    center_x: f32,
+    top_y: f32,
+    layout: &rw_theme::text::TextLayout,
+    style: rw_theme::text::TextStyle,
+    color: Color32,
+) {
+    let mut line_y = top_y;
+    for line in &layout.lines {
+        rw_theme::text::paint_baseline(
+            painter,
+            pos2(center_x - line.width * 0.5, line_y + line.baseline),
+            &line.text,
+            style,
+            color,
+        );
+        line_y += line.height;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rw_core::Target;
+    use rw_theme::Theme;
+
+    #[test]
+    fn new_ext_1_malformed_extension_xml_does_not_wipe_valid_extensions() {
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let state = AppState::default();
+        let defaults = Defaults::new(&state);
+        let defs = Definitions::new();
+        let palette = Palette::new(&Theme::default(), false, false);
+        let project = Workspace::default();
+        let fields = BTreeMap::new();
+
+        let ext_xml = concat!(
+            r##"<category name="Pen" id="pen" colour="#0FBD8C" secondaryColour="#0DA57A"><block type="pen_clear"></block></category>"##,
+            r##"<category name="BadAmp" id="badamp" colour="#8B5CF6"><label text="A & B unescaped"></label></category>"##,
+            r##"<category name="Broken" id="broken" colour="#123456"><block type="x"><unclosed></category>"##,
+            r##"<category name="Music" id="music" colour="#CF63CF" secondaryColour="#C94FC9"><block type="music_getTempo"></block></category>"##,
+        );
+
+        ctx.run_ui(Default::default(), |ui| {
+            let flyout = Flyout::build(
+                ui.ctx(),
+                &defaults,
+                ext_xml,
+                &project,
+                &defs,
+                palette,
+                &state,
+                &fields,
+            );
+            let ids: Vec<&str> = flyout.categories.iter().map(|c| c.id.as_str()).collect();
+            assert!(ids.contains(&"pen"), "valid pen category lost: {ids:?}");
+            assert!(ids.contains(&"badamp"), "sanitized & category lost: {ids:?}");
+            assert!(ids.contains(&"music"), "valid music category lost: {ids:?}");
+            assert!(!ids.contains(&"broken"), "broken XML should be skipped cleanly");
+            assert!(
+                flyout.labels.iter().any(|l| l.text == "A & B unescaped"),
+                "unsanitized & label should survive sanitization"
+            );
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn sanitize_xml_ampersands_preserves_valid_entities() {
+        let input = r#"<label text="A & B &amp; &lt;tag&gt; &#169; &#x1F600; C&D"></label>"#;
+        let out = sanitize_xml_ampersands(input);
+        assert_eq!(
+            out,
+            r#"<label text="A &amp; B &amp; &lt;tag&gt; &#169; &#x1F600; C&amp;D"></label>"#
+        );
+    }
+
+    #[test]
+    fn new_ext_2_extension_monitors_use_canonical_global_opcode_ids() {
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let palette = Palette::new(&Theme::default(), false, false);
+        let project = Workspace::default();
+        let fields = BTreeMap::new();
+        let defs = crate::definitions::load_extensions(
+            r#"[
+                {"type":"music_getTempo","message0":"tempo","output":"Number","checkboxInFlyout":true,"extensions":["scratch_extension"]},
+                {"type":"ext_repCounter","message0":"counter","output":"Number","checkboxInFlyout":true,"extensions":["scratch_extension"]}
+            ]"#,
+        )
+        .expect("defs");
+        let ext_xml = concat!(
+            r##"<category name="Music" id="music" colour="#CF63CF"><block type="music_getTempo"></block></category>"##,
+            r##"<category name="Custom" id="ext" colour="#8B5CF6"><block type="ext_repCounter"></block></category>"##,
+        );
+
+        let mut sprite_state = AppState::default();
+        sprite_state.targets = vec![
+            Target { id: "stage-id".into(), is_stage: true, ..Target::default() },
+            Target { id: "sprite1-id".into(), is_stage: false, ..Target::default() },
+        ];
+        sprite_state.editing_target = Some("sprite1-id".into());
+        let stage_state = AppState {
+            targets: sprite_state.targets.clone(),
+            editing_target: Some("stage-id".into()),
+            ..AppState::default()
+        };
+
+        ctx.run_ui(Default::default(), |ui| {
+            let sprite_flyout = Flyout::build(
+                ui.ctx(),
+                &Defaults::new(&sprite_state),
+                ext_xml,
+                &project,
+                &defs,
+                palette,
+                &sprite_state,
+                &fields,
+            );
+            let stage_flyout = Flyout::build(
+                ui.ctx(),
+                &Defaults::new(&stage_state),
+                ext_xml,
+                &project,
+                &defs,
+                palette,
+                &stage_state,
+                &fields,
+            );
+
+            for flyout in [&sprite_flyout, &stage_flyout] {
+                let ids: Vec<&str> = flyout.checkboxes.iter().map(|c| c.id.as_str()).collect();
+                assert!(ids.contains(&"music_getTempo"), "missing canonical music_getTempo: {ids:?}");
+                assert!(ids.contains(&"ext_repCounter"), "missing canonical ext_repCounter: {ids:?}");
+                assert!(
+                    !ids.iter().any(|id| id.ends_with("_music_getTempo") || id.ends_with("_ext_repCounter")),
+                    "extension monitor must not be target-prefixed: {ids:?}"
+                );
+            }
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn new_ext_3_color1_only_category_dot_auto_darkens_border() {
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let state = AppState::default();
+        let defaults = Defaults::new(&state);
+        let defs = Definitions::new();
+        let palette = Palette::new(&Theme::default(), false, false);
+        let project = Workspace::default();
+        let fields = BTreeMap::new();
+        let ext_xml = r##"<category name="Color1 Only" id="color1only" colour="#FF6B00" secondaryColour="undefined"></category>"##;
+
+        ctx.run_ui(Default::default(), |ui| {
+            let flyout = Flyout::build(
+                ui.ctx(),
+                &defaults,
+                ext_xml,
+                &project,
+                &defs,
+                palette,
+                &state,
+                &fields,
+            );
+            let cat = flyout
+                .categories
+                .iter()
+                .find(|c| c.id == "color1only")
+                .expect("color1only category");
+            let primary = Color32::from_rgb(0xFF, 0x6B, 0x00);
+            assert_eq!(cat.color[0], primary);
+            assert_eq!(cat.color[1], darken(primary, 0.1));
+            assert_ne!(cat.color[1], Color32::from_rgb(0x0B, 0x8E, 0x69));
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn new_ext_6_and_wp7_category_rail_auto_scrolls_to_active_category() {
+        // 15 categories * 46px = 690px total; rail height 460px (10 visible rows).
+        assert_eq!(ensure_category_visible(0, 46.0, 460.0, 0.0, 15), 0.0);
+        assert_eq!(ensure_category_visible(14, 46.0, 460.0, 0.0, 15), 230.0);
+        // Scrolling back to category 2 pulls rail scroll up to row 2's top (92px).
+        assert_eq!(ensure_category_visible(2, 46.0, 460.0, 230.0, 15), 92.0);
+    }
+
+    #[test]
+    fn wrapped_category_label_expands_row_height_near_49px() {
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let single_line = vec![Category {
+            id: "motion".into(),
+            name: "Motion".into(),
+            color: [Color32::BLUE, Color32::DARK_BLUE],
+            icon_uri: None,
+            show_status_button: false,
+            y: 0.0,
+            entries: Vec::new(),
+        }];
+        let two_line = vec![Category {
+            id: "text2speech".into(),
+            name: "Text to Speech".into(),
+            color: [Color32::RED, Color32::DARK_RED],
+            icon_uri: None,
+            show_status_button: false,
+            y: 0.0,
+            entries: Vec::new(),
+        }];
+        ctx.run_ui(Default::default(), |ui| {
+            assert_eq!(category_row_height(ui.ctx(), &single_line), 46.0);
+            let wrapped_h = category_row_height(ui.ctx(), &two_line);
+            assert!(
+                (49.0..=56.0).contains(&wrapped_h),
+                "expected wrapped category row height ~49px, got {wrapped_h}"
+            );
+        })
+        .drop_without_applying_deltas();
+    }
 }

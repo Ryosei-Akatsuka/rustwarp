@@ -277,6 +277,7 @@ pub fn show(
                     args_json: serde_json::json!([sound.md5ext]).to_string(),
                 });
                 state.modals.library.playing = Some(index);
+                state.modals.library.playing_started_at = Some(ctx.input(|i| i.time));
             }
         }
         Some(Action::Stop) => {
@@ -285,6 +286,7 @@ pub fn show(
                 args_json: "[]".into(),
             });
             state.modals.library.playing = None;
+            state.modals.library.playing_started_at = None;
         }
         Some(Action::OpenUrl(url)) => {
             open_url(rt, &url);
@@ -581,6 +583,7 @@ fn filter_bar(
         lib.selected_tag = "all".to_string();
         if lib.playing.is_some() {
             lib.playing = None;
+            lib.playing_started_at = None;
             *action = Some(Action::Stop);
         }
     }
@@ -1067,6 +1070,21 @@ fn ordinary_item(
             .on_hover_cursor(CursorIcon::PointingHand);
         ui.painter()
             .circle_filled(button.center(), 20.0, SOUND_PRIMARY);
+        if playing
+            && let Some(started_at) = lib.playing_started_at
+            && let Some(sound) = item.sound.as_ref()
+            && sound.rate > 0
+            && sound.sample_count > 0
+        {
+            let duration = sound.sample_count as f64 / sound.rate as f64;
+            if duration > 0.0 {
+                let progress = ((time - started_at) / duration).clamp(0.0, 1.0) as f32;
+                paint_progress_ring(ui.painter(), button.center(), 40.0, 2.0, progress);
+                if progress < 1.0 {
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
         let icon = if playing {
             rw_theme::gui_asset!("components/play-button/icon--stop.svg")
         } else {
@@ -1672,6 +1690,43 @@ fn underline(ui: &Ui, rect: Rect, color: Color32) {
     );
 }
 
+/// Circular `ProgressRing` (`components/progress-ring/progress-ring.jsx`) sweeping clockwise
+/// from 12 o'clock over `progress` in `0.0..=1.0`.
+fn paint_progress_ring(
+    painter: &egui::Painter,
+    center: egui::Pos2,
+    size_px: f32,
+    stroke_width_px: f32,
+    progress: f32,
+) {
+    let radius = (size_px - stroke_width_px) * 0.5;
+    if radius <= 0.0 {
+        return;
+    }
+    painter.circle_stroke(
+        center,
+        radius,
+        Stroke::new(stroke_width_px, Color32::from_white_alpha(64)),
+    );
+    let clamped = progress.clamp(0.0, 1.0);
+    if clamped <= 0.001 {
+        return;
+    }
+    let steps = ((clamped * 48.0).ceil() as usize).max(4);
+    let sweep = std::f32::consts::TAU * clamped;
+    let start = -std::f32::consts::FRAC_PI_2;
+    let points: Vec<egui::Pos2> = (0..=steps)
+        .map(|i| {
+            let angle = start + sweep * (i as f32 / steps as f32);
+            center + vec2(angle.cos(), angle.sin()) * radius
+        })
+        .collect();
+    painter.add(egui::Shape::line(
+        points,
+        Stroke::new(stroke_width_px, Color32::WHITE),
+    ));
+}
+
 // ---------------------------------------------------------------------------
 // 選択
 // ---------------------------------------------------------------------------
@@ -1703,16 +1758,26 @@ fn select(
                 return;
             }
             if extension_id == "procedures_enable_return" {
+                state.pending_select_category = Some("myBlocks".to_owned());
                 rt.send(Command::Raw {
                     method: "procedures.enableReturn".into(),
                     args_json: "[]".into(),
                 });
             } else {
+                if !extension_id.is_empty() {
+                    state.pending_select_category = Some(extension_id.to_owned());
+                }
                 let url = item.extension_url.as_deref().unwrap_or(extension_id);
                 rt.send(Command::Raw {
                     method: "extensionManager.loadExtensionURL".into(),
                     args_json: serde_json::to_string(&[url]).unwrap_or_default(),
                 });
+                if super::connection::is_hardware_extension(extension_id) {
+                    forget_library_images(ctx);
+                    state.modals.close();
+                    super::connection::open_for_extension(state, rt, extension_id);
+                    return;
+                }
             }
         }
         LibraryKind::Sprite => {

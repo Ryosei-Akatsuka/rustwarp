@@ -237,6 +237,15 @@ pub(crate) fn load_extensions(json: &str) -> Option<Definitions> {
 pub(crate) fn category_definitions(json: &str) -> Option<Definitions> {
     let value: Value = serde_json::from_str(json).ok()?;
     let mut definitions = Definitions::new();
+    let cat_colors = [
+        value["color1"].as_str().or_else(|| value["colour"].as_str()),
+        value["color2"]
+            .as_str()
+            .or_else(|| value["secondaryColour"].as_str()),
+        value["color3"]
+            .as_str()
+            .or_else(|| value["tertiaryColour"].as_str()),
+    ];
     let menus_and_blocks = ["menus", "blocks"].into_iter().flat_map(|key| {
         value[key]
             .as_array()
@@ -254,7 +263,24 @@ pub(crate) fn category_definitions(json: &str) -> Option<Definitions> {
         });
     for definition in menus_and_blocks.chain(fields) {
         if let Some(id) = definition["type"].as_str() {
-            definitions.insert(id.to_owned(), Definition::from_json(definition));
+            let mut def = Definition::from_json(definition);
+            if parse_color(&def.colors[0]).is_none()
+                && !def.colors[0].starts_with('$')
+                && let Some(c1) = cat_colors[0].filter(|s| parse_color(s).is_some())
+            {
+                def.colors[0] = c1.to_owned();
+                if parse_color(&def.colors[1]).is_none()
+                    && let Some(c2) = cat_colors[1].filter(|s| parse_color(s).is_some())
+                {
+                    def.colors[1] = c2.to_owned();
+                }
+                if parse_color(&def.colors[2]).is_none()
+                    && let Some(c3) = cat_colors[2].filter(|s| parse_color(s).is_some())
+                {
+                    def.colors[2] = c3.to_owned();
+                }
+            }
+            definitions.insert(id.to_owned(), def);
         }
     }
     Some(definitions)
@@ -388,17 +414,33 @@ impl Palette {
 
     pub fn block(self, definition: &Definition) -> [Color32; 3] {
         let mut colors = self.category(&definition.category);
-        for (slot, token) in colors.iter_mut().zip(&definition.colors) {
+        let mut resolved = [None; 3];
+        let mut explicit_literal_primary = false;
+        for (i, token) in definition.colors.iter().enumerate() {
             if let Some(key) = token.strip_prefix('$') {
                 if let Some((category, subkey)) = key.split_once('.') {
-                    if let Some(color) = self.0[category][subkey].as_str().and_then(parse_color) {
-                        *slot = color;
-                    }
-                } else if let Some(color) = self.0[key].as_str().and_then(parse_color) {
-                    *slot = color;
+                    resolved[i] = self.0[category][subkey].as_str().and_then(parse_color);
+                } else {
+                    resolved[i] = self.0[key].as_str().and_then(parse_color);
                 }
             } else if let Some(color) = parse_color(token) {
-                *slot = color;
+                resolved[i] = Some(color);
+                if i == 0 {
+                    explicit_literal_primary = true;
+                }
+            }
+        }
+        if explicit_literal_primary && let Some(primary) = resolved[0] {
+            // Match `scratch-blocks/core/block.js:872-883` (`goog.color.darken` by 10% / 20%)
+            // when a custom extension specifies only `color1` without `color2`/`color3`.
+            colors[0] = primary;
+            colors[1] = resolved[1].unwrap_or_else(|| darken(primary, 0.1));
+            colors[2] = resolved[2].unwrap_or_else(|| darken(primary, 0.2));
+        } else {
+            for (slot, color) in colors.iter_mut().zip(resolved) {
+                if let Some(color) = color {
+                    *slot = color;
+                }
             }
         }
         if definition.category == "textfield" {
@@ -406,6 +448,18 @@ impl Palette {
         }
         colors
     }
+}
+
+/// Match `goog.color.darken(rgb, factor)` used by `scratch-blocks/core/block.js:876,882`.
+pub(crate) fn darken(color: Color32, factor: f32) -> Color32 {
+    let scale = (1.0 - factor).clamp(0.0, 1.0);
+    let [r, g, b, a] = color.to_srgba_unmultiplied();
+    Color32::from_rgba_unmultiplied(
+        (r as f32 * scale).round().clamp(0.0, 255.0) as u8,
+        (g as f32 * scale).round().clamp(0.0, 255.0) as u8,
+        (b as f32 * scale).round().clamp(0.0, 255.0) as u8,
+        a,
+    )
 }
 
 pub(crate) fn parse_color(value: &str) -> Option<Color32> {
@@ -447,5 +501,52 @@ pub(crate) fn parse_color(value: &str) -> Option<Color32> {
         "white" => Some(Color32::WHITE),
         "black" => Some(Color32::BLACK),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn color1_only_extension_auto_darkens_secondary_and_tertiary() {
+        let palette = Palette::new(&Theme::default(), false, false);
+        let category_json = serde_json::json!({
+            "id": "color1only",
+            "color1": "#FF6B00",
+            "blocks": [{
+                "json": {
+                    "type": "color1only_do",
+                    "message0": "do %1",
+                    "args0": [{"type": "input_value", "name": "M"}],
+                    "colour": "#FF6B00",
+                    "extensions": ["scratch_extension"]
+                }
+            }],
+            "menus": [{
+                "json": {
+                    "type": "color1only_menu_m",
+                    "message0": "%1",
+                    "args0": [{"type": "field_dropdown", "name": "m", "options": [["a", "a"]]}],
+                    "colour": "#FF6B00",
+                    "output": "String"
+                }
+            }]
+        })
+        .to_string();
+
+        let defs = category_definitions(&category_json).expect("valid category json");
+        let block_colors = palette.block(&defs["color1only_do"]);
+        let menu_colors = palette.block(&defs["color1only_menu_m"]);
+
+        let primary = Color32::from_rgb(0xFF, 0x6B, 0x00);
+        let expected_secondary = darken(primary, 0.1);
+        let expected_tertiary = darken(primary, 0.2);
+
+        assert_eq!(block_colors, [primary, expected_secondary, expected_tertiary]);
+        assert_eq!(menu_colors, [primary, expected_secondary, expected_tertiary]);
+        // Must NOT leak Pen teal (#0B8E69) or My Blocks hot-pink (#FF4D6A).
+        assert_ne!(block_colors[2], Color32::from_rgb(0x0B, 0x8E, 0x69));
+        assert_ne!(menu_colors[1], Color32::from_rgb(0xFF, 0x4D, 0x6A));
     }
 }

@@ -2,6 +2,58 @@
 // container (Copyright Scratch Foundation and TurboWarp contributors, GPL-3.0).
 import {connectMonitors} from './monitors.js';
 import {animateDrop} from './dom-drop.js';
+import micIcon from '../assets/gui/components/mic-indicator/mic-indicator.svg?url';
+
+const STAGE_OVERLAY_STYLE_ID = 'rw-stage-overlay-styles';
+const STAGE_OVERLAY_CSS = `
+#stage-bottom {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    justify-content: flex-end;
+    overflow: hidden;
+    pointer-events: none;
+}
+#stage-bottom > #question {
+    position: relative;
+    inset: auto;
+    flex: 0 1 auto;
+}
+#mic-indicator {
+    align-self: flex-end;
+    transform-origin: bottom right;
+    z-index: 45;
+    pointer-events: none;
+}
+[dir="rtl"] #mic-indicator {
+    transform-origin: bottom left;
+}
+#mic-indicator img {
+    display: block;
+    margin: 10px;
+    transform-origin: center;
+    animation: rw-mic-pop-in 0.1s ease-in-out;
+}
+@keyframes rw-mic-pop-in {
+    from { transform: scale(0.5); }
+    to { transform: scale(1); }
+}
+#target-highlight {
+    position: absolute;
+    box-sizing: border-box;
+    background: var(--looks-transparent, rgb(255 77 77 / 35%));
+    border: 2px solid var(--looks-secondary, #ff4c4c);
+    border-radius: 0.5rem;
+    pointer-events: none;
+    z-index: 40;
+    animation: rw-target-flash 0.75s forwards;
+}
+@keyframes rw-target-flash {
+    0% { opacity: 1; }
+    100% { opacity: 0; }
+}
+`;
 
 const DRAG_THRESHOLD = 3;
 const DRAG_DELAY = 400;
@@ -13,6 +65,42 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
     const dragPreview = document.getElementById('drag-preview');
     const question = document.getElementById('question');
     const answer = document.getElementById('answer');
+    const micIndicator = document.getElementById('mic-indicator');
+    const targetHighlight = document.getElementById('target-highlight');
+
+    if (!document.getElementById(STAGE_OVERLAY_STYLE_ID)) {
+        const styleEl = document.createElement('style');
+        styleEl.id = STAGE_OVERLAY_STYLE_ID;
+        styleEl.textContent = STAGE_OVERLAY_CSS;
+        document.head.append(styleEl);
+    }
+    const micImg = micIndicator?.querySelector('img');
+    if (micImg) {
+        micImg.src = micIcon;
+    }
+
+    let highlightTimer = null;
+    const hideTargetHighlight = () => {
+        clearTimeout(highlightTimer);
+        highlightTimer = null;
+        if (targetHighlight) targetHighlight.hidden = true;
+    };
+
+    const setMicListening = listening => {
+        if (!micIndicator) return;
+        const active = Boolean(listening);
+        if (active && micIndicator.hidden && micImg) {
+            micImg.style.animation = 'none';
+            void micImg.offsetWidth;
+            micImg.style.animation = '';
+        }
+        micIndicator.hidden = !active;
+    };
+    vm.on('MIC_LISTENING', setMicListening);
+    vm.runtime.on('PROJECT_LOADED', () => {
+        setMicListening(false);
+        hideTargetHighlight();
+    });
 
     let rect;
     let monitorRecords = [];
@@ -476,16 +564,65 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
     window.addEventListener('resize', syncDpr);
     watchDpr();
 
+    function updateMicScale() {
+        if (!rect || !micIndicator) return;
+        const activeRenderer = vm.renderer || renderer;
+        const [nativeW, nativeH] = activeRenderer.getNativeSize();
+        if (!nativeW || !nativeH) return;
+        const sx = rect[2] / nativeW;
+        const sy = rect[3] / nativeH;
+        if (Math.abs(sx - 1) > 1e-4 || Math.abs(sy - 1) > 1e-4) {
+            micIndicator.style.transform = `scale(${sx}, ${sy})`;
+        } else {
+            micIndicator.style.transform = '';
+        }
+    }
+
+    function highlightTarget(targetId) {
+        if (!rect || !targetId || !targetHighlight) return;
+        const activeRenderer = vm.renderer || renderer;
+        if (!activeRenderer) return;
+        const target = vm.runtime.getTargetById(targetId);
+        if (!target || target.isStage) return;
+        const bounds = activeRenderer.getBounds(target.drawableID);
+        if (!bounds) return;
+        const [, , stageWidth, stageHeight] = rect;
+        const [nativeW, nativeH] = activeRenderer.getNativeSize();
+        if (!nativeW || !nativeH) return;
+        const left = ((stageWidth / nativeW) * bounds.left) + (stageWidth / 2);
+        const top = -((stageHeight / nativeH) * bounds.top) + (stageHeight / 2);
+        const right = ((stageWidth / nativeW) * bounds.right) + (stageWidth / 2);
+        const bottom = -((stageHeight / nativeH) * bounds.bottom) + (stageHeight / 2);
+        const pad = 2;
+        Object.assign(targetHighlight.style, {
+            left: `${left - pad}px`,
+            top: `${top - pad}px`,
+            width: `${Math.max(0, (right - left) + 2 * pad)}px`,
+            height: `${Math.max(0, (bottom - top) + 2 * pad)}px`,
+            animation: 'none',
+        });
+        targetHighlight.hidden = false;
+        void targetHighlight.offsetWidth;
+        targetHighlight.style.animation = '';
+        clearTimeout(highlightTimer);
+        highlightTimer = setTimeout(() => {
+            targetHighlight.hidden = true;
+            highlightTimer = null;
+        }, 760);
+    }
+
     function resizeMonitors() {
         if (!rect) return;
         const [width, height] = renderer.getNativeSize();
         monitors.style.setProperty('--monitor-width', `${width}px`);
         monitors.style.setProperty('--monitor-height', `${height}px`);
         monitors.style.transform = `scale(${rect[2] / width}, ${rect[3] / height})`;
+        updateMicScale();
     }
 
     return {
         resizeMonitors,
+        highlightTarget,
         setEyedropper,
         setPaintEyedropper,
         sampleColor,
@@ -512,6 +649,7 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
                 finishPress(press?.point, true);
                 releaseAllButtons(press?.point);
                 closeStageMenu();
+                hideTargetHighlight();
                 if (eyedropper) setEyedropper(false);
             }
             const previous = rect;

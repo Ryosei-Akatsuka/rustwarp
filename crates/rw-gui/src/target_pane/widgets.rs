@@ -861,6 +861,18 @@ pub fn clear_drag_preview(ctx: &egui::Context) {
     ctx.data_mut(|d| d.remove::<DragPreview>(drag_preview_id()));
 }
 
+/// True while the user is actively dragging an item out of the Backpack.
+pub fn is_dragging_backpack_item(ctx: &egui::Context) -> bool {
+    if !ctx.input(|i| i.pointer.primary_down()) {
+        return false;
+    }
+    ctx.data(|d| {
+        d.get_temp::<DragPreview>(drag_preview_id())
+            .and_then(|p| p.source)
+            .is_some_and(|src| src.uri().is_some_and(|u| u.starts_with("bytes://backpack/")))
+    })
+}
+
 /// パネルのクリップ外で最前面にドラッグ中のサムネイルを描く。
 pub fn show_drag_layer(ctx: &egui::Context, theme: &Theme) {
     if !ctx.input(|i| i.pointer.primary_down()) {
