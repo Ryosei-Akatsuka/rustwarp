@@ -172,10 +172,27 @@ pub fn show(
         );
     }
     if let Some(source) = source {
-        // Clip backdrop inside the 1px border & 4px radius so white corners never bleed in dark mode.
-        egui::Image::new(source)
-            .corner_radius(CornerRadius::same(3))
-            .paint_at(ui, thumb_inner);
+        // The reference is an `<img>` with `max-width: 64px; max-height: 48px` and `width: 100%`
+        // (`stage-selector.css:85-95`), so Chromium *preserves the costume aspect ratio* inside the
+        // 62x46 content box and leaves sub-pixel margins. Stretching the bitmap across the whole box
+        // paints 1-2 extra white columns, which is the entire dark-mode residual (the white backdrop
+        // is invisible against the light theme's white card).
+        let image = egui::Image::new(source).corner_radius(CornerRadius::same(3));
+        match image.load_for_size(ui.ctx(), thumb_inner.size()) {
+            Ok(egui::load::TexturePoll::Ready { texture }) => {
+                let fitted = fitted_thumbnail_rect(thumb_inner, texture.size);
+                painter.image(
+                    texture.id,
+                    fitted,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            Ok(egui::load::TexturePoll::Pending { .. }) => {
+                ui.ctx().request_repaint();
+            }
+            Err(_) => {}
+        }
     }
     painter.rect(
         thumb_box,
@@ -342,6 +359,20 @@ pub fn show(
     }
 }
 
+/// Fit a backdrop thumbnail inside `box_rect` preserving its aspect ratio.
+///
+/// TurboWarp renders the backdrop as `<img class="costume-canvas">` with
+/// `width: 100%; max-width: 64px; max-height: 48px` (`stage-selector.css:85-95`), so the browser
+/// scales the costume to fit the 62x46 content box and keeps the leftover margin. A 4:3 stage
+/// backdrop therefore lands at 61.33x46 instead of being stretched to 62x46.
+fn fitted_thumbnail_rect(box_rect: Rect, natural: Vec2) -> Rect {
+    if natural.x <= 0.0 || natural.y <= 0.0 {
+        return box_rect;
+    }
+    let scale = (box_rect.width() / natural.x).min(box_rect.height() / natural.y);
+    Rect::from_center_size(box_rect.center(), natural * scale)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,5 +438,50 @@ mod tests {
             count_rect.top() > backdrops_rect.bottom(),
             "Expected backdrop count below 'Backdrops', got {count_rect:?} vs {backdrops_rect:?}"
         );
+    }
+
+    #[test]
+    fn backdrop_thumbnail_preserves_aspect_ratio_inside_content_box() {
+        let _locale = crate::target_pane::locale_test_guard();
+        // 62x46 content box = the 64x48 `.costume-canvas` box minus its 1px border
+        // (scratch-gui components/stage-selector/stage-selector.css:85-95).
+        let content = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(62.0, 46.0));
+
+        // A 4:3 stage backdrop must keep its ratio and centre inside the box, like the `<img>`.
+        let fitted = fitted_thumbnail_rect(content, Vec2::new(480.0, 360.0));
+        assert!(
+            (fitted.height() - 46.0).abs() < 1e-3,
+            "4:3 backdrop should be height-limited, got {fitted:?}"
+        );
+        assert!(
+            (fitted.width() - 46.0 * 4.0 / 3.0).abs() < 1e-3,
+            "4:3 backdrop should stay 61.33px wide, got {fitted:?}"
+        );
+        assert!(
+            (fitted.center() - content.center()).length() < 1e-3,
+            "backdrop should be centred in the content box, got {fitted:?}"
+        );
+
+        // A portrait costume is width-limited instead.
+        let tall = fitted_thumbnail_rect(content, Vec2::new(100.0, 400.0));
+        assert!(
+            (tall.width() - 62.0).abs() < 1e-3,
+            "portrait should be width-limited, got {tall:?}"
+        );
+
+        // Square backdrops are height-limited (46 < 62).
+        let square = fitted_thumbnail_rect(content, Vec2::new(64.0, 64.0));
+        assert!(
+            (square.height() - 46.0).abs() < 1e-3,
+            "square should be height-limited, got {square:?}"
+        );
+        assert!(
+            (square.width() - 46.0).abs() < 1e-3,
+            "square should stay square, got {square:?}"
+        );
+
+        // A degenerate texture size falls back to the full content box instead of panicking.
+        let fallback = fitted_thumbnail_rect(content, Vec2::ZERO);
+        assert_eq!(fallback, content, "degenerate size should return the content box");
     }
 }
