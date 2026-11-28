@@ -73,6 +73,45 @@ function checkResult(id, name, pass, details = {}, reason = null) {
     };
 }
 
+// Locate the focused `.u-dropdown-searchbar` band inside a dropdown screenshot.
+//
+// A dropdown diff bbox does NOT start at the popup: the opened trigger is part of the diff because
+// scratch-blocks repaints the `field_dropdown` box/shadow fill with `quaternary` while the menu is
+// open (`reference/scratch-blocks/core/field_dropdown.js:250-258`). The popup itself starts
+// `Blockly.DropDownDiv.PADDING_Y = 20px` below the field (`reference/scratch-blocks/core/dropdowndiv.js:89,297,346`)
+// and the `.blocklyDropDownArrow` tip adds another `ARROW_SIZE / 2 = 8` (`core/dropdowndiv.js:70,326-327`).
+// Searching from the bbox top therefore lands on the trigger pill, not on the search input.
+//
+// The search input is the topmost solid-white horizontal band: the addon inserts it as the menu's
+// first child (`reference/scratch-gui/src/addons/addons/editor-searchable-dropdowns/userscript.js:57-60`)
+// and `:focus` paints `background-color: white` (`.../userscript.css:18-21`).
+function findSearchBand(png, bbox, { minRows = 20 } = {}) {
+    const left = Math.max(0, Math.floor(bbox.x) + 2);
+    const right = Math.min(png.width, Math.floor(bbox.x + bbox.w) - 2);
+    const y0 = Math.max(0, Math.floor(bbox.y));
+    const y1 = Math.min(png.height, Math.floor(bbox.y + bbox.h));
+    if (right - left < 10 || y1 - y0 < minRows) return null;
+    // A row counts as the search bar when most of its interior is `#FFFFFF` (`:focus` background).
+    const minWhite = (right - left) * 0.6;
+    let start = null;
+    for (let y = y0; y <= y1; y++) {
+        let white = 0;
+        if (y < y1) {
+            for (let x = left; x < right; x++) {
+                const idx = (y * png.width + x) * 4;
+                if (png.data[idx] >= 250 && png.data[idx + 1] >= 250 && png.data[idx + 2] >= 250) white++;
+            }
+        }
+        if (y < y1 && white >= minWhite) {
+            if (start === null) start = y;
+        } else if (start !== null) {
+            if (y - start >= minRows) return { x: left, y: start, w: right - left, h: y - start };
+            start = null;
+        }
+    }
+    return null;
+}
+
 // ============================================================================
 // BATCH 1
 // ============================================================================
@@ -1583,22 +1622,26 @@ async function runBatch3(baseUrl, browser) {
             await page.waitForTimeout(150);
             const pngKeyDdTyped = await capturePng(page, shot('b3_sd_key_typed'));
 
-            // Check inside the top 36px of the dropdown (where the white search TextEdit lives) for DARK pixels
-            // (typed text "arrow" must be dark on white, NOT invisible white on white!).
+            // Check the focused `.u-dropdown-searchbar` for DARK glyph pixels. The typed text
+            // "arrow" must be dark on white, not invisible white on white.
+            //
+            // The band must be located, not assumed: the diff bbox top is the opened trigger pill
+            // (repainted `quaternary`, `reference/scratch-blocks/core/field_dropdown.js:250-258`),
+            // and the popup begins `PADDING_Y = 20` below the field plus the 8px arrow tip
+            // (`core/dropdowndiv.js:70,89`). See `findSearchBand`.
             let typedDarkPixels = 0;
             let searchBoxWhitePixels = 0;
+            let searchBand = null;
             if (keyDdDiff.bbox) {
-                const searchBand = {
-                    x: keyDdDiff.bbox.x + 4,
-                    y: keyDdDiff.bbox.y + 4,
-                    w: Math.max(10, keyDdDiff.bbox.w - 8),
-                    h: 34,
-                };
-                searchBoxWhitePixels = scanRegion(pngKeyDdTyped, searchBand, (r, g, b) => luminance(r, g, b) > 220).matches;
-                // Specifically count NEW dark pixels that appeared after typing "arrow" (or dark pixels on white background)
-                const darkBefore = scanRegion(pngKeyDdEmpty, searchBand, (r, g, b) => luminance(r, g, b) < 120).matches;
-                const darkAfter = scanRegion(pngKeyDdTyped, searchBand, (r, g, b) => luminance(r, g, b) < 120).matches;
-                typedDarkPixels = Math.max(0, darkAfter - darkBefore);
+                searchBand = findSearchBand(pngKeyDdTyped, keyDdDiff.bbox);
+                if (searchBand) {
+                    searchBoxWhitePixels = scanRegion(pngKeyDdTyped, searchBand, (r, g, b) => luminance(r, g, b) > 220).matches;
+                    // Count NEW dark pixels that appeared after typing "arrow" so the caret,
+                    // placeholder or border can never satisfy the check.
+                    const darkBefore = scanRegion(pngKeyDdEmpty, searchBand, (r, g, b) => luminance(r, g, b) < 120).matches;
+                    const darkAfter = scanRegion(pngKeyDdTyped, searchBand, (r, g, b) => luminance(r, g, b) < 120).matches;
+                    typedDarkPixels = Math.max(0, darkAfter - darkBefore);
+                }
             }
             const typedTextVisible = searchBoxWhitePixels >= 100 && typedDarkPixels >= 20;
 
@@ -1663,7 +1706,7 @@ async function runBatch3(baseUrl, browser) {
 
             const pass = typedTextVisible && arrowEnterSelected && varDropdownIsOrange && diag.pageErrors.length === 0;
             const reasons = [];
-            if (!typedTextVisible) reasons.push(`searchable dropdown typed text not visible (whiteBgPx=${searchBoxWhitePixels}, newDarkPx=${typedDarkPixels})`);
+            if (!typedTextVisible) reasons.push(`searchable dropdown typed text not visible (searchBand=${JSON.stringify(searchBand)}, whiteBgPx=${searchBoxWhitePixels}, newDarkPx=${typedDarkPixels})`);
             if (!arrowEnterSelected) reasons.push(`ArrowDown+Enter did not select option (KEY_OPTION remained ${JSON.stringify(keyFieldAfter)})`);
             if (!varDropdownIsOrange) reasons.push(`non-shadow variable dropdown not orange (orangePx=${orangePx}, yellowPx=${yellowPx}, avgRgb=${JSON.stringify(ddAvgRgb)})`);
 
@@ -1675,6 +1718,7 @@ async function runBatch3(baseUrl, browser) {
                     {
                         keyDropdownClick,
                         keyDdBbox: keyDdDiff.bbox,
+                        searchBand,
                         searchBoxWhitePixels,
                         typedDarkPixels,
                         typedTextVisible,
