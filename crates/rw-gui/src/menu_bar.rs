@@ -1101,7 +1101,10 @@ fn run_action(
         Action::SetLanguage(code) => {
             ms.locale = code;
             rw_i18n::set_locale_code(code);
-            let messages = rw_i18n::vm_locale_messages_json(rw_i18n::locale());
+            let messages: serde_json::Map<String, serde_json::Value> = rw_i18n::extension_messages()
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), serde_json::Value::String(v.to_owned())))
+                .collect();
             let args = serde_json::json!([code, messages]).to_string();
             raw(rt, "tw.setLocale", &args);
             if state.is_default_title {

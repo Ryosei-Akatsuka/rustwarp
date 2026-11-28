@@ -11,12 +11,21 @@ use web_sys::{
 
 use super::{CostumeFont, Font, RunMetrics, TextStyle, Weight};
 
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    type CanvasDirectionExt;
+
+    #[wasm_bindgen(method, setter = direction)]
+    fn set_direction(this: &CanvasDirectionExt, value: &str);
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct RunKey {
     text: String,
     font: Font,
     weight: Weight,
     size: u32,
+    rtl: bool,
 }
 
 impl RunKey {
@@ -26,6 +35,7 @@ impl RunKey {
             font: style.font,
             weight: style.weight,
             size: style.size.to_bits(),
+            rtl: super::is_rtl(),
         }
     }
 }
@@ -61,6 +71,7 @@ struct Canvas {
     element: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
     last_font: Option<(Font, Weight, u32)>,
+    last_rtl: Option<bool>,
 }
 
 thread_local! {
@@ -105,12 +116,15 @@ impl Canvas {
         let ctx = element
             .get_context_with_context_options("2d", &attributes)
             .ok()??
-            .dyn_into()
+            .dyn_into::<CanvasRenderingContext2d>()
             .ok()?;
+        ctx.set_text_align("left");
+        ctx.set_text_baseline("alphabetic");
         Some(Self {
             element,
             ctx,
             last_font: None,
+            last_rtl: None,
         })
     }
 
@@ -119,6 +133,16 @@ impl Canvas {
         if self.last_font != Some(key) {
             self.ctx.set_font(&style.canvas_font());
             self.last_font = Some(key);
+        }
+    }
+
+    fn set_direction(&mut self, rtl: bool) {
+        if self.last_rtl != Some(rtl) {
+            self.ctx
+                .unchecked_ref::<CanvasDirectionExt>()
+                .set_direction(if rtl { "rtl" } else { "ltr" });
+            self.ctx.set_text_align("left");
+            self.last_rtl = Some(rtl);
         }
     }
 }
@@ -141,6 +165,7 @@ fn measurements(key: RunKey, style: TextStyle) -> Option<Measurements> {
 
     let result = with_canvas(|canvas| {
         canvas.set_font(style);
+        canvas.set_direction(key.rtl);
         let metrics = canvas.ctx.measure_text(&key.text).ok()?;
         Some(read_metrics(metrics, style.size))
     })?;
@@ -263,6 +288,65 @@ pub(super) fn measure_ink(value: &str, style: TextStyle) -> Option<super::TextIn
     })
 }
 
+fn draw_atlas_into_canvas(
+    canvas: &mut Canvas,
+    width: u32,
+    height: u32,
+    draws: &[super::AtlasDraw<'_>],
+) -> Option<()> {
+    if canvas.element.width() != width {
+        canvas.element.set_width(width);
+        canvas.last_font = None;
+        canvas.last_rtl = None;
+    }
+    if canvas.element.height() != height {
+        canvas.element.set_height(height);
+        canvas.last_font = None;
+        canvas.last_rtl = None;
+    }
+    canvas.set_direction(super::is_rtl());
+    let ctx = &canvas.ctx;
+    ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0).ok()?;
+    ctx.clear_rect(0.0, 0.0, f64::from(width), f64::from(height));
+    ctx.set_text_align("left");
+    ctx.set_text_baseline("alphabetic");
+    ctx.set_fill_style_str("#ffffff");
+    for draw in draws {
+        canvas.set_font(draw.style);
+        canvas
+            .ctx
+            .set_transform(
+                draw.scale,
+                0.0,
+                0.0,
+                draw.scale,
+                draw.origin_x,
+                draw.origin_y,
+            )
+            .ok()?;
+        let _ = canvas.ctx.fill_text(draw.text, 0.0, 0.0);
+    }
+    Some(())
+}
+
+pub(super) fn rasterize_atlas_canvas(
+    width: u32,
+    height: u32,
+    draws: &[super::AtlasDraw<'_>],
+) -> Option<HtmlCanvasElement> {
+    if width == 0 || height == 0 || draws.is_empty() {
+        return None;
+    }
+    ATLAS_CANVAS.with_borrow_mut(|state| {
+        if state.is_none() {
+            *state = Canvas::new();
+        }
+        let canvas = state.as_mut()?;
+        draw_atlas_into_canvas(canvas, width, height, draws)?;
+        Some(canvas.element.clone())
+    })
+}
+
 pub(super) fn rasterize_atlas_batch(
     width: u32,
     height: u32,
@@ -276,35 +360,7 @@ pub(super) fn rasterize_atlas_batch(
             *state = Canvas::new();
         }
         let canvas = state.as_mut()?;
-        if canvas.element.width() != width {
-            canvas.element.set_width(width);
-            canvas.last_font = None;
-        }
-        if canvas.element.height() != height {
-            canvas.element.set_height(height);
-            canvas.last_font = None;
-        }
-        let ctx = &canvas.ctx;
-        ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0).ok()?;
-        ctx.clear_rect(0.0, 0.0, f64::from(width), f64::from(height));
-        ctx.set_text_align("left");
-        ctx.set_text_baseline("alphabetic");
-        ctx.set_fill_style_str("#ffffff");
-        for draw in draws {
-            canvas.set_font(draw.style);
-            canvas
-                .ctx
-                .set_transform(
-                    draw.scale,
-                    0.0,
-                    0.0,
-                    draw.scale,
-                    draw.origin_x,
-                    draw.origin_y,
-                )
-                .ok()?;
-            let _ = canvas.ctx.fill_text(draw.text, 0.0, 0.0);
-        }
+        draw_atlas_into_canvas(canvas, width, height, draws)?;
         // Single readback for the entire batch (universal across WebGPU & WebGL2).
         let mut pixels = canvas
             .ctx
@@ -339,8 +395,8 @@ pub(super) fn paint(
     color: Color32,
 ) -> bool {
     let scale = painter.pixels_per_point();
-    let (x, phase_x) = pixel_phase(baseline.x * scale);
-    let (y, phase_y) = pixel_phase(baseline.y * scale);
+    let (x, phase_x) = pixel_phase_x(baseline.x * scale);
+    let (y, phase_y) = pixel_phase_y(baseline.y * scale);
     let key = TextureKey {
         run: RunKey::new(value, style),
         color,
@@ -384,14 +440,17 @@ pub(super) fn paint(
     true
 }
 
-const PHASES: f32 = 64.0;
+const X_PHASES: f32 = 4.0;
+const Y_PHASES: f32 = 1.0;
 
-fn pixel_phase(coordinate: f32) -> (i32, u8) {
-    let pixel = (coordinate * PHASES).round() / PHASES;
-    (
-        pixel.floor() as i32,
-        (pixel.fract().rem_euclid(1.0) * PHASES) as u8,
-    )
+fn pixel_phase_x(coordinate: f32) -> (i32, u8) {
+    let bucket = (coordinate * X_PHASES).round() as i64;
+    let step = X_PHASES as i64;
+    (bucket.div_euclid(step) as i32, bucket.rem_euclid(step) as u8)
+}
+
+fn pixel_phase_y(coordinate: f32) -> (i32, u8) {
+    (coordinate.round() as i32, 0)
 }
 
 fn rasterize(
@@ -401,7 +460,8 @@ fn rasterize(
     max_side: usize,
 ) -> Option<(ColorImage, [i32; 2])> {
     let scale = f64::from(f32::from_bits(key.scale));
-    let [x, y] = key.phase.map(|phase| f64::from(phase) / f64::from(PHASES));
+    let x = f64::from(key.phase[0]) / f64::from(X_PHASES);
+    let y = f64::from(key.phase[1]) / f64::from(Y_PHASES);
     // Include the ink overhang and a transparent pixel around the antialiasing fringe.
     let left = (x - ink.ink_left * scale).floor() as i32 - 1;
     let right = (x + ink.ink_right * scale).ceil() as i32 + 1;
@@ -417,12 +477,15 @@ fn rasterize(
         if canvas.element.width() < width as u32 {
             canvas.element.set_width(width.next_power_of_two() as u32);
             canvas.last_font = None;
+            canvas.last_rtl = None;
         }
         if canvas.element.height() < height as u32 {
             canvas.element.set_height(height.next_power_of_two() as u32);
             canvas.last_font = None;
+            canvas.last_rtl = None;
         }
         canvas.set_font(style);
+        canvas.set_direction(key.run.rtl);
         let ctx = &canvas.ctx;
         ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0).ok()?;
         ctx.clear_rect(0.0, 0.0, width as f64, height as f64);

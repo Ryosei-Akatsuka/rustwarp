@@ -32,6 +32,39 @@ function isKnownImageFile(file, format) {
     return (file.type || '').toLowerCase().startsWith('image/') || IMAGE_EXTENSIONS.has(format);
 }
 
+let cachedPopWav = null;
+function defaultPopWavBytes() {
+    if (cachedPopWav) return cachedPopWav;
+    const sampleRate = 44100;
+    const numSamples = 1032;
+    const dataSize = numSamples * 2;
+    const buf = new ArrayBuffer(44 + dataSize);
+    const view = new DataView(buf);
+    const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+    writeStr(0, 'RIFF');
+    view.setUint32(4, 36 + dataSize, true);
+    writeStr(8, 'WAVE');
+    writeStr(12, 'fmt ');
+    view.setUint32(16, 16, true);
+    view.setUint16(20, 1, true);
+    view.setUint16(22, 1, true);
+    view.setUint32(24, sampleRate, true);
+    view.setUint32(28, sampleRate * 2, true);
+    view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true);
+    writeStr(36, 'data');
+    view.setUint32(40, dataSize, true);
+    for (let i = 0; i < numSamples; i++) {
+        const t = i / sampleRate;
+        const env = Math.exp(-t * 160);
+        const freq = 520 + 360 * Math.exp(-t * 120);
+        const sample = Math.sin(2 * Math.PI * freq * t) * env * 0.6;
+        view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
+    }
+    cachedPopWav = new Uint8Array(buf);
+    return cachedPopWav;
+}
+
 function splitFilename(filename) {
     const firstDot = filename.indexOf('.');
     const lastDot = filename.lastIndexOf('.');
@@ -161,9 +194,14 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
         const descriptor = blank('costume1');
         const asset = storage.createAsset(storage.AssetType.ImageVector, 'svg', descriptor.bytes, null, true);
         storage.cache(storage.AssetType.ImageVector, 'svg', asset.data, asset.assetId);
-        await addSprite({name: 'Sprite', isStage: false, visible: true, size: 100, direction: 90, draggable: false,
+        const popBytes = defaultPopWavBytes();
+        const soundAsset = storage.createAsset(storage.AssetType.Sound, 'wav', popBytes, null, true);
+        storage.cache(storage.AssetType.Sound, 'wav', soundAsset.data, soundAsset.assetId);
+        await addSprite({name: 'Sprite1', isStage: false, visible: true, size: 100, direction: 90, draggable: false,
             rotationStyle: 'all around', currentCostume: 0, variables: {}, lists: {}, broadcasts: {}, blocks: {},
-            comments: {}, sounds: [], costumes: [{name: descriptor.name, assetId: asset.assetId,
+            comments: {}, sounds: [{name: 'pop', assetId: soundAsset.assetId, md5ext: `${soundAsset.assetId}.wav`,
+                dataFormat: 'wav', rate: 44100, sampleCount: 1032}],
+            costumes: [{name: descriptor.name, assetId: asset.assetId,
                 md5ext: `${asset.assetId}.svg`, dataFormat: 'svg', bitmapResolution: 1,
                 rotationCenterX: 1, rotationCenterY: 1}]});
     }
@@ -357,9 +395,16 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
             (file, name, format) => importSpriteFile(file, name, format),
         ),
         uploadCostume: () => picker('Costume', 'image/*', (...args) => loadImage('Costume', ...args)),
-        uploadBackdrop: () => picker('Backdrop', 'image/*', (...args) => loadImage('Backdrop', ...args)),
+        uploadBackdrop: () => picker('Backdrop', 'image/*', async (...args) => {
+            const stage = vm.runtime.getTargetForStage();
+            if (stage) vm.setEditingTarget(stage.id);
+            return loadImage('Backdrop', ...args);
+        }),
         uploadSound: () => picker('Sound', '.wav, .mp3, .ogg, .flac, .aac, .m4a', importSoundFile),
-        surpriseSprite: () => addSprite(random(sprites)),
+        surpriseSprite: () => {
+            const filtered = sprites.filter(s => !s.tags?.includes('letters') && !s.tags?.includes('numbers'));
+            return addSprite(random(filtered.length ? filtered : sprites));
+        },
         surpriseCostume: () => {
             const item = random(costumes);
             return addImage('Costume', item.md5ext, item);
@@ -374,6 +419,10 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
         },
         paintNewSprite: paintSprite,
         paintNewCostume: () => addImage('Costume', 'blank.svg', blank('costume1')),
-        paintNewBackdrop: () => addImage('Backdrop', 'blank.svg', blank('backdrop1')),
+        paintNewBackdrop: () => {
+            const stage = vm.runtime.getTargetForStage();
+            if (stage) vm.setEditingTarget(stage.id);
+            return addImage('Backdrop', 'blank.svg', blank('backdrop1'));
+        },
     };
 }

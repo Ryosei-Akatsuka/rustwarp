@@ -108,12 +108,19 @@ export function createHost(editorCanvas) {
         if (wasEmpty) onEvents?.();
     }
 
-    // Dedicated concurrency-limited priority lane for costume thumbnails:
+    // Dedicated serialized priority lane for costume thumbnails:
     // deduplicates by (target, index), promotes newest visible requests (LIFO),
     // drops stale animation frames, and emits compact binary TAG_COSTUME_THUMBNAIL frames.
+    // Keeping concurrency at 1 guarantees that awaiting a `getCostumeThumbnail` command
+    // finishes without an overlapping background thumbnail overtaking its binary frame.
     const thumbQueue = [];
     const thumbByKey = new Map();
     let activeThumbs = 0;
+    const resolveThumbJob = job => {
+        const resolvers = job.resolvers;
+        job.resolvers = [];
+        for (let i = 0; i < resolvers.length; i++) resolvers[i]();
+    };
     const scheduleDrainThumbs = () => {
         if (thumbQueue.length === 0) return;
         if (typeof requestAnimationFrame === 'function') {
@@ -123,11 +130,11 @@ export function createHost(editorCanvas) {
         }
     };
     const drainThumbs = () => {
-        while (activeThumbs < 2 && thumbQueue.length > 0) {
+        while (activeThumbs < 1 && thumbQueue.length > 0) {
             const job = thumbQueue.pop(); // LIFO: newest visible UI request first
             thumbByKey.delete(job.key);
             if (job.gen !== projectGen) {
-                job.resolve();
+                resolveThumbJob(job);
                 continue;
             }
             activeThumbs++;
@@ -147,7 +154,7 @@ export function createHost(editorCanvas) {
                 })
                 .finally(() => {
                     activeThumbs--;
-                    job.resolve();
+                    resolveThumbJob(job);
                     scheduleDrainThumbs();
                 });
         }
@@ -159,17 +166,21 @@ export function createHost(editorCanvas) {
             if (existing) {
                 const idx = thumbQueue.indexOf(existing);
                 if (idx !== -1) thumbQueue.splice(idx, 1);
-                existing.resolve();
+                existing.command = command;
+                existing.gen = projectGen;
+                existing.resolvers.push(resolve);
+                thumbQueue.push(existing);
+            } else {
+                const job = {key, command, gen: projectGen, resolvers: [resolve]};
+                thumbByKey.set(key, job);
+                thumbQueue.push(job);
             }
-            const job = {key, command, gen: projectGen, resolve};
-            thumbByKey.set(key, job);
-            thumbQueue.push(job);
             // Cap queued stale thumbnails (e.g. rapid costume switches during playback)
             // by dropping the oldest queued entry when the backlog grows large.
             while (thumbQueue.length > 64) {
                 const dropped = thumbQueue.shift();
                 thumbByKey.delete(dropped.key);
-                dropped.resolve();
+                resolveThumbJob(dropped);
             }
             drainThumbs();
         });
@@ -301,8 +312,13 @@ export function createHost(editorCanvas) {
     renderer.draw();
 
     const stage = connectStage(vm, editorCanvas, emit, reportError);
-    const {updateToolbox, invalidateWorkspaceCache, respondUnknownPlatform} =
-        connectEvents(vm, stage, emit, reportError, emitBinary);
+    const {
+        updateToolbox,
+        invalidateWorkspaceCache,
+        respondUnknownPlatform,
+        invalidateBlocksJson,
+        evaluateExtensionMenu,
+    } = connectEvents(vm, stage, emit, reportError, emitBinary);
     vm.on('PROJECT_RUN_START', () => {
         renderer._rwPrioritizeRunSkins?.(vm, 0);
     });
@@ -486,7 +502,7 @@ export function createHost(editorCanvas) {
             clearTimeout(precompileTimer);
             precompileTimer = null;
         }
-        while (thumbQueue.length > 0) thumbQueue.pop().resolve();
+        while (thumbQueue.length > 0) resolveThumbJob(thumbQueue.pop());
         thumbByKey.clear();
         binaryEvents.length = 0;
         deferredBinary.length = 0;
@@ -537,6 +553,7 @@ export function createHost(editorCanvas) {
                 const pending = deferredBinary;
                 deferredBinary = [];
                 for (let i = 0; i < pending.length; i++) emitBinary(pending[i]);
+                onEvents?.();
             }
         } catch (error) {
             loadHadError = true;
@@ -700,11 +717,14 @@ export function createHost(editorCanvas) {
             return loadProject(defaultProject);
         },
         'tw.setProjectTitle': next => raw.setProjectTitle(next),
-        'tw.setLocale': (locale, messages = {}) => {
+        'tw.setLocale': async (locale, messages) => {
             if (typeof locale === 'string' && locale) {
                 document.documentElement.lang = locale;
                 syncDocumentDir(locale);
-                return vm.setLocale(locale, messages || {});
+                const msgMap = messages && typeof messages === 'object' ? messages : {};
+                await vm.setLocale(locale, msgMap);
+                invalidateBlocksJson();
+                updateToolbox();
             }
         },
         'tw.reload': () => window.location.reload(),
@@ -763,8 +783,15 @@ export function createHost(editorCanvas) {
         'extensionManager.loadExtensionURL': loadExtension,
         handleExtensionButtonPress: value => vm.handleExtensionButtonPress(value),
         shareBlocksToTarget: async (blocks, target, source) => {
-            await vm.shareBlocksToTarget(blocks, target, source);
-            vm.refreshWorkspace();
+            const sourceTarget = (source && vm.runtime.getTargetById(source)) || vm.editingTarget;
+            let resolved = blocks;
+            if (Array.isArray(blocks) && blocks.length > 0 && typeof blocks[0] === 'string' && sourceTarget) {
+                resolved = blocks
+                    .map(id => sourceTarget.blocks.getBlock(id))
+                    .filter(Boolean);
+            }
+            await vm.shareBlocksToTarget(resolved, target, sourceTarget?.id ?? source);
+            vm.emitWorkspaceUpdate();
         },
         addSprite: input => vm.addSprite(Array.isArray(input) ? Uint8Array.from(input) : input),
         duplicateSprite: id => vm.duplicateSprite(id),
@@ -780,8 +807,24 @@ export function createHost(editorCanvas) {
             target.setCostume(index);
             vm.emitTargetsUpdate();
         },
-        reorderCostume: (...args) => vm.reorderCostume(...args),
-        reorderSound: (...args) => vm.reorderSound(...args),
+        reorderCostume: (...args) => {
+            const ok = vm.reorderCostume(...args);
+            if (ok) vm.emitTargetsUpdate();
+            return ok;
+        },
+        reorderSound: (...args) => {
+            const ok = vm.reorderSound(...args);
+            if (ok) vm.emitTargetsUpdate();
+            return ok;
+        },
+        shareCostumeToTarget: async (costumeIndex, targetId) => {
+            await vm.shareCostumeToTarget(costumeIndex, targetId);
+            vm.emitTargetsUpdate();
+        },
+        shareSoundToTarget: async (soundIndex, targetId) => {
+            await vm.shareSoundToTarget(soundIndex, targetId);
+            vm.emitTargetsUpdate();
+        },
         setVariableValue: (...args) => vm.setVariableValue(...args),
         applyFolderReorder: spec => {
             if (!spec || typeof spec !== 'object') return;
@@ -920,7 +963,7 @@ export function createHost(editorCanvas) {
         updateSoundBuffer: raw.updateSoundBuffer,
         'tw.newProject': raw.loadDefaultProject,
         'tw.setProjectTitle': ({title}) => raw.setProjectTitle(title),
-        'tw.setLocale': ({locale, messages}) => raw['tw.setLocale'](locale, messages || {}),
+        'tw.setLocale': ({locale, messages}) => raw['tw.setLocale'](locale, messages),
     };
 
     const immediate = new Set([
@@ -1104,6 +1147,10 @@ export function createHost(editorCanvas) {
                     {explicitTitle: true},
                 );
             });
+        },
+        getExtensionMenu(opcode, fieldName) {
+            const options = evaluateExtensionMenu(opcode, fieldName);
+            return options === null ? null : JSON.stringify(options);
         },
         getEditorAudioContext,
     };

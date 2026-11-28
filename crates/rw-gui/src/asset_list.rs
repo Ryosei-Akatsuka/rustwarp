@@ -120,6 +120,18 @@ pub fn selector_width(ctx: &egui::Context) -> f32 {
     }
 }
 
+/// Paint エディタの `min-width: 524px` + 1px border に合わせて 1024px 時に 70px へ縮小する列幅。
+pub fn selector_width_for(ctx: &egui::Context, kind: AssetKind, inner_width: f32) -> f32 {
+    let base = selector_width(ctx);
+    if kind == AssetKind::Costumes {
+        const PAINT_MIN_WIDTH: f32 = 525.0; // 524px paint-editor + 1px detail border
+        if inner_width - base < PAINT_MIN_WIDTH {
+            return (inner_width - PAINT_MIN_WIDTH).clamp(64.0, base);
+        }
+    }
+    base.min(inner_width)
+}
+
 /// 互換用。コスチュームの一覧を state の選択位置で描く。
 pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
     let _ = show_kind(ui, state, rt, theme, AssetKind::Costumes, None);
@@ -235,23 +247,54 @@ pub fn show_kind(
     let all_folders = folders::all_folder_names(&display_items);
     let display_count = display_items.len();
 
-    let scroll_id = ui.make_persistent_id(("asset_list_scroll", kind == AssetKind::Sounds));
+    let scroll_id = ui.make_persistent_id((
+        "asset_list_scroll",
+        kind == AssetKind::Sounds,
+        &target.id,
+        state.thumbnail_project_gen,
+    ));
     let drag_id = ui.make_persistent_id(("asset_list_drag", kind == AssetKind::Sounds));
     let menu_id = ui.make_persistent_id((
         "asset_list_menu",
         (kind == AssetKind::Sounds).then_some(&target.id),
     ));
 
-    let content_h =
-        ITEM_MARGIN + display_count as f32 * (ITEM_HEIGHT + ITEM_MARGIN * 2.0) + AFTER_SPACER;
+    let stride = ITEM_HEIGHT + ITEM_MARGIN * 2.0;
+    let content_h = ITEM_MARGIN + display_count as f32 * stride + AFTER_SPACER;
     let mut scroll = ui
         .data(|d| d.get_temp::<ScrollState>(scroll_id))
         .unwrap_or_default();
+    let pass = ui.ctx().cumulative_pass_nr();
+    let returned_to_list = scroll.last_selected.is_none() || pass.saturating_sub(scroll.last_pass) > 2;
+    let selection_changed = scroll.last_selected != Some(selected);
+    if (returned_to_list || selection_changed)
+        && count > 0
+        && let Some(disp_idx) = display_items.iter().position(|item| match item {
+            DisplayItem::Item { real_index, .. } => *real_index == selected,
+            DisplayItem::Folder {
+                open: false,
+                members,
+                ..
+            } => members.contains(&selected),
+            DisplayItem::Folder { open: true, .. } => false,
+        })
+    {
+        let item_top = ITEM_MARGIN + disp_idx as f32 * stride;
+        let item_bottom = item_top + ITEM_HEIGHT;
+        let visible_h = (rect.height() - AFTER_SPACER).max(ITEM_HEIGHT);
+        if item_top < scroll.offset + ITEM_MARGIN {
+            scroll.offset = (item_top - ITEM_MARGIN).max(0.0);
+        } else if item_bottom > scroll.offset + visible_h {
+            scroll.offset = (item_bottom - visible_h + ITEM_MARGIN).max(0.0);
+        }
+    }
+    scroll.last_selected = Some(selected);
+    scroll.last_pass = pass;
     if ui
         .ctx()
         .input(|i| i.pointer.hover_pos())
-        .map(|p| rect.contains(p))
-        .unwrap_or(false)
+        .is_some_and(|p| rect.contains(p))
+        && !state.modals.any_modal_open()
     {
         let delta = ui.input(|i| i.smooth_scroll_delta.y);
         if delta != 0.0 {
@@ -260,7 +303,8 @@ pub fn show_kind(
     }
     scroll.offset = scroll
         .offset
-        .clamp(0.0, (content_h - rect.height()).max(0.0));
+        .clamp(0.0, (content_h - rect.height()).max(0.0))
+        .round();
     ui.data_mut(|d| d.insert_temp(scroll_id, scroll.clone()));
 
     let item_w = if rect.width() <= NARROW_WIDTH {
@@ -275,7 +319,6 @@ pub fn show_kind(
     let mut clicked_index = None;
     let mut delete_index = None;
 
-    let stride = ITEM_HEIGHT + ITEM_MARGIN * 2.0;
     let first_visible = ((scroll.offset - ITEM_MARGIN) / stride).floor().max(0.0) as usize;
     let last_visible =
         (((scroll.offset + rect.height()) / stride).ceil().max(0.0) as usize + 1).min(display_count);
@@ -366,6 +409,7 @@ pub fn show_kind(
                     placeholder: None,
                     background_tint: Some(folders::folder_color(name)),
                     collage,
+                    hover_fill: None,
                 };
                 let item = selector_item::draw(ui, &painter, item_rect, item_id, &options, theme);
 
@@ -391,20 +435,22 @@ pub fn show_kind(
                 if item.response.drag_stopped()
                     && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
                 {
-                    let new_disp = index_at(p, rect, scroll.offset, display_count);
-                    if !crate::backpack::is_drop_area(ui.ctx(), p)
-                        && new_disp != drag.from
-                        && let Some(plan) =
-                            folders::plan_reorder(&display_items, count, drag.from, new_disp)
-                    {
-                        folders_ui::send_folder_reorder(
-                            rt,
-                            folder_kind,
-                            Some(&target.id),
-                            &plan,
-                        );
+                    if rect.contains(p) && !crate::backpack::is_drop_area(ui.ctx(), p) {
+                        let new_disp = index_at(p, rect, scroll.offset, display_count);
+                        if new_disp != drag.from
+                            && let Some(plan) =
+                                folders::plan_reorder(&display_items, count, drag.from, new_disp)
+                        {
+                            folders_ui::send_folder_reorder(
+                                rt,
+                                folder_kind,
+                                Some(&target.id),
+                                &plan,
+                            );
+                        }
                     }
                     drag.active = false;
+                    widgets::clear_drag_preview(ui.ctx());
                 }
                 if item.response.clicked() && !item.response.dragged() {
                     if !pane.open_folders.remove(name) {
@@ -476,6 +522,7 @@ pub fn show_kind(
                     placeholder,
                     background_tint: in_folder.as_deref().map(folders::folder_color),
                     collage: None,
+                    hover_fill: None,
                 };
                 let item = selector_item::draw(ui, &painter, item_rect, item_id, &options, theme);
                 let delete_this = item.delete_clicked;
@@ -546,50 +593,53 @@ pub fn show_kind(
                 if item.response.drag_stopped()
                     && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
                 {
-                    let new_disp = index_at(p, rect, scroll.offset, display_count);
-                    if !crate::backpack::is_drop_area(ui.ctx(), p) && new_disp != drag.from {
-                        if folders_enabled {
-                            if let Some(plan) = folders::plan_reorder(
-                                &display_items,
-                                count,
-                                drag.from,
-                                new_disp,
-                            ) {
-                                folders_ui::send_folder_reorder(
-                                    rt,
-                                    folder_kind,
-                                    Some(&target.id),
-                                    &plan,
-                                );
+                    if rect.contains(p) && !crate::backpack::is_drop_area(ui.ctx(), p) {
+                        let new_disp = index_at(p, rect, scroll.offset, display_count);
+                        if new_disp != drag.from {
+                            if folders_enabled {
+                                if let Some(plan) = folders::plan_reorder(
+                                    &display_items,
+                                    count,
+                                    drag.from,
+                                    new_disp,
+                                ) {
+                                    folders_ui::send_folder_reorder(
+                                        rt,
+                                        folder_kind,
+                                        Some(&target.id),
+                                        &plan,
+                                    );
+                                }
+                            } else if let (
+                                Some(DisplayItem::Item {
+                                    real_index: from_real,
+                                    ..
+                                }),
+                                Some(DisplayItem::Item {
+                                    real_index: to_real,
+                                    ..
+                                }),
+                            ) = (display_items.get(drag.from), display_items.get(new_disp))
+                                && from_real != to_real
+                            {
+                                let method = match kind {
+                                    AssetKind::Costumes => "reorderCostume",
+                                    AssetKind::Sounds => "reorderSound",
+                                };
+                                rt.send(raw(
+                                    method,
+                                    format!(
+                                        "[{},{},{}]",
+                                        widgets::json_string(&target.id),
+                                        from_real,
+                                        to_real
+                                    ),
+                                ));
                             }
-                        } else if let (
-                            Some(DisplayItem::Item {
-                                real_index: from_real,
-                                ..
-                            }),
-                            Some(DisplayItem::Item {
-                                real_index: to_real,
-                                ..
-                            }),
-                        ) = (display_items.get(drag.from), display_items.get(new_disp))
-                            && from_real != to_real
-                        {
-                            let method = match kind {
-                                AssetKind::Costumes => "reorderCostume",
-                                AssetKind::Sounds => "reorderSound",
-                            };
-                            rt.send(raw(
-                                method,
-                                format!(
-                                    "[{},{},{}]",
-                                    widgets::json_string(&target.id),
-                                    from_real,
-                                    to_real
-                                ),
-                            ));
                         }
                     }
                     drag.active = false;
+                    widgets::clear_drag_preview(ui.ctx());
                 }
                 if !delete_this && item.response.clicked() && !item.response.dragged() {
                     clicked_index = Some(index);
@@ -597,6 +647,7 @@ pub fn show_kind(
 
                 if drag.active {
                     if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+                        && rect.contains(p)
                         && index_at(p, rect, scroll.offset, display_count) == disp_idx
                     {
                         painter.rect_stroke(
@@ -618,26 +669,33 @@ pub fn show_kind(
         }
     }
 
-    // ドラッグ中のフローティングタイル
+    // トップレベル DragLayer へドラッグ中プレビューを共有（一覧クリップ外でも表示）
     if drag.active {
-        let item_rect = Rect::from_center_size(drag.pos, Vec2::new(item_w, ITEM_HEIGHT));
-        painter.rect_filled(item_rect, 8.0, Color32::from_white_alpha(230));
-        if let Some(DisplayItem::Folder { name, .. }) = display_items.get(drag.from) {
-            painter.rect_filled(item_rect, 8.0, folders::folder_color(name));
-            widgets::paint_image_contained(
-                ui,
-                Rect::from_center_size(item_rect.center(), Vec2::splat(32.0)),
-                folders::folder_icon(),
-            );
+        let preview = match display_items.get(drag.from) {
+            Some(DisplayItem::Folder { name, .. }) => Some(widgets::DragPreview {
+                source: Some(folders::folder_icon()),
+                label: name.clone(),
+                tint: Some(folders::folder_color(name)),
+            }),
+            Some(DisplayItem::Item {
+                real_index, label, ..
+            }) => {
+                let source = match kind {
+                    AssetKind::Costumes => thumbnails::source(state, &target.id, *real_index),
+                    AssetKind::Sounds => Some(sound_icon.clone()),
+                };
+                Some(widgets::DragPreview {
+                    source,
+                    label: label.clone(),
+                    tint: None,
+                })
+            }
+            None => None,
+        };
+        if let Some(preview) = preview {
+            widgets::set_drag_preview(ui.ctx(), preview);
         }
-        painter.rect_stroke(
-            item_rect,
-            8.0,
-            Stroke::new(2.0, theme.looks_secondary),
-            StrokeKind::Inside,
-        );
-    }
-    if !drag.active {
+    } else {
         drag.from = 0;
     }
     ui.data_mut(|d| d.insert_temp(drag_id, drag));
@@ -1014,6 +1072,8 @@ fn index_at(pos: Pos2, rect: Rect, scroll: f32, count: usize) -> usize {
 #[derive(Clone, Default)]
 struct ScrollState {
     offset: f32,
+    last_selected: Option<usize>,
+    last_pass: u64,
 }
 
 #[derive(Clone, Default)]

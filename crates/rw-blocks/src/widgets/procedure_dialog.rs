@@ -340,6 +340,7 @@ impl Editor {
             shape: Shape::Stack,
             mouths: Vec::new(),
             define_hat: false,
+            rtl: rw_i18n::is_rtl(),
         };
         let path: Vec<_> = outline
             .points()
@@ -418,6 +419,7 @@ impl Editor {
                     shape: Shape::Boolean,
                     mouths: Vec::new(),
                     define_hat: false,
+                    rtl: false,
                 };
                 let mut mesh = egui::Mesh::default();
                 layout::tessellate(

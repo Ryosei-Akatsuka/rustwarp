@@ -17,9 +17,23 @@
 //! # }).drop_without_applying_deltas();
 //! ```
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use egui::{
     Align2, Color32, Context, Painter, Pos2, Response, Sense, Ui, Vec2, Widget, pos2, vec2,
 };
+
+static RTL: AtomicBool = AtomicBool::new(false);
+
+/// Set the current UI text direction (`true` for RTL locales such as Arabic/Hebrew).
+pub fn set_rtl(rtl: bool) {
+    RTL.store(rtl, Ordering::Relaxed);
+}
+
+/// Whether the current UI text direction is right-to-left.
+pub fn is_rtl() -> bool {
+    RTL.load(Ordering::Relaxed)
+}
 use unicode_linebreak::{BreakOpportunity, linebreaks};
 use unicode_segmentation::UnicodeSegmentation as _;
 
@@ -260,6 +274,17 @@ pub fn rasterize_atlas_batch(
     draws: &[AtlasDraw<'_>],
 ) -> Option<Vec<u8>> {
     web::rasterize_atlas_batch(width, height, draws)
+}
+
+/// Rasterize a batch of white text runs onto the shared offscreen 2D canvas and return
+/// the `HtmlCanvasElement` directly for zero-readback `wgpu::Queue::copy_external_image_to_texture`.
+#[cfg(target_arch = "wasm32")]
+pub fn rasterize_atlas_canvas(
+    width: u32,
+    height: u32,
+    draws: &[AtlasDraw<'_>],
+) -> Option<web_sys::HtmlCanvasElement> {
+    web::rasterize_atlas_canvas(width, height, draws)
 }
 
 pub fn layout(ctx: &Context, value: &str, style: TextStyle, overflow: Overflow) -> TextLayout {

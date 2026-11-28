@@ -35,8 +35,17 @@ struct VertexOutput {
     @location(0) color: vec4<f32>,
 }
 
-@vertex fn vs_main(@location(0) position: vec2<f32>, @location(1) color: vec4<f32>) -> VertexOutput {
-    let xy = (position * view.zoom + view.pan) / view.size;
+@vertex fn vs_main(
+    @location(0) position: vec2<f32>,
+    @location(1) normal: vec2<f32>,
+    @location(2) extrude: vec2<f32>,
+    @location(3) color: vec4<f32>,
+) -> VertexOutput {
+    let px_per_wu = max(view.zoom * view.ppp, 0.001);
+    let world_half = max(0.5, 0.5 / px_per_wu);
+    let world_aa = 0.75 / px_per_wu;
+    let world_pos = position + normal * (extrude.x * world_half + extrude.y * world_aa);
+    let xy = (world_pos * view.zoom + view.pan) / view.size;
     return VertexOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), color);
 }
 
@@ -121,7 +130,7 @@ struct TextOutput {
 ) -> TextOutput {
     var px = (position * view.zoom + view.pan) * view.ppp;
     if view.snap_text > 0.5 {
-        px = floor(px + vec2<f32>(0.25, 0.5001));
+        px = round(px);
     }
     let xy = px / (view.size * view.ppp);
     return TextOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), uv, color);

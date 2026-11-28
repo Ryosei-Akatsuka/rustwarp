@@ -8,23 +8,6 @@ const pendingBitmapAssets = new WeakMap();
 // (hundreds in massive projects) never re-decode or re-rasterize.
 const thumbnailCache = new Map();
 const THUMBNAIL_CACHE_MAX = 256;
-let sharedThumbCanvas = null;
-let sharedThumbCtx = null;
-
-function getThumbCanvas(width, height) {
-    if (!sharedThumbCanvas) {
-        sharedThumbCanvas = document.createElement('canvas');
-        sharedThumbCtx = sharedThumbCanvas.getContext('2d', {willReadFrequently: true});
-    }
-    if (!sharedThumbCtx) throw new Error('2D canvas context unavailable');
-    if (sharedThumbCanvas.width !== width || sharedThumbCanvas.height !== height) {
-        sharedThumbCanvas.width = width;
-        sharedThumbCanvas.height = height;
-    } else {
-        sharedThumbCtx.clearRect(0, 0, width, height);
-    }
-    return {canvas: sharedThumbCanvas, ctx: sharedThumbCtx};
-}
 
 export function getTarget(vm, id) {
     const target = id == null ? vm.editingTarget : vm.runtime.getTargetById(id);
@@ -104,7 +87,9 @@ async function thumbnailPngBytes(costume) {
         const scale = 96 / Math.max(width, height, 1);
         const w = Math.max(1, Math.round(width * scale));
         const h = Math.max(1, Math.round(height * scale));
-        const {canvas, ctx} = getThumbCanvas(w, h);
+        const canvas = canvasFor(w, h);
+        const ctx = canvas.getContext('2d');
+        if (!ctx) throw new Error('2D canvas context unavailable');
         ctx.drawImage(source, 0, 0, w, h);
         const outBlob = await new Promise((resolve, reject) => {
             canvas.toBlob(b => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
@@ -131,10 +116,14 @@ export function emitCostumeAsset(vm, emit, {target, index}) {
 }
 
 export async function emitCostumeThumbnail(vm, emitBinary, {target, index}) {
-    const owner = getTarget(vm, target);
-    const costume = getAsset(owner, 'costume', index);
+    const owner = target == null ? vm.editingTarget : vm.runtime.getTargetById(target);
+    if (!owner) return;
+    const costume = owner.getCostumes()[index];
+    if (!costume) return;
     const asset = costume.asset;
+    if (!asset?.data) return;
     const bytes = await thumbnailPngBytes(costume);
+    if (!bytes) return;
     if (vm.runtime.getTargetById(owner.id) !== owner ||
         owner.getCostumes()[index] !== costume || costume.asset !== asset) return;
     emitBinary(frameCostumeThumbnail(owner.id, index, bytes));
@@ -304,8 +293,10 @@ export function assetMethods(vm) {
         if (costume) {
             vm.reorderCostume(target.id, newIndex, index + 1);
             target.setCostume(index + 1);
+            vm.emitTargetsUpdate();
         } else {
             vm.reorderSound(target.id, newIndex, index + 1);
+            vm.emitTargetsUpdate();
         }
     }
 

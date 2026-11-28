@@ -158,7 +158,7 @@ pub fn sync_document_lang_dir(locale: Locale) {
 /// for `vm.setLocale(code, messages)`.
 pub fn vm_locale_messages_json(locale: Locale) -> String {
     let idx = locale.0 as usize;
-    let entries = GUI.locale_entries(idx);
+    let entries = GUI.all_messages(idx);
     if entries.is_empty() {
         return "{}".to_owned();
     }
@@ -325,6 +325,12 @@ pub fn addon_msg_args(id: &str, args: &[(&str, &str)]) -> String {
     } else {
         icu::format(message, args, locale_code())
     }
+}
+
+/// All GUI and built-in extension messages for the current locale, suitable for
+/// passing to `scratch-vm`'s `vm.setLocale(locale, messages)`.
+pub fn extension_messages() -> Vec<(&'static str, &'static str)> {
+    GUI.all_messages(current_index())
 }
 
 #[cfg(test)]
