@@ -142,17 +142,35 @@ async function captureFixturesInPage({ bytes, sizes, steps }) {
     vm.greenFlag();
     for (let i = 0; i < steps; i++) vm.runtime._step();
 
-    // TextBubbleSkin measures through Canvas2D, so a CJK bubble rasterized before the fallback
-    // font resolves keeps the fallback metrics for the life of the skin: two runs of the same
-    // fixture measured 2.58 % and 1.35 % against RustWarp. Wait for the fonts and then force every
-    // bubble to re-wrap and re-render, so the captured frame is not racing font loading.
+    // TextBubbleSkin measures through Canvas2D (TextBubbleSkin.js:141-158), so a bubble rasterized
+    // before the text's fallback font resolves keeps those fallback metrics for the life of the
+    // skin: the same CJK fixture measured 2.58 % and 1.35 % against RustWarp on different runs.
+    //
+    // Waiting on document.fonts.ready is not enough -- it only covers fonts already in use, and it
+    // says nothing about the bubble's drawable position, which _positionBubble computed from the
+    // stale skin size. Force the actual glyph set to load, then re-run the looks extension's
+    // _renderBubble, which re-measures, re-rasterizes AND re-positions the bubble.
+    const looks = vm.runtime.ext_looks;
+    const bubbleTargets = vm.runtime.targets.filter(target => {
+        const state = target.getCustomState?.('Scratch.looks');
+        return Boolean(state && state.text);
+    });
+    const texts = [...new Set(bubbleTargets.map(
+        target => target.getCustomState('Scratch.looks').text
+    ))];
+    if (texts.length > 0) {
+        await Promise.all(texts.map(text => document.fonts.load('14px Helvetica, sans-serif', text)));
+    }
     await document.fonts.ready;
     for (const skin of Object.values(renderer._allSkins ?? {})) {
         if (!skin || !('_textDirty' in skin)) continue;
         skin.measurementProvider?.clearCache?.();
-        skin.textWrapper && (skin.textWrapper._cache = {});
+        if (skin.textWrapper) skin.textWrapper._cache = {};
         skin._textDirty = true;
         skin._textureDirty = true;
+    }
+    if (looks && typeof looks._renderBubble === 'function') {
+        for (const target of bubbleTargets) looks._renderBubble(target);
     }
     vm.runtime.requestRedraw?.();
     renderer.dirty = true;
