@@ -656,7 +656,9 @@ impl Addons {
                 .default_pos(pos2(100.0, 96.0))
                 .default_size(vec2(540.0, 400.0))
                 // Keep the CSS box size so the window never grows into the Gamepad window below it.
-                // scratch-gui addons/debugger/style.css:37-41 (width: 540px, height: 25rem = 400px)
+                // scratch-gui addons/debugger/style.css:37-41 (width: 540px, height: 25rem = 400px).
+                // The window body ratchets up to its largest measured content (egui Resize only
+                // grows), so the tab lists use fixed heights instead of `available_height()`.
                 .max_size(vec2(540.0, 400.0))
                 .min_size(vec2(300.0, 200.0))
                 .resizable(true)
@@ -726,7 +728,7 @@ impl Addons {
                             ui.separator();
                             egui::ScrollArea::vertical()
                                 .id_salt("debugger_logs_scroll")
-                                .max_height(ui.available_height().max(96.0))
+                                .max_height(160.0)
                                 .show(ui, |ui| {
                                     if self.runtime.debugger.is_empty() {
                                         ui.weak("No logs yet.");
@@ -817,7 +819,7 @@ impl Addons {
                             ui.separator();
                             egui::ScrollArea::vertical()
                                 .id_salt("debugger_threads_scroll")
-                                .max_height(ui.available_height().max(96.0))
+                                .max_height(160.0)
                                 .show(ui, |ui| {
                                     if self.runtime.debugger_state.threads.is_empty() {
                                         ui.weak("No running threads.");
@@ -897,7 +899,7 @@ impl Addons {
                                 .sum();
                             egui::ScrollArea::vertical()
                                 .id_salt("debugger_timing_scroll")
-                                .max_height(ui.available_height().max(96.0))
+                                .max_height(160.0)
                                 .show(ui, |ui| {
                                     if self.runtime.debugger_state.timers.is_empty() {
                                         ui.weak("No timers recorded.");

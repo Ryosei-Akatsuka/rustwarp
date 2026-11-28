@@ -869,6 +869,14 @@ async function checkAddonsHtmlPolish(baseUrl, browser) {
                 bothBbox: bothOpenDiff.bbox,
                 betweenBbox: betweenDiff.bbox,
                 betweenChanged: betweenDiff.changed,
+                dbgStrip: Array.from({ length: 63 }, (_, i) => {
+                    const y = 90 + i * 10;
+                    return [y, ...getPixel(pngDbgOpen, 300, y)];
+                }),
+                bothStrip: Array.from({ length: 63 }, (_, i) => {
+                    const y = 90 + i * 10;
+                    return [y, ...getPixel(pngBothOpen, 300, y)];
+                }),
                 afterButtonCloseDiff,
                 afterDynamicToggleDiff,
                 popupResidueOk,
