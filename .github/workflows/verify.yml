@@ -1,0 +1,255 @@
+name: Verify
+
+on:
+  push:
+    branches: [integration]
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: "Batch suite for verify-batches (all or batch1..batch12)"
+        required: false
+        default: "all"
+      build_reference:
+        description: "Restore or build Reference TurboWarp scratch-gui"
+        type: boolean
+        required: false
+        default: true
+
+concurrency:
+  group: verify-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_TOOLCHAIN: "1.100.0"
+  WASM_BINDGEN_VERSION: "0.2.130"
+  BINARYEN_VERSION: "133"
+  TURBOWARP_REF_COMMIT: "28132778f766e97d1cc7553bc5e4f269c6737bb8"
+  VERIFY_GPU_ARGS: >-
+    --use-angle=swiftshader --enable-unsafe-swiftshader --enable-unsafe-webgpu
+    --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
+    --ignore-gpu-blocklist
+
+jobs:
+  build-web:
+    name: Build web/dist
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm
+          save-if: ${{ github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
+      - name: Install binaryen (wasm-opt)
+        run: |
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            tools/pixeldiff/package-lock.json
+      - name: Build web/dist
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verify-web-dist
+          path: web/dist
+          retention-days: 3
+
+  build-reference:
+    name: Build Reference TurboWarp (cached)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.build_reference != false }}
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - name: Restore cached Reference TurboWarp build
+        id: ref-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            tools/pixeldiff/out/scratch-gui/build
+            tools/pixeldiff/out/scratch-gui/.pixel-reference-commit
+          key: turbowarp-ref-build-${{ env.TURBOWARP_REF_COMMIT }}
+      - name: Setup Node.js for scratch-gui build
+        if: steps.ref-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Clone and build pinned TurboWarp scratch-gui
+        if: steps.ref-cache.outputs.cache-hit != 'true'
+        env:
+          NODE_ENV: development
+          SOURCEMAP: "false"
+          NODE_OPTIONS: --openssl-legacy-provider
+        run: |
+          mkdir -p tools/pixeldiff/out/scratch-gui
+          cd tools/pixeldiff/out/scratch-gui
+          git init
+          git remote add origin https://github.com/TurboWarp/scratch-gui.git
+          git fetch --depth 1 origin "${TURBOWARP_REF_COMMIT}"
+          git checkout --detach FETCH_HEAD
+          npm ci
+          npm run build
+          printf '%s\n' "${TURBOWARP_REF_COMMIT}" > .pixel-reference-commit
+      - uses: actions/upload-artifact@v4
+        with:
+          name: turbowarp-reference-build
+          path: tools/pixeldiff/out/scratch-gui/build
+          retention-days: 3
+
+  verify-batches:
+    name: Verify Batches (${{ matrix.group.id }})
+    needs: [build-web]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        group:
+          - { id: "b1-b3", suites: "batch1 batch2 batch3" }
+          - { id: "b4-b6", suites: "batch4 batch5 batch6" }
+          - { id: "b7-b9", suites: "batch7 batch8 batch9" }
+          - { id: "b10-b12", suites: "batch10 batch11 batch12" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verify-web-dist
+          path: web/dist
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: tools/pixeldiff/package-lock.json
+      - name: Install Playwright Chromium
+        working-directory: tools/pixeldiff
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Run verify_batches (${{ matrix.group.id }})
+        env:
+          RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
+        run: |
+          set -uo pipefail
+          REQ_SUITE="${{ inputs.suite || 'all' }}"
+          mkdir -p tools/verify/out/batches
+          FAILED=0
+          for s in ${{ matrix.group.suites }}; do
+            if [ "$REQ_SUITE" != "all" ] && [ "$REQ_SUITE" != "$s" ]; then
+              continue
+            fi
+            echo "::group::verify_batches --suite=$s"
+            node tools/verify/verify_batches.mjs \
+              --suite="$s" \
+              --build="${RUSTWARP_BUILD_DIR}" \
+              --out="tools/verify/out/batches/${s}.json" \
+              --no-screenshots || FAILED=1
+            echo "::endgroup::"
+          done
+          exit "$FAILED"
+      - name: Upload batch reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-batches-${{ matrix.group.id }}
+          path: tools/verify/out/batches
+          if-no-files-found: ignore
+          retention-days: 7
+
+  verify-extras:
+    name: Verify Extras (${{ matrix.extra.id }})
+    needs: [build-web, build-reference]
+    if: ${{ always() && needs.build-web.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        extra:
+          - id: b4
+            needs_ref: true
+            cmd: node tools/verify/extras/verify_b4_extras.mjs --out=tools/verify/out/extras/b4.json
+          - id: b5
+            needs_ref: false
+            cmd: node tools/verify/extras/verify_b5_extras.mjs --out tools/verify/out/extras/b5.json
+          - id: b6
+            needs_ref: false
+            cmd: node tools/verify/extras/verify_b6_extras.mjs --out tools/verify/out/extras/b6.json --no-screenshots
+          - id: b7
+            needs_ref: true
+            cmd: node tools/verify/extras/verify_b7_extras.mjs --out tools/verify/out/extras/b7.json
+          - id: b8
+            needs_ref: false
+            cmd: node tools/verify/extras/verify_b8_extras.mjs --out tools/verify/out/extras/b8.json
+          - id: b9
+            needs_ref: false
+            cmd: node tools/verify/extras/verify_b9_extras.mjs --out tools/verify/out/extras/b9.json
+          - id: b10
+            needs_ref: false
+            cmd: node tools/verify/extras/verify_b10_extras.mjs --out tools/verify/out/extras/b10.json --no-shots
+          - id: b11
+            needs_ref: false
+            cmd: node tools/verify/extras/verify_b11_extras.mjs --out tools/verify/out/extras/b11.json
+          - id: b12
+            needs_ref: false
+            cmd: node tools/verify/extras/verify_b12_extras.mjs --out tools/verify/out/extras/b12.json --no-shots
+          - id: w4
+            needs_ref: false
+            cmd: node tools/verify/extras/verify_w4_extras.mjs --out tools/verify/out/extras/w4.json --no-shots
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verify-web-dist
+          path: web/dist
+      - name: Download Reference TurboWarp build
+        if: ${{ matrix.extra.needs_ref && needs.build-reference.result == 'success' }}
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: turbowarp-reference-build
+          path: tools/pixeldiff/out/scratch-gui/build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: tools/pixeldiff/package-lock.json
+      - name: Install Playwright Chromium
+        working-directory: tools/pixeldiff
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Run ${{ matrix.extra.id }} extra verification
+        env:
+          RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
+          TURBOWARP_BUILD_DIR: ${{ github.workspace }}/tools/pixeldiff/out/scratch-gui/build
+        run: |
+          mkdir -p tools/verify/out/extras
+          ${{ matrix.extra.cmd }}
+      - name: Upload extra report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-extras-${{ matrix.extra.id }}
+          path: tools/verify/out/extras/${{ matrix.extra.id }}.json
+          if-no-files-found: ignore
+          retention-days: 7
