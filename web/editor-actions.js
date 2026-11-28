@@ -63,7 +63,7 @@ export function editorActions(
     const emitCloudState = () => {
         const available = canUseCloudVariables();
         emit('cloudVariablesChanged', {
-            enabled: cloudEnabled && available,
+            enabled: cloudEnabled,
             available,
         });
     };
