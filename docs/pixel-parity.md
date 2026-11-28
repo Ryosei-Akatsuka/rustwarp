@@ -82,6 +82,15 @@ Every pixel difference in the baseline captures falls into one of five classes:
 
 ---
 
+## GUI chrome audit after Wave D
+
+The default-zoom crops at 1280 × 720 and DPR 1 show where the menu bar's 7.077–9.932% difference comes from. Both screenshots have the same uninterrupted background, including the last row, with RGB `255,76,76` in light mode and `51,51,51` in dark mode. The first Settings icon is aligned at its 20 px size. Its 20 × 20 crop differs by 24 pixels above 16 in every profile, on the SVG edges. There is no logo in either captured editor menu bar. [Verify 46137701114](https://github.com/rbstxt/rustwarp/actions/runs/46137701114).
+
+- **Intentional branding and capture state.** The Feedback area accounts for 1,578–2,500 pixels above 16 per profile. TurboWarp localizes its Feedback label and RustWarp links to its GitHub repository with a shorter label. The save-status area accounts for another 782–850 pixels. The comparison loads the fixture through the reference VM directly and through the RustWarp host's load command, which clears the dirty flag. The resulting save label is visible only in the reference. These two areas account for 50–59% of menu-bar differences across the four captures.
+- **Text rasterization.** On dark English, the left edge of the Settings label shows colored fringes against the gray background in TurboWarp and equal RGB channels in RustWarp. The label crop accounts for 295 pixels above 16, and no whole-pixel shift within three pixels on either axis reduces that count. The same colored fringes are visible on the sprite name and stage labels. Both implementations request the Helvetica Neue / Helvetica / Arial stack at the upstream weight. The captured Chromium DOM uses LCD subpixel antialiasing, while Canvas2D text in the egui texture uses grayscale coverage. The remaining glyph-edge differences in these captures are structural.
+- **Project title.** The host's default metadata can arrive after locale initialization. The Japanese capture rendered `Project` in the title input while the reference rendered `プロジェクト`. The menu now resolves default titles in the active locale. The 192 px input and its interior fill already aligned in the English capture. The straight border rows exposed a separate error in the dash pattern. The reference uses roughly 3 px of ink and 2 px of gap, with the gap fitted around the closed border. RustWarp previously used fixed 3 px gaps.
+- **Sprite info and backdrop.** In the Show button, the reference's translucent border overlays the pressed fill, which RustWarp previously inset inside the border. At the top of the white backdrop thumbnail, pixel `(1243,510)` is RGB `255,255,255` in the reference and `240,240,240` in RustWarp. The reference uses an `img` whose content covers the inset shadow. RustWarp now draws the shadow behind the image. Small differences along rounded input and image corners remain from egui and Skia's edge coverage.
+
 ## Reference capture suite (`tools/pixeldiff/`)
 
 Run these commands in `tools/pixeldiff/`. The runner requires Node.js 22 or newer, Playwright Chromium, and the fonts listed below.

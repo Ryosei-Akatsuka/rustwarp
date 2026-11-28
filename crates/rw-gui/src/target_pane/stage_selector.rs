@@ -157,15 +157,11 @@ pub fn show(
     let thumb_inner = thumb_box.shrink(1.0);
     let count = stage.map(|s| s.costumes.len()).unwrap_or(0);
     let source = stage.and_then(|s| thumbnails::source(state, &s.id, s.current_costume));
-    if let Some(source) = source {
-        // Clip backdrop inside the 1px border & 4px radius so white corners never bleed in dark mode.
-        egui::Image::new(source)
-            .corner_radius(CornerRadius::same(3))
-            .paint_at(ui, thumb_inner);
-    } else {
+    if source.is_none() {
         painter.rect_filled(thumb_inner, CornerRadius::same(3), theme.ui_tertiary);
     }
     // `box-shadow: inset 0 0 4px $shadow` (`stage-selector.css:92`, `$shadow` = `rgba(0,0,0,0.15)`).
+    // The shadow sits behind the replaced image content (stage-selector.jsx:83-88).
     // Gaussian blur (blur=4px -> sigma=2px) integrates to alpha ~15, 9, 4 at 1, 2, 3px inset.
     for (inset, alpha) in [(1.0_f32, 15_u8), (2.0, 9), (3.0, 4)] {
         painter.rect_stroke(
@@ -174,6 +170,12 @@ pub fn show(
             Stroke::new(1.0, Color32::from_black_alpha(alpha)),
             StrokeKind::Inside,
         );
+    }
+    if let Some(source) = source {
+        // Clip backdrop inside the 1px border & 4px radius so white corners never bleed in dark mode.
+        egui::Image::new(source)
+            .corner_radius(CornerRadius::same(3))
+            .paint_at(ui, thumb_inner);
     }
     painter.rect(
         thumb_box,
