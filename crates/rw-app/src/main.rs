@@ -6,11 +6,17 @@
 //! WebView, Electron, or CEF dependency.
 
 #[cfg(not(target_arch = "wasm32"))]
+mod native_assets;
+#[cfg(not(target_arch = "wasm32"))]
 mod native_host;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_library;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_monitors;
 #[cfg(not(target_arch = "wasm32"))]
 mod native_smoke_fixture;
+#[cfg(not(target_arch = "wasm32"))]
+mod native_stage_input;
 
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop {

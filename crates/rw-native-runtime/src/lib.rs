@@ -150,6 +150,17 @@ mod runtime_impl {
             self.host.flush_stage_commands()
         }
 
+        /// Insert asset bytes into the VM's `ScratchStorage` cache before using them.
+        pub fn cache_asset(&mut self, md5ext: &str, bytes: &[u8]) -> Result<(), NativeError> {
+            self.host.cache_asset(md5ext, bytes)
+        }
+
+        /// Topmost sprite target under stage CSS coordinates (`containers/stage.jsx`
+        /// `renderer.pick` + `vm.getTargetIdForDrawableId`).
+        pub fn pick_target(&mut self, x: f64, y: f64) -> Result<Option<String>, NativeError> {
+            self.host.pick_target(x, y)
+        }
+
         /// Direct immutable access to the Rust [`rw_stage_render::StageRenderer`] backing this VM.
         pub fn stage_renderer(&self) -> &rw_stage_render::StageRenderer {
             self.host.stage_renderer()

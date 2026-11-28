@@ -371,6 +371,52 @@ impl V8Host {
         Ok(())
     }
 
+    /// Insert an asset into the VM's `ScratchStorage` cache so `loadCostume` / `loadSound` /
+    /// `addSprite` find it without a network round trip.
+    ///
+    /// This is the desktop equivalent of the Web build's storage web store: the bytes come from
+    /// the disk cache in [`crate::native_library`], not from `cdn.assets.scratch.mit.edu` inside
+    /// the isolate.
+    pub fn cache_asset(&mut self, md5ext: &str, bytes: &[u8]) -> Result<(), NativeError> {
+        let len = bytes.len();
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+        let scope = &mut scope.init();
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+
+        let name = v8::String::new(scope, md5ext)
+            .ok_or_else(|| NativeError::JsException("Failed to allocate asset name".into()))?;
+        let store = v8::ArrayBuffer::new_backing_store_from_vec(bytes.to_vec()).make_shared();
+        let ab = v8::ArrayBuffer::with_backing_store(scope, &store);
+        let data = v8::Uint8Array::new(scope, ab, 0, len)
+            .ok_or_else(|| NativeError::JsException("Failed to allocate asset bytes".into()))?;
+        call_host_method(scope, "cacheAsset", &[name.into(), data.into()])?;
+        Ok(())
+    }
+
+    /// Pick the topmost sprite drawable under stage CSS coordinates.
+    ///
+    /// Returns the `scratch-vm` target id for the drawable, matching
+    /// `containers/stage.jsx` `renderer.pick` + `vm.getTargetIdForDrawableId`.
+    pub fn pick_target(&mut self, x: f64, y: f64) -> Result<Option<String>, NativeError> {
+        let json = {
+            let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+            let scope = &mut scope.init();
+            let context = v8::Local::new(scope, &self.context);
+            let scope = &mut v8::ContextScope::new(scope, context);
+
+            let x = v8::Number::new(scope, x);
+            let y = v8::Number::new(scope, y);
+            let result = call_host_method(scope, "pickTarget", &[x.into(), y.into()])?;
+            result.to_rust_string_lossy(scope)
+        };
+        match json.as_str() {
+            "" | "null" => Ok(None),
+            other => serde_json::from_str(other)
+                .map_err(|error| NativeError::InvalidJson(error.to_string())),
+        }
+    }
+
     /// Shared immutable reference to the Rust [`StageRenderer`] bound to this V8 isolate.
     pub fn stage_renderer(&self) -> &StageRenderer {
         &self.extension_bindings().renderer

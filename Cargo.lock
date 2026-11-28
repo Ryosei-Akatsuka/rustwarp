@@ -3005,10 +3005,13 @@ dependencies = [
 name = "rw-app"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "eframe",
  "egui",
  "egui-wgpu",
  "egui_extras",
+ "gif",
+ "image",
  "js-sys",
  "log",
  "rfd",
@@ -3019,6 +3022,7 @@ dependencies = [
  "rw-gui",
  "rw-host-core",
  "rw-i18n",
+ "rw-native-audio",
  "rw-native-extensions",
  "rw-native-runtime",
  "rw-paint",
@@ -3027,6 +3031,7 @@ dependencies = [
  "rw-theme",
  "serde",
  "serde_json",
+ "ureq",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

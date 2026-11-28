@@ -69,6 +69,15 @@
         g.__rw_emit(JSON.stringify({type, ...data}));
     }
 
+    // Rust sends already-decoded asset bytes as base64 (a JSON-safe transport that keeps the
+    // raw-command API uniform). `atob` returns a Latin-1 string, so copy the code unit values.
+    function base64Bytes(b64) {
+        const raw = g.atob(String(b64 || ''));
+        const out = new Uint8Array(raw.length);
+        for (let i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i) & 0xff;
+        return out;
+    }
+
     const vm = new VirtualMachine();
     vm.securityManager.canLoadExtensionFromProject = () => false;
     vm.setCompatibilityMode(true);
@@ -369,6 +378,22 @@
             target.setXY(Number(x), Number(y));
             vm.emitTargetsUpdate(false);
         },
+        // containers/stage.jsx onStartDrag/onStopDrag: VM drag state + z-order.
+        goToFront(id) {
+            const target = runtime.getTargetById(id);
+            if (!target) throw new Error(`Target not found: ${id}`);
+            target.goToFront();
+        },
+        startDrag(id) {
+            vm.startDrag(id);
+        },
+        stopDrag(id) {
+            vm.stopDrag(id);
+        },
+        // web/stage.js clears the VM's stale `_dragTarget` after a project swap or deletion.
+        clearDragTarget() {
+            vm._dragTarget = null;
+        },
         keyDown(key) {
             vm.postIOData('keyboard', {key: String(key), isDown: true});
         },
@@ -390,6 +415,122 @@
         },
         setVariableValue(targetId, variableId, value) {
             vm.setVariableValue(targetId, variableId, value);
+        },
+        // Native library support: cache asset bytes (disk-cached CDN downloads) so
+        // `loadCostume` / `loadSound` / `addSprite` resolve them from builtin storage
+        // like the Web build's `ScratchStorage` web store does. `scratch-vm` looks assets
+        // up by md5 (`load-costume.js` splits the `md5ext`), so the key drops the extension.
+        cacheAsset(md5ext, bytes) {
+            const data = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+            const name = String(md5ext);
+            const dot = name.lastIndexOf('.');
+            const id = dot >= 0 ? name.slice(0, dot) : name;
+            const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : 'png';
+            const type = ext === 'svg'
+                ? storage.AssetType.ImageVector
+                : ext === 'wav' || ext === 'mp3'
+                    ? storage.AssetType.Sound
+                    : storage.AssetType.ImageBitmap;
+            const FORMATS = {svg: 'svg', png: 'png', jpg: 'jpg', jpeg: 'jpg', wav: 'wav', mp3: 'mp3'};
+            const format = FORMATS[ext] ?? 'png';
+            if (!storage.builtinHelper.get(id)) {
+                storage.builtinHelper._store(type, format, data, id);
+            }
+            return true;
+        },
+        hasCachedAsset(md5ext) {
+            const name = String(md5ext);
+            const dot = name.lastIndexOf('.');
+            return Boolean(storage.builtinHelper.get(dot >= 0 ? name.slice(0, dot) : name));
+        },
+        // Native upload path (web/assets.js `localAsset` + `vm.addCostume`/`vm.addBackdrop`).
+        // The bytes are already decoded, resized and sanitised on the Rust side and arrive base64.
+        nativeAddCostume(args) {
+            const data = base64Bytes(args.bytes);
+            const dataFormat = args.dataFormat || 'png';
+            const vector = dataFormat === 'svg';
+            const type = vector ? storage.AssetType.ImageVector : storage.AssetType.ImageBitmap;
+            const asset = storage.createAsset(type, dataFormat, data, null, true);
+            storage.builtinHelper._store(type, dataFormat, data, asset.assetId);
+            const costume = {
+                name: args.name,
+                dataFormat,
+                asset,
+                assetId: asset.assetId,
+                md5: `${asset.assetId}.${dataFormat}`,
+                skinId: null,
+            };
+            if (Number.isFinite(args.rotationCenterX)) costume.rotationCenterX = args.rotationCenterX;
+            if (Number.isFinite(args.rotationCenterY)) costume.rotationCenterY = args.rotationCenterY;
+            if (Number.isInteger(args.bitmapResolution) && args.bitmapResolution > 0) {
+                costume.bitmapResolution = args.bitmapResolution;
+            }
+            const md5ext = `${asset.assetId}.${dataFormat}`;
+            if (args.isStage) {
+                return vm.addBackdrop(md5ext, costume).then(() => md5ext);
+            }
+            const target = args.target == null ? vm.editingTarget : runtime.getTargetById(args.target);
+            if (!target) throw new Error(`No target for ${args.name}`);
+            return vm.addCostume(md5ext, costume, target.id).then(() => md5ext);
+        },
+        // Native upload path (web/assets.js `addSound`).
+        nativeAddSound(args) {
+            const data = base64Bytes(args.bytes);
+            const dataFormat = args.dataFormat || 'wav';
+            const asset = storage.createAsset(storage.AssetType.Sound, dataFormat, data, null, true);
+            storage.builtinHelper._store(storage.AssetType.Sound, dataFormat, data, asset.assetId);
+            const sound = {
+                name: args.name,
+                dataFormat,
+                asset,
+                assetId: asset.assetId,
+                md5: `${asset.assetId}.${dataFormat}`,
+            };
+            const target = args.target == null ? vm.editingTarget : runtime.getTargetById(args.target);
+            if (!target) throw new Error(`No target for ${args.name}`);
+            return vm.addSound(sound, target.id).then(() => `${asset.assetId}.${dataFormat}`);
+        },
+        // Native upload path (web/asset-actions.js `importSpriteFile` for image files):
+        // create every costume asset first, then post the sprite JSON to `vm.addSprite`.
+        nativeAddSprite(args) {
+            const costumes = (args.costumes || []).map(item => {
+                const data = base64Bytes(item.bytes);
+                const dataFormat = item.dataFormat || 'png';
+                const vector = dataFormat === 'svg';
+                const type = vector ? storage.AssetType.ImageVector : storage.AssetType.ImageBitmap;
+                const asset = storage.createAsset(type, dataFormat, data, null, true);
+                storage.builtinHelper._store(type, dataFormat, data, asset.assetId);
+                const costume = {
+                    name: item.name,
+                    assetId: asset.assetId,
+                    md5ext: `${asset.assetId}.${dataFormat}`,
+                    dataFormat,
+                    skinId: null,
+                };
+                if (Number.isFinite(item.rotationCenterX)) costume.rotationCenterX = item.rotationCenterX;
+                if (Number.isFinite(item.rotationCenterY)) costume.rotationCenterY = item.rotationCenterY;
+                costume.bitmapResolution = item.bitmapResolution || 1;
+                return costume;
+            });
+            const sprite = {...args.sprite, costumes, sounds: args.sprite.sounds || []};
+            return vm.addSprite(JSON.stringify(sprite)).then(() => vm.editingTarget?.id ?? null);
+        },
+        // Native upload path (web/asset-actions.js `vm.addSprite(buffer)` for .sprite3 archives).
+        nativeAddSpriteFile(args) {
+            const data = base64Bytes(args.bytes);
+            return vm.addSprite(data.buffer).then(() => vm.editingTarget?.id ?? null);
+        },
+        // Apply a list monitor import (containers/monitor.jsx handleImport).
+        setListMonitorValue(targetId, variableId, values) {
+            const owner = targetId == null ? runtime.getTargetForStage() : runtime.getTargetById(targetId);
+            const list = owner?.lookupVariableById(variableId);
+            if (!list || !Array.isArray(values)) return false;
+            list.value = values.slice();
+            if (list.isCloud) runtime.ioDevices.cloud.requestUpdateVariable(list.name, list.value);
+            runtime.requestUpdateMonitor({id: variableId, visible: true});
+            runtime.emitProjectChanged();
+            vm.emitTargetsUpdate(false);
+            return true;
         },
         updateStageMonitor(id, changes, edited = true) {
             if (runtime.requestUpdateMonitor({...changes, id}) && edited) {
@@ -585,6 +726,13 @@
             const fn = new Function('vm', 'runtime', `return (${expr});`);
             const val = fn(vm, runtime);
             return JSON.stringify(val === undefined ? null : val);
+        },
+        // containers/stage.jsx: renderer.pick + vm.getTargetIdForDrawableId, in stage CSS px.
+        pickTarget(x, y) {
+            renderer.flushBatch();
+            const drawable = renderer.pick(Number(x), Number(y));
+            if (drawable === -1) return 'null';
+            return JSON.stringify(vm.getTargetIdForDrawableId(drawable));
         },
     };
 })(globalThis);
