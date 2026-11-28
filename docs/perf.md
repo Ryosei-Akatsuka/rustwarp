@@ -487,14 +487,23 @@ breakdown named three separate causes.
    medium and bold weights immediately after VM initialization, while the page is
    blocked on the Wasm fetch and the main thread is otherwise idle.
 
-3. **The GPU device is warmed before the first egui pass.** `wgpu-init` is only
-   6–15 ms because `requestDevice` resolves as soon as the adapter returns a
-   device handle; the GPU process still has to create the real device before the
-   first submission can run, and that wait landed in `first-paint-present`
-   (~390 ms on both cold and warm, with ±4 ms spread, which is the signature of
-   one-time setup rather than of frame content). `RustWarpApp::new` now submits a
-   one-pixel clear right away, so device creation overlaps the ~200 ms first
-   pass instead of following it.
+3. **The editor canvas renders through WebGL2 instead of WebGPU.** `wgpu-init`
+   (the adapter/device request) is only 6–15 ms, but `first-paint-present` cost
+   ~390 ms on both cold and warm with a ±4 ms spread — a fixed one-time wait, not
+   frame content — and a zero-delay task scheduled at the end of the first pass
+   (`first-paint-main-thread`) lands at the same time, so the main thread is
+   blocked inside the first submit. Dawn's WebGPU stack was initialized next to
+   the WebGL2 context that `scratch-render` already owns; TurboWarp never pays
+   for a second GPU API. `web_options()` now selects wgpu's GL backend (WebGL2)
+   unless the page asks for `?webgpu=1`. Both canvases then share one driver-side
+   device. The UI only draws textured quads and vertex-coloured geometry, and the
+   block text atlas already has a WebGL2 upload path
+   (`rw-theme` `rasterize_atlas_batch`, used whenever
+   `max_compute_workgroups_per_dimension == 0`), so the rendered pixels are
+   unchanged apart from the last bit of `(x·a + 127)/255` premultiplication
+   rounding, which the pixeldiff metric (channel delta > 16) does not count.
+   `RustWarpApp::new` still submits a one-pixel clear so any remaining per-canvas
+   setup overlaps the first pass instead of the first present.
 
 4. **Diagnostics.** `?perf=1` now also records `first-pass-menu-bar-layout`,
    `first-pass-menu-bar-items`, `first-pass-menu-bar-right` (which part of the
@@ -502,6 +511,7 @@ breakdown named three separate causes.
    scheduled at the end of the first pass, which distinguishes a paint that
    blocks the main thread from a wait in the browser's frame pipeline).
 
-The PR-mode benchmark below measures the CI build on loopback against live
-TurboWarp with the same eight interleaved cold/warm pairs as §7. Production
-timings are re-measured by the scheduled benchmark after merge.
+The PR-mode benchmark measures the CI build on loopback against live
+TurboWarp with the same eight interleaved cold/warm pairs as §7; its numbers are
+appended below once the run completes. Production timings are re-measured by the
+scheduled benchmark after merge.
