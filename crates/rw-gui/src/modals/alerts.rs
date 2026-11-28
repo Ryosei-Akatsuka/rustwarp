@@ -4,7 +4,7 @@
 
 use std::time::Duration;
 
-use egui::{Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
+use egui::{Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, pos2, vec2};
 use rw_bridge::Runtime;
 use rw_core::{Alert, AlertIcon, AlertLevel, AlertType, AppState, Command};
 use rw_theme::{
@@ -128,6 +128,19 @@ fn buttons_for(alert: &Alert) -> Vec<ButtonSpec> {
     buttons
 }
 
+const ACTION_BUTTON_MIN_WIDTH: f32 = 104.0;
+const ACTION_BUTTON_MIN_HEIGHT: f32 = 32.0;
+const ACTION_BUTTON_PAD_X: f32 = 14.4;
+const ACTION_BUTTON_PAD_Y: f32 = 8.8;
+const ACTION_BUTTON_GAP: f32 = 13.0;
+const ACTION_BUTTON_STYLE: TextStyle = TextStyle::gui(12.32).bold();
+
+struct LaidOutButton {
+    width: f32,
+    height: f32,
+    layout: text::TextLayout,
+}
+
 fn icon_slot_width(alert: &Alert) -> f32 {
     match alert.icon {
         Some(AlertIcon::Spinner) => 42.0,
@@ -136,19 +149,92 @@ fn icon_slot_width(alert: &Alert) -> f32 {
     }
 }
 
-fn buttons_total_width(buttons: &[ButtonSpec], has_close: bool) -> f32 {
+fn measure_button_width(ctx: &egui::Context, label: &str) -> f32 {
+    let text_w = text::measure(ctx, label, ACTION_BUTTON_STYLE).x;
+    (text_w + ACTION_BUTTON_PAD_X * 2.0)
+        .ceil()
+        .max(ACTION_BUTTON_MIN_WIDTH)
+}
+
+fn buttons_total_width(widths: &[f32], has_close: bool) -> f32 {
     let mut w = 0.0;
-    let count = buttons.len();
-    for i in 0..count {
-        w += 104.0;
+    let count = widths.len();
+    for (i, &btn_w) in widths.iter().enumerate() {
+        w += btn_w;
         if i + 1 < count || has_close {
-            w += 13.0;
+            w += ACTION_BUTTON_GAP;
         }
     }
     if has_close {
         w += 30.0;
     }
     w
+}
+
+fn layout_buttons(
+    ctx: &egui::Context,
+    buttons: &[ButtonSpec],
+    has_close: bool,
+    card_width: f32,
+    icon_w: f32,
+) -> Vec<LaidOutButton> {
+    if buttons.is_empty() {
+        return Vec::new();
+    }
+    let desired: Vec<f32> = buttons
+        .iter()
+        .map(|spec| measure_button_width(ctx, &spec.label))
+        .collect();
+    let count = buttons.len();
+    let close_w = if has_close { 30.0 } else { 0.0 };
+    let gaps_count = count.saturating_sub(1) + usize::from(has_close);
+    let gaps_w = gaps_count as f32 * ACTION_BUTTON_GAP;
+    let min_msg_w = 80.0_f32.min((card_width - 34.0 - icon_w).max(40.0));
+    let max_btns_w = (card_width - 34.0 - icon_w - close_w - gaps_w - 8.0 - min_msg_w)
+        .max(40.0 * count as f32);
+    let total_desired: f32 = desired.iter().sum();
+    let scale = if total_desired > max_btns_w && total_desired > 0.0 {
+        max_btns_w / total_desired
+    } else {
+        1.0
+    };
+
+    buttons
+        .iter()
+        .zip(desired)
+        .map(|(spec, w)| {
+            let width = if scale < 1.0 {
+                (w * scale).floor().max(40.0)
+            } else {
+                w
+            };
+            let wrap_w = (width - ACTION_BUTTON_PAD_X * 2.0).max(16.0);
+            let layout = text::layout(
+                ctx,
+                &spec.label,
+                ACTION_BUTTON_STYLE,
+                Overflow::Wrap(wrap_w),
+            );
+            let height = if layout.lines.len() <= 1 {
+                ACTION_BUTTON_MIN_HEIGHT
+            } else {
+                (layout.size.y + ACTION_BUTTON_PAD_Y * 2.0)
+                    .ceil()
+                    .max(ACTION_BUTTON_MIN_HEIGHT)
+            };
+            LaidOutButton {
+                width,
+                height,
+                layout,
+            }
+        })
+        .collect()
+}
+
+fn clamped_alerts_x(screen: Rect, width: f32, rtl: bool) -> f32 {
+    let center_x = screen.center().x + if rtl { -17.0 } else { 17.0 };
+    let max_x = (screen.right() - width).max(screen.left());
+    (center_x - width / 2.0).clamp(screen.left(), max_x)
 }
 
 /// アラートを描く。モーダルより先に呼ぶこと。
@@ -173,7 +259,6 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     let rtl = rw_i18n::is_rtl();
     let pal = frame::palette(theme);
     let screen = ctx.content_rect();
-    let center_x = screen.center().x + if rtl { -17.0 } else { 17.0 };
 
     let width = popup_indices
         .iter()
@@ -188,12 +273,16 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             let msg_w = text::measure(ctx, &full_msg, TextStyle::gui(13.0).bold()).x;
             let icon_w = icon_slot_width(alert);
             let btns = buttons_for(alert);
-            let trailing_w = buttons_total_width(&btns, alert.close_button);
+            let btn_widths: Vec<f32> = btns
+                .iter()
+                .map(|b| measure_button_width(ctx, &b.label))
+                .collect();
+            let trailing_w = buttons_total_width(&btn_widths, alert.close_button);
             (msg_w + icon_w + trailing_w + 76.0).clamp(234.0, 548.0)
         })
         .fold(234.0, f32::max)
         .min(screen.width());
-    let pos = pos2(center_x - width / 2.0, 53.0);
+    let pos = pos2(clamped_alerts_x(screen, width, rtl), 53.0);
 
     let mut close_index: Option<usize> = None;
     let mut triggered_button: Option<(usize, AlertButtonKind)> = None;
@@ -211,7 +300,17 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let msg = localized_message(alert);
                 let link_label = localized_link_label(alert);
                 let buttons = buttons_for(alert);
-                let height = alert_height(ui, width, alert, &msg, link_label.as_deref(), &buttons);
+                let icon_w = icon_slot_width(alert);
+                let laid_out_buttons =
+                    layout_buttons(ui.ctx(), &buttons, alert.close_button, width, icon_w);
+                let height = alert_height(
+                    ui,
+                    width,
+                    alert,
+                    &msg,
+                    link_label.as_deref(),
+                    &laid_out_buttons,
+                );
                 let (rect, _) = ui.allocate_exact_size(vec2(width, height + 7.0), Sense::hover());
                 let card = Rect::from_min_size(rect.min, vec2(width, height));
                 alert_card(
@@ -221,6 +320,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     &msg,
                     link_label.as_deref(),
                     &buttons,
+                    &laid_out_buttons,
                     index,
                     rtl,
                     &pal,
@@ -275,10 +375,11 @@ fn alert_height(
     alert: &Alert,
     msg: &str,
     link_label: Option<&str>,
-    buttons: &[ButtonSpec],
+    buttons: &[LaidOutButton],
 ) -> f32 {
     let icon_w = icon_slot_width(alert);
-    let trailing_w = buttons_total_width(buttons, alert.close_button);
+    let btn_widths: Vec<f32> = buttons.iter().map(|b| b.width).collect();
+    let trailing_w = buttons_total_width(&btn_widths, alert.close_button);
     let text_width = (width - 34.0 - icon_w - trailing_w - 8.0).max(60.0);
     let full = match link_label {
         Some(l) => format!("{msg} {l}"),
@@ -290,7 +391,13 @@ fn alert_height(
         TextStyle::gui(13.0).bold().line_height(14.0),
         Overflow::Wrap(text_width),
     );
-    (galley.size.y + 30.0).max(if !buttons.is_empty() { 62.59375 } else { 54.0 })
+    let max_btn_h = buttons.iter().map(|b| b.height).fold(0.0f32, f32::max);
+    let min_h = if !buttons.is_empty() {
+        (max_btn_h + 30.0).max(62.59375)
+    } else {
+        54.0
+    };
+    (galley.size.y + 30.0).max(min_h)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -301,6 +408,7 @@ fn alert_card(
     msg: &str,
     link_label: Option<&str>,
     buttons: &[ButtonSpec],
+    laid_out_buttons: &[LaidOutButton],
     index: usize,
     rtl: bool,
     pal: &Palette,
@@ -373,7 +481,8 @@ fn alert_card(
         }
     }
 
-    let trailing_w = buttons_total_width(buttons, alert.close_button);
+    let btn_widths: Vec<f32> = laid_out_buttons.iter().map(|b| b.width).collect();
+    let trailing_w = buttons_total_width(&btn_widths, alert.close_button);
     let (msg_left, msg_right) = if rtl {
         (
             rect.left() + 17.0 + trailing_w + if trailing_w > 0.0 { 8.0 } else { 0.0 },
@@ -444,14 +553,22 @@ fn alert_card(
         (msg_left + actual_msg_w + 8.0).max(rect.left() + 16.0)
     };
 
-    for (btn_idx, spec) in buttons.iter().enumerate() {
+    for (btn_idx, (spec, laid_out)) in buttons.iter().zip(laid_out_buttons).enumerate() {
+        let btn_w = laid_out.width;
+        let btn_h = laid_out.height;
         let btn_rect = if rtl {
-            let r = Rect::from_min_size(pos2(cursor - 104.0, rect.center().y - 16.0), vec2(104.0, 32.0));
-            cursor -= 104.0 + 13.0;
+            let r = Rect::from_min_size(
+                pos2(cursor - btn_w, rect.center().y - btn_h / 2.0),
+                vec2(btn_w, btn_h),
+            );
+            cursor -= btn_w + ACTION_BUTTON_GAP;
             r
         } else {
-            let r = Rect::from_min_size(pos2(cursor, rect.center().y - 16.0), vec2(104.0, 32.0));
-            cursor += 104.0 + 13.0;
+            let r = Rect::from_min_size(
+                pos2(cursor, rect.center().y - btn_h / 2.0),
+                vec2(btn_w, btn_h),
+            );
+            cursor += btn_w + ACTION_BUTTON_GAP;
             r
         };
         let resp = ui
@@ -466,14 +583,18 @@ fn alert_card(
             CornerRadius::same(6),
             Color32::from_rgb(0xFF, 0x8C, 0x1A),
         );
-        text::paint_aligned(
-            ui.painter(),
-            btn_rect.center(),
-            Align2::CENTER_CENTER,
-            &spec.label,
-            TextStyle::gui(12.32).bold(),
-            Color32::WHITE,
-        );
+        let mut line_y = btn_rect.center().y - laid_out.layout.size.y / 2.0;
+        for line in &laid_out.layout.lines {
+            let line_x = btn_rect.center().x - line.width / 2.0;
+            text::paint_baseline(
+                ui.painter(),
+                pos2(line_x, line_y + line.baseline),
+                &line.text,
+                ACTION_BUTTON_STYLE,
+                Color32::WHITE,
+            );
+            line_y += line.height;
+        }
         if resp.clicked() {
             *triggered_button = Some((index, spec.kind.clone()));
         }
@@ -529,5 +650,83 @@ fn extension_alert_icon(ext: &str) -> Option<egui::ImageSource<'static>> {
             "lib/libraries/extensions/gdxfor/gdxfor-small.svg"
         )),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alerts_position_clamps_within_narrow_viewport_ltr_and_rtl() {
+        let narrow = Rect::from_min_size(pos2(0.0, 0.0), vec2(482.0, 412.0));
+        for rtl in [false, true] {
+            for width in [482.0, 460.0, 300.0] {
+                let x = clamped_alerts_x(narrow, width, rtl);
+                assert!(
+                    x >= narrow.left() && x + width <= narrow.right() + 0.01,
+                    "rtl={rtl} width={width} produced x={x} outside {narrow:?}"
+                );
+            }
+        }
+
+        // Canonical 1280x720 preserves the +/-17px visual offset.
+        let wide = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+        assert_eq!(clamped_alerts_x(wide, 400.0, false), 640.0 + 17.0 - 200.0);
+        assert_eq!(clamped_alerts_x(wide, 400.0, true), 640.0 - 17.0 - 200.0);
+    }
+
+    #[test]
+    fn action_buttons_size_dynamically_for_localized_labels_and_wrap_on_narrow_cards() {
+        let ctx = egui::Context::default();
+        Theme::default().install(&ctx);
+        ctx.run_ui(Default::default(), |ui| {
+            let en = vec![
+                ButtonSpec {
+                    label: "Try Again".into(),
+                    kind: AlertButtonKind::SaveNow,
+                },
+                ButtonSpec {
+                    label: "Download".into(),
+                    kind: AlertButtonKind::Download,
+                },
+            ];
+            let laid_en = layout_buttons(ui.ctx(), &en, true, 548.0, 36.0);
+            assert_eq!(laid_en[0].width, ACTION_BUTTON_MIN_WIDTH);
+            assert_eq!(laid_en[0].height, ACTION_BUTTON_MIN_HEIGHT);
+            assert_eq!(laid_en[1].width, ACTION_BUTTON_MIN_WIDTH);
+            assert_eq!(laid_en[1].height, ACTION_BUTTON_MIN_HEIGHT);
+
+            let ru = vec![ButtonSpec {
+                label: "Повторить попытку".into(),
+                kind: AlertButtonKind::SaveNow,
+            }];
+            let laid_ru = layout_buttons(ui.ctx(), &ru, true, 548.0, 36.0);
+            assert!(
+                laid_ru[0].width > ACTION_BUTTON_MIN_WIDTH,
+                "Russian label should expand past 104px, got {}",
+                laid_ru[0].width
+            );
+
+            // Two long Russian buttons on a 482px card should fit within card width without overflowing.
+            let ru_pair = vec![
+                ButtonSpec {
+                    label: "Повторить попытку".into(),
+                    kind: AlertButtonKind::SaveNow,
+                },
+                ButtonSpec {
+                    label: "Переподключиться".into(),
+                    kind: AlertButtonKind::Download,
+                },
+            ];
+            let laid_narrow = layout_buttons(ui.ctx(), &ru_pair, true, 482.0, 36.0);
+            let widths: Vec<f32> = laid_narrow.iter().map(|b| b.width).collect();
+            let trailing = buttons_total_width(&widths, true);
+            assert!(
+                34.0 + 36.0 + 8.0 + trailing + 60.0 <= 482.01,
+                "buttons trailing width {trailing} overflows 482px card"
+            );
+        })
+        .drop_without_applying_deltas();
     }
 }
