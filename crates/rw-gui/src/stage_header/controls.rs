@@ -21,6 +21,13 @@ const ICON_PADDING: f32 = 6.0;
 /// コントロール列の高さ（ボタンと同じ 2rem）。
 pub const HEIGHT: f32 = BUTTON_SIZE;
 
+#[derive(Clone, Copy)]
+enum PrimaryControl {
+    GreenFlag,
+    Pause,
+    StopAll,
+}
+
 /// `origin`（LTR なら左上、RTL なら右上）から緑の旗・停止ボタン・Turbo Mode・FPS/Interpolation を描く。
 pub fn show(
     ui: &mut Ui,
@@ -30,16 +37,19 @@ pub fn show(
     origin: Pos2,
     small: bool,
 ) {
-    show_with_addons(
-        ui,
-        state,
-        rt,
-        theme,
-        origin,
-        small,
-        ProjectMode::Editor,
-        None,
-    );
+    let rtl = rw_i18n::is_rtl();
+    let bounds = if rtl {
+        Rect::from_min_max(
+            pos2(ui.max_rect().left().min(origin.x), origin.y),
+            pos2(origin.x, origin.y + HEIGHT),
+        )
+    } else {
+        Rect::from_min_max(
+            origin,
+            pos2(ui.max_rect().right().max(origin.x), origin.y + HEIGHT),
+        )
+    };
+    show_with_addons(ui, state, rt, theme, bounds, small, ProjectMode::Editor, None);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -48,7 +58,7 @@ pub(super) fn show_with_addons(
     state: &mut AppState,
     rt: &mut dyn Runtime,
     theme: &Theme,
-    origin: Pos2,
+    controls_rect: Rect,
     small: bool,
     mode: ProjectMode,
     addons: Option<&Addons>,
@@ -56,8 +66,12 @@ pub(super) fn show_with_addons(
     let rtl = rw_i18n::is_rtl();
     let reverse = addons.is_some_and(|addons| addons.active().reverse_stage_controls());
     let flow_rtl = rtl ^ reverse;
-    let y = origin.y;
-    let mut cursor = origin.x;
+    let y = controls_rect.top();
+    let mut cursor = if flow_rtl {
+        controls_rect.max.x
+    } else {
+        controls_rect.min.x
+    };
 
     let next_rect = |cursor: &mut f32, w: f32, h: f32, y_offset: f32| -> Rect {
         if flow_rtl {
@@ -70,100 +84,130 @@ pub(super) fn show_with_addons(
         }
     };
 
-    // 緑の旗
-    let green_flag = next_rect(&mut cursor, BUTTON_SIZE, BUTTON_SIZE, 0.0);
-    let response = ui
-        .interact(green_flag, ui.scope_id().with("green_flag"), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if state.running {
-        ui.painter()
-            .rect_filled(green_flag, CornerRadius::same(4), theme.looks_transparent);
-    } else if response.hovered() {
-        ui.painter().rect_filled(
-            green_flag,
-            CornerRadius::same(4),
-            theme.looks_light_transparent,
-        );
+    let pause_enabled = addons.is_some_and(|addons| addons.active().enabled("pause"));
+    let mut primary = Vec::with_capacity(3);
+    if reverse {
+        primary.push(PrimaryControl::StopAll);
+        if pause_enabled {
+            primary.push(PrimaryControl::Pause);
+        }
+        primary.push(PrimaryControl::GreenFlag);
+    } else {
+        primary.push(PrimaryControl::GreenFlag);
+        if pause_enabled {
+            primary.push(PrimaryControl::Pause);
+        }
+        primary.push(PrimaryControl::StopAll);
     }
-    icons::paint(
-        ui,
-        Icon::GreenFlag,
-        Filter::None,
-        theme.looks_secondary,
-        green_flag.shrink(ICON_PADDING),
-    );
-    let left_clicked = response.clicked();
-    let right_clicked = response.secondary_clicked();
-    if (left_clicked || right_clicked)
-        && !addons.is_some_and(|addons| addons.green_flag_click(ui.input(|input| input.modifiers)))
-    {
-        // `containers/controls.jsx`:
-        // shift+click toggles Turbo Mode; alt+click or right-click toggles 30/60 FPS.
-        let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
-        if shift || alt || right_clicked {
-            if shift {
-                rt.send(Command::SetTurboMode {
-                    enabled: !state.turbo,
-                });
+
+    for item in primary {
+        let rect = next_rect(&mut cursor, BUTTON_SIZE, BUTTON_SIZE, 0.0);
+        match item {
+            PrimaryControl::GreenFlag => {
+                let response = ui
+                    .interact(rect, ui.scope_id().with("green_flag"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if state.running {
+                    ui.painter()
+                        .rect_filled(rect, CornerRadius::same(4), theme.looks_transparent);
+                } else if response.hovered() {
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::same(4),
+                        theme.looks_light_transparent,
+                    );
+                }
+                icons::paint(
+                    ui,
+                    Icon::GreenFlag,
+                    Filter::None,
+                    theme.looks_secondary,
+                    rect.shrink(ICON_PADDING),
+                );
+                let left_clicked = response.clicked();
+                let right_clicked = response.secondary_clicked();
+                if (left_clicked || right_clicked)
+                    && !addons
+                        .is_some_and(|addons| addons.green_flag_click(ui.input(|i| i.modifiers)))
+                {
+                    let (shift, alt) = ui.input(|i| (i.modifiers.shift, i.modifiers.alt));
+                    if shift || alt || right_clicked {
+                        if shift {
+                            rt.send(Command::SetTurboMode {
+                                enabled: !state.turbo,
+                            });
+                        }
+                        if alt || right_clicked {
+                            let fps = if (state.modals.settings.framerate - 30.0).abs() < 0.001 {
+                                60
+                            } else {
+                                30
+                            };
+                            rt.send(Command::SetFramerate { fps });
+                        }
+                    } else {
+                        state.has_started = true;
+                        rt.send(Command::GreenFlag);
+                    }
+                }
             }
-            if alt || right_clicked {
-                let fps = if (state.modals.settings.framerate - 30.0).abs() < 0.001 {
-                    60
-                } else {
-                    30
-                };
-                rt.send(Command::SetFramerate { fps });
+            PrimaryControl::Pause => {
+                if let Some(addons) = addons {
+                    addons.show_pause_button(&mut super::row(ui, rect, flow_rtl), theme);
+                }
             }
-        } else {
-            state.has_started = true;
-            rt.send(Command::GreenFlag);
+            PrimaryControl::StopAll => {
+                let response = ui
+                    .interact(rect, ui.scope_id().with("stop_all"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if response.hovered() {
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::same(4),
+                        theme.looks_light_transparent,
+                    );
+                }
+                let opacity = if state.running { 255 } else { 128 };
+                icons::paint_tinted(
+                    ui,
+                    Icon::StopAll,
+                    Filter::None,
+                    theme.looks_secondary,
+                    rect.shrink(ICON_PADDING),
+                    Color32::from_white_alpha(opacity),
+                );
+                if response.clicked() {
+                    rt.send(Command::StopAll);
+                }
+            }
         }
     }
 
-    if let Some(addons) = addons.filter(|addons| addons.active().enabled("pause")) {
-        let rect = next_rect(&mut cursor, BUTTON_SIZE, BUTTON_SIZE, 0.0);
-        addons.show_pause_button(&mut super::row(ui, rect, flow_rtl), theme);
+    let remaining_rect = if flow_rtl {
+        Rect::from_min_max(
+            pos2(controls_rect.min.x.min(cursor), y),
+            pos2(cursor, y + HEIGHT),
+        )
+    } else {
+        Rect::from_min_max(
+            pos2(cursor, y),
+            pos2(controls_rect.max.x.max(cursor), y + HEIGHT),
+        )
+    };
+    if !remaining_rect.is_positive() {
+        return;
     }
 
-    // 停止
-    let stop_all = next_rect(&mut cursor, BUTTON_SIZE, BUTTON_SIZE, 0.0);
-    let response = ui
-        .interact(stop_all, ui.scope_id().with("stop_all"), Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
-    if response.hovered() {
-        ui.painter().rect_filled(
-            stop_all,
-            CornerRadius::same(4),
-            theme.looks_light_transparent,
-        );
-    }
-    // `.stop-all { opacity: 0.5 }`、実行中は `.is-active { opacity: 1 }`。
-    let opacity = if state.running { 255 } else { 128 };
-    icons::paint_tinted(
-        ui,
-        Icon::StopAll,
-        Filter::None,
-        theme.looks_secondary,
-        stop_all.shrink(ICON_PADDING),
-        Color32::from_white_alpha(opacity),
+    let mut ind_ui = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(remaining_rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
     );
-    if response.clicked() {
-        rt.send(Command::StopAll);
-    }
+    ind_ui.set_clip_rect(remaining_rect.intersect(ind_ui.clip_rect()));
 
     if let Some(addons) = addons {
-        let row = if flow_rtl {
-            Rect::from_min_max(
-                pos2(ui.max_rect().left().min(cursor), y),
-                pos2(cursor, y + HEIGHT),
-            )
-        } else {
-            Rect::from_min_max(
-                pos2(cursor, y),
-                pos2(ui.max_rect().right().max(cursor), y + HEIGHT),
-            )
-        };
-        let mut indicators = super::row(ui, row, flow_rtl);
+        let mut indicators = super::row(&mut ind_ui, remaining_rect, flow_rtl);
+        indicators.set_clip_rect(remaining_rect.intersect(indicators.clip_rect()));
         addons.show_stage_indicators(&mut indicators, theme, state, mode);
         if indicators.min_rect().width() > 0.0 {
             cursor = if flow_rtl {
@@ -173,6 +217,14 @@ pub(super) fn show_with_addons(
             };
         }
     }
+
+    let remaining_w = |cursor: f32| -> f32 {
+        if flow_rtl {
+            (cursor - remaining_rect.min.x).max(0.0)
+        } else {
+            (remaining_rect.max.x - cursor).max(0.0)
+        }
+    };
 
     let hide_siblings = addons.is_some_and(|addons| addons.vol_slider_hover_expanded(ui.ctx()));
 
@@ -191,63 +243,72 @@ pub(super) fn show_with_addons(
             .unwrap_or(0.0);
         // container padding 4+4 + icon 16 + icon margin 4+4 + label_w
         let total_w = 32.0 + label_w;
-        let container = next_rect(&mut cursor, total_w, HEIGHT, 0.0);
-        if !hide_siblings {
-            let icon = if rtl {
-                Rect::from_min_size(pos2(container.right() - 8.0 - 16.0, y + 8.0), vec2(16.0, 16.0))
-            } else {
-                Rect::from_min_size(pos2(container.left() + 8.0, y + 8.0), vec2(16.0, 16.0))
-            };
-            icons::paint(ui, Icon::Turbo, Filter::None, theme.looks_secondary, icon);
-            if let Some(label) = label {
-                let (pos, align) = if rtl {
-                    (pos2(icon.left() - 4.0, y + HEIGHT / 2.0), Align2::RIGHT_CENTER)
+        if remaining_w(cursor) >= total_w {
+            let container = next_rect(&mut cursor, total_w, HEIGHT, 0.0);
+            if !hide_siblings {
+                let icon = if rtl {
+                    Rect::from_min_size(
+                        pos2(container.right() - 8.0 - 16.0, y + 8.0),
+                        vec2(16.0, 16.0),
+                    )
                 } else {
-                    (pos2(icon.right() + 4.0, y + HEIGHT / 2.0), Align2::LEFT_CENTER)
+                    Rect::from_min_size(pos2(container.left() + 8.0, y + 8.0), vec2(16.0, 16.0))
                 };
-                text::paint_aligned(
-                    ui.painter(),
-                    pos,
-                    align,
-                    label,
-                    indicator_style,
-                    theme.control_primary,
-                );
+                icons::paint(&ind_ui, Icon::Turbo, Filter::None, theme.looks_secondary, icon);
+                if let Some(label) = label {
+                    let (pos, align) = if rtl {
+                        (pos2(icon.left() - 4.0, y + HEIGHT / 2.0), Align2::RIGHT_CENTER)
+                    } else {
+                        (pos2(icon.right() + 4.0, y + HEIGHT / 2.0), Align2::LEFT_CENTER)
+                    };
+                    text::paint_aligned(
+                        ind_ui.painter(),
+                        pos,
+                        align,
+                        label,
+                        indicator_style,
+                        theme.control_primary,
+                    );
+                }
             }
         }
     }
 
     // Framerate / Interpolation indicator (`components/tw-framerate-indicator/`):
     // hidden when `!isSmall` is false (small stage mode).
-    if !small {
+    if !small && !hide_siblings {
         let fps = state.modals.settings.framerate;
         // 0 means "at monitor refresh rate" and 30 is default; neither is displayed.
         if (fps - 30.0).abs() > 0.001 && fps.abs() > 0.001 {
             let fps_str = format_framerate(fps);
             let label = rw_i18n::t_args("tw.fps", "{framerate} FPS", &[("framerate", &fps_str)]);
-            let text_w = text::measure(ui.ctx(), &label, indicator_style).x;
-            let container = next_rect(&mut cursor, text_w + 8.0, HEIGHT, 0.0);
-            text::paint_aligned(
-                ui.painter(),
-                container.center(),
-                Align2::CENTER_CENTER,
-                label,
-                indicator_style,
-                theme.control_primary,
-            );
+            let needed_w = text::measure(ui.ctx(), &label, indicator_style).x + 8.0;
+            if remaining_w(cursor) >= needed_w {
+                let container = next_rect(&mut cursor, needed_w, HEIGHT, 0.0);
+                text::paint_aligned(
+                    ind_ui.painter(),
+                    container.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    indicator_style,
+                    theme.control_primary,
+                );
+            }
         }
         if state.modals.settings.interpolation {
             let label = rw_i18n::t("tw.interpolationEnabled", "Interpolation");
-            let text_w = text::measure(ui.ctx(), &label, indicator_style).x;
-            let container = next_rect(&mut cursor, text_w + 8.0, HEIGHT, 0.0);
-            text::paint_aligned(
-                ui.painter(),
-                container.center(),
-                Align2::CENTER_CENTER,
-                label,
-                indicator_style,
-                theme.control_primary,
-            );
+            let needed_w = text::measure(ui.ctx(), &label, indicator_style).x + 8.0;
+            if remaining_w(cursor) >= needed_w {
+                let container = next_rect(&mut cursor, needed_w, HEIGHT, 0.0);
+                text::paint_aligned(
+                    ind_ui.painter(),
+                    container.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    indicator_style,
+                    theme.control_primary,
+                );
+            }
         }
     }
 }

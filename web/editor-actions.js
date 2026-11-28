@@ -26,6 +26,18 @@ export function editorActions(vm, stage, emit, enqueue, {loadProject, title, pro
     let changed = false;
     let restoreTimer;
     let cloudEnabled = readPreference(CLOUD_KEY) !== 'false';
+    let cloudForceDisabled = false;
+    function setCloudEnabled(enabled, opts = {}) {
+        const persist = typeof opts === 'boolean' ? opts : Boolean(opts?.persist);
+        const forceDisable = typeof opts === 'object' && opts !== null && Boolean(opts.forceDisable);
+        if (forceDisable) {
+            cloudForceDisabled = !enabled;
+        }
+        cloudEnabled = cloudForceDisabled ? false : Boolean(enabled);
+        if (!cloudEnabled) vm.setCloudProvider(null);
+        if (persist) writePreference(CLOUD_KEY, cloudEnabled);
+        emit('cloudVariablesChanged', {enabled: cloudEnabled});
+    }
     const isTrusted = url => {
         if (trusted.has(url)) return true;
         try { return new URL(url).origin === 'https://extensions.turbowarp.org'; } catch { return false; }
@@ -124,6 +136,7 @@ export function editorActions(vm, stage, emit, enqueue, {loadProject, title, pro
 
     return {
         rememberDeletion,
+        setCloudEnabled,
         projectLoaded() {
             deletion = null;
             changed = false;
@@ -147,9 +160,7 @@ export function editorActions(vm, stage, emit, enqueue, {loadProject, title, pro
             },
             'tw.changeUsername': setUsername,
             'tw.toggleCloudVariables': () => {
-                cloudEnabled = !cloudEnabled;
-                writePreference(CLOUD_KEY, cloudEnabled);
-                emit('cloudVariablesChanged', {enabled: cloudEnabled});
+                setCloudEnabled(!cloudEnabled, {persist: true});
             },
             setExtensionUnsandboxed: (...urls) => {
                 if (urls.some(url => typeof url !== 'string' || !url.startsWith('data:'))) {

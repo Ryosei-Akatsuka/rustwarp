@@ -1,6 +1,6 @@
 //! Stage controls and layout hooks for runtime-facing addons.
 
-use egui::{Align2, Color32, FontId, Image, Rect, Sense, Ui, pos2, vec2};
+use egui::{Align2, Color32, FontId, Image, Rect, Sense, Stroke, Ui, pos2, vec2};
 use rw_core::{AppState, StageSizeMode};
 use rw_theme::Theme;
 use serde_json::json;
@@ -44,13 +44,24 @@ pub enum FileDrop {
     Text,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum DebuggerTab {
+    #[default]
+    Logs,
+    Threads,
+    Performance,
+    Timing,
+}
+
 #[derive(Default)]
 pub(crate) struct StageAddons {
     debugger: bool,
+    debugger_tab: DebuggerTab,
     gamepad: bool,
-    hide: bool,
+    pub(crate) hide: bool,
     breakpoint_count: usize,
     controller: String,
+    capturing_gamepad_key: Option<(bool, usize, bool)>,
 }
 
 impl SettingsStore {
@@ -158,14 +169,34 @@ impl Addons {
         }
     }
 
-    pub fn stage_tools_width(&self) -> f32 {
-        (u8::from(self.active.enabled("debugger")) + u8::from(self.show_gamepad_button())) as f32
-            * 32.0
+    pub fn stage_tools_count(&self) -> usize {
+        usize::from(self.active.enabled("debugger")) + usize::from(self.show_gamepad_button())
     }
 
-    fn show_gamepad_button(&self) -> bool {
+    pub fn stage_tools_width(&self) -> f32 {
+        self.stage_tools_count() as f32 * 32.0
+    }
+
+    pub fn show_gamepad_button(&self) -> bool {
         self.active.enabled("gamepad")
             && (self.runtime.gamepad.connected || !self.active.bool_setting("gamepad", "hide"))
+    }
+
+    pub fn gamepad_button_width(&self) -> f32 {
+        if self.show_gamepad_button() { 32.0 } else { 0.0 }
+    }
+
+    pub fn show_gamepad_tool(&mut self, ui: &mut Ui, theme: &Theme) {
+        self.show_gamepad_tool_sized(ui, theme, 32.0);
+    }
+
+    pub fn show_gamepad_tool_sized(&mut self, ui: &mut Ui, theme: &Theme, size: f32) {
+        let icon_size = (size - 12.0).clamp(14.0, 20.0);
+        if self.show_gamepad_button()
+            && stage_icon(ui, theme, size, icon_size, icon!("gamepad"), "Gamepad settings").clicked()
+        {
+            self.stage.gamepad = !self.stage.gamepad;
+        }
     }
 
     pub fn block_count(&self) -> Option<u32> {
@@ -229,7 +260,10 @@ impl Addons {
         let vol_expanded = if self.active.enabled("vol-slider") {
             self.volume_slider(ui, small)
         } else {
-            if self.active.enabled("mute-project") && self.runtime.volume == 0.0 {
+            if self.active.enabled("mute-project")
+                && self.runtime.volume == 0.0
+                && ui.available_width() >= 20.0
+            {
                 let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
                 icon!("mute").paint_at(ui, rect);
             }
@@ -240,7 +274,10 @@ impl Addons {
         if small {
             return;
         }
-        if mode == ProjectMode::Editor && self.active.enabled("mouse-pos") {
+        if mode == ProjectMode::Editor
+            && self.active.enabled("mouse-pos")
+            && ui.available_width() >= 53.0
+        {
             let (rect, _) = ui.allocate_exact_size(vec2(53.0, 24.0), Sense::hover());
             if !vol_expanded {
                 let [x, y] = self.runtime.mouse.map(|value| (value + 0.5).floor() as i64);
@@ -272,18 +309,20 @@ impl Addons {
             };
             let font = FontId::proportional(10.0);
             let galley = ui.painter().layout_no_wrap(label, font, color);
-            let (rect, _) =
-                ui.allocate_exact_size(vec2(36.0 + galley.size().x, 24.0), Sense::hover());
-            if !vol_expanded {
-                icon.paint_at(
-                    ui,
-                    Rect::from_min_size(rect.left_center() + vec2(8.0, -8.0), vec2(16.0, 16.0)),
-                );
-                ui.painter().galley(
-                    rect.left_center() + vec2(28.0, -galley.size().y / 2.0),
-                    galley,
-                    color,
-                );
+            let needed_w = 36.0 + galley.size().x;
+            if ui.available_width() >= needed_w {
+                let (rect, _) = ui.allocate_exact_size(vec2(needed_w, 24.0), Sense::hover());
+                if !vol_expanded {
+                    icon.paint_at(
+                        ui,
+                        Rect::from_min_size(rect.left_center() + vec2(8.0, -8.0), vec2(16.0, 16.0)),
+                    );
+                    ui.painter().galley(
+                        rect.left_center() + vec2(28.0, -galley.size().y / 2.0),
+                        galley,
+                        color,
+                    );
+                }
             }
         }
     }
@@ -315,6 +354,9 @@ impl Addons {
         let hover_only = !self.active.bool_setting("vol-slider", "always");
 
         if small {
+            if ui.available_width() < 28.0 {
+                return false;
+            }
             let (slot, _) = ui.allocate_exact_size(vec2(28.0, height), Sense::hover());
             let icon_rect = Rect::from_center_size(slot.center(), vec2(20.0, 20.0));
             image.paint_at(ui, icon_rect);
@@ -328,6 +370,9 @@ impl Addons {
         }
 
         if !hover_only {
+            if ui.available_width() < 81.0 {
+                return false;
+            }
             // `.sa-vol-slider`: 4px pad + 20px icon + 3px gap + 50px track + 4px pad = 81px
             let (slot, _) = ui.allocate_exact_size(vec2(81.0, height), Sense::hover());
             let (icon_rect, track_rect) = if rtl {
@@ -362,6 +407,9 @@ impl Addons {
             return false;
         }
 
+        if ui.available_width() < 28.0 {
+            return false;
+        }
         // Hover mode: allocate 28px collapsed width (4px pad + 20px icon + 4px pad).
         // Expand track onto foreground layer with a seamless combined hit zone (zero deadzone).
         let (slot, _) = ui.allocate_exact_size(vec2(28.0, height), Sense::hover());
@@ -468,86 +516,356 @@ impl Addons {
 
     /// Add after the stage size and fullscreen controls.
     pub fn show_stage_tools(&mut self, ui: &mut Ui, theme: &Theme) {
+        self.show_stage_tools_sized(ui, theme, 32.0);
+    }
+
+    pub fn show_stage_tools_sized(&mut self, ui: &mut Ui, theme: &Theme, size: f32) {
+        let icon_size = (size - 12.0).clamp(14.0, 20.0);
         if self.active.enabled("debugger")
-            && stage_icon(ui, theme, 32.0, 20.0, icon!("debug"), "Debugger").clicked()
+            && stage_icon(ui, theme, size, icon_size, icon!("debug"), "Debugger").clicked()
         {
             self.stage.debugger = !self.stage.debugger;
         }
-        if self.show_gamepad_button()
-            && stage_icon(ui, theme, 32.0, 20.0, icon!("gamepad"), "Gamepad settings").clicked()
-        {
-            self.stage.gamepad = !self.stage.gamepad;
-        }
+        self.show_gamepad_tool_sized(ui, theme, size);
     }
 
-    pub fn show_stage_dialogs(&mut self, ctx: &egui::Context) -> Option<Location> {
+    pub fn show_stage_dialogs(
+        &mut self,
+        ctx: &egui::Context,
+        state: &mut AppState,
+        theme: &Theme,
+    ) -> Option<Location> {
         let mut location = None;
+        if state.fullscreen || state.player_only {
+            self.stage.debugger = false;
+        }
         let breakpoints = self
             .runtime
             .debugger
             .iter()
             .filter(|entry| entry.kind == "breakpoint")
             .count();
-        if breakpoints > self.stage.breakpoint_count {
+        if breakpoints > self.stage.breakpoint_count && !state.fullscreen && !state.player_only {
             self.stage.debugger = true;
         }
         self.stage.breakpoint_count = breakpoints;
         if self.active.enabled("debugger") && self.stage.debugger {
             let mut open = true;
-            egui::Window::new("Debugger")
+            let resp = egui::Window::new("Debugger")
+                .default_pos(pos2(100.0, 96.0))
+                .default_size(vec2(520.0, 380.0))
+                .resizable(true)
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
-                        if ui
-                            .button(if self.runtime.paused {
-                                "Resume"
-                            } else {
-                                "Pause"
-                            })
-                            .clicked()
-                        {
-                            self.invoke("togglePause", &json!({}));
-                        }
-                        if ui
-                            .add_enabled(
-                                self.runtime.paused,
-                                egui::Button::image(
-                                    icon!("step").fit_to_exact_size(vec2(16.0, 16.0)),
-                                ),
-                            )
-                            .on_hover_text("Step")
-                            .clicked()
-                        {
-                            self.invoke("singleStep", &json!({}));
-                        }
-                        if ui.button("Clear").clicked() {
-                            self.invoke("clearDebugger", &json!({}));
+                        for (tab, title) in [
+                            (DebuggerTab::Logs, "Logs"),
+                            (DebuggerTab::Threads, "Threads"),
+                            (DebuggerTab::Performance, "Performance"),
+                            (DebuggerTab::Timing, "Timing"),
+                        ] {
+                            ui.selectable_value(&mut self.stage.debugger_tab, tab, title);
                         }
                     });
-                    egui::ScrollArea::vertical()
-                        .max_height(260.0)
-                        .show(ui, |ui| {
-                            for entry in &self.runtime.debugger {
-                                let label = if entry.message.is_empty() {
-                                    &entry.kind
-                                } else {
-                                    &entry.message
-                                };
-                                if ui.selectable_label(false, label).clicked() {
-                                    location = Some(Location::Block {
-                                        target: entry.target.clone(),
-                                        block: entry.block.clone(),
-                                    });
+                    ui.separator();
+
+                    if self.runtime.debugger_state.compiler_enabled
+                        && self.stage.debugger_tab != DebuggerTab::Timing
+                    {
+                        let banner_resp = ui
+                            .horizontal(|ui| {
+                                let label = egui::RichText::new(
+                                    "Warning: Compiler is enabled. Disable compiler in Advanced Settings for full debugging.",
+                                )
+                                .color(Color32::from_rgb(0xd9, 0x77, 0x06));
+                                ui.add(egui::Label::new(label).sense(Sense::click()))
+                            })
+                            .inner
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if banner_resp.clicked() {
+                            state.modals.open(rw_core::ModalKind::Settings);
+                        }
+                        ui.separator();
+                    }
+
+                    match self.stage.debugger_tab {
+                        DebuggerTab::Logs => {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button(if self.runtime.paused { "Resume" } else { "Pause" })
+                                    .clicked()
+                                {
+                                    self.invoke("togglePause", &json!({}));
                                 }
+                                if ui
+                                    .add_enabled(
+                                        self.runtime.paused,
+                                        egui::Button::image(
+                                            icon!("step")
+                                                .tint(theme.text_primary)
+                                                .fit_to_exact_size(vec2(16.0, 16.0)),
+                                        ),
+                                    )
+                                    .on_hover_text("Step")
+                                    .clicked()
+                                {
+                                    self.invoke("singleStep", &json!({}));
+                                }
+                                if ui.button("Export").clicked() {
+                                    self.invoke("exportDebuggerLogs", &json!({}));
+                                }
+                                if ui.button("Clear").clicked() {
+                                    self.invoke("clearDebugger", &json!({}));
+                                }
+                            });
+                            ui.separator();
+                            egui::ScrollArea::vertical()
+                                .id_salt("debugger_logs_scroll")
+                                .max_height(260.0)
+                                .show(ui, |ui| {
+                                    if self.runtime.debugger.is_empty() {
+                                        ui.weak("No logs yet.");
+                                        return;
+                                    }
+                                    for entry in &self.runtime.debugger {
+                                        let row_bg = match entry.kind.as_str() {
+                                            "warn" => Some(Color32::from_rgba_unmultiplied(
+                                                255, 204, 0, 42,
+                                            )),
+                                            "error" => Some(Color32::from_rgba_unmultiplied(
+                                                255, 76, 76, 48,
+                                            )),
+                                            _ => None,
+                                        };
+                                        let frame = if let Some(fill) = row_bg {
+                                            egui::Frame::NONE
+                                                .fill(fill)
+                                                .inner_margin(egui::Margin::symmetric(4, 2))
+                                        } else {
+                                            egui::Frame::NONE
+                                                .inner_margin(egui::Margin::symmetric(4, 2))
+                                        };
+                                        frame.show(ui, |ui| {
+                                            ui.horizontal(|ui| {
+                                                if entry.count > 1 {
+                                                    ui.label(
+                                                        egui::RichText::new(format!(
+                                                            "×{}",
+                                                            entry.count
+                                                        ))
+                                                        .strong()
+                                                        .color(theme.looks_secondary),
+                                                    );
+                                                }
+                                                let text = if entry.message.is_empty() {
+                                                    entry.kind.as_str()
+                                                } else {
+                                                    entry.message.as_str()
+                                                };
+                                                let mut rt = egui::RichText::new(text);
+                                                if entry.internal {
+                                                    rt = rt.italics();
+                                                }
+                                                ui.label(rt);
+                                                if !entry.target_name.is_empty()
+                                                    && !entry.target.is_empty()
+                                                    && ui
+                                                        .small_button(&entry.target_name)
+                                                        .on_hover_cursor(
+                                                            egui::CursorIcon::PointingHand,
+                                                        )
+                                                        .clicked()
+                                                {
+                                                    location = Some(Location::Block {
+                                                        target: entry.target.clone(),
+                                                        block: entry.block.clone(),
+                                                    });
+                                                }
+                                            });
+                                        });
+                                    }
+                                });
+                        }
+                        DebuggerTab::Threads => {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button(if self.runtime.paused { "Resume" } else { "Pause" })
+                                    .clicked()
+                                {
+                                    self.invoke("togglePause", &json!({}));
+                                }
+                                if ui
+                                    .add_enabled(
+                                        self.runtime.paused,
+                                        egui::Button::image(
+                                            icon!("step")
+                                                .tint(theme.text_primary)
+                                                .fit_to_exact_size(vec2(16.0, 16.0)),
+                                        ),
+                                    )
+                                    .on_hover_text("Step")
+                                    .clicked()
+                                {
+                                    self.invoke("singleStep", &json!({}));
+                                }
+                            });
+                            ui.separator();
+                            egui::ScrollArea::vertical()
+                                .id_salt("debugger_threads_scroll")
+                                .max_height(260.0)
+                                .show(ui, |ui| {
+                                    if self.runtime.debugger_state.threads.is_empty() {
+                                        ui.weak("No running threads.");
+                                        return;
+                                    }
+                                    for thread in &self.runtime.debugger_state.threads {
+                                        let header =
+                                            format!("{} #{}", thread.target_name, thread.id);
+                                        let header_rt = if thread.running {
+                                            egui::RichText::new(header)
+                                                .strong()
+                                                .color(Color32::from_rgb(0x29, 0xbe, 0xb8))
+                                        } else {
+                                            egui::RichText::new(header).strong()
+                                        };
+                                        ui.label(header_rt);
+                                        if thread.is_compiled {
+                                            ui.weak(
+                                                "Compiled threads can't be stepped and have no stack information.",
+                                            );
+                                        } else {
+                                            for frame in &thread.stack {
+                                                if ui
+                                                    .selectable_label(false, &frame.label)
+                                                    .clicked()
+                                                {
+                                                    location = Some(Location::Block {
+                                                        target: thread.target.clone(),
+                                                        block: frame.block.clone(),
+                                                    });
+                                                }
+                                            }
+                                        }
+                                        ui.add_space(4.0);
+                                    }
+                                });
+                        }
+                        DebuggerTab::Performance => {
+                            let fancy = self.active.bool_setting("debugger", "fancy_graphs");
+                            let max_fps = self.runtime.debugger_state.max_fps.max(30.0);
+                            draw_perf_chart(
+                                ui,
+                                "Frames per second",
+                                &self.runtime.debugger_state.perf_fps,
+                                max_fps,
+                                fancy,
+                                theme,
+                            );
+                            ui.add_space(8.0);
+                            let max_clones = self
+                                .runtime
+                                .max_clones
+                                .map(|m| m as f32)
+                                .unwrap_or(300.0)
+                                .max(10.0);
+                            draw_perf_chart(
+                                ui,
+                                "Clones",
+                                &self.runtime.debugger_state.perf_clones,
+                                max_clones,
+                                fancy,
+                                theme,
+                            );
+                        }
+                        DebuggerTab::Timing => {
+                            let show_ratio = self.active.bool_setting("debugger", "show_ratio_time");
+                            if ui.button("Clear Timers").clicked() {
+                                self.invoke("clearDebuggerTimers", &json!({}));
                             }
-                        });
+                            ui.separator();
+                            let total_all: f64 = self
+                                .runtime
+                                .debugger_state
+                                .timers
+                                .iter()
+                                .map(|t| t.total_time)
+                                .sum();
+                            egui::ScrollArea::vertical()
+                                .id_salt("debugger_timing_scroll")
+                                .max_height(260.0)
+                                .show(ui, |ui| {
+                                    if self.runtime.debugger_state.timers.is_empty() {
+                                        ui.weak("No timers recorded.");
+                                        return;
+                                    }
+                                    egui::Grid::new("debugger_timing_grid")
+                                        .striped(true)
+                                        .min_col_width(56.0)
+                                        .show(ui, |ui| {
+                                            ui.strong("Label");
+                                            ui.strong("Calls");
+                                            ui.strong("Total (ms)");
+                                            ui.strong("Avg (ms)");
+                                            ui.strong(if show_ratio { "Ratio" } else { "%" });
+                                            ui.strong("Target");
+                                            ui.end_row();
+
+                                            for timer in &self.runtime.debugger_state.timers {
+                                                let avg = if timer.call_count > 0 {
+                                                    timer.total_time / f64::from(timer.call_count)
+                                                } else {
+                                                    0.0
+                                                };
+                                                let share = if total_all > 0.0 {
+                                                    timer.total_time / total_all
+                                                } else {
+                                                    0.0
+                                                };
+                                                let display = if timer.label.is_empty() {
+                                                    "(empty)"
+                                                } else {
+                                                    timer.label.as_str()
+                                                };
+                                                ui.label(display);
+                                                ui.label(timer.call_count.to_string());
+                                                ui.label(format!("{:.2}", timer.total_time));
+                                                ui.label(format!("{avg:.2}"));
+                                                if show_ratio {
+                                                    ui.label(format!("{share:.3}"));
+                                                } else {
+                                                    ui.label(format!("{:.1}%", share * 100.0));
+                                                }
+                                                if !timer.target.is_empty()
+                                                    && ui
+                                                        .small_button(&timer.target_name)
+                                                        .clicked()
+                                                {
+                                                    location = Some(Location::Block {
+                                                        target: timer.target.clone(),
+                                                        block: timer.block.clone(),
+                                                    });
+                                                } else {
+                                                    ui.label("");
+                                                }
+                                                ui.end_row();
+                                            }
+                                        });
+                                });
+                        }
+                    }
                 });
+            if let Some(resp) = resp {
+                rw_theme::register_foreground_popup(ctx, resp.response.rect);
+            }
             self.stage.debugger = open;
         }
         if self.active.enabled("gamepad") && self.stage.gamepad {
             let mut open = true;
             self.show_gamepad_settings(ctx, &mut open);
             self.stage.gamepad = open;
+            if !open {
+                self.stage.capturing_gamepad_key = None;
+            }
         }
         location
     }
@@ -565,7 +883,9 @@ impl Addons {
                 .map_or_else(String::new, |controller| controller.id.clone());
         }
         let mut controller = self.stage.controller.clone();
-        egui::Window::new("Gamepad settings")
+        let mut capturing = self.stage.capturing_gamepad_key;
+        let resp = egui::Window::new("Gamepad settings")
+            .default_pos(pos2(120.0, 96.0))
             .open(open)
             .show(ctx, |ui| {
                 if state.controllers.is_empty() {
@@ -611,7 +931,7 @@ impl Addons {
                             for (index, mapping) in mappings.iter().enumerate() {
                                 let updated = ui
                                     .push_id((axis, index), |ui| {
-                                        edit_mapping(ui, axis, index, mapping)
+                                        edit_mapping(ui, axis, index, mapping, &mut capturing)
                                     })
                                     .inner;
                                 if let Some(mapping) = updated {
@@ -623,7 +943,11 @@ impl Addons {
                         }
                     });
             });
+        if let Some(resp) = resp {
+            rw_theme::register_foreground_popup(ctx, resp.response.rect);
+        }
         self.stage.controller = controller;
+        self.stage.capturing_gamepad_key = capturing;
     }
 
     pub fn paint_gamepad_cursor(&self, ui: &Ui, stage: Rect, width: f32, height: f32) {
@@ -657,11 +981,80 @@ impl Addons {
     }
 }
 
+fn draw_perf_chart(
+    ui: &mut Ui,
+    title: &str,
+    samples: &[f32],
+    max_y: f32,
+    fancy: bool,
+    theme: &Theme,
+) {
+    let latest = samples.last().copied().unwrap_or(0.0);
+    ui.label(format!("{title}: {latest:.0}"));
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(240.0), 96.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    painter.rect_filled(rect, 4.0, theme.ui_secondary);
+    painter.rect_stroke(
+        rect,
+        4.0,
+        Stroke::new(1.0, theme.ui_black_transparent),
+        egui::StrokeKind::Inside,
+    );
+    if samples.is_empty() {
+        return;
+    }
+    let scale_max = samples
+        .iter()
+        .copied()
+        .fold(max_y.max(1.0), f32::max);
+    let inner = rect.shrink(6.0);
+    let count = samples.len();
+    let step_x = if count > 1 {
+        inner.width() / (count - 1) as f32
+    } else {
+        0.0
+    };
+    let points: Vec<egui::Pos2> = samples
+        .iter()
+        .enumerate()
+        .map(|(i, &val)| {
+            let x = inner.left() + step_x * i as f32;
+            let frac = (val / scale_max).clamp(0.0, 1.0);
+            let y = inner.bottom() - frac * inner.height();
+            pos2(x, y)
+        })
+        .collect();
+    let line_color = Color32::from_rgb(0x29, 0xbe, 0xb8);
+    if fancy && points.len() >= 2 {
+        let fill_color = Color32::from_rgba_unmultiplied(0x29, 0xbe, 0xb8, 0x44);
+        let mut mesh = egui::epaint::Mesh::default();
+        for pair in points.windows(2) {
+            let base = mesh.vertices.len() as u32;
+            let a = pair[0];
+            let b = pair[1];
+            let c = pos2(a.x, inner.bottom());
+            let d = pos2(b.x, inner.bottom());
+            for p in [a, b, c, d] {
+                mesh.colored_vertex(p, fill_color);
+            }
+            mesh.add_triangle(base, base + 1, base + 2);
+            mesh.add_triangle(base + 2, base + 1, base + 3);
+        }
+        painter.add(egui::Shape::mesh(mesh));
+    }
+    if points.len() >= 2 {
+        painter.add(egui::Shape::line(points, Stroke::new(2.0, line_color)));
+    } else if let Some(&pt) = points.first() {
+        painter.circle_filled(pt, 3.0, line_color);
+    }
+}
+
 fn edit_mapping(
     ui: &mut Ui,
     axis: bool,
     index: usize,
     mapping: &crate::runtime::Mapping,
+    capturing: &mut Option<(bool, usize, bool)>,
 ) -> Option<crate::runtime::Mapping> {
     let mut value = mapping.clone();
     ui.horizontal(|ui| {
@@ -706,9 +1099,15 @@ fn edit_mapping(
                 );
             }
             _ => {
-                mapping_key(ui, &mut value.high, "Key");
+                mapping_key(ui, &mut value.high, "Key", (axis, index, true), capturing);
                 if axis {
-                    mapping_key(ui, &mut value.low, "Negative key");
+                    mapping_key(
+                        ui,
+                        &mut value.low,
+                        "Negative key",
+                        (axis, index, false),
+                        capturing,
+                    );
                 }
             }
         }
@@ -736,16 +1135,129 @@ fn direction_picker(ui: &mut Ui, direction: &mut Option<String>, label: &str) {
         });
 }
 
-fn mapping_key(ui: &mut Ui, key: &mut Option<String>, label: &str) {
-    let mut text = key.clone().unwrap_or_default();
-    let response = ui.add(
-        egui::TextEdit::singleline(&mut text)
-            .id_salt(label)
-            .hint_text(label)
-            .desired_width(64.0),
-    );
-    if response.changed() {
-        *key = (!text.is_empty()).then_some(text);
+fn egui_key_to_js(key: egui::Key) -> Option<String> {
+    use egui::Key;
+    let mapped = match key {
+        Key::ArrowUp => "ArrowUp",
+        Key::ArrowDown => "ArrowDown",
+        Key::ArrowLeft => "ArrowLeft",
+        Key::ArrowRight => "ArrowRight",
+        Key::Space => " ",
+        Key::Enter => "Enter",
+        Key::Tab => "Tab",
+        Key::A => "a",
+        Key::B => "b",
+        Key::C => "c",
+        Key::D => "d",
+        Key::E => "e",
+        Key::F => "f",
+        Key::G => "g",
+        Key::H => "h",
+        Key::I => "i",
+        Key::J => "j",
+        Key::K => "k",
+        Key::L => "l",
+        Key::M => "m",
+        Key::N => "n",
+        Key::O => "o",
+        Key::P => "p",
+        Key::Q => "q",
+        Key::R => "r",
+        Key::S => "s",
+        Key::T => "t",
+        Key::U => "u",
+        Key::V => "v",
+        Key::W => "w",
+        Key::X => "x",
+        Key::Y => "y",
+        Key::Z => "z",
+        Key::Num0 => "0",
+        Key::Num1 => "1",
+        Key::Num2 => "2",
+        Key::Num3 => "3",
+        Key::Num4 => "4",
+        Key::Num5 => "5",
+        Key::Num6 => "6",
+        Key::Num7 => "7",
+        Key::Num8 => "8",
+        Key::Num9 => "9",
+        _ => return None,
+    };
+    Some(mapped.to_owned())
+}
+
+fn mapping_key(
+    ui: &mut Ui,
+    slot: &mut Option<String>,
+    placeholder: &str,
+    slot_id: (bool, usize, bool),
+    capturing: &mut Option<(bool, usize, bool)>,
+) {
+    let is_capturing = *capturing == Some(slot_id);
+    let label = if is_capturing {
+        "Press any key...".to_owned()
+    } else if let Some(existing) = slot.as_deref() {
+        if existing == " " {
+            "Space".to_owned()
+        } else {
+            existing.to_owned()
+        }
+    } else {
+        placeholder.to_owned()
+    };
+    let button = egui::Button::new(label).min_size(vec2(76.0, 22.0));
+    if ui.add(button).clicked() {
+        *capturing = if is_capturing { None } else { Some(slot_id) };
+    }
+    if is_capturing {
+        enum CaptureOutcome {
+            None,
+            Cancel,
+            Clear,
+            Set(String),
+        }
+        let outcome = ui.input(|input| {
+            for ev in &input.events {
+                match ev {
+                    egui::Event::Key {
+                        key: egui::Key::Escape,
+                        pressed: true,
+                        ..
+                    } => return CaptureOutcome::Cancel,
+                    egui::Event::Key {
+                        key: egui::Key::Backspace | egui::Key::Delete,
+                        pressed: true,
+                        ..
+                    } => return CaptureOutcome::Clear,
+                    egui::Event::Key {
+                        key, pressed: true, ..
+                    } => {
+                        if let Some(js_key) = egui_key_to_js(*key) {
+                            return CaptureOutcome::Set(js_key);
+                        }
+                    }
+                    egui::Event::Text(text) if !text.is_empty() => {
+                        return CaptureOutcome::Set(text.clone());
+                    }
+                    _ => {}
+                }
+            }
+            CaptureOutcome::None
+        });
+        match outcome {
+            CaptureOutcome::None => {}
+            CaptureOutcome::Cancel => {
+                *capturing = None;
+            }
+            CaptureOutcome::Clear => {
+                *slot = None;
+                *capturing = None;
+            }
+            CaptureOutcome::Set(js_key) => {
+                *slot = Some(js_key);
+                *capturing = None;
+            }
+        }
     }
 }
 

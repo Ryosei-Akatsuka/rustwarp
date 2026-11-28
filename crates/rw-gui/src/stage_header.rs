@@ -84,6 +84,73 @@ fn menu_y(menu_rect: Rect, height: f32) -> f32 {
     menu_rect.min.y + (menu_rect.height() - height) / 2.0
 }
 
+fn shrink_controls_rect(menu: Rect, flow_rtl: bool, right_cluster_w: f32) -> Rect {
+    let reserve = (right_cluster_w + 4.0).clamp(0.0, menu.width());
+    let y = menu_y(menu, controls::HEIGHT);
+    if flow_rtl {
+        Rect::from_min_max(
+            pos2(menu.min.x + reserve, y),
+            pos2(menu.max.x, y + controls::HEIGHT),
+        )
+    } else {
+        Rect::from_min_max(
+            pos2(menu.min.x, y),
+            pos2(menu.max.x - reserve, y + controls::HEIGHT),
+        )
+    }
+}
+
+struct EditorButtonsSizing {
+    btn_w: f32,
+    tool_w: f32,
+    total_w: f32,
+}
+
+fn compute_editor_buttons_sizing(
+    layout: StageHeaderLayout,
+    addons: Option<&Addons>,
+) -> EditorButtonsSizing {
+    let stage_hidden = addons.is_some_and(Addons::stage_hidden);
+    let hide_enabled = addons.is_some_and(|a| a.active().enabled("hide-stage"));
+    let pause_enabled = addons.is_some_and(|a| a.active().enabled("pause"));
+    let toggle_count = 2 + usize::from(layout.show_fixed_large) + usize::from(hide_enabled);
+    let tools_count = addons.map_or(0, Addons::stage_tools_count);
+    let primary_w = if stage_hidden {
+        0.0
+    } else {
+        controls::BUTTON_SIZE * (2 + usize::from(pause_enabled)) as f32
+    };
+    let gaps = TOGGLE_GAP + if tools_count > 0 { TOGGLE_GAP } else { 0.0 };
+    let normal_w = BUTTON_SIZE * (1 + toggle_count) as f32
+        + tools_count as f32 * 32.0
+        + gaps;
+    if primary_w + normal_w <= layout.menu_rect.width() {
+        return EditorButtonsSizing {
+            btn_w: BUTTON_SIZE,
+            tool_w: 32.0,
+            total_w: normal_w,
+        };
+    }
+    let avail = (layout.menu_rect.width() - primary_w - gaps).max(0.0);
+    let mut tool_w = 24.0_f32;
+    let mut btn_w = BUTTON_SIZE;
+    let total_with_compact_tools = btn_w * (1 + toggle_count) as f32 + tool_w * tools_count as f32;
+    if total_with_compact_tools > avail {
+        let total_btns = (1 + toggle_count + tools_count) as f32;
+        if total_btns > 0.0 {
+            let shared = (avail / total_btns).clamp(20.0, BUTTON_SIZE).floor();
+            btn_w = shared;
+            tool_w = shared.min(24.0);
+        }
+    }
+    let total_w = btn_w * (1 + toggle_count) as f32 + tool_w * tools_count as f32 + gaps;
+    EditorButtonsSizing {
+        btn_w,
+        tool_w,
+        total_w,
+    }
+}
+
 /// ステージヘッダーを描く。
 pub fn show(
     ui: &mut Ui,
@@ -112,7 +179,7 @@ fn show_inner(
     rt: &mut dyn Runtime,
     theme: &Theme,
     layout: StageHeaderLayout,
-    addons: Option<&mut Addons>,
+    mut addons: Option<&mut Addons>,
 ) {
     if layout.overlay {
         // `.stage-header-wrapper-overlay { background-color: $fullscreen-accent }`
@@ -121,14 +188,24 @@ fn show_inner(
             ui.painter()
                 .rect_filled(ui.max_rect(), 0.0, theme.fullscreen_accent);
         }
-        show_controls(ui, state, rt, theme, layout, addons.as_deref());
-        let reverse = addons.is_some_and(|addons| addons.active().reverse_stage_controls());
-        show_overlay_buttons(ui, state, theme, layout, reverse);
+        let settings_w = if layout.embedded && state.settings_button {
+            TOGGLE_GAP + BUTTON_SIZE
+        } else {
+            0.0
+        };
+        let gamepad_w = addons
+            .as_deref()
+            .filter(|a| a.show_gamepad_button())
+            .map_or(0.0, |a| TOGGLE_GAP + a.gamepad_button_width());
+        let right_cluster_w = BUTTON_SIZE + settings_w + gamepad_w;
+        show_controls(ui, state, rt, theme, layout, addons.as_deref(), right_cluster_w);
+        show_overlay_buttons(ui, state, theme, layout, addons);
     } else {
+        let sizing = compute_editor_buttons_sizing(layout, addons.as_deref());
         if !addons.as_deref().is_some_and(Addons::stage_hidden) {
-            show_controls(ui, state, rt, theme, layout, addons.as_deref());
+            show_controls(ui, state, rt, theme, layout, addons.as_deref(), sizing.total_w);
         }
-        show_editor_buttons(ui, state, theme, layout, addons);
+        show_editor_buttons(ui, state, theme, layout, addons.take(), sizing);
     }
 }
 
@@ -166,6 +243,11 @@ fn show_player_inner(
         .as_deref()
         .is_some_and(|addons| addons.active().reverse_stage_controls());
     let flow_rtl = rtl ^ reverse;
+    let gamepad_w = addons
+        .as_deref()
+        .filter(|a| a.show_gamepad_button())
+        .map_or(0.0, |a| TOGGLE_GAP + a.gamepad_button_width());
+    let right_cluster_w = BUTTON_SIZE + gamepad_w;
     show_controls_with_mode(
         ui,
         state,
@@ -174,15 +256,33 @@ fn show_player_inner(
         StageHeaderLayout::editor(menu, false, false),
         ProjectMode::Player,
         addons.as_deref(),
+        right_cluster_w,
     );
+    let y = menu_y(menu, BUTTON_SIZE);
     let x = if flow_rtl {
         menu.left()
     } else {
         menu.right() - BUTTON_SIZE
     };
-    let rect = Rect::from_min_size(pos2(x, menu_y(menu, BUTTON_SIZE)), vec2(BUTTON_SIZE, BUTTON_SIZE));
+    let rect = Rect::from_min_size(pos2(x, y), vec2(BUTTON_SIZE, BUTTON_SIZE));
     if stage_button(ui, rect, Icon::Fullscreen, theme, rtl).clicked() {
         state.fullscreen = true;
+    }
+    if let Some(addons) = addons
+        && addons.show_gamepad_button()
+    {
+        let gp_w = addons.gamepad_button_width();
+        let gp_x = if flow_rtl {
+            rect.max.x + TOGGLE_GAP
+        } else {
+            rect.min.x - TOGGLE_GAP - gp_w
+        };
+        let mut gp_ui = row(
+            ui,
+            Rect::from_min_size(pos2(gp_x, menu_y(menu, 32.0)), vec2(gp_w, 32.0)),
+            flow_rtl,
+        );
+        addons.show_gamepad_tool(&mut gp_ui, theme);
     }
 }
 
@@ -193,17 +293,19 @@ fn show_controls(
     theme: &Theme,
     layout: StageHeaderLayout,
     addons: Option<&Addons>,
+    right_cluster_w: f32,
 ) {
     let mode = if layout.embedded {
         ProjectMode::Embedded
-    } else if layout.overlay {
+    } else if state.player_only {
         ProjectMode::Player
     } else {
         ProjectMode::Editor
     };
-    show_controls_with_mode(ui, state, rt, theme, layout, mode, addons);
+    show_controls_with_mode(ui, state, rt, theme, layout, mode, addons, right_cluster_w);
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_controls_with_mode(
     ui: &mut Ui,
     state: &mut AppState,
@@ -212,16 +314,13 @@ fn show_controls_with_mode(
     layout: StageHeaderLayout,
     mode: ProjectMode,
     addons: Option<&Addons>,
+    right_cluster_w: f32,
 ) {
     let rtl = rw_i18n::is_rtl();
     let reverse = addons.is_some_and(|addons| addons.active().reverse_stage_controls());
     let flow_rtl = rtl ^ reverse;
-    let menu = layout.menu_rect;
-    let y = menu_y(menu, controls::HEIGHT);
-    let x = if flow_rtl { menu.max.x } else { menu.min.x };
-    // `.stage-menu-wrapper { padding-top/bottom: $space }` の中身は 28px だが、
-    // ボタンは align-items: center で 44px の中央に置かれる。
-    controls::show_with_addons(ui, state, rt, theme, pos2(x, y), layout.small, mode, addons);
+    let controls_rect = shrink_controls_rect(layout.menu_rect, flow_rtl, right_cluster_w);
+    controls::show_with_addons(ui, state, rt, theme, controls_rect, layout.small, mode, addons);
 }
 
 fn show_overlay_buttons(
@@ -229,9 +328,12 @@ fn show_overlay_buttons(
     state: &mut AppState,
     theme: &Theme,
     layout: StageHeaderLayout,
-    reverse: bool,
+    addons: Option<&mut Addons>,
 ) {
     let rtl = rw_i18n::is_rtl();
+    let reverse = addons
+        .as_deref()
+        .is_some_and(|addons| addons.active().reverse_stage_controls());
     let flow_rtl = rtl ^ reverse;
     let menu = layout.menu_rect;
     let y = menu_y(menu, BUTTON_SIZE);
@@ -251,18 +353,44 @@ fn show_overlay_buttons(
         state.fullscreen = !state.fullscreen;
     }
 
+    let mut edge_rect = fs_rect;
+
     // Embedded settings button (`?settings-button`)
     if layout.embedded && state.settings_button {
         let settings_x = if flow_rtl {
-            fs_rect.max.x + TOGGLE_GAP
+            edge_rect.max.x + TOGGLE_GAP
         } else {
-            fs_rect.min.x - TOGGLE_GAP - BUTTON_SIZE
+            edge_rect.min.x - TOGGLE_GAP - BUTTON_SIZE
         };
         let settings_rect = Rect::from_min_size(pos2(settings_x, y), vec2(BUTTON_SIZE, BUTTON_SIZE));
         if stage_button(ui, settings_rect, Icon::Settings, theme, rtl).clicked() {
             state.modals.open(rw_core::ModalKind::Settings);
         }
+        edge_rect = settings_rect;
     }
+
+    if let Some(addons) = addons
+        && addons.show_gamepad_button()
+    {
+        let gp_w = addons.gamepad_button_width();
+        let gp_x = if flow_rtl {
+            edge_rect.max.x + TOGGLE_GAP
+        } else {
+            edge_rect.min.x - TOGGLE_GAP - gp_w
+        };
+        let mut gp_ui = row(
+            ui,
+            Rect::from_min_size(pos2(gp_x, menu_y(menu, 32.0)), vec2(gp_w, 32.0)),
+            flow_rtl,
+        );
+        addons.show_gamepad_tool(&mut gp_ui, theme);
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ToggleItem {
+    HideStage,
+    Size(StageSizeMode, Icon),
 }
 
 fn show_editor_buttons(
@@ -270,11 +398,18 @@ fn show_editor_buttons(
     state: &mut AppState,
     theme: &Theme,
     layout: StageHeaderLayout,
-    addons: Option<&mut Addons>,
+    mut addons: Option<&mut Addons>,
+    sizing: EditorButtonsSizing,
 ) {
     let rtl = rw_i18n::is_rtl();
     let menu = layout.menu_rect;
-    let y = menu_y(menu, BUTTON_SIZE);
+    let btn_w = sizing.btn_w;
+    let btn_h = BUTTON_SIZE;
+    let y = menu_y(menu, btn_h);
+    let stage_hidden = addons.as_deref().is_some_and(Addons::stage_hidden);
+    let hide_enabled = addons
+        .as_deref()
+        .is_some_and(|a| a.active().enabled("hide-stage"));
     let reverse = addons
         .as_deref()
         .is_some_and(|addons| addons.active().reverse_stage_controls() && !addons.stage_hidden());
@@ -288,50 +423,50 @@ fn show_editor_buttons(
     let fullscreen_x = if flow_rtl {
         menu.min.x
     } else {
-        menu.max.x - BUTTON_SIZE
+        menu.max.x - btn_w
     };
-    let fullscreen_rect = Rect::from_min_size(
-        pos2(fullscreen_x, y),
-        vec2(BUTTON_SIZE, BUTTON_SIZE),
-    );
+    let fullscreen_rect = Rect::from_min_size(pos2(fullscreen_x, y), vec2(btn_w, btn_h));
     if stage_button(ui, fullscreen_rect, Icon::Fullscreen, theme, rtl).clicked() {
         state.fullscreen = true;
     }
 
     // `.stage-size-toggle-group { margin-right: .2rem }` (LTR) / `margin-left: .2rem` (RTL)
-    let mut buttons: Vec<(StageSizeMode, Icon)> = vec![
-        (StageSizeMode::Small, Icon::SmallStage),
-        (
-            StageSizeMode::Full,
-            if layout.show_fixed_large {
-                Icon::FullStage
-            } else {
-                Icon::LargeStage
-            },
-        ),
-    ];
-    if layout.show_fixed_large {
-        buttons.insert(1, (StageSizeMode::Large, Icon::LargeStage));
+    let mut buttons: Vec<ToggleItem> = Vec::with_capacity(4);
+    if hide_enabled {
+        buttons.push(ToggleItem::HideStage);
     }
+    buttons.push(ToggleItem::Size(StageSizeMode::Small, Icon::SmallStage));
+    if layout.show_fixed_large {
+        buttons.push(ToggleItem::Size(StageSizeMode::Large, Icon::LargeStage));
+    }
+    buttons.push(ToggleItem::Size(
+        StageSizeMode::Full,
+        if layout.show_fixed_large {
+            Icon::FullStage
+        } else {
+            Icon::LargeStage
+        },
+    ));
 
-    let group_width = BUTTON_SIZE * buttons.len() as f32;
+    let group_width = btn_w * buttons.len() as f32;
     let group_left = if flow_rtl {
         fullscreen_rect.max.x + TOGGLE_GAP
     } else {
         fullscreen_rect.min.x - TOGGLE_GAP - group_width
     };
     // `.stage-size-row > * { background-color: $ui-white; border-radius: $form-radius }`
-    let group_rect = Rect::from_min_size(pos2(group_left, y), vec2(group_width, BUTTON_SIZE));
+    let group_rect = Rect::from_min_size(pos2(group_left, y), vec2(group_width, btn_h));
     ui.painter()
         .rect_filled(group_rect, CornerRadius::same(4), theme.ui_white);
 
     let count = buttons.len();
-    for (index, (mode, icon)) in buttons.iter().enumerate() {
-        // When flowing right-to-left (RTL or reversed controls), Small is rightmost, Full is leftmost.
-        let visual_index = if flow_rtl { count - 1 - index } else { index };
+    for (index, item) in buttons.iter().enumerate() {
+        // `editor-buttons-reverse-order` moves the toggle group as a unit without reversing
+        // `[Hide, Small, Large, Full]` internally; only `rtl` mirrors internal order.
+        let visual_index = if rtl { count - 1 - index } else { index };
         let rect = Rect::from_min_size(
-            pos2(group_left + BUTTON_SIZE * visual_index as f32, y),
-            vec2(BUTTON_SIZE, BUTTON_SIZE),
+            pos2(group_left + btn_w * visual_index as f32, y),
+            vec2(btn_w, btn_h),
         );
         let is_leftmost = visual_index == 0;
         let is_rightmost = visual_index + 1 == count;
@@ -345,7 +480,10 @@ fn show_editor_buttons(
         let response = ui
             .interact(rect, id, Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let selected = state.stage_size == *mode;
+        let (selected, icon) = match *item {
+            ToggleItem::HideStage => (stage_hidden, Icon::HideStage),
+            ToggleItem::Size(mode, icon) => (!stage_hidden && state.stage_size == mode, icon),
+        };
         if selected {
             // `.button[aria-pressed='true'] { background-color: $looks-light-transparent }`
             ui.painter()
@@ -363,25 +501,34 @@ fn show_editor_buttons(
         } else {
             Filter::Gray
         };
-        let icon_rect = rect.shrink(TOGGLE_PADDING);
+        let icon_side = (btn_w - TOGGLE_PADDING * 2.0).min(btn_h - TOGGLE_PADDING * 2.0).max(12.0);
+        let icon_rect = Rect::from_center_size(rect.center(), vec2(icon_side, icon_side));
         if flip_toggle_icons {
-            icons::paint_flipped(ui, *icon, filter, theme.looks_secondary, icon_rect);
+            icons::paint_flipped(ui, icon, filter, theme.looks_secondary, icon_rect);
         } else {
-            icons::paint(ui, *icon, filter, theme.looks_secondary, icon_rect);
+            icons::paint(ui, icon, filter, theme.looks_secondary, icon_rect);
         }
         if response.clicked() {
-            state.stage_size = *mode;
+            match *item {
+                ToggleItem::HideStage => {
+                    if let Some(addons) = addons.as_deref_mut() {
+                        addons.set_stage_hidden(!stage_hidden);
+                    }
+                }
+                ToggleItem::Size(mode, _) => {
+                    state.stage_size = mode;
+                    if let Some(addons) = addons.as_deref_mut() {
+                        addons.set_stage_hidden(false);
+                    }
+                }
+            }
         }
     }
     let Some(addons) = addons else {
         return;
     };
-    let hide_width = if addons.active().enabled("hide-stage") {
-        BUTTON_SIZE
-    } else {
-        0.0
-    };
-    let width = hide_width + addons.stage_tools_width();
+    let tools_count = addons.stage_tools_count();
+    let width = tools_count as f32 * sizing.tool_w;
     if width > 0.0 {
         let left = if flow_rtl {
             group_rect.right() + TOGGLE_GAP
@@ -390,11 +537,10 @@ fn show_editor_buttons(
         };
         let mut tools = row(
             ui,
-            Rect::from_min_size(pos2(left, y), vec2(width, BUTTON_SIZE)),
+            Rect::from_min_size(pos2(left, menu_y(menu, sizing.tool_w)), vec2(width, sizing.tool_w)),
             flow_rtl,
         );
-        addons.show_stage_hide_button(&mut tools, theme);
-        addons.show_stage_tools(&mut tools, theme);
+        addons.show_stage_tools_sized(&mut tools, theme, sizing.tool_w);
     }
 }
 
@@ -431,7 +577,10 @@ fn stage_button(ui: &mut Ui, rect: Rect, icon: Icon, theme: &Theme, rtl: bool) -
         StrokeKind::Inside,
     );
     // `.stage-button-icon { filter: $filter-icon-gray }`
-    let icon_rect = rect.shrink(STAGE_BUTTON_PADDING);
+    let icon_side = (rect.width() - STAGE_BUTTON_PADDING * 2.0)
+        .min(rect.height() - STAGE_BUTTON_PADDING * 2.0)
+        .max(12.0);
+    let icon_rect = Rect::from_center_size(rect.center(), vec2(icon_side, icon_side));
     if rtl {
         icons::paint_flipped(ui, icon, Filter::Gray, theme.looks_secondary, icon_rect);
     } else {

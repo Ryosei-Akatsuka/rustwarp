@@ -11,6 +11,14 @@ pub trait Runtime {
     fn poll(&mut self) -> Vec<Event>;
     /// ステージの canvas を置く矩形（論理ピクセル）。None なら隠す。
     fn set_stage_rect(&mut self, rect: Option<[f32; 4]>);
+    /// モーダルや前面ポップアップによるステージ入力ブロック状態を JS 側へ伝える。
+    fn set_stage_input_blocked(
+        &mut self,
+        _modal_open: bool,
+        _popup_open: bool,
+        _popup_rects: &[[f32; 4]],
+    ) {
+    }
 }
 
 /// ランタイムなしで UI だけ動かすためのスタブ。

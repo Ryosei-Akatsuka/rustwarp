@@ -289,6 +289,17 @@ export function createHost(editorCanvas) {
         hashLower === 'player' || hashLower.startsWith('player/') || hashLower.endsWith('/player') ||
         truthyParam('player')
     );
+    const isFullscreenInit = !isPixelTest && (
+        pathLower.endsWith('/fullscreen') || pathLower.endsWith('/fullscreen.html') ||
+        hashLower === 'fullscreen' || hashLower.startsWith('fullscreen/') || hashLower.endsWith('/fullscreen') ||
+        truthyParam('fullscreen')
+    );
+    let playerOnly = isPlayerOnly;
+    const RTL_LOCALES = new Set(['ar', 'ckb', 'fa', 'he']);
+    const syncDocumentDir = locale => {
+        const base = String(locale || 'en').split('-')[0].toLowerCase();
+        document.documentElement.setAttribute('dir', RTL_LOCALES.has(base) ? 'rtl' : 'ltr');
+    };
 
     if (isEmbedded) {
         document.documentElement.style.background = 'transparent';
@@ -301,6 +312,7 @@ export function createHost(editorCanvas) {
     vm.setRuntimeOptions({maxClones: 300, miscLimits: true, fencing: true});
     renderer.setUseHighQualityRender(false);
     vm.setInEditor(!isPlayerOnly);
+    stage.setEditorDragStyle(!isPlayerOnly && !isFullscreenInit);
 
     if (!isPixelTest) {
         if (urlParams.has('size')) {
@@ -442,9 +454,17 @@ export function createHost(editorCanvas) {
         loadDefaultProject: () => loadProject(defaultProject),
         'tw.newProject': () => loadProject(defaultProject),
         'tw.setProjectTitle': title => raw.setProjectTitle(title),
-        'tw.setLocale': locale => vm.setLocale(locale, {}),
+        'tw.setLocale': locale => {
+            syncDocumentDir(locale);
+            return vm.setLocale(locale, {});
+        },
         'tw.reload': () => window.location.reload(),
-        'tw.setInEditor': inEditor => vm.setInEditor(Boolean(inEditor)),
+        'tw.setInEditor': inEditor => {
+            const isEditor = Boolean(inEditor);
+            playerOnly = !isEditor;
+            vm.setInEditor(isEditor);
+            window.rustwarpHost.addons?.setEditorMode?.(isEditor);
+        },
         'tw.setWindowFullscreen': enabled => {
             if (enabled) {
                 if (!document.fullscreenElement) {
@@ -466,8 +486,7 @@ export function createHost(editorCanvas) {
         setStageSize: (width, height) => vm.setStageSize(width, height),
         'renderer.setUseHighQualityRender': enabled => renderer.setUseHighQualityRender(enabled),
         setEditorDragStyle: enabled => {
-            stage.setEditorDragStyle(enabled);
-            window.rustwarpHost.addons?.setEditorMode?.(enabled);
+            stage.setEditorDragStyle(Boolean(enabled));
         },
         getBlocksXML: id => updateToolbox(id == null ? vm.editingTarget : getTarget(vm, id)),
         getBlocksJSON: id => updateToolbox(id == null ? vm.editingTarget : getTarget(vm, id)),
@@ -641,7 +660,10 @@ export function createHost(editorCanvas) {
         updateSoundBuffer: raw.updateSoundBuffer,
         'tw.newProject': raw.loadDefaultProject,
         'tw.setProjectTitle': ({title}) => raw.setProjectTitle(title),
-        'tw.setLocale': ({locale}) => vm.setLocale(locale, {}),
+        'tw.setLocale': ({locale}) => {
+            syncDocumentDir(locale);
+            return vm.setLocale(locale, {});
+        },
     };
 
     const immediate = new Set([
@@ -745,6 +767,26 @@ export function createHost(editorCanvas) {
             if (rect === null || (Array.isArray(rect) && rect.length === 4 && rect.every(Number.isFinite))) {
                 stage.setRect(rect);
             }
+        },
+        setStageInputBlocked(modalOpen, popupOpen, popupRectsJson = '[]') {
+            let rects = [];
+            if (Array.isArray(popupRectsJson)) {
+                rects = popupRectsJson;
+            } else if (typeof popupRectsJson === 'string' && popupRectsJson.length > 0) {
+                try {
+                    const parsed = JSON.parse(popupRectsJson);
+                    if (Array.isArray(parsed)) rects = parsed;
+                } catch {
+                    rects = [];
+                }
+            }
+            stage.setInputBlocked(Boolean(modalOpen), Boolean(popupOpen), rects);
+        },
+        get playerOnly() {
+            return playerOnly;
+        },
+        setCloudEnabled(enabled, opts) {
+            editor.setCloudEnabled(enabled, opts);
         },
         setEventCallback(callback) {
             onEvents = callback;
