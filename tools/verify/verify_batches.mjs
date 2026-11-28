@@ -832,8 +832,11 @@ async function runBatch2(baseUrl, browser) {
 
             // Click "My Blocks" category (index 8 in 9 built-in categories; rail starts y=92, row=46 => y=460..506).
             // The flyout is polled on the wall clock: rw-theme rasterizes a label once and then
-            // reuses the texture, and one SwiftShader egui frame in CI has measured 153ms average / 417ms
-            // p95, so fixed rAF-counted waits can end before the flyout that paints the button is drawn.
+            // reuses the texture, and one SwiftShader egui frame in CI has measured 153ms average /
+            // 417ms p95, so fixed rAF-counted waits can end before the frame that paints the button.
+            // The label is rasterized even while the flyout clip hides it, so this only proves the
+            // category click was processed — `rw-blocks` snaps the category scroll on press, which
+            // puts the button at (145, 150) before any flyout click is hit-tested.
             await clearTextTelemetry(page);
             let flyoutReady = false;
             let categoryAttempts = 0;
