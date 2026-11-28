@@ -1278,7 +1278,7 @@ impl Editor {
         self.rebuild(ui.ctx(), state, theme, palette);
         self.draw(ui, outer, workspace, flyout, categories, state, rt, theme, palette);
         self.context_menu(ui, &response, workspace, flyout, state, rt, palette);
-        self.show_field(ui, workspace, flyout, state, rt, palette);
+        self.show_field(ui, outer, workspace, flyout, state, rt, palette);
         self.show_dialog(ui, state, rt, theme);
         for msg in self.pending_alerts.drain(..) {
             state.modals.alert(rw_core::Alert::warn(msg));
