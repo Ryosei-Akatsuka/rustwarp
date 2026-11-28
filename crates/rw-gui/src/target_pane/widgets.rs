@@ -358,9 +358,13 @@ pub fn buffered_input(
         && currently_focused
         && ui.input(|i| i.pointer.primary_pressed())
         && !ui.rect_contains_pointer(rect);
-    let tab_blur = !disabled
-        && currently_focused
-        && ui.input(|i| i.key_pressed(Key::Tab));
+    // scratch-gui components/forms/buffered-input-hoc.jsx:23-35,46-48.
+    // Enter submits and blurs. Tab and Shift+Tab submit the field giving up focus.
+    let (entered, tab_blur) = if !disabled && currently_focused {
+        ui.input(|i| (i.key_pressed(Key::Enter), i.key_pressed(Key::Tab)))
+    } else {
+        (false, false)
+    };
 
     let mut input = TextInput::singleline(&mut state.value, theme);
     if style.centered {
@@ -393,8 +397,6 @@ pub fn buffered_input(
         response.request_focus();
     }
 
-    let key_enter = ui.input(|i| i.key_pressed(Key::Enter));
-    let entered = !disabled && (response.has_focus() || response.lost_focus()) && key_enter;
     if (entered || clicked_outside) && response.has_focus() {
         response.surrender_focus();
     }
@@ -415,7 +417,7 @@ pub fn buffered_input(
         state.value = expected_display.to_owned();
         state.last_display = state.value.clone();
     }
-    state.was_focused = response.has_focus() && !entered && !clicked_outside && !tab_blur;
+    state.was_focused = response.has_focus();
     ui.data_mut(|d| d.insert_temp(id, state));
 
     InputEvents {
@@ -1345,21 +1347,44 @@ mod tests {
         type_neg.events.push(egui::Event::Text("-33".into()));
         run(type_neg, "0");
 
-        let mut shift_tab = egui::RawInput::default();
-        shift_tab.events.push(egui::Event::Key {
-            key: Key::Tab,
-            physical_key: None,
-            pressed: true,
-            repeat: false,
-            modifiers: egui::Modifiers::SHIFT,
-        });
-        let ev3 = run(shift_tab, "0");
-        let ev4 = run(egui::RawInput::default(), "0");
-        assert_eq!(
-            ev3.submitted.or(ev4.submitted).as_deref(),
-            Some("-33"),
-            "buffered_input must commit on Shift+Tab"
-        );
+        let submit = |key, modifiers| {
+            run(
+                egui::RawInput {
+                    modifiers,
+                    events: vec![egui::Event::Key {
+                        key,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers,
+                    }],
+                    ..Default::default()
+                },
+                "0",
+            )
+        };
+        for (key, modifiers) in [
+            (Key::Tab, egui::Modifiers::SHIFT),
+            (Key::Tab, egui::Modifiers::NONE),
+            (Key::Enter, egui::Modifiers::NONE),
+        ] {
+            assert_eq!(submit(key, modifiers).submitted.as_deref(), Some("-33"));
+            assert_eq!(run(egui::RawInput::default(), "0").submitted, None);
+            ctx.memory_mut(|mem| mem.request_focus(id));
+            run(
+                egui::RawInput {
+                    events: vec![egui::Event::Key {
+                        key: Key::Backspace,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    }, egui::Event::Text("-33".into())],
+                    ..Default::default()
+                },
+                "0",
+            );
+        }
     }
 
     #[test]
