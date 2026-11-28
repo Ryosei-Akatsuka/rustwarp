@@ -1,4 +1,5 @@
 import WavEncoder from 'wav-encoder';
+import {inlineSvgFonts} from '@turbowarp/scratch-svg-renderer';
 import {frameCostumeThumbnail, frameSoundData, frameSoundSamples} from './workspace-binary.js';
 
 // A timed-out VM encoder can still finish later. Keep its asset reference so
@@ -53,22 +54,33 @@ function canvasFor(width, height) {
     return canvas;
 }
 
-async function thumbnailPngBytes(costume) {
+async function thumbnailPngBytes(costume, customFonts) {
     const asset = costume.asset;
     if (!asset?.data) throw new Error('Missing costume thumbnail asset');
-    const cacheKey = costume.assetId ? `${costume.assetId}:${costume.dataFormat ?? ''}` : null;
+    const fmt = (costume.dataFormat || asset.dataFormat || '').toLowerCase();
+    const fontKey = fmt === 'svg' && customFonts ? Object.keys(customFonts).sort().join(',') : '';
+    const cacheKey = costume.assetId ? `${costume.assetId}:${costume.dataFormat ?? ''}:${fontKey}` : null;
     if (cacheKey && thumbnailCache.has(cacheKey)) {
         const hit = thumbnailCache.get(cacheKey);
         thumbnailCache.delete(cacheKey);
         thumbnailCache.set(cacheKey, hit);
         return hit;
     }
-    const fmt = (costume.dataFormat || asset.dataFormat || '').toLowerCase();
     const mime = fmt === 'svg' ? 'image/svg+xml' :
         fmt === 'jpg' || fmt === 'jpeg' ? 'image/jpeg' :
         fmt === 'gif' ? 'image/gif' :
         fmt === 'bmp' ? 'image/bmp' : 'image/png';
-    const blob = new Blob([asset.data], {type: mime});
+    let blobData = asset.data;
+    if (fmt === 'svg' && customFonts && Object.keys(customFonts).length > 0) {
+        try {
+            const svgText = typeof asset.decodeText === 'function' ?
+                asset.decodeText() : new TextDecoder().decode(asset.data);
+            blobData = inlineSvgFonts(svgText, customFonts);
+        } catch {
+            // Fall back to raw SVG bytes if font inlining fails.
+        }
+    }
+    const blob = new Blob([blobData], {type: mime});
 
     let source;
     let naturalWidth;
@@ -133,7 +145,7 @@ export async function emitCostumeThumbnail(vm, emitBinary, {target, index}) {
     const owner = getTarget(vm, target);
     const costume = getAsset(owner, 'costume', index);
     const asset = costume.asset;
-    const bytes = await thumbnailPngBytes(costume);
+    const bytes = await thumbnailPngBytes(costume, vm.renderer?.customFonts);
     if (vm.runtime.getTargetById(owner.id) !== owner ||
         owner.getCostumes()[index] !== costume || costume.asset !== asset) return;
     emitBinary(frameCostumeThumbnail(owner.id, index, bytes));

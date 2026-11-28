@@ -63,6 +63,10 @@ pub struct CostumeFont {
     pub name: String,
     pub family: String,
     pub data: Option<String>,
+    #[serde(default)]
+    pub system: bool,
+    #[serde(default)]
+    pub fallback: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -320,6 +324,8 @@ pub struct AppState {
     /// プロジェクト読込ごとに増加する世代（`thumbnails.rs` のキャッシュ全破棄トリガー）。
     pub thumbnail_project_gen: u64,
     pub next_thumbnail_gen: u64,
+    /// Project fonts managed by TurboWarp's fontManager (synced via `Event::CostumeFontsChanged`).
+    pub costume_fonts: Vec<CostumeFont>,
     /// モーダル・ライブラリ・ローダー・アラートの状態。描画は `rw_gui::modals`。
     /// 他のクレートは `state.modals.open(..)` などで開くだけでよい。
     pub modals: Modals,
@@ -360,6 +366,9 @@ impl AppState {
                         self.project_load_error = Some((*kind, more_url.clone()));
                     }
                 }
+            }
+            Event::CostumeFontsChanged { fonts } => {
+                self.costume_fonts.clone_from(fonts);
             }
             Event::ProjectChanged => self.project_changed = true,
             Event::ProjectSaved { .. } => {

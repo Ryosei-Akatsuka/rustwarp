@@ -1,10 +1,16 @@
 //! Font families shared by the editor, blocks, and costume tools.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, RwLock};
 
 use egui::{Context, FontData, FontDefinitions, FontFamily, FontId};
 
 use crate::typography::{BLOCK_FONT_STACK, GUI_FONT_STACK};
+
+/// Interned custom CSS font family identifier so [`Font`] stays `Copy`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CustomFontId(u32);
+
+static CUSTOM_FONT_FAMILIES: OnceLock<RwLock<Vec<&'static str>>> = OnceLock::new();
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Font {
@@ -13,6 +19,7 @@ pub enum Font {
     Blocks,
     Monospace,
     Costume(CostumeFont),
+    Custom(CustomFontId),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -36,12 +43,39 @@ impl Weight {
 }
 
 impl Font {
+    /// Intern a custom or CJK CSS font family name (capped at 256 unique names).
+    pub fn custom(family: &str) -> Self {
+        let store = CUSTOM_FONT_FAMILIES.get_or_init(|| RwLock::new(Vec::new()));
+        if let Ok(list) = store.read()
+            && let Some(idx) = list.iter().position(|&s| s == family)
+        {
+            return Self::Custom(CustomFontId(idx as u32));
+        }
+        if let Ok(mut list) = store.write() {
+            if let Some(idx) = list.iter().position(|&s| s == family) {
+                return Self::Custom(CustomFontId(idx as u32));
+            }
+            if list.len() < 256 {
+                let leaked: &'static str = Box::leak(family.to_owned().into_boxed_str());
+                let idx = list.len() as u32;
+                list.push(leaked);
+                return Self::Custom(CustomFontId(idx));
+            }
+        }
+        Self::Gui
+    }
+
     pub fn css_family(self) -> &'static str {
         match self {
             Self::Gui => GUI_FONT_STACK,
             Self::Blocks => BLOCK_FONT_STACK,
             Self::Monospace => "monospace",
             Self::Costume(font) => font.name(),
+            Self::Custom(id) => CUSTOM_FONT_FAMILIES
+                .get()
+                .and_then(|store| store.read().ok())
+                .and_then(|list| list.get(id.0 as usize).copied())
+                .unwrap_or(GUI_FONT_STACK),
         }
     }
 

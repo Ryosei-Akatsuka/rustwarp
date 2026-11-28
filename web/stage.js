@@ -22,6 +22,7 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
     let press;
     let drag;
     let eyedropper = false;
+    let paintEyedropper = false;
     const pressedKeys = new Map();
 
     function coordinates(event) {
@@ -130,6 +131,11 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
         if (!enabled) emit('stageEyedropperEnded');
     }
 
+    function setPaintEyedropper(enabled) {
+        paintEyedropper = Boolean(enabled);
+        if (paintEyedropper) finishPress(press?.point, true);
+    }
+
     document.addEventListener('pointerdown', event => {
         const point = coordinates(event);
         if (eyedropper) {
@@ -141,6 +147,7 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
             setEyedropper(false);
             return;
         }
+        if (paintEyedropper && inside(point)) return;
         if (press || event.target !== editorCanvas || !inside(point)) return;
         press = {point, id: event.pointerId, button: event.button};
         if (event.button === 0) {
@@ -293,6 +300,7 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
     return {
         resizeMonitors,
         setEyedropper,
+        setPaintEyedropper,
         sampleColor,
         updateMonitors(records) {
             monitorRecords = records;
