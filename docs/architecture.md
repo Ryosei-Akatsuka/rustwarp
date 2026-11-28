@@ -1,0 +1,87 @@
+# RustWarp Unified Web + Native Architecture
+
+RustWarp uses a **single shared Rust core** compiled for both `wasm32-unknown-unknown` (Web) and native desktop targets (macOS / Linux / Windows). Stage rendering (`crates/rw-stage-render`) and host/runtime coordination (future `crates/rw-host-core`) are never forked into separate Web vs. Native implementations.
+
+## High-Level Topology
+
+```
+┌─────────────────────────────────────────────────────────────────────────┐
+│                       Shared Rust Core (wasm32 + Native)                │
+│                                                                         │
+│  rw-app (egui 0.37 + wgpu 30)                                           │
+│    ├─ rw-gui / rw-blocks / rw-paint / rw-sound / rw-addons              │
+│    ├─ rw-stage-render  ──► borrows egui's wgpu::Device & wgpu::Queue    │
+│    │                       renders stage directly into wgpu::TextureView│
+│    │                       (single canvas / single swapchain; no HTML   │
+│    │                        stage <canvas> overlay once rolled out)     │
+│    └─ rw-host-core (planned) ──► unified bridge & project lifecycle     │
+└───────────────────────────────┬─────────────────────────────────────────┘
+                                │ thin platform traits (src/platform.rs)
+         ┌──────────────────────┴──────────────────────┐
+         ▼                                             ▼
+   Web (`wasm32-unknown-unknown`)               Native (macOS / Linux / Win)
+   - Browser JS engine + scratch-vm             - Embedded V8 (`rusty_v8`) + scratch-vm
+   - Zero native rasterizer deps in wasm        - `resvg` / `tiny-skia` / `rustybuzz`
+```
+
+## Platform Trait Boundary (Web vs. Native)
+
+Only the 6 platform-specific edges sit behind thin traits or adapter layers; all Scratch coordinate math, layer groups, transforms, graphic-effect WGSL shaders, pen SDFs, convex hull bounds, fencing, and touching/picking logic live once in `crates/rw-stage-render`.
+
+| Subsystem | Web (`wasm32-unknown-unknown`) | Native (Desktop) |
+| --- | --- | --- |
+| **VM** | Browser JS engine running TurboWarp `scratch-vm` | Embedded V8 (`rusty_v8`) running TurboWarp `scratch-vm` |
+| **SVG rasterizer** (`SvgRasterizer`) | Browser `<img>` + `OffscreenCanvas` / `createImageBitmap` → RGBA8 or `wgpu::Texture` | `resvg` + `tiny-skia` (`NativeSvgRasterizer`, gated behind `#[cfg(not(target_arch = "wasm32"))]`) |
+| **Text rasterizer** (`TextRasterizer`) | Browser Canvas2D text measurement & speech/think bubble rendering | `rustybuzz` + `tiny-skia` (Stage 3) |
+| **Image decoder** (`ImageDecoder`) | Browser `createImageBitmap` / `HTMLImageElement` | `image` / `libjpeg-turbo` |
+| **Audio** | Browser Web Audio API (`scratch-audio`) | `cpal` / native audio backend |
+| **Network / Storage / Files** | Browser `fetch`, IndexedDB, File System Access / `<input type="file">` | Native HTTP client, local filesystem, native file dialogs |
+
+### Why zero native rasterizers on `wasm32`
+
+`resvg` and `tiny-skia` are declared strictly under `[target.'cfg(not(target_arch = "wasm32"))'.dependencies]` in `crates/rw-stage-render/Cargo.toml`. On Web, the browser already ships hardware-accelerated SVG, font shaping, and image decoders, keeping the `.wasm` binary well below the 25 MiB static asset budget while sharing 100% of the stage renderer, WGSL shader, and collision engine.
+
+## JS ↔ Rust `scratch-render` Boundary API
+
+`scratch-vm` talks to `StageRenderer` through a `scratch-render`-compatible surface. To avoid thousands of tiny JS ↔ wasm or JS ↔ V8 FFI crossings every frame, high-frequency per-frame setters are queued into a **single batched call per frame**:
+
+### 1. Batched Per-Frame Command Queue (`StageRenderer::apply_batch`)
+
+All mutations that run inside the VM's `step()` loop cross the boundary once per frame as `&[DrawableCommand]`:
+
+- `UpdatePosition { drawable_id, position }`
+- `UpdateDirection { drawable_id, direction }`
+- `UpdateScale { drawable_id, scale }`
+- `UpdateDirectionScale { drawable_id, direction, scale }`
+- `UpdateEffect { drawable_id, effect, value }`
+- `ClearEffects { drawable_id }`
+- `UpdateVisible { drawable_id, visible }`
+- `UpdateSkinId { drawable_id, skin_id }`
+- `SetDrawableOrder { drawable_id, order, group, is_relative, min_in_group }`
+- `PenClear { pen_skin_id }`
+- `PenPoint { pen_skin_id, attrs, x, y }`
+- `PenLine { pen_skin_id, attrs, x0, y0, x1, y1 }`
+- `PenStamp { pen_skin_id, stamp_drawable_id }`
+
+### 2. Lifecycle & Skin Management
+
+- Stage configuration: `set_stage_size`, `set_stage_dimensions`, `set_background_color`, `set_use_high_quality_render`, `set_layer_group_ordering`.
+- Drawables: `create_drawable`, `destroy_drawable`, `get_drawable_order`, `mark_drawable_as_noninteractive`.
+- Skins: `create_bitmap_skin`, `update_bitmap_skin`, `create_pen_skin`, `create_svg_skin` (native), `create_svg_skin_with_rasterizer`, `create_svg_skin_from_rasterized` (Web `ImageBitmap` / RGBA8), `destroy_skin`, `get_skin_size`, `get_skin_rotation_center`, `mark_skin_as_private`.
+- GPU zero-copy hook: `GpuStageRenderer::register_external_texture` accepts externally populated `wgpu::Texture` handles (e.g. WebGPU `queue.copy_external_image_to_texture` from `ImageBitmap`).
+
+### 3. Synchronous Queries (Bounds, Fencing, Sensing, Picking)
+
+- Bounds & fencing: `get_bounds` / `get_tight_bounding_box`, `get_aabb`, `get_bounds_for_bubble`, `get_fenced_position_of_drawable`.
+- Sensing & hit-testing: `is_touching_drawables`, `is_touching_color` (exact 5-bit R / 5-bit G / 4-bit B tolerance `0xF8 / 0xF8 / 0xF0` and 6-bit mask `0xFC`), `drawable_touching`, `drawable_touching_point`, `pick`, `sample_stage_color`.
+
+### 4. Shared `wgpu` Frame Presentation
+
+`GpuStageRenderer::render_to_view` borrows egui's existing `&wgpu::Device` and `&wgpu::Queue` and encodes the stage pass directly into a target `&wgpu::TextureView` registered as an egui image. Both Web (WebGPU/WebGL2 via `wgpu`) and Native (Metal/Vulkan/DX12) render into a single compositor pass with no transparent HTML `<canvas>` cutout.
+
+## Web Rollout Strategy
+
+1. **Opt-in toggle (`?renderer=rust`)**: Wire `rw-stage-render` into the Web host behind `?renderer=rust` while keeping legacy `scratch-render` as the default fallback.
+2. **Benchmark & pixeldiff parity**: Run the reference TurboWarp pixeldiff suite and frame-time / `isTouchingColor` / pen stress benchmarks comparing `?renderer=rust` against `scratch-render` across light/dark themes, custom stage sizes, and zoom levels.
+3. **Flip default**: Once parity and performance match or beat `scratch-render`, switch the Web build default to `rw-stage-render` (retaining `?renderer=legacy` temporarily as an escape hatch).
+4. **Prune redundant JS**: Remove legacy `scratch-render` wiring and redundant stage-canvas overlay code from `web/*.js` so Web and Native share one renderer end-to-end.
