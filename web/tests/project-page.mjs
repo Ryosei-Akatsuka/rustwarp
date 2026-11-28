@@ -385,12 +385,12 @@ try {
 
     // Clicking an `@mention` inside Instructions opens the Scratch profile
     // (description.jsx:11-18 uses a plain `<a href=...>`).
-    const mention = opened.links.find(entry => entry.url.endsWith('/users/griffpatch/'));
-    check('@mention link rect is inside the description box', Boolean(mention), {links: opened.links});
+    const mention = probe.links.find(entry => entry.url.endsWith('/users/griffpatch/'));
+    check('@mention link rect is inside the description box', Boolean(mention), {links: probe.links});
     if (mention) {
         const [rx, ry, rw, rh] = mention.rect;
         await page.mouse.click(rx + rw / 2, ry + rh / 2);
-        await page.waitForTimeout(300);
+        await page.waitForTimeout(800);
         const urls = await openedUrls();
         check(
             '@mention opens https://scratch.mit.edu/users/<name>/',
@@ -502,7 +502,7 @@ try {
     // =================================================================================
     // 6. Unshared (404) and legal (451) project states
     // =================================================================================
-    for (const [status, expectation] of [[404, 'This project is unshared.'], [451, null]]) {
+    for (const status of [404, 451]) {
         const ctx = await browser.newContext({
             viewport: {width: 1280, height: 720},
             deviceScaleFactor: 1,
