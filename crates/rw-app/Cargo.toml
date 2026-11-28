@@ -57,4 +57,4 @@ nokhwa = { version = "0.10.11", default-features = false, features = ["input-nat
 js-sys.workspace = true
 wasm-bindgen.workspace = true
 wasm-bindgen-futures.workspace = true
-web-sys = { workspace = true, features = ["Window", "Document", "HtmlCanvasElement", "Location", "Event", "EventTarget"] }
+web-sys = { workspace = true, features = ["Window", "Document", "HtmlCanvasElement", "Location", "Event", "EventTarget", "Performance"] }

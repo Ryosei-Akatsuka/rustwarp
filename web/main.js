@@ -902,6 +902,10 @@ async function main() {
 
     let editorReady;
     if (profileStartup) {
+        window.__rustwarpPerfSpan = (name, start, end) => {
+            if (!(end > start)) return;
+            performance.measure(`rustwarp:${name}`, {start, end});
+        };
         window.__rustwarpStartupMark = name => {
             mark(name);
             if (name === 'wgpu-ready') measure('wgpu-init', 'wgpu-start', 'wgpu-ready');
@@ -949,17 +953,50 @@ async function main() {
     await start(canvas.id);
     mark('ui-start-return');
     measure('wasm-start', 'ui-start', 'ui-start-return');
-    mark('paint-fonts-start');
-    const paintFonts = window.rustwarpExternalAssets?.preloadPaintFonts?.(wasmAssetsApi);
-    await (projectReady || loadInitialProject());
-    if (profileStartup) {
-        await Promise.all([
-            editorReady,
-            Promise.resolve(paintFonts).then(() => {
+
+    // The seven built-in costume fonts are only used by the Costumes tab. Loading
+    // them at startup competes with the first egui frame for the main thread and
+    // the network. The tab asks for them through `rustwarpPaintVisible`, and an
+    // idle fallback guarantees they arrive even when nobody opens it. Pixel tests
+    // select the Costumes tab immediately, so they keep the eager schedule.
+    const eagerPaintFonts = startupParams.get('pixeltest') === '1';
+    let paintFonts = null;
+    const loadPaintFonts = () => {
+        if (!paintFonts) {
+            mark('paint-fonts-start');
+            paintFonts = Promise.resolve(
+                window.rustwarpExternalAssets?.preloadPaintFonts?.(wasmAssetsApi),
+            ).then(result => {
                 mark('paint-fonts-end');
                 measure('paint-font-preload', 'paint-fonts-start', 'paint-fonts-end');
-            }),
-        ]);
+                return result;
+            });
+        }
+        return paintFonts;
+    };
+    window.rustwarpPaintVisible = loadPaintFonts;
+    const schedulePaintFonts = () => {
+        // Stay off the startup measurement and the first frames even after the
+        // editor is usable. Idle work starts once the page has settled.
+        const idle = () => {
+            if (typeof requestIdleCallback === 'function') {
+                requestIdleCallback(() => loadPaintFonts(), {timeout: 2000});
+            } else {
+                setTimeout(loadPaintFonts, 0);
+            }
+        };
+        setTimeout(idle, 2500);
+    };
+    if (eagerPaintFonts) loadPaintFonts();
+
+    await (projectReady || loadInitialProject());
+    if (profileStartup) {
+        await editorReady;
+    } else {
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }
+    if (!eagerPaintFonts) schedulePaintFonts();
+    if (profileStartup) {
         console.table(performance.getEntriesByType('measure')
             .filter(entry => entry.name.startsWith('rustwarp:'))
             .map(({name, startTime, duration}) => ({
