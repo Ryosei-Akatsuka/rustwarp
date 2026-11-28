@@ -1497,9 +1497,9 @@ fn color_indicator(
     };
     let y = field_y(row, wide);
     let label_style = if !outline || wide {
-        TextStyle::gui(FONT_SIZE_LABEL).bold()
+        TextStyle::gui(FONT_SIZE_LABEL).line_height(12.0).bold()
     } else {
-        TextStyle::gui(FONT_SIZE_LABEL)
+        TextStyle::gui(FONT_SIZE_LABEL).line_height(12.0)
     };
     let label_w = text::measure(ui.ctx(), &title, label_style).x;
     let group_start = cur.x;
@@ -2604,7 +2604,13 @@ fn bold_label(ui: &Ui, center_left: Pos2, text: &str, theme: &Theme, size: f32) 
 
 /// Paint a fixed-tools / mode-tools title; the reference inherits the UA default black here.
 fn chrome_label(ui: &Ui, center_left: Pos2, text: &str, size: f32) -> f32 {
-    paint_label_color(ui, center_left, text, TextStyle::gui(size), CHROME_LABEL)
+    paint_label_color(
+        ui,
+        center_left,
+        text,
+        TextStyle::gui(size).line_height(12.0),
+        CHROME_LABEL,
+    )
 }
 
 fn chrome_bold_label(ui: &Ui, center_left: Pos2, text: &str, size: f32) -> f32 {
@@ -2612,7 +2618,7 @@ fn chrome_bold_label(ui: &Ui, center_left: Pos2, text: &str, size: f32) -> f32 {
         ui,
         center_left,
         text,
-        TextStyle::gui(size).bold(),
+        TextStyle::gui(size).line_height(12.0).bold(),
         CHROME_LABEL,
     )
 }
