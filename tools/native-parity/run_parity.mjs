@@ -141,6 +141,23 @@ async function captureFixturesInPage({ bytes, sizes, steps }) {
     }
     vm.greenFlag();
     for (let i = 0; i < steps; i++) vm.runtime._step();
+
+    // TextBubbleSkin measures through Canvas2D, so a CJK bubble rasterized before the fallback
+    // font resolves keeps the fallback metrics for the life of the skin: two runs of the same
+    // fixture measured 2.58 % and 1.35 % against RustWarp. Wait for the fonts and then force every
+    // bubble to re-wrap and re-render, so the captured frame is not racing font loading.
+    await document.fonts.ready;
+    for (const skin of Object.values(renderer._allSkins ?? {})) {
+        if (!skin || !('_textDirty' in skin)) continue;
+        skin.measurementProvider?.clearCache?.();
+        skin.textWrapper && (skin.textWrapper._cache = {});
+        skin._textDirty = true;
+        skin._textureDirty = true;
+    }
+    vm.runtime.requestRedraw?.();
+    renderer.dirty = true;
+    renderer.draw();
+
     const results = [];
     for (const { width, height } of sizes) {
         renderer.resize(width, height);
