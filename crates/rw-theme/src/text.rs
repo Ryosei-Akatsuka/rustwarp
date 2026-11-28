@@ -272,6 +272,9 @@ pub struct AtlasDraw<'a> {
     pub origin_x: f64,
     pub origin_y: f64,
     pub scale: f64,
+    /// Clip rectangle `[x, y, width, height]` in strip canvas pixels so tall/wide glyphs
+    /// (e.g. CJK, emoji, accented scripts) cannot paint outside their allocated atlas cell.
+    pub clip_rect: [f64; 4],
 }
 
 /// Rasterize a batch of white text runs onto a shared offscreen 2D canvas and return
