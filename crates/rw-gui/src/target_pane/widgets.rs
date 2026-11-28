@@ -1264,7 +1264,7 @@ mod tests {
         let id = egui::Id::unique("test_buffered_x");
         let rect = Rect::from_min_size(Pos2::new(100.0, 100.0), Vec2::new(48.0, 32.0));
 
-        let run = |input: egui::RawInput, display: &str| -> InputEvents {
+        let run = |id, input: egui::RawInput, display: &str| -> InputEvents {
             let mut ev = None;
             ctx.run_ui(input, |ui| {
                 ev = Some(buffered_input(
@@ -1291,7 +1291,7 @@ mod tests {
             pressed: true,
             modifiers: egui::Modifiers::NONE,
         });
-        run(focus_in, "0");
+        run(id, focus_in, "0");
         let mut up_in = egui::RawInput::default();
         up_in.events.push(egui::Event::PointerMoved(rect.center()));
         up_in.events.push(egui::Event::PointerButton {
@@ -1300,7 +1300,7 @@ mod tests {
             pressed: false,
             modifiers: egui::Modifiers::NONE,
         });
-        run(up_in, "0");
+        run(id, up_in, "0");
         let mut type_42 = egui::RawInput::default();
         type_42.events.push(egui::Event::Key {
             key: Key::Backspace,
@@ -1310,7 +1310,7 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         });
         type_42.events.push(egui::Event::Text("42".into()));
-        run(type_42, "0");
+        run(id, type_42, "0");
 
         // Click outside at (450, 300) without pressing Enter -> must submit "42".
         let outside = Pos2::new(450.0, 300.0);
@@ -1322,8 +1322,8 @@ mod tests {
             pressed: true,
             modifiers: egui::Modifiers::NONE,
         });
-        let ev1 = run(click_out, "0");
-        let ev2 = run(egui::RawInput::default(), "0");
+        let ev1 = run(id, click_out, "0");
+        let ev2 = run(id, egui::RawInput::default(), "0");
         assert_eq!(
             ev1.submitted.or(ev2.submitted).as_deref(),
             Some("42"),
@@ -1331,15 +1331,18 @@ mod tests {
         );
 
         // 2. Each keyboard submission flushes once. Tab's direction comes from the key event.
-        for (key, modifiers) in [
+        for (index, (key, modifiers)) in [
             (Key::Tab, egui::Modifiers::SHIFT),
             (Key::Tab, egui::Modifiers::NONE),
             (Key::Enter, egui::Modifiers::NONE),
-        ] {
-            ctx.memory_mut(|mem| mem.surrender_focus(id));
-            run(egui::RawInput::default(), "");
-            ctx.memory_mut(|mem| mem.request_focus(id));
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let field = id.with(index);
+            ctx.memory_mut(|mem| mem.request_focus(field));
             run(
+                field,
                 egui::RawInput {
                     events: vec![egui::Event::Text("-33".into())],
                     ..Default::default()
@@ -1347,6 +1350,7 @@ mod tests {
                 "",
             );
             let submitted = run(
+                field,
                 egui::RawInput {
                     events: vec![egui::Event::Key {
                         key,
@@ -1360,7 +1364,7 @@ mod tests {
                 "",
             );
             assert_eq!(submitted.submitted.as_deref(), Some("-33"), "{key:?} {modifiers:?}");
-            assert_eq!(run(egui::RawInput::default(), "-33").submitted, None);
+            assert_eq!(run(field, egui::RawInput::default(), "-33").submitted, None);
         }
     }
 
