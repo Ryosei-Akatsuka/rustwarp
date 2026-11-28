@@ -138,8 +138,8 @@ export function installFastSvgSkin(renderer) {
     let bgCursor = 0;
     let bgGen = 0;
     let prioritizingRun = false;
-    const IDLE_MAX_IN_FLIGHT = 32;
-    const IDLE_BATCH_SIZE = 20;
+    const IDLE_MAX_IN_FLIGHT = 64;
+    const IDLE_BATCH_SIZE = 32;
     const RUN_MAX_SKINS = 64;
     const RUN_WAVE_SIZE = 16;
     const RUN_FAST_RASTER_MAX_SKINS = 320;
