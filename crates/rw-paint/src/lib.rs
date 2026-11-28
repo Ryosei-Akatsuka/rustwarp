@@ -11,6 +11,7 @@ mod toolbar;
 mod vector;
 
 pub use editor::Editor;
+pub use fonts::{install_paint_font, paint_font_bytes};
 
 use kurbo::Rect;
 
