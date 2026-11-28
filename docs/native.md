@@ -10,11 +10,15 @@ The `rustwarp` desktop binary runs TurboWarp's `scratch-vm` in an embedded V8 is
 | 2. Stage renderer | Paints the live stage at the editor's stage rectangle, including the pen layer, bitmap and SVG costumes, and say/think bubbles. Native and Web pixel parity still needs verification. |
 | 3A. Audio | Scratch sound blocks and Music use the same native mixer and open the default OS output via CPAL. With no usable device, the mixer advances silently on the wall clock so scripts waiting for sounds can finish. |
 | 3B. Host | Open and Save As use native file pickers. Smart Save overwrites the associated local file after a successful open or save. Restore points are automatic, persistent and stored in the OS application-data directory. |
-| 4. Extensions | Pen, Music and Makey Makey run locally. Video Sensing, Translate and Text to Speech load with the fallback behaviors below. |
+| 4. Extensions | Pen, Music and Makey Makey run locally. Video Sensing uses the system camera. Translate and Text to Speech use the same HTTPS endpoints as the pinned TurboWarp VM. |
 | 5. Releases | [Native Release](../.github/workflows/native-release.yml) builds and packages macOS arm64, Linux x86_64 and Windows x86_64. Version tags publish archives and SHA-256 checksums. |
-| 6. Desktop editor | Green flag, Stop, stage keyboard and pointer input, and stage monitor controls use the embedded VM. The costume and sound editors write edited assets back to the project. Sound editor preview uses the native mixer. |
+| 6. Desktop editor | Green flag, Stop, stage keyboard and pointer input, and stage monitor controls use the embedded VM. The costume and sound editors write edited assets back to the project. The sound editor records, trims and previews microphone input, then adds the selection as a new WAV sound. |
 
-Video Sensing reports `-1` and its motion hat stays inactive without a camera provider. Translate returns the original text and Text to Speech completes without audio. The editor reports each unavailable provider once per session when its block is used. Custom extensions and hardware extensions outside the six listed above are unavailable.
+The default `native-camera` feature uses nokhwa because it provides the same capture interface over AVFoundation, Media Foundation and V4L2, with decoding for camera pixel formats and MJPEG. Video Sensing analyzes 480×360 frames, mirrors the preview in `on` mode, and uses the stage's transparency setting. Turning video off closes capture. Without permission or a usable camera, the reporter returns `-1` and the motion hat stays inactive.
+
+Translate sends block text to `trampoline.turbowarp.org/translate/translate` and caches the last successful text and language pair. Text to Speech sends the voice locale, gender and text to `synthesis-service.scratch.mit.edu/synth`, then plays the decoded response in the native mixer. Both HTTPS requests use the upstream ten-second timeout. If a request fails, Translate returns its input and Text to Speech completes silently. Custom extensions and other hardware extensions are unavailable on desktop.
+
+Loudness and the recorder share the default CPAL input stream. The reporter returns `-1` until the microphone is available. The recorder shows an error when the OS denies access or cannot open an input. CI uses fake devices and HTTP responses. Live permission prompts, hardware capture and the public endpoints still need desktop verification.
 
 ## Run and verify
 
@@ -23,7 +27,7 @@ Use the repository's Rust toolchain. On Debian or Ubuntu, install the developmen
 ```sh
 sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev \
   libxrandr-dev libxi-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev \
-  libvulkan-dev libgl1-mesa-dev libgtk-3-dev libasound2-dev pkg-config
+  libvulkan-dev libgl1-mesa-dev libgtk-3-dev libasound2-dev libclang-dev pkg-config
 ```
 
 ```sh
@@ -48,9 +52,9 @@ gzip -9 -c crates/rw-native-runtime/js/scratch-vm.bundle.js \
 
 ## Restore points, remote projects and cloud variables
 
-Restore points are stored under `eframe::storage_dir("RustWarp")` (Linux `~/.local/share/rustwarp` or
-`$XDG_DATA_HOME/rustwarp`, macOS `~/Library/Application Support/RustWarp`, Windows
-`%APPDATA%\RustWarp\data`), in a `restore-points/` subdirectory:
+Restore points are stored under the OS application-data directory that eframe uses (Linux
+`~/.local/share/rustwarp` or `$XDG_DATA_HOME/rustwarp`, macOS `~/Library/Application Support/RustWarp`,
+Windows `%APPDATA%\RustWarp\data`), in a `restore-points/` subdirectory:
 
 ```
 restore-points/metadata.json
@@ -91,10 +95,11 @@ anonymized to `player`, and the choice is persisted in `settings.json`. `tw.togg
 
 ## Remaining native checklist
 
-- [ ] Add desktop providers for camera frames, translation and speech synthesis, and microphone input for the loudness reporter.
+- [x] Add desktop providers for camera frames, translation and speech synthesis, and microphone input for the loudness reporter.
 - [x] Move and resize monitors, set scalar readout modes and slider ranges from the context menu, change variables with sliders, and scroll and edit list items.
 - [x] Save edited bitmap and SVG costumes and edited sound PCM to the project. Preview selected or edited sounds through the native mixer.
-- [ ] Add sound recording, asset imports and library actions, monitor list import and export, and sprite dragging.
+- [x] Record, trim, audition and add sounds to the project.
+- [ ] Add asset imports and library actions, monitor list import and export, and sprite dragging.
 - [ ] Validate the GPU stage and bubble typography against TurboWarp across stage sizes, themes and locales. Bubble fonts depend on the fonts available on the system.
 - [x] Add persistent and automatic restore points, remote project loading and cloud variables.
   - Restore points use TurboWarp's 5 minute default (configurable, 0 disables), automatic-only retention (24 total, 12 per project title, four per hourly subgroup) and manual points that are never deleted automatically. Metadata, `.sb3` archives and PNG thumbnails live in the OS application-data directory; List, Load, Delete, Delete All, Export and thumbnails work in the existing dialog.

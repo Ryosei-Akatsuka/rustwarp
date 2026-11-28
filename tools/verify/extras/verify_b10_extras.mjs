@@ -13,6 +13,7 @@ import {
     PNG,
     chromium,
     getChromiumLaunchOptions,
+    scanSmallSpriteInfoRow,
 } from '../helpers.mjs';
 
 const DEFAULT_OUT = join(DEFAULT_OUT_DIR, 'b10-extras/report.json');
@@ -682,22 +683,11 @@ async function check2_SpriteInfoLayoutsAndSequentialEdits(baseUrl, browser) {
             await page.waitForTimeout(300);
             const smallPng = await capturePng(page, 'c2_small_stage_240px');
             const stageBoxSmall = await page.locator('#stage').boundingBox();
-            const smallScanLeft = Math.round((stageBoxSmall?.x ?? 1031) + 4);
             const smallScanTop = Math.round((stageBoxSmall?.y ?? 93) + (stageBoxSmall?.height ?? 180) + 4);
             const cardSmall = findWhiteCardVerticalBounds(smallPng, Math.round((stageBoxSmall?.x ?? 1031) + 9), smallScanTop);
 
-            // In Small Stage (240px), Row 2 must show ONLY x and y inputs — NO Show/Hide red/pink toggle buttons and NO ShowDirection text bleed!
-            const smallCardWidth = Math.round((stageBoxSmall?.width ?? 240) - 72 - 8); // ~160px
-            const smallRow2AccentPx = scanRegion(
-                smallPng,
-                {x: smallScanLeft, y: (cardSmall.top ?? 282) + 48, w: smallCardWidth - 8, h: 42},
-                (r, g, b) => r > 180 && g < 110 && b < 110
-            ).matches;
-            const smallRow2OverlapDarkPx = scanRegion(
-                smallPng,
-                {x: smallScanLeft + 36, y: (cardSmall.top ?? 282) + 56, w: 34, h: 20},
-                (r, g, b) => r < 165 && g < 155 && b < 165 && Math.abs(r - b) < 40
-            ).matches;
+            const {row2AccentPx: smallRow2AccentPx, row2OverlapPx: smallRow2OverlapDarkPx} =
+                await scanSmallSpriteInfoRow(page, smallPng, stageBoxSmall, cardSmall.top);
 
             const isSmallWidth240 = Boolean(stageBoxSmall && Math.abs(stageBoxSmall.width - 240) <= 4);
             // White card interior height (excluding 1px bottom border): 97px card => 96px white (pre-B10 101px => 100px white)
@@ -1627,17 +1617,22 @@ async function check5_LibrariesAndBackpackParity(baseUrl, browser) {
                 : (bpLeft + bpWidth - 40);
             const clickCardY = 676;
 
+            // The trigger is a SpriteSelectorItem (scratch-gui components/backpack/backpack.jsx:114-130).
+            // Capture its hovered state so the diff isolates the menu from the tile hover treatment.
+            await page.mouse.move(clickCardX, clickCardY);
+            await waitFrames(page, 6);
+            const hoveredCardPng = await capturePng(page);
             await page.mouse.click(clickCardX, clickCardY, {button: 'right'});
             await waitFrames(page, 8);
             await page.waitForTimeout(250);
             const ctxMenuOpenPng = await capturePng(page, 'c5_backpack_ctx_menu_open');
 
-            // Detect context menu popup bbox by diffing bpOpenPng vs ctxMenuOpenPng across full viewport
+            // Detect the popup in the difference from the hovered card.
             const menuDiff = scanRegion(
                 ctxMenuOpenPng,
                 {x: Math.max(0, clickCardX - 260), y: Math.max(0, clickCardY - 160), w: Math.min(1280, 420), h: 200},
                 (r, g, b, _a, x, y) => {
-                    const [r0, g0, b0] = getPixel(bpOpenPng, x, y);
+                    const [r0, g0, b0] = getPixel(hoveredCardPng, x, y);
                     return Math.abs(r - r0) + Math.abs(g - g0) + Math.abs(b - b0) > 15;
                 }
             );
@@ -1648,7 +1643,18 @@ async function check5_LibrariesAndBackpackParity(baseUrl, browser) {
             let menuHeight = menuDiff.bbox?.h ?? 0;
             if (menuDiff.bbox && menuDiff.bbox.w >= 40 && menuDiff.bbox.h >= 30) {
                 const hoverX = Math.round(menuDiff.bbox.x + menuDiff.bbox.w / 2);
-                const hoverY = Math.round(menuDiff.bbox.y + menuDiff.bbox.h * 0.72);
+                // context-menu.css:5-14,20-22. Anchor to the second item below the top
+                // shadow and padding, since the diff can also include the trigger's hover outline.
+                const rowHeight = await page.evaluate(() => {
+                    const span = document.createElement('span');
+                    span.style.cssText = 'position:absolute;visibility:hidden;font:13.6px "Helvetica Neue", Helvetica, Arial, sans-serif';
+                    span.textContent = 'delete';
+                    document.body.append(span);
+                    const height = span.getBoundingClientRect().height;
+                    span.remove();
+                    return height + 16;
+                });
+                const hoverY = Math.round(menuDiff.bbox.y + 6 + 1 + 5 + rowHeight * 1.5);
                 await page.mouse.move(hoverX, hoverY);
                 await waitFrames(page, 6);
                 await page.waitForTimeout(150);

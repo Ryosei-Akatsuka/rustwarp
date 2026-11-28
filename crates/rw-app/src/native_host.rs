@@ -30,6 +30,7 @@ use rw_stage_render::GpuStageRenderer;
 use serde_json::{Value, json};
 
 use crate::native_cloud::{self, CloudEvent, CloudSession};
+use crate::native_media::DesktopMedia;
 use crate::native_monitors::StageMonitors;
 use crate::native_projects::{self, RemoteProject, RemoteProjectEndpoints, RemoteProjectError,
     RemoteProjectMetadata};
@@ -91,6 +92,7 @@ pub struct SmokeReport {
 /// and the native window shell (via [`DesktopRuntimeHandle`]).
 pub struct DesktopRuntimeState {
     vm: NativeRuntime,
+    media: DesktopMedia,
     security: SecurityPolicy,
     restore: RestoreRepository,
     settings: NativeSettings,
@@ -160,6 +162,7 @@ impl DesktopRuntimeState {
         } else {
             NativeRuntime::new_headless(44_100)?
         };
+        let media = DesktopMedia::install(&mut vm, interactive_dialogs);
         let mut pending_events = Vec::new();
         if interactive_dialogs && !vm.audio_engine().is_hardware_active() {
             pending_events.push(Event::Error {
@@ -218,6 +221,7 @@ impl DesktopRuntimeState {
 
         Ok(Self {
             vm,
+            media,
             security,
             restore,
             settings,
@@ -283,6 +287,7 @@ impl DesktopRuntimeState {
             );
         }
 
+        self.media.reset(&mut self.vm);
         self.vm
             .load_project_sync(bytes)
             .map_err(|err| err.to_string())?;
@@ -943,6 +948,10 @@ impl DesktopRuntimeState {
         }
 
         let args: Value = serde_json::from_str(args_json).unwrap_or(Value::Null);
+        let media_args = if args.is_array() { &args[0] } else { &args };
+        if self.media.command(&mut self.vm, &mut self.pending_events, method, media_args) {
+            return;
+        }
         match method {
             "step" => {
                 if let Err(err) = self.step_frame() {
@@ -1222,6 +1231,7 @@ impl DesktopRuntimeState {
                 other => out.push(other),
             }
         }
+        self.media.poll(&self.vm, &mut out);
         if cloud_state_changed {
             self.sync_cloud();
             out.append(&mut self.pending_events);

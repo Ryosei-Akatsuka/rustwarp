@@ -604,9 +604,10 @@ impl Backpack {
                                         format!("rename:{}", item.id),
                                     ));
                                 }
+                                // scratch-gui components/context-menu/context-menu.jsx:28-32.
                                 items.push(ContextMenuItem::local_dangerous(
                                     t("gui.spriteSelectorItem.contextMenuDelete", "delete"),
-                                    item.kind != Kind::Sprite,
+                                    true,
                                     format!("delete:{}", item.id),
                                 ));
                                 widgets::open_context_menu(ui, menu_id, pos, items);
