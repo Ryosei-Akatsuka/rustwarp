@@ -366,6 +366,7 @@ impl Default for AppState {
             costume_thumbnail_gen: std::collections::HashMap::new(),
             thumbnail_project_gen: 0,
             next_thumbnail_gen: 0,
+            select_last_sound_on_next_update: false,
             modals: Modals::default(),
             project_load_error: None,
         }
