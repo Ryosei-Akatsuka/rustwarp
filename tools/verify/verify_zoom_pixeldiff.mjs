@@ -1,0 +1,1996 @@
+#!/usr/bin/env node
+// Multi-Zoom (min, 0.675, 1, 2, max) x Dark/Light x en/ja Reference TurboWarp
+// Pixeldiff Verification Suite for RustWarp.
+//
+// Usage:
+//   node tools/verify/verify_zoom_pixeldiff.mjs [options]
+//
+// Options:
+//   --build=<dir>         RustWarp web/dist dir (env: RUSTWARP_BUILD_DIR, default: web/dist)
+//   --ref=<dir>           Reference TurboWarp build dir (env: TURBOWARP_BUILD_DIR,
+//                         default: tools/pixeldiff/out/scratch-gui/build)
+//   --out=<json>          Output JSON report path
+//                         (default: tools/verify/out/zoom-pixeldiff/report.json)
+//   --md=<path>           Output Markdown summary path (default: <dirname(out)>/summary.md)
+//   --shots=<dir>         Output directory for ref.png, rw.png, diff.png, side-by-side.png
+//                         (default: <dirname(out)>/shots)
+//   --filter=<substring>  Run only cases whose id or zoom matches <substring>
+//   --dpr=<number>        Device pixel ratio (default: 1; e.g. --dpr=2 for HiDPI)
+//   --zoom-method=<mode>  auto | api | wheel | buttons (default: auto)
+//   --no-shots            Skip saving PNG images
+//   --no-ref              Run RustWarp-only checks without Reference TurboWarp
+//   --self-test           Run fast offline sanity check of fixture/diff/markdown helpers
+//   --help, -h            Print this help message
+
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { dirname, join, relative, resolve } from 'node:path';
+import { parseArgs } from 'node:util';
+import { withStaticSite } from '../pixeldiff/static-site.mjs';
+import {
+    DEFAULT_BUILD_DIR,
+    DEFAULT_OUT_DIR,
+    DEFAULT_REF_BUILD_DIR,
+    PNG,
+    VIEWPORT,
+    attachPageDiagnostics,
+    chromium,
+    getChromiumLaunchOptions,
+    waitForEditorReady,
+    waitForFrames,
+} from './helpers.mjs';
+
+// ---------------------------------------------------------------------------
+// Matrix & Layout Constants (cited from TurboWarp reference + RustWarp layout)
+// ---------------------------------------------------------------------------
+
+// Zoom range from scratch-blocks core/options.js & crates/rw-blocks/src/lib.rs:57-60
+// (min_zoom = 0.3, start_zoom = BLOCKS_DEFAULT_SCALE = 0.675, max_zoom = 3.0, zoom_step = 1.2)
+const START_ZOOM = 0.675;
+const ZOOM_STEP = 1.2;
+const ZOOM_LEVELS = [
+    { id: 'min', scale: 0.3, label: 'min (0.3)' },
+    { id: 'default', scale: 0.675, label: 'default (0.675)' },
+    { id: '1.0', scale: 1.0, label: '1.0' },
+    { id: '2.0', scale: 2.0, label: '2.0' },
+    { id: 'max', scale: 3.0, label: 'max (3.0)' },
+];
+
+const THEMES = [
+    {
+        id: 'light',
+        label: 'Light',
+        storage: { gui: 'light', blocks: 'three', accent: 'red' },
+        colorScheme: 'light',
+    },
+    {
+        id: 'dark',
+        label: 'Dark',
+        storage: { gui: 'dark', blocks: 'dark', accent: 'red' },
+        colorScheme: 'dark',
+    },
+];
+
+const LOCALES = [
+    { id: 'en', label: 'en' },
+    { id: 'ja', label: 'ja' },
+];
+
+// Default-enabled TurboWarp addons disabled during pixeldiff so addon chrome
+// never adds noise (mirrors tools/pixeldiff/capture-reference.mjs:12-19).
+const ENABLED_BY_DEFAULT_ADDONS = [
+    'bitmap-copy', 'block-cherry-picking', 'block-switching', 'block-duplicate', 'color-picker',
+    'drag-drop', 'editor-searchable-dropdowns', 'editor-comment-previews', 'editor-devtools',
+    'find-bar', 'folders', 'jump-to-def', 'middle-click-popup', 'move-to-top-bottom', 'pause',
+    'mute-project', 'paint-skew', 'onion-skinning', 'pick-colors-from-stage', 'rename-broadcasts',
+    'reorder-custom-inputs',
+];
+const DISABLED_ADDONS = Object.fromEntries(
+    ENABLED_BY_DEFAULT_ADDONS.map(id => [id, { enabled: false }])
+);
+
+// Canonical 1280x720 CSS-pixel rects verified against:
+// - tools/pixeldiff/reference/editor-code/layout.json (blocklySvg=[1,93,781,593], blocklyFlyout=[61,93,250,593])
+// - crates/rw-app/src/lib.rs:7-17 (tab_panel=[0,92,782,594])
+// - crates/rw-blocks/src/toolbox.rs:18-19 (CATEGORY_WIDTH=60, FLYOUT_WIDTH=250)
+// - crates/rw-blocks/src/lib.rs:964-1018 (outer.translate(1,1) -> workspace=[311,93..782,686])
+const REGIONS_CSS = {
+    full: { x: 0, y: 0, w: VIEWPORT.width, h: VIEWPORT.height },
+    flyout: { x: 61, y: 93, w: 250, h: 593 },
+    workspace: { x: 311, y: 93, w: 470, h: 593 },
+    // Excludes bottom-right zoom controls ([724..760, 540..664]) & scrollbars ([770..781]/[675..686])
+    workspaceContent: { x: 311, y: 93, w: 410, h: 576 },
+};
+
+// Zoom button centers in RustWarp (crates/rw-blocks/src/input.rs:1208-1217):
+// workspace.right_bottom() = (783, 687); min = right_bottom - (59, 147 - 44*i); size = 36x36.
+const RW_ZOOM_BUTTONS_CSS = {
+    in: { x: 742, y: 558 },
+    out: { x: 742, y: 602 },
+    reset: { x: 742, y: 646 },
+};
+
+// Pivot inside workspace (strictly past flyout.max.x = 311 and rect.min.y = 93)
+// so ctrlKey+wheel pinch zoom stays inside `workspace.contains(pointer)` (input.rs:172).
+const RW_ZOOM_PIVOT_CSS = { x: 312, y: 94 };
+
+// eframe 0.37 web wheel-to-zoom constant (eframe-0.37.0/src/web/events.rs:843):
+// zoom_factor = exp(0.01 * (-event.deltaY)) when ctrlKey === true.
+const EFRAME_PINCH_SENSITIVITY = 0.01;
+
+// Wait past RustWarp's 120ms text-atlas zoom debounce window (crates/rw-blocks/src/render.rs:78-90)
+// so crisp rasterized text at the target zoom is presented before capture.
+const RW_ATLAS_SETTLE_MS = 320;
+
+const PANIC_RE =
+    /panicked at|RuntimeError: unreachable|memory access out of bounds|call stack size exceeded|allocation failed|out of memory|RangeError: Maximum call stack/i;
+
+// CSS animation/cursor freeze (mirrors tools/pixeldiff/common.mjs:58-66)
+const FREEZE_STYLE = `
+    *, *::before, *::after {
+        animation-play-state: paused !important;
+        transition: none !important;
+        caret-color: transparent !important;
+        cursor: none !important;
+        scroll-behavior: auto !important;
+    }
+`;
+
+// Regression thresholds (informative P0 sanity gates)
+const DIFF_CHANNEL_THRESHOLD = 16; // > 16/255 per channel (matches tools/pixeldiff/diff.mjs:47)
+const MAX_ZOOM_SWEEP_FRAME_MS = 2500; // Software SwiftShader hang guard
+
+// ---------------------------------------------------------------------------
+// CLI Argument Parsing
+// ---------------------------------------------------------------------------
+
+function printUsage() {
+    console.log(`Usage: node tools/verify/verify_zoom_pixeldiff.mjs [options]
+
+Multi-Zoom (min=0.3, 0.675, 1.0, 2.0, max=3.0) x Dark/Light x en/ja Reference TurboWarp
+Pixeldiff Verification Suite for RustWarp.
+
+Options:
+  --build=<dir>         RustWarp web/dist dir (env: RUSTWARP_BUILD_DIR, default: web/dist)
+  --ref=<dir>           Reference TurboWarp build dir (env: TURBOWARP_BUILD_DIR,
+                        default: tools/pixeldiff/out/scratch-gui/build)
+  --out=<json>          Output JSON report path
+                        (default: tools/verify/out/zoom-pixeldiff/report.json)
+  --md=<path>           Output Markdown summary path (default: <dirname(out)>/summary.md)
+  --shots=<dir>         Directory for ref.png, rw.png, diff.png, side-by-side.png
+                        (default: <dirname(out)>/shots)
+  --filter=<substring>  Only run cases matching <substring> (e.g. dark_ja, zmax, 0.3)
+  --dpr=<number>        Device pixel ratio (default: 1; e.g. --dpr=2 for HiDPI)
+  --zoom-method=<mode>  auto | api | wheel | buttons (default: auto)
+  --no-shots            Skip saving PNG files (alias: --no-screenshots)
+  --no-ref              Run RustWarp-only checks even if Reference build exists
+  --self-test           Validate synthetic SB3 fixture, diff math, and report formatting offline
+  --help, -h            Show this help message`);
+}
+
+function parseCli(argv) {
+    const { values } = parseArgs({
+        args: argv.slice(2),
+        options: {
+            build: { type: 'string', default: DEFAULT_BUILD_DIR },
+            'build-dir': { type: 'string' },
+            ref: { type: 'string', default: DEFAULT_REF_BUILD_DIR },
+            'ref-build-dir': { type: 'string' },
+            out: { type: 'string', default: '' },
+            md: { type: 'string', default: '' },
+            shots: { type: 'string', default: '' },
+            filter: { type: 'string', default: '' },
+            dpr: { type: 'string', default: '1' },
+            'zoom-method': { type: 'string', default: 'auto' },
+            'no-shots': { type: 'boolean', default: false },
+            'no-screenshots': { type: 'boolean', default: false },
+            'no-ref': { type: 'boolean', default: false },
+            'self-test': { type: 'boolean', default: false },
+            help: { type: 'boolean', short: 'h', default: false },
+        },
+        strict: true,
+    });
+
+    const buildDir = resolve(values['build-dir'] || values.build);
+    const refDir = resolve(values['ref-build-dir'] || values.ref);
+    const outPath = values.out
+        ? resolve(values.out)
+        : join(DEFAULT_OUT_DIR, 'zoom-pixeldiff/report.json');
+    const mdPath = values.md
+        ? resolve(values.md)
+        : join(dirname(outPath), 'summary.md');
+    const shotsDir = values.shots
+        ? resolve(values.shots)
+        : join(dirname(outPath), 'shots');
+    const dpr = Number(values.dpr);
+    if (!Number.isFinite(dpr) || dpr <= 0 || dpr > 4) {
+        throw new Error(`Invalid --dpr value: ${values.dpr} (expected number in (0, 4])`);
+    }
+    const zoomMethod = values['zoom-method'];
+    if (!['auto', 'api', 'wheel', 'buttons'].includes(zoomMethod)) {
+        throw new Error(`Invalid --zoom-method value: ${zoomMethod} (expected auto|api|wheel|buttons)`);
+    }
+
+    return {
+        help: values.help,
+        selfTest: values['self-test'],
+        buildDir,
+        refDir,
+        outPath,
+        mdPath,
+        shotsDir,
+        saveShots: !(values['no-shots'] || values['no-screenshots']),
+        noRef: values['no-ref'],
+        filter: values.filter.trim().toLowerCase(),
+        dpr,
+        zoomMethod,
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Deterministic In-Memory ZIP (STORE) + Synthetic Representative .sb3 Fixture
+// ---------------------------------------------------------------------------
+
+const CRC32_TABLE = (() => {
+    const table = new Uint32Array(256);
+    for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        table[i] = c >>> 0;
+    }
+    return table;
+})();
+
+function crc32(buf) {
+    let c = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) c = CRC32_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+}
+
+function buildZipStore(entries) {
+    const locals = [];
+    const centrals = [];
+    let offset = 0;
+    for (const { name, data } of entries) {
+        const nameBuf = Buffer.from(name, 'utf8');
+        const dataBuf = Buffer.isBuffer(data) ? data : Buffer.from(data, 'utf8');
+        const crc = crc32(dataBuf);
+
+        const local = Buffer.alloc(30 + nameBuf.length);
+        local.writeUInt32LE(0x04034b50, 0);
+        local.writeUInt16LE(20, 4);
+        local.writeUInt16LE(0, 6);
+        local.writeUInt16LE(0, 8); // STORE
+        local.writeUInt16LE(0, 10);
+        local.writeUInt16LE(0, 12);
+        local.writeUInt32LE(crc, 14);
+        local.writeUInt32LE(dataBuf.length, 18);
+        local.writeUInt32LE(dataBuf.length, 22);
+        local.writeUInt16LE(nameBuf.length, 26);
+        local.writeUInt16LE(0, 28);
+        nameBuf.copy(local, 30);
+
+        const central = Buffer.alloc(46 + nameBuf.length);
+        central.writeUInt32LE(0x02014b50, 0);
+        central.writeUInt16LE(20, 4);
+        central.writeUInt16LE(20, 6);
+        central.writeUInt16LE(0, 8);
+        central.writeUInt16LE(0, 10);
+        central.writeUInt16LE(0, 12);
+        central.writeUInt16LE(0, 14);
+        central.writeUInt32LE(crc, 16);
+        central.writeUInt32LE(dataBuf.length, 20);
+        central.writeUInt32LE(dataBuf.length, 24);
+        central.writeUInt16LE(nameBuf.length, 28);
+        central.writeUInt16LE(0, 30);
+        central.writeUInt16LE(0, 32);
+        central.writeUInt16LE(0, 34);
+        central.writeUInt16LE(0, 36);
+        central.writeUInt32LE(0, 38);
+        central.writeUInt32LE(offset, 42);
+        nameBuf.copy(central, 46);
+
+        locals.push(local, dataBuf);
+        centrals.push(central);
+        offset += local.length + dataBuf.length;
+    }
+    const centralBuf = Buffer.concat(centrals);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(0, 4);
+    eocd.writeUInt16LE(0, 6);
+    eocd.writeUInt16LE(entries.length, 8);
+    eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(centralBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    eocd.writeUInt16LE(0, 20);
+    return Buffer.concat([...locals, centralBuf, eocd]);
+}
+
+function md5Hex(buf) {
+    return createHash('md5').update(buf).digest('hex');
+}
+
+function makeSvgCostume(name, svgText, rotationCenterX, rotationCenterY) {
+    const data = Buffer.from(svgText, 'utf8');
+    const assetId = md5Hex(data);
+    return {
+        meta: {
+            name,
+            dataFormat: 'svg',
+            assetId,
+            md5ext: `${assetId}.svg`,
+            rotationCenterX,
+            rotationCenterY,
+        },
+        entry: { name: `${assetId}.svg`, data },
+    };
+}
+
+// Synthetic workspace fixture covering ALL block/field types from the P0 report:
+//   - Hat block: event_whenflagclicked
+//   - Number inputs: motion_movesteps (125.5), motion_gotoxy (-120, 48), operator_random (1, 999)
+//   - String input with long EN+JA label: looks_say ("Hello TurboWarp こんにちは世界！Zoom Parity 12345")
+//   - Dropdown menus: motion_goto (_random_), sensing_touchingobject (_mouse_), sensing_of (backdrop # of _stage_)
+//   - Boolean & operator reporters: operator_and, operator_lt, operator_random, sensing_touchingobject, sensing_of
+//   - C-block: control_if_else
+//   - Custom block definition + prototype + argument reporters + call:
+//     procedures_definition, procedures_prototype, argument_reporter_string_number,
+//     argument_reporter_boolean, procedures_call
+//
+// Script 1 is anchored at (60, 60) and Script 2 at (60, 500) so:
+//   - zoom = 0.3 / 0.675 / 1.0 show both scripts cleanly in the workspace viewport
+//   - zoom = 2.0 / 3.0 frame the hat, number pill, long EN/JA string pill, and dropdown right in view
+const SCRIPT1_ORIGIN = { x: 60, y: 60 };
+const SCRIPT2_ORIGIN = { x: 60, y: 500 };
+
+function buildRepresentativeSb3() {
+    const backdrop = makeSvgCostume(
+        'backdrop1',
+        '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360"><rect width="480" height="360" fill="#ffffff"/></svg>',
+        240,
+        180
+    );
+    const spriteCostume = makeSvgCostume(
+        'costume1',
+        '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="60" viewBox="0 0 60 60"><rect x="4" y="4" width="52" height="52" rx="10" fill="#4c97ff" stroke="#3373cc" stroke-width="4"/></svg>',
+        30,
+        30
+    );
+
+    const proccode = 'calculate distance %s when active %b 日本語テストラベル';
+    const argumentIds = JSON.stringify(['arg_num', 'arg_bool']);
+    const argumentNames = JSON.stringify(['speed 速度', 'enabled 有効']);
+    const argumentDefaults = JSON.stringify(['10', 'false']);
+
+    const blocks = {
+        // ---- Script 1: Hat + Number + Long EN/JA String + Dropdown + C-Block + Operators + Custom Call ----
+        b_hat: {
+            opcode: 'event_whenflagclicked',
+            next: 'b_move',
+            parent: null,
+            inputs: {},
+            fields: {},
+            shadow: false,
+            topLevel: true,
+            x: SCRIPT1_ORIGIN.x,
+            y: SCRIPT1_ORIGIN.y,
+        },
+        b_move: {
+            opcode: 'motion_movesteps',
+            next: 'b_say',
+            parent: 'b_hat',
+            inputs: {
+                STEPS: [1, [4, '125.5']],
+            },
+            fields: {},
+            shadow: false,
+            topLevel: false,
+        },
+        b_say: {
+            opcode: 'looks_say',
+            next: 'b_goto',
+            parent: 'b_move',
+            inputs: {
+                MESSAGE: [1, [10, 'Hello TurboWarp こんにちは世界！Zoom Parity 12345']],
+            },
+            fields: {},
+            shadow: false,
+            topLevel: false,
+        },
+        b_goto: {
+            opcode: 'motion_goto',
+            next: 'b_ifelse',
+            parent: 'b_say',
+            inputs: {
+                TO: [1, 'b_goto_menu'],
+            },
+            fields: {},
+            shadow: false,
+            topLevel: false,
+        },
+        b_goto_menu: {
+            opcode: 'motion_goto_menu',
+            next: null,
+            parent: 'b_goto',
+            inputs: {},
+            fields: {
+                TO: ['_random_', null],
+            },
+            shadow: true,
+            topLevel: false,
+        },
+        b_ifelse: {
+            opcode: 'control_if_else',
+            next: null,
+            parent: 'b_goto',
+            inputs: {
+                CONDITION: [2, 'b_op_and'],
+                SUBSTACK: [2, 'b_gotoxy'],
+                SUBSTACK2: [2, 'b_proc_call'],
+            },
+            fields: {},
+            shadow: false,
+            topLevel: false,
+        },
+        b_op_and: {
+            opcode: 'operator_and',
+            next: null,
+            parent: 'b_ifelse',
+            inputs: {
+                OPERAND1: [2, 'b_op_lt'],
+                OPERAND2: [2, 'b_touching'],
+            },
+            fields: {},
+            shadow: false,
+            topLevel: false,
+        },
+        b_op_lt: {
+            opcode: 'operator_lt',
+            next: null,
+            parent: 'b_op_and',
+            inputs: {
+                OPERAND1: [3, 'b_sensing_of', [10, '']],
+                OPERAND2: [3, 'b_op_rand', [10, '50']],
+            },
+            fields: {},
+            shadow: false,
+            topLevel: false,
+        },
+        b_sensing_of: {
+            opcode: 'sensing_of',
+            next: null,
+            parent: 'b_op_lt',
+            inputs: {
+                OBJECT: [1, 'b_sensing_of_menu'],
+            },
+            fields: {
+                PROPERTY: ['backdrop #', null],
+            },
+            shadow: false,
+            topLevel: false,
+        },
+        b_sensing_of_menu: {
+            opcode: 'sensing_of_object_menu',
+            next: null,
+            parent: 'b_sensing_of',
+            inputs: {},
+            fields: {
+                OBJECT: ['_stage_', null],
+            },
+            shadow: true,
+            topLevel: false,
+        },
+        b_op_rand: {
+            opcode: 'operator_random',
+            next: null,
+            parent: 'b_op_lt',
+            inputs: {
+                FROM: [1, [4, '1']],
+                TO: [1, [4, '999']],
+            },
+            fields: {},
+            shadow: false,
+            topLevel: false,
+        },
+        b_touching: {
+            opcode: 'sensing_touchingobject',
+            next: null,
+            parent: 'b_op_and',
+            inputs: {
+                TOUCHINGOBJECTMENU: [1, 'b_touching_menu'],
+            },
+            fields: {},
+            shadow: false,
+            topLevel: false,
+        },
+        b_touching_menu: {
+            opcode: 'sensing_touchingobjectmenu',
+            next: null,
+            parent: 'b_touching',
+            inputs: {},
+            fields: {
+                TOUCHINGOBJECTMENU: ['_mouse_', null],
+            },
+            shadow: true,
+            topLevel: false,
+        },
+        b_gotoxy: {
+            opcode: 'motion_gotoxy',
+            next: null,
+            parent: 'b_ifelse',
+            inputs: {
+                X: [1, [4, '-120']],
+                Y: [1, [4, '48']],
+            },
+            fields: {},
+            shadow: false,
+            topLevel: false,
+        },
+        b_proc_call: {
+            opcode: 'procedures_call',
+            next: null,
+            parent: 'b_ifelse',
+            inputs: {
+                arg_num: [1, [10, '42']],
+                arg_bool: [2, 'b_call_touching'],
+            },
+            fields: {},
+            shadow: false,
+            topLevel: false,
+            mutation: {
+                tagName: 'mutation',
+                children: [],
+                proccode,
+                argumentids: argumentIds,
+                warp: 'false',
+            },
+        },
+        b_call_touching: {
+            opcode: 'sensing_touchingobject',
+            next: null,
+            parent: 'b_proc_call',
+            inputs: {
+                TOUCHINGOBJECTMENU: [1, 'b_call_touching_menu'],
+            },
+            fields: {},
+            shadow: false,
+            topLevel: false,
+        },
+        b_call_touching_menu: {
+            opcode: 'sensing_touchingobjectmenu',
+            next: null,
+            parent: 'b_call_touching',
+            inputs: {},
+            fields: {
+                TOUCHINGOBJECTMENU: ['_edge_', null],
+            },
+            shadow: true,
+            topLevel: false,
+        },
+
+        // ---- Script 2: Custom Procedure Definition + Prototype + String/Number & Boolean Argument Reporters ----
+        b_proc_def: {
+            opcode: 'procedures_definition',
+            next: 'b_proc_body_move',
+            parent: null,
+            inputs: {
+                custom_block: [1, 'b_proc_proto'],
+            },
+            fields: {},
+            shadow: false,
+            topLevel: true,
+            x: SCRIPT2_ORIGIN.x,
+            y: SCRIPT2_ORIGIN.y,
+        },
+        b_proc_proto: {
+            opcode: 'procedures_prototype',
+            next: null,
+            parent: 'b_proc_def',
+            inputs: {
+                arg_num: [1, 'b_proto_arg_num'],
+                arg_bool: [1, 'b_proto_arg_bool'],
+            },
+            fields: {},
+            shadow: true,
+            topLevel: false,
+            mutation: {
+                tagName: 'mutation',
+                children: [],
+                proccode,
+                argumentids: argumentIds,
+                argumentnames: argumentNames,
+                argumentdefaults: argumentDefaults,
+                warp: 'false',
+            },
+        },
+        b_proto_arg_num: {
+            opcode: 'argument_reporter_string_number',
+            next: null,
+            parent: 'b_proc_proto',
+            inputs: {},
+            fields: {
+                VALUE: ['speed 速度', null],
+            },
+            shadow: true,
+            topLevel: false,
+        },
+        b_proto_arg_bool: {
+            opcode: 'argument_reporter_boolean',
+            next: null,
+            parent: 'b_proc_proto',
+            inputs: {},
+            fields: {
+                VALUE: ['enabled 有効', null],
+            },
+            shadow: true,
+            topLevel: false,
+        },
+        b_proc_body_move: {
+            opcode: 'motion_movesteps',
+            next: 'b_proc_body_if',
+            parent: 'b_proc_def',
+            inputs: {
+                STEPS: [3, 'b_body_arg_num', [4, '10']],
+            },
+            fields: {},
+            shadow: false,
+            topLevel: false,
+        },
+        b_body_arg_num: {
+            opcode: 'argument_reporter_string_number',
+            next: null,
+            parent: 'b_proc_body_move',
+            inputs: {},
+            fields: {
+                VALUE: ['speed 速度', null],
+            },
+            shadow: false,
+            topLevel: false,
+        },
+        b_proc_body_if: {
+            opcode: 'control_if',
+            next: null,
+            parent: 'b_proc_body_move',
+            inputs: {
+                CONDITION: [2, 'b_body_arg_bool'],
+            },
+            fields: {},
+            shadow: false,
+            topLevel: false,
+        },
+        b_body_arg_bool: {
+            opcode: 'argument_reporter_boolean',
+            next: null,
+            parent: 'b_proc_body_if',
+            inputs: {},
+            fields: {
+                VALUE: ['enabled 有効', null],
+            },
+            shadow: false,
+            topLevel: false,
+        },
+    };
+
+    const projectJson = {
+        targets: [
+            {
+                isStage: true,
+                name: 'Stage',
+                variables: {
+                    var_score: ['score スコア計算カウンター', 0],
+                },
+                lists: {},
+                broadcasts: {},
+                blocks: {},
+                comments: {},
+                currentCostume: 0,
+                costumes: [backdrop.meta],
+                sounds: [],
+                volume: 100,
+                layerOrder: 0,
+                tempo: 60,
+                videoTransparency: 50,
+                videoState: 'on',
+                textToSpeechLanguage: null,
+            },
+            {
+                isStage: false,
+                name: 'Sprite1',
+                variables: {},
+                lists: {},
+                broadcasts: {},
+                blocks,
+                comments: {},
+                currentCostume: 0,
+                costumes: [spriteCostume.meta],
+                sounds: [],
+                volume: 100,
+                layerOrder: 1,
+                visible: true,
+                x: 0,
+                y: 0,
+                size: 100,
+                direction: 90,
+                draggable: false,
+                rotationStyle: 'all around',
+            },
+        ],
+        monitors: [],
+        extensions: [],
+        meta: {
+            semver: '3.0.0',
+            vm: '0.2.0',
+            agent: 'rustwarp-zoom-pixeldiff',
+        },
+    };
+
+    const entries = [
+        { name: 'project.json', data: Buffer.from(JSON.stringify(projectJson), 'utf8') },
+        backdrop.entry,
+        spriteCostume.entry,
+    ];
+    return {
+        projectJson,
+        buffer: buildZipStore(entries),
+        blockCount: Object.keys(blocks).length,
+    };
+}
+
+// ---------------------------------------------------------------------------
+// PNG Pixeldiff, Cropping, Side-by-Side Composite, and P0 Defect Analyzers
+// ---------------------------------------------------------------------------
+
+function scaleRect(rect, dpr) {
+    return {
+        x: Math.round(rect.x * dpr),
+        y: Math.round(rect.y * dpr),
+        w: Math.round(rect.w * dpr),
+        h: Math.round(rect.h * dpr),
+    };
+}
+
+function clampRect(rect, width, height) {
+    const x0 = Math.max(0, Math.min(width, Math.floor(rect.x)));
+    const y0 = Math.max(0, Math.min(height, Math.floor(rect.y)));
+    const x1 = Math.max(x0, Math.min(width, Math.ceil(rect.x + rect.w)));
+    const y1 = Math.max(y0, Math.min(height, Math.ceil(rect.y + rect.h)));
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+function compareRegion(refPng, rwPng, rect, channelThreshold = DIFF_CHANNEL_THRESHOLD) {
+    const w = Math.min(refPng.width, rwPng.width);
+    const h = Math.min(refPng.height, rwPng.height);
+    const r = clampRect(rect, w, h);
+    let comparedPx = 0;
+    let mismatchedPx = 0;
+    let diffAbove16Px = 0;
+    let sumAbsDiff = 0;
+    let sumSqDiff = 0;
+
+    for (let y = r.y; y < r.y + r.h; y++) {
+        for (let x = r.x; x < r.x + r.w; x++) {
+            const iRef = (y * refPng.width + x) * 4;
+            const iRw = (y * rwPng.width + x) * 4;
+            const dr = Math.abs(refPng.data[iRef] - rwPng.data[iRw]);
+            const dg = Math.abs(refPng.data[iRef + 1] - rwPng.data[iRw + 1]);
+            const db = Math.abs(refPng.data[iRef + 2] - rwPng.data[iRw + 2]);
+            const da = Math.abs(refPng.data[iRef + 3] - rwPng.data[iRw + 3]);
+
+            comparedPx++;
+            sumAbsDiff += dr + dg + db;
+            sumSqDiff += dr * dr + dg * dg + db * db;
+
+            const maxCh = Math.max(dr, dg, db, da);
+            if (maxCh > 0) mismatchedPx++;
+            if (maxCh > channelThreshold) diffAbove16Px++;
+        }
+    }
+
+    const totalChannels = comparedPx * 3;
+    return {
+        rect: r,
+        comparedPx,
+        mismatchedPx,
+        diffAbove16Px,
+        mismatchedPct: comparedPx ? Number(((mismatchedPx * 100) / comparedPx).toFixed(4)) : 0,
+        diffAbove16Pct: comparedPx ? Number(((diffAbove16Px * 100) / comparedPx).toFixed(4)) : 0,
+        mae: totalChannels ? Number((sumAbsDiff / totalChannels).toFixed(4)) : 0,
+        rmse: totalChannels ? Number(Math.sqrt(sumSqDiff / totalChannels).toFixed(4)) : 0,
+    };
+}
+
+function buildDiffHeatmap(refPng, rwPng, channelThreshold = DIFF_CHANNEL_THRESHOLD) {
+    const width = Math.min(refPng.width, rwPng.width);
+    const height = Math.min(refPng.height, rwPng.height);
+    const out = new PNG({ width, height });
+
+    for (let y = 0; y < height; y++) {
+        for (let x = 0; x < width; x++) {
+            const iRef = (y * refPng.width + x) * 4;
+            const iRw = (y * rwPng.width + x) * 4;
+            const iOut = (y * width + x) * 4;
+
+            const dr = Math.abs(refPng.data[iRef] - rwPng.data[iRw]);
+            const dg = Math.abs(refPng.data[iRef + 1] - rwPng.data[iRw + 1]);
+            const db = Math.abs(refPng.data[iRef + 2] - rwPng.data[iRw + 2]);
+            const da = Math.abs(refPng.data[iRef + 3] - rwPng.data[iRw + 3]);
+            const maxCh = Math.max(dr, dg, db, da);
+
+            out.data[iOut + 3] = 255;
+            if (maxCh > channelThreshold) {
+                // High-contrast red for >16/255 diff (matches tools/pixeldiff/diff.mjs)
+                out.data[iOut] = 255;
+                out.data[iOut + 1] = 20;
+                out.data[iOut + 2] = 50;
+            } else if (maxCh > 0) {
+                // Soft amber for subtle 1..16 anti-aliasing diff
+                out.data[iOut] = 235;
+                out.data[iOut + 1] = 175;
+                out.data[iOut + 2] = 60;
+            } else {
+                const gray = Math.round(48 + (refPng.data[iRef] + refPng.data[iRef + 1] + refPng.data[iRef + 2]) / 5);
+                out.data[iOut] = gray;
+                out.data[iOut + 1] = gray;
+                out.data[iOut + 2] = gray;
+            }
+        }
+    }
+    return out;
+}
+
+function cropPng(src, rect) {
+    const r = clampRect(rect, src.width, src.height);
+    const out = new PNG({ width: r.w, height: r.h });
+    for (let y = 0; y < r.h; y++) {
+        const srcRowStart = ((r.y + y) * src.width + r.x) * 4;
+        const dstRowStart = (y * r.w) * 4;
+        src.data.copy(out.data, dstRowStart, srcRowStart, srcRowStart + r.w * 4);
+    }
+    return out;
+}
+
+function buildSideBySide(refPng, rwPng, diffPng, cropRect) {
+    const refCrop = cropPng(refPng, cropRect);
+    const rwCrop = cropPng(rwPng, cropRect);
+    const diffCrop = cropPng(diffPng, cropRect);
+    const divider = 2;
+    const panelW = refCrop.width;
+    const panelH = refCrop.height;
+    const totalW = panelW * 3 + divider * 2;
+    const out = new PNG({ width: totalW, height: panelH });
+
+    // Fill dividers with neutral mid-gray
+    for (let i = 0; i < out.data.length; i += 4) {
+        out.data[i] = 120;
+        out.data[i + 1] = 120;
+        out.data[i + 2] = 120;
+        out.data[i + 3] = 255;
+    }
+
+    const blit = (panel, xOffset) => {
+        for (let y = 0; y < panelH; y++) {
+            const srcStart = y * panelW * 4;
+            const dstStart = (y * totalW + xOffset) * 4;
+            panel.data.copy(out.data, dstStart, srcStart, srcStart + panelW * 4);
+        }
+    };
+    blit(refCrop, 0);
+    blit(rwCrop, panelW + divider);
+    blit(diffCrop, (panelW + divider) * 2);
+    return out;
+}
+
+function rgbSaturation(r, g, b) {
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    return max === 0 ? 0 : (max - min) / max;
+}
+
+function luminance(r, g, b) {
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+function sampleMedianBackgroundRgb(png, rect) {
+    const r = clampRect(rect, png.width, png.height);
+    const samplesR = [];
+    const samplesG = [];
+    const samplesB = [];
+    const stepX = Math.max(1, Math.floor(r.w / 24));
+    const stepY = Math.max(1, Math.floor(r.h / 24));
+    for (let y = r.y; y < r.y + r.h; y += stepY) {
+        for (let x = r.x; x < r.x + r.w; x += stepX) {
+            const i = (y * png.width + x) * 4;
+            samplesR.push(png.data[i]);
+            samplesG.push(png.data[i + 1]);
+            samplesB.push(png.data[i + 2]);
+        }
+    }
+    const med = arr => {
+        if (!arr.length) return 249;
+        const s = arr.slice().sort((a, b) => a - b);
+        return s[Math.floor(s.length / 2)];
+    };
+    return [med(samplesR), med(samplesG), med(samplesB)];
+}
+
+// Analyze P0 Defects 1 & 2: Text Atlas Bleed / Clipping at High Zoom (2.0, 3.0)
+// Measures:
+//   (a) Pill interior text ink density vs Reference (detects missing/clipped text or black-box bleed)
+//   (b) Empty background margin contamination above the script (y < SCRIPT1_ORIGIN.y) vs Reference
+//       (detects atlas UV bleed spilling outside block bounds onto the workspace canvas)
+function analyzeHighZoomTextAtlas(refPng, rwPng, { scale, dpr, themeId, pan }) {
+    const wsRect = scaleRect(REGIONS_CSS.workspaceContent, dpr);
+    const isDark = themeId === 'dark';
+
+    // Expected top-left of Script 1 in device pixels:
+    const scriptX = Math.round((REGIONS_CSS.workspace.x + pan.x + SCRIPT1_ORIGIN.x * scale) * dpr);
+    const scriptY = Math.round((REGIONS_CSS.workspace.y + pan.y + SCRIPT1_ORIGIN.y * scale) * dpr);
+
+    // 1. Inspect the upper workspace margin above Script 1 (should only be background + faint grid dots).
+    const marginRect = clampRect(
+        {
+            x: wsRect.x + Math.round(8 * dpr),
+            y: wsRect.y + Math.round(4 * dpr),
+            w: Math.max(10, wsRect.w - Math.round(16 * dpr)),
+            h: Math.max(8, scriptY - wsRect.y - Math.round(12 * dpr)),
+        },
+        Math.min(refPng.width, rwPng.width),
+        Math.min(refPng.height, rwPng.height)
+    );
+    const refBg = sampleMedianBackgroundRgb(refPng, marginRect);
+    const rwBg = sampleMedianBackgroundRgb(rwPng, marginRect);
+
+    const countForeignPx = (png, rect, bg) => {
+        let foreign = 0;
+        let total = 0;
+        for (let y = rect.y; y < rect.y + rect.h; y++) {
+            for (let x = rect.x; x < rect.x + rect.w; x++) {
+                const i = (y * png.width + x) * 4;
+                const d =
+                    Math.abs(png.data[i] - bg[0]) +
+                    Math.abs(png.data[i + 1] - bg[1]) +
+                    Math.abs(png.data[i + 2] - bg[2]);
+                total++;
+                // Grid dots are very subtle (~20-45 total RGB delta); real text/atlas bleed is much stronger.
+                if (d > 85) foreign++;
+            }
+        }
+        return { foreign, total, ratio: total ? foreign / total : 0 };
+    };
+
+    const refMargin = countForeignPx(refPng, marginRect, refBg);
+    const rwMargin = countForeignPx(rwPng, marginRect, rwBg);
+    const marginBleedDelta = Number(((rwMargin.ratio - refMargin.ratio) * 100).toFixed(4));
+
+    // 2. Inspect block & input-pill region covering hat + move-steps pill + long EN/JA say pill.
+    const scriptRegion = clampRect(
+        {
+            x: scriptX,
+            y: scriptY,
+            w: Math.max(20, wsRect.x + wsRect.w - scriptX),
+            h: Math.max(20, wsRect.y + wsRect.h - scriptY),
+        },
+        Math.min(refPng.width, rwPng.width),
+        Math.min(refPng.height, rwPng.height)
+    );
+
+    // Count high-contrast text-ink pixels inside light pills (in light theme) or dark pills (in dark theme)
+    // and white/bright label text pixels on colored block bodies.
+    const measureInk = png => {
+        let pillBgPx = 0;
+        let pillInkPx = 0;
+        let brightLabelPx = 0;
+        let totalPx = 0;
+        for (let y = scriptRegion.y; y < scriptRegion.y + scriptRegion.h; y++) {
+            for (let x = scriptRegion.x; x < scriptRegion.x + scriptRegion.w; x++) {
+                const i = (y * png.width + x) * 4;
+                const r = png.data[i];
+                const g = png.data[i + 1];
+                const b = png.data[i + 2];
+                const lum = luminance(r, g, b);
+                const sat = rgbSaturation(r, g, b);
+                totalPx++;
+
+                if (!isDark) {
+                    // Light theme: white input pills have lum > 235 & low sat; pill text (#575E75) has low sat & mid-dark lum
+                    if (lum > 235 && sat < 0.08) pillBgPx++;
+                    else if (sat < 0.25 && lum >= 40 && lum <= 145) pillInkPx++;
+                    // White block labels on saturated blocks
+                    if (lum > 220 && sat < 0.15) brightLabelPx++;
+                } else {
+                    // Dark blocks theme: dark input pills (~#1e1e1e..#333) & bright light text (>180 lum)
+                    if (lum < 55 && sat < 0.18) pillBgPx++;
+                    if (lum > 180 && sat < 0.22) {
+                        pillInkPx++;
+                        brightLabelPx++;
+                    }
+                }
+            }
+        }
+        return {
+            totalPx,
+            pillBgRatio: totalPx ? Number(((pillBgPx * 100) / totalPx).toFixed(4)) : 0,
+            pillInkRatio: totalPx ? Number(((pillInkPx * 100) / totalPx).toFixed(4)) : 0,
+            brightLabelRatio: totalPx ? Number(((brightLabelPx * 100) / totalPx).toFixed(4)) : 0,
+        };
+    };
+
+    const refInk = measureInk(refPng);
+    const rwInk = measureInk(rwPng);
+    const inkParityRatio = refInk.pillInkRatio > 0.05
+        ? Number((rwInk.pillInkRatio / refInk.pillInkRatio).toFixed(3))
+        : 1.0;
+
+    // Pass criteria:
+    //   - No severe bleed onto empty margin above Script 1 (< 0.5% extra foreign pixels vs Reference)
+    //   - Text ink inside visible blocks/pills is neither missing/clipped (< 0.35x ref) nor solid-block flooded (> 2.5x ref)
+    const noMarginBleed = marginBleedDelta < 0.5;
+    const inkHealthy = inkParityRatio >= 0.35 && inkParityRatio <= 2.5 && rwInk.pillInkRatio > 0.05;
+    const pass = noMarginBleed && inkHealthy;
+
+    return {
+        check: 'high_zoom_text_atlas',
+        scale,
+        pass,
+        noMarginBleed,
+        inkHealthy,
+        marginBleedDeltaPct: marginBleedDelta,
+        inkParityRatio,
+        ref: { marginForeignPct: Number((refMargin.ratio * 100).toFixed(4)), ...refInk },
+        rw: { marginForeignPct: Number((rwMargin.ratio * 100).toFixed(4)), ...rwInk },
+    };
+}
+
+// Analyze P0 Defect 3: Stroke Scaling at Min Zoom (0.3)
+// At zoom = 0.3, SVG block outlines scale proportionally (0.3px) rather than inflating
+// into fat constant-screen-px dark lines that swallow the saturated block interior.
+function analyzeMinZoomStrokeScaling(refPng, rwPng, { scale, dpr, themeId, pan }) {
+    const wsRect = scaleRect(REGIONS_CSS.workspaceContent, dpr);
+    const isDark = themeId === 'dark';
+
+    // Tight bounding box around the two scripts at zoom = 0.3
+    const scriptBox = clampRect(
+        {
+            x: Math.round((REGIONS_CSS.workspace.x + pan.x + (SCRIPT1_ORIGIN.x - 10) * scale) * dpr),
+            y: Math.round((REGIONS_CSS.workspace.y + pan.y + (SCRIPT1_ORIGIN.y - 10) * scale) * dpr),
+            w: Math.round(700 * scale * dpr),
+            h: Math.round(760 * scale * dpr),
+        },
+        Math.min(refPng.width, rwPng.width),
+        Math.min(refPng.height, rwPng.height)
+    );
+
+    const bgRef = sampleMedianBackgroundRgb(refPng, wsRect);
+    const bgRw = sampleMedianBackgroundRgb(rwPng, wsRect);
+
+    const measureStrokeToFill = (png, bg) => {
+        let blockFillPx = 0;
+        let darkBorderPx = 0;
+        let nonBgPx = 0;
+        for (let y = scriptBox.y; y < scriptBox.y + scriptBox.h; y++) {
+            for (let x = scriptBox.x; x < scriptBox.x + scriptBox.w; x++) {
+                const i = (y * png.width + x) * 4;
+                const r = png.data[i];
+                const g = png.data[i + 1];
+                const b = png.data[i + 2];
+                const dBg = Math.abs(r - bg[0]) + Math.abs(g - bg[1]) + Math.abs(b - bg[2]);
+                if (dBg < 24) continue;
+                nonBgPx++;
+                const sat = rgbSaturation(r, g, b);
+                const lum = luminance(r, g, b);
+                if (!isDark) {
+                    // Light theme: saturated mid-to-bright fill vs darkened tertiary border
+                    if (sat >= 0.35 && lum >= 90) blockFillPx++;
+                    else if (lum < 90) darkBorderPx++;
+                } else {
+                    // Dark blocks theme: dark desaturated interior vs bright colored outline
+                    if (sat >= 0.35 && lum >= 70) darkBorderPx++; // colored outline in dark blocks
+                    else if (lum < 75 && sat < 0.35) blockFillPx++; // dark fill in dark blocks
+                }
+            }
+        }
+        return {
+            nonBgPx,
+            blockFillPx,
+            darkBorderPx,
+            borderToFillRatio: blockFillPx > 0 ? Number((darkBorderPx / blockFillPx).toFixed(4)) : null,
+        };
+    };
+
+    const refStats = measureStrokeToFill(refPng, bgRef);
+    const rwStats = measureStrokeToFill(rwPng, bgRw);
+    const nonBgRatio = refStats.nonBgPx > 0
+        ? Number((rwStats.nonBgPx / refStats.nonBgPx).toFixed(3))
+        : 1.0;
+
+    // For light mode, fat unscaled strokes dramatically increase darkBorderPx / blockFillPx.
+    // For dark blocks mode, fat unscaled colored outlines increase colored-stroke / dark-fill ratio.
+    const ratioDelta =
+        refStats.borderToFillRatio != null && rwStats.borderToFillRatio != null
+            ? Number((rwStats.borderToFillRatio - refStats.borderToFillRatio).toFixed(4))
+            : 0;
+    const relativeBorderRatio =
+        refStats.borderToFillRatio != null && refStats.borderToFillRatio > 0.02 && rwStats.borderToFillRatio != null
+            ? Number((rwStats.borderToFillRatio / refStats.borderToFillRatio).toFixed(3))
+            : 1.0;
+
+    const hasBlocksVisible = rwStats.nonBgPx > 50 && nonBgRatio >= 0.5 && nonBgRatio <= 1.8;
+    const strokeNotInflated = relativeBorderRatio <= 1.85 && ratioDelta <= 0.35;
+    const pass = hasBlocksVisible && strokeNotInflated;
+
+    return {
+        check: 'min_zoom_stroke_scaling',
+        scale,
+        pass,
+        hasBlocksVisible,
+        strokeNotInflated,
+        nonBgRatio,
+        relativeBorderRatio,
+        borderToFillDelta: ratioDelta,
+        ref: refStats,
+        rw: rwStats,
+    };
+}
+
+// ---------------------------------------------------------------------------
+// Browser Helpers (Reference TurboWarp & RustWarp)
+// ---------------------------------------------------------------------------
+
+async function createIsolatedContext(browser, { locale, theme, dpr, isRef }) {
+    const context = await browser.newContext({
+        viewport: VIEWPORT,
+        deviceScaleFactor: dpr,
+        locale,
+        timezoneId: 'UTC',
+        colorScheme: theme.colorScheme,
+        reducedMotion: 'reduce',
+        serviceWorkers: 'block',
+    });
+
+    await context.addInitScript(({ css, localeCode, themeObj, addonsObj, refMode }) => {
+        try {
+            localStorage.clear();
+            localStorage.setItem('tw:language', localeCode);
+            localStorage.setItem('tw:theme', JSON.stringify(themeObj));
+            localStorage.setItem('tw:addons', JSON.stringify(addonsObj));
+        } catch {
+            // ignore storage errors
+        }
+        const installStyle = () => {
+            const style = document.createElement('style');
+            style.textContent = css;
+            document.documentElement.append(style);
+        };
+        if (document.documentElement) installStyle();
+        else {
+            const obs = new MutationObserver(() => {
+                if (document.documentElement) {
+                    obs.disconnect();
+                    installStyle();
+                }
+            });
+            obs.observe(document, { childList: true });
+        }
+        if (refMode) {
+            window.__rwRefMode = true;
+        }
+    }, {
+        css: FREEZE_STYLE,
+        localeCode: locale,
+        themeObj: theme.storage,
+        addonsObj: DISABLED_ADDONS,
+        refMode: isRef,
+    });
+
+    return context;
+}
+
+async function waitForReferenceReady(page, timeout = 30000) {
+    await page.locator('[class*="stage_stage_"] canvas').waitFor({ timeout });
+    await page.locator('[class*="loader_background_"]').first().waitFor({ state: 'hidden', timeout }).catch(() => {});
+    await page.locator('.scratchCategoryMenuItem').first().waitFor({ timeout });
+    await page.waitForFunction(() => {
+        const el = document.querySelector('[class*="gui_page-wrapper_"]');
+        if (!el) return false;
+        const fk = Object.keys(el).find(k => k.startsWith('__reactInternalInstance$'));
+        if (!fk) return false;
+        let vm = null;
+        for (let f = el[fk]; f; f = f.return) {
+            const candidate = f.memoizedProps?.store?.getState?.().scratchGui?.vm;
+            if (candidate) {
+                vm = candidate;
+                break;
+            }
+        }
+        const ws = window.ScratchBlocks?.getMainWorkspace?.();
+        return Boolean(vm && vm.runtime?.targets?.length >= 2 && ws);
+    }, null, { timeout });
+    await waitForFrames(page, 6);
+    await page.waitForTimeout(250);
+}
+
+async function loadFixtureIntoReference(page, sb3Bytes) {
+    await page.evaluate(async bytes => {
+        const el = document.querySelector('[class*="gui_page-wrapper_"]');
+        const fk = Object.keys(el).find(k => k.startsWith('__reactInternalInstance$'));
+        let vm = null;
+        for (let f = el[fk]; f; f = f.return) {
+            const candidate = f.memoizedProps?.store?.getState?.().scratchGui?.vm;
+            if (candidate) {
+                vm = candidate;
+                break;
+            }
+        }
+        if (!vm) throw new Error('Could not locate TurboWarp Redux VM');
+        await vm.loadProject(Uint8Array.from(bytes));
+        const sprite = vm.runtime.targets.find(t => !t.isStage);
+        if (sprite) {
+            vm.setEditingTarget(sprite.id);
+            vm.emitWorkspaceUpdate();
+        }
+        vm.runtime.renderer?.draw?.();
+        await document.fonts.ready;
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    }, sb3Bytes);
+    await waitForFrames(page, 8);
+    await page.waitForTimeout(250);
+}
+
+async function loadFixtureIntoRustWarp(page, sb3Bytes) {
+    await page.evaluate(async bytes => {
+        if (!window.rustwarpHost || !window.vm) {
+            throw new Error('RustWarp host/VM not initialized');
+        }
+        await window.rustwarpHost.send(JSON.stringify({ type: 'loadProject', bytes }));
+        const sprite = window.vm.runtime.targets.find(t => !t.isStage);
+        if (sprite) {
+            window.vm.setEditingTarget(sprite.id);
+            window.vm.emitWorkspaceUpdate();
+        }
+        await document.fonts.ready;
+        await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+    }, sb3Bytes);
+    await waitForFrames(page, 8);
+    await page.waitForTimeout(350);
+}
+
+// Apply exact zoom + pan to Reference TurboWarp via Blockly WorkspaceSvg API.
+async function setReferenceZoom(page, targetScale, pan = { x: 0, y: 0 }, { buttonSteps = null } = {}) {
+    const result = await page.evaluate(({ scale, panX, panY, steps }) => {
+        const ws = window.ScratchBlocks?.getMainWorkspace?.();
+        if (!ws) throw new Error('ScratchBlocks main workspace not available');
+
+        if (steps != null) {
+            // Mirror button-click fallback mode exactly
+            ws.setScale(0.675);
+            ws.scrollCenter();
+            const dir = steps >= 0 ? 1 : -1;
+            for (let i = 0; i < Math.abs(steps); i++) {
+                ws.zoomCenter(dir);
+            }
+        } else {
+            ws.setScale(scale);
+            const m = ws.getMetrics();
+            if (ws.scrollbar) {
+                ws.scrollbar.set(-m.contentLeft - panX, -m.contentTop - panY);
+            }
+            // Enforce exact alignment if scrollbar clamping shifted scrollX/scrollY
+            if (Math.abs(ws.scrollX - panX) > 0.5 || Math.abs(ws.scrollY - panY) > 0.5) {
+                ws.scrollX = panX;
+                ws.scrollY = panY;
+                const tx = ws.scrollX + m.absoluteLeft;
+                const ty = ws.scrollY + m.absoluteTop;
+                ws.translate(tx, ty);
+                ws.grid_?.moveTo?.(tx, ty);
+            }
+        }
+        window.ScratchBlocks?.hideChaff?.(false);
+        return { scale: ws.scale, scrollX: ws.scrollX, scrollY: ws.scrollY };
+    }, { scale: targetScale, panX: pan.x, panY: pan.y, steps: buttonSteps });
+
+    await page.mouse.move(1279, 719);
+    await waitForFrames(page, 6);
+    await page.waitForTimeout(120);
+    return result;
+}
+
+// Compute exact zoom-button click count from START_ZOOM using ZOOM_STEP = 1.2
+function zoomButtonStepsFor(targetScale) {
+    if (Math.abs(targetScale - START_ZOOM) < 1e-4) return 0;
+    return Math.round(Math.log(targetScale / START_ZOOM) / Math.log(ZOOM_STEP));
+}
+
+// Apply zoom to RustWarp using:
+//   1. `window.rustwarpPixelTest?.setZoom` or `window.rustwarpTest?.setZoom` if available
+//   2. Exact eframe ctrlKey WheelEvent pinch-zoom at RW_ZOOM_PIVOT_CSS (hits exact float zoom in 1 event!)
+//   3. Fallback zoom control buttons (`--zoom-method=buttons`)
+async function setRustWarpZoom(
+    page,
+    targetScale,
+    currentZoom,
+    zoomMethod = 'auto',
+    { settleMs = RW_ATLAS_SETTLE_MS, parkCursor = true } = {}
+) {
+    // Strategy 1: Programmatic API hook if present
+    if (zoomMethod === 'auto' || zoomMethod === 'api') {
+        const apiApplied = await page.evaluate(async scale => {
+            const fn =
+                (typeof window.rustwarpPixelTest?.setZoom === 'function' && window.rustwarpPixelTest.setZoom) ||
+                (typeof window.rustwarpTest?.setZoom === 'function' && window.rustwarpTest.setZoom) ||
+                null;
+            if (!fn) return false;
+            await fn(scale, 0, 0);
+            return true;
+        }, targetScale);
+
+        if (apiApplied) {
+            if (parkCursor) await page.mouse.move(1279, 719);
+            if (settleMs > 0) await page.waitForTimeout(settleMs);
+            await waitForFrames(page, settleMs > 0 ? 6 : 2);
+            return {
+                method: 'api',
+                scale: targetScale,
+                pan: { x: 0, y: 0 },
+                buttonSteps: null,
+            };
+        }
+        if (zoomMethod === 'api') {
+            throw new Error('--zoom-method=api requested, but neither window.rustwarpPixelTest.setZoom nor window.rustwarpTest.setZoom exists');
+        }
+    }
+
+    // Strategy 2: Zoom button clicks fallback
+    if (zoomMethod === 'buttons') {
+        await page.mouse.click(RW_ZOOM_BUTTONS_CSS.reset.x, RW_ZOOM_BUTTONS_CSS.reset.y);
+        await waitForFrames(page, 3);
+        const steps = zoomButtonStepsFor(targetScale);
+        const btn = steps >= 0 ? RW_ZOOM_BUTTONS_CSS.in : RW_ZOOM_BUTTONS_CSS.out;
+        for (let i = 0; i < Math.abs(steps); i++) {
+            await page.mouse.click(btn.x, btn.y);
+            await waitForFrames(page, 2);
+        }
+        const effectiveScale = Math.max(0.3, Math.min(3.0, START_ZOOM * Math.pow(ZOOM_STEP, steps)));
+        if (parkCursor) await page.mouse.move(1279, 719);
+        if (settleMs > 0) await page.waitForTimeout(settleMs);
+        await waitForFrames(page, settleMs > 0 ? 6 : 2);
+        return {
+            method: 'buttons',
+            scale: effectiveScale,
+            pan: { x: 0, y: 0 },
+            buttonSteps: steps,
+        };
+    }
+
+    // Strategy 3 (default in auto when no JS setZoom hook exists):
+    // Exact eframe ctrlKey WheelEvent pinch zoom at RW_ZOOM_PIVOT_CSS (312, 94).
+    // Math invariant (crates/rw-blocks/src/lib.rs:1088-1091 & eframe/src/web/events.rs:843):
+    //   dx = pivot.x - workspace.min.x = 1, dy = pivot.y - workspace.min.y = 1
+    //   Starting from (z0=0.675, pan=(0,0)), world(pivot) = (1/0.675, 1/0.675) is invariant
+    //   under any sequence of zooms around `pivot`, so pan = (1 - z/0.675, 1 - z/0.675).
+    const ratio = targetScale / currentZoom;
+    if (Math.abs(ratio - 1.0) > 1e-6) {
+        await page.mouse.move(RW_ZOOM_PIVOT_CSS.x, RW_ZOOM_PIVOT_CSS.y);
+        await waitForFrames(page, 2);
+        const deltaY = -Math.log(ratio) / EFRAME_PINCH_SENSITIVITY;
+        await page.evaluate(({ x, y, dy }) => {
+            const canvas = document.getElementById('rustwarp-canvas');
+            if (!canvas) throw new Error('Missing #rustwarp-canvas');
+            const ev = new WheelEvent('wheel', {
+                bubbles: true,
+                cancelable: true,
+                clientX: x,
+                clientY: y,
+                deltaX: 0,
+                deltaY: dy,
+                deltaMode: WheelEvent.DOM_DELTA_PIXEL,
+                ctrlKey: true,
+            });
+            canvas.dispatchEvent(ev);
+        }, { x: RW_ZOOM_PIVOT_CSS.x, y: RW_ZOOM_PIVOT_CSS.y, dy: deltaY });
+    }
+
+    const offset = 1.0 - targetScale / START_ZOOM;
+    if (parkCursor) await page.mouse.move(1279, 719);
+    if (settleMs > 0) await page.waitForTimeout(settleMs);
+    await waitForFrames(page, settleMs > 0 ? 6 : 2);
+    return {
+        method: 'wheel',
+        scale: targetScale,
+        pan: { x: offset, y: offset },
+        buttonSteps: null,
+    };
+}
+
+// Dedicated P0 Defect 4 Check: Zoom transition performance sweep (0.675 -> 3.0 -> 0.3 -> 0.675)
+async function measureRustWarpZoomPerfSweep(page, currentZoom, zoomMethod) {
+    const waypoints = [0.675, 1.0, 1.5, 2.0, 3.0, 2.0, 1.0, 0.675, 0.45, 0.3, 0.675];
+    let z = currentZoom;
+
+    // Start rAF sampler inside the page while executing rapid interactive zoom transitions
+    const perfHandle = await page.evaluateHandle(() => {
+        const state = { active: true, times: [], start: performance.now() };
+        function tick(now) {
+            state.times.push(now);
+            if (state.active) requestAnimationFrame(tick);
+        }
+        requestAnimationFrame(tick);
+        return state;
+    });
+
+    const t0 = performance.now();
+    for (const next of waypoints) {
+        const applied = await setRustWarpZoom(page, next, z, zoomMethod, {
+            settleMs: 0,
+            parkCursor: false,
+        });
+        z = applied.scale;
+    }
+    await waitForFrames(page, 4);
+    const totalMs = Math.round(performance.now() - t0);
+    await page.mouse.move(1279, 719);
+
+    const metrics = await page.evaluate(state => {
+        state.active = false;
+        const times = state.times;
+        const deltas = [];
+        for (let i = 1; i < times.length; i++) deltas.push(times[i] - times[i - 1]);
+        deltas.sort((a, b) => a - b);
+        const avg = deltas.length ? deltas.reduce((s, v) => s + v, 0) / deltas.length : 0;
+        const p95 = deltas.length ? deltas[Math.min(deltas.length - 1, Math.floor(deltas.length * 0.95))] : 0;
+        const max = deltas.length ? deltas[deltas.length - 1] : 0;
+        const elapsedSec = times.length >= 2 ? (times[times.length - 1] - times[0]) / 1000 : 0;
+        return {
+            frames: deltas.length,
+            elapsedSec: Number(elapsedSec.toFixed(3)),
+            fps: elapsedSec > 0 ? Number((deltas.length / elapsedSec).toFixed(2)) : 0,
+            avgFrameMs: Number(avg.toFixed(2)),
+            p95FrameMs: Number(p95.toFixed(2)),
+            maxFrameMs: Number(max.toFixed(2)),
+        };
+    }, perfHandle);
+    await perfHandle.dispose();
+
+    const pass =
+        metrics.frames >= 5 &&
+        metrics.maxFrameMs < MAX_ZOOM_SWEEP_FRAME_MS &&
+        metrics.fps > 0;
+
+    return {
+        check: 'zoom_perf_sweep',
+        waypoints,
+        totalMs,
+        ...metrics,
+        finalZoom: z,
+        pass,
+    };
+}
+
+async function captureDevicePng(page, savePath = null) {
+    const buf = await page.screenshot({ type: 'png', scale: 'device', caret: 'hide' });
+    if (savePath) {
+        await mkdir(dirname(savePath), { recursive: true });
+        await writeFile(savePath, buf);
+    }
+    return PNG.sync.read(buf);
+}
+
+function attachStrictDiagnostics(page) {
+    const diag = attachPageDiagnostics(page);
+    diag.panics = [];
+    diag.crashed = false;
+    page.on('console', msg => {
+        if (msg.type() === 'error' && PANIC_RE.test(msg.text())) {
+            diag.panics.push({ kind: 'console.error', text: msg.text() });
+        }
+    });
+    page.on('pageerror', err => {
+        const text = String(err?.stack || err?.message || err);
+        if (PANIC_RE.test(text)) {
+            diag.panics.push({ kind: 'pageerror', text });
+        }
+    });
+    page.on('crash', () => {
+        diag.crashed = true;
+        diag.panics.push({ kind: 'crash', text: 'Page crashed' });
+    });
+    return diag;
+}
+
+// ---------------------------------------------------------------------------
+// Matrix Builder & Markdown Report Renderer
+// ---------------------------------------------------------------------------
+
+function buildMatrix(filter = '') {
+    const cases = [];
+    for (const theme of THEMES) {
+        for (const locale of LOCALES) {
+            for (const zoom of ZOOM_LEVELS) {
+                const id = `${theme.id}_${locale.id}_z${zoom.id}`;
+                const searchKey = `${id} ${zoom.scale}`.toLowerCase();
+                if (!filter || searchKey.includes(filter)) {
+                    cases.push({ id, theme, locale, zoom });
+                }
+            }
+        }
+    }
+    return cases;
+}
+
+function renderMarkdownSummary(report, mdPath) {
+    const mdDir = dirname(mdPath);
+    const relLink = p => (p ? relative(mdDir, p).split('\\').join('/') : null);
+    const fmt = (v, suffix = '') => (v == null ? 'n/a' : `${v}${suffix}`);
+
+    const lines = [
+        '# Multi-Zoom × Theme × Locale Reference TurboWarp Pixeldiff Report',
+        '',
+        `- **Generated:** ${report.generatedAt}`,
+        `- **Viewport:** ${report.viewport.width}×${report.viewport.height} @ DPR ${report.dpr}`,
+        `- **Zoom Method:** \`${report.zoomMethod}\``,
+        `- **Cases Run:** ${report.summary.totalCases} (Reference compared: ${report.summary.comparedCases})`,
+        `- **Average Workspace Diff (>16/255):** ${fmt(report.summary.avgWorkspaceDiffAbove16Pct, '%')}`,
+        `- **Max Workspace Diff (>16/255):** ${fmt(report.summary.maxWorkspaceDiffAbove16Pct, '%')} (${report.summary.worstCaseId ?? 'n/a'})`,
+        `- **P0 Sanity Checks:** ${report.summary.p0ChecksPassed}/${report.summary.p0ChecksTotal} passed`,
+        `- **Runtime Errors / Panics:** consoleErrors=${report.summary.totalConsoleErrors}, pageErrors=${report.summary.totalPageErrors}, panics=${report.summary.totalPanics}`,
+        '',
+        '## Full Verification Matrix',
+        '',
+        '| Case | Theme | Locale | Zoom | Workspace >16% | Workspace MAE | Workspace RMSE | Flyout >16% | Full >16% | P0 Check | Diff Images |',
+        '| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- | --- |',
+    ];
+
+    for (const c of report.cases) {
+        const ws = c.diff?.workspace;
+        const fl = c.diff?.flyout;
+        const full = c.diff?.full;
+        const p0Badge = c.p0Check
+            ? (c.p0Check.pass ? `PASS (${c.p0Check.check})` : `FAIL (${c.p0Check.check})`)
+            : '—';
+        const links = [];
+        if (c.shots?.sideBySide) links.push(`[side-by-side](${relLink(c.shots.sideBySide)})`);
+        if (c.shots?.diff) links.push(`[diff](${relLink(c.shots.diff)})`);
+        if (c.shots?.ref) links.push(`[ref](${relLink(c.shots.ref)})`);
+        if (c.shots?.rw) links.push(`[rw](${relLink(c.shots.rw)})`);
+        const artifactsCell = links.length ? links.join(' · ') : '—';
+
+        lines.push(
+            `| \`${c.id}\` | ${c.theme} | \`${c.locale}\` | ${c.zoomLabel} | ` +
+            `${fmt(ws?.diffAbove16Pct, '%')} | ${fmt(ws?.mae)} | ${fmt(ws?.rmse)} | ` +
+            `${fmt(fl?.diffAbove16Pct, '%')} | ${fmt(full?.diffAbove16Pct, '%')} | ` +
+            `${p0Badge} | ${artifactsCell} |`
+        );
+    }
+
+    if (report.perfSweeps.length > 0) {
+        lines.push(
+            '',
+            '## Zoom Performance Sweep (`0.675 → 3.0 → 0.3 → 0.675`)',
+            '',
+            '| Profile | Status | Frames | FPS | Avg Frame (ms) | P95 Frame (ms) | Max Frame (ms) | Total (ms) |',
+            '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |'
+        );
+        for (const p of report.perfSweeps) {
+            lines.push(
+                `| \`${p.profile}\` | ${p.pass ? 'PASS' : 'FAIL'} | ${p.frames} | ${p.fps} | ` +
+                `${p.avgFrameMs} | ${p.p95FrameMs} | ${p.maxFrameMs} | ${p.totalMs} |`
+            );
+        }
+    }
+
+    const failedP0 = report.cases.filter(c => c.p0Check && !c.p0Check.pass);
+    if (failedP0.length > 0) {
+        lines.push('', '## Failed P0 Sanity Checks', '');
+        for (const c of failedP0) {
+            lines.push(`- **\`${c.id}\` (${c.p0Check.check}):** \`${JSON.stringify(c.p0Check)}\``);
+        }
+    }
+
+    lines.push('');
+    return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// Fast Offline Self-Test (`--self-test`)
+// ---------------------------------------------------------------------------
+
+function runSelfTest() {
+    const fixture = buildRepresentativeSb3();
+    if (!Buffer.isBuffer(fixture.buffer) || fixture.buffer.length < 512) {
+        throw new Error('Synthetic SB3 buffer is unexpectedly small');
+    }
+    if (fixture.buffer.readUInt32LE(0) !== 0x04034b50) {
+        throw new Error('Synthetic SB3 ZIP signature mismatch');
+    }
+    const matrix = buildMatrix('');
+    if (matrix.length !== 20) {
+        throw new Error(`Expected 20 matrix cases, got ${matrix.length}`);
+    }
+
+    // Synthetic 64x64 PNG diff check
+    const makeSolid = (w, h, [r, g, b]) => {
+        const p = new PNG({ width: w, height: h });
+        for (let i = 0; i < p.data.length; i += 4) {
+            p.data[i] = r; p.data[i + 1] = g; p.data[i + 2] = b; p.data[i + 3] = 255;
+        }
+        return p;
+    };
+    const a = makeSolid(64, 64, [100, 150, 200]);
+    const b = makeSolid(64, 64, [100, 150, 200]);
+    const identical = compareRegion(a, b, { x: 0, y: 0, w: 64, h: 64 });
+    if (identical.diffAbove16Px !== 0 || identical.mae !== 0 || identical.rmse !== 0) {
+        throw new Error(`Identical compareRegion failed: ${JSON.stringify(identical)}`);
+    }
+    const c = makeSolid(64, 64, [130, 150, 200]);
+    const shifted = compareRegion(a, c, { x: 0, y: 0, w: 64, h: 64 });
+    if (shifted.diffAbove16Pct !== 100 || shifted.mae !== 10) {
+        throw new Error(`Shifted compareRegion failed: ${JSON.stringify(shifted)}`);
+    }
+    const heat = buildDiffHeatmap(a, c);
+    const sbs = buildSideBySide(a, c, heat, { x: 0, y: 0, w: 32, h: 32 });
+    if (sbs.width !== 32 * 3 + 4 || sbs.height !== 32) {
+        throw new Error(`Side-by-side dimensions mismatch: ${sbs.width}x${sbs.height}`);
+    }
+
+    const md = renderMarkdownSummary({
+        generatedAt: '2026-01-01T00:00:00.000Z',
+        viewport: VIEWPORT,
+        dpr: 1,
+        zoomMethod: 'auto',
+        summary: {
+            totalCases: 20,
+            comparedCases: 20,
+            avgWorkspaceDiffAbove16Pct: 0,
+            maxWorkspaceDiffAbove16Pct: 0,
+            worstCaseId: 'light_en_zdefault',
+            p0ChecksPassed: 12,
+            p0ChecksTotal: 12,
+            totalConsoleErrors: 0,
+            totalPageErrors: 0,
+            totalPanics: 0,
+        },
+        cases: [],
+        perfSweeps: [],
+    }, '/tmp/zoom-pixeldiff/summary.md');
+    if (!md.includes('Full Verification Matrix')) {
+        throw new Error('Markdown summary missing matrix table');
+    }
+
+    console.log(
+        `Self-test OK: fixture=${fixture.buffer.length} bytes (${fixture.blockCount} blocks), ` +
+        `matrix=${matrix.length} cases, diff/heatmap/side-by-side/markdown verified.`
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Main Runner
+// ---------------------------------------------------------------------------
+
+async function runSuite(cli) {
+    if (!existsSync(join(cli.buildDir, 'index.html'))) {
+        throw new Error(
+            `RustWarp build not found at ${cli.buildDir} (missing index.html). ` +
+            'Build web/dist or pass --build=<dir>.'
+        );
+    }
+
+    const hasRef = !cli.noRef && existsSync(join(cli.refDir, 'editor.html'));
+    if (!cli.noRef && !hasRef) {
+        console.warn(
+            `[warn] Reference TurboWarp build not found at ${cli.refDir} (missing editor.html). ` +
+            'Running RustWarp-only mode (diff metrics will be null).'
+        );
+    }
+
+    const cases = buildMatrix(cli.filter);
+    if (cases.length === 0) {
+        throw new Error(`No cases matched --filter="${cli.filter}"`);
+    }
+
+    const fixture = buildRepresentativeSb3();
+    const sb3Bytes = Array.from(fixture.buffer);
+
+    // Group cases by (theme, locale) so each pair only loads the editor once!
+    const groups = new Map();
+    for (const c of cases) {
+        const key = `${c.theme.id}_${c.locale.id}`;
+        if (!groups.has(key)) {
+            groups.set(key, { key, theme: c.theme, locale: c.locale, items: [] });
+        }
+        groups.get(key).items.push(c);
+    }
+
+    const browser = await chromium.launch(getChromiumLaunchOptions());
+    const results = [];
+    const perfSweeps = [];
+    const diagnostics = {};
+    let totalConsoleErrors = 0;
+    let totalPageErrors = 0;
+    let totalPanics = 0;
+
+    const runWithServers = async (rwBaseUrl, refBaseUrl) => {
+        for (const group of groups.values()) {
+            const { theme, locale, items } = group;
+            const rwUrl = new URL(rwBaseUrl);
+            rwUrl.searchParams.set('locale', locale.id);
+
+            const rwCtx = await createIsolatedContext(browser, {
+                locale: locale.id,
+                theme,
+                dpr: cli.dpr,
+                isRef: false,
+            });
+            let refCtx = null;
+
+            try {
+                const rwPage = await rwCtx.newPage();
+                const rwDiag = attachStrictDiagnostics(rwPage);
+                await rwPage.goto(rwUrl.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
+                await waitForEditorReady(rwPage, 30000);
+                await loadFixtureIntoRustWarp(rwPage, sb3Bytes);
+
+                let refPage = null;
+                let refDiag = null;
+                if (refBaseUrl) {
+                    const refUrl = new URL('editor.html', refBaseUrl);
+                    refUrl.searchParams.set('lang', locale.id);
+                    refCtx = await createIsolatedContext(browser, {
+                        locale: locale.id,
+                        theme,
+                        dpr: cli.dpr,
+                        isRef: true,
+                    });
+                    refPage = await refCtx.newPage();
+                    refDiag = attachStrictDiagnostics(refPage);
+                    await refPage.goto(refUrl.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
+                    await waitForReferenceReady(refPage, 30000);
+                    await loadFixtureIntoReference(refPage, sb3Bytes);
+                }
+
+                let currentRwZoom = START_ZOOM;
+
+                for (const item of items) {
+                    const caseDir = join(cli.shotsDir, item.id);
+                    const appliedRw = await setRustWarpZoom(
+                        rwPage,
+                        item.zoom.scale,
+                        currentRwZoom,
+                        cli.zoomMethod
+                    );
+                    currentRwZoom = appliedRw.scale;
+
+                    const rwShotPath = cli.saveShots ? join(caseDir, 'rw.png') : null;
+                    const rwPng = await captureDevicePng(rwPage, rwShotPath);
+
+                    let refPng = null;
+                    let refState = null;
+                    let diff = null;
+                    let p0Check = null;
+                    const shots = {
+                        rw: rwShotPath,
+                        ref: null,
+                        diff: null,
+                        sideBySide: null,
+                    };
+
+                    if (refPage) {
+                        refState = await setReferenceZoom(refPage, appliedRw.scale, appliedRw.pan, {
+                            buttonSteps: appliedRw.buttonSteps,
+                        });
+                        const refShotPath = cli.saveShots ? join(caseDir, 'ref.png') : null;
+                        refPng = await captureDevicePng(refPage, refShotPath);
+                        shots.ref = refShotPath;
+
+                        const wsRect = scaleRect(REGIONS_CSS.workspace, cli.dpr);
+                        const flRect = scaleRect(REGIONS_CSS.flyout, cli.dpr);
+                        const fullRect = scaleRect(REGIONS_CSS.full, cli.dpr);
+
+                        diff = {
+                            workspace: compareRegion(refPng, rwPng, wsRect),
+                            flyout: compareRegion(refPng, rwPng, flRect),
+                            full: compareRegion(refPng, rwPng, fullRect),
+                        };
+
+                        if (cli.saveShots) {
+                            const heatPng = buildDiffHeatmap(refPng, rwPng);
+                            const diffShotPath = join(caseDir, 'diff.png');
+                            await mkdir(caseDir, { recursive: true });
+                            await writeFile(diffShotPath, PNG.sync.write(heatPng));
+                            shots.diff = diffShotPath;
+
+                            const sbsPng = buildSideBySide(refPng, rwPng, heatPng, wsRect);
+                            const sbsShotPath = join(caseDir, 'side-by-side.png');
+                            await writeFile(sbsShotPath, PNG.sync.write(sbsPng));
+                            shots.sideBySide = sbsShotPath;
+                        }
+
+                        // Dedicated P0 Sanity Checks:
+                        if (item.zoom.scale >= 2.0) {
+                            p0Check = analyzeHighZoomTextAtlas(refPng, rwPng, {
+                                scale: appliedRw.scale,
+                                dpr: cli.dpr,
+                                themeId: theme.id,
+                                pan: appliedRw.pan,
+                            });
+                        } else if (item.zoom.scale <= 0.35) {
+                            p0Check = analyzeMinZoomStrokeScaling(refPng, rwPng, {
+                                scale: appliedRw.scale,
+                                dpr: cli.dpr,
+                                themeId: theme.id,
+                                pan: appliedRw.pan,
+                            });
+                        }
+                    }
+
+                    const entry = {
+                        id: item.id,
+                        theme: theme.id,
+                        locale: locale.id,
+                        zoomId: item.zoom.id,
+                        zoomLabel: item.zoom.label,
+                        targetScale: item.zoom.scale,
+                        appliedRwScale: Number(appliedRw.scale.toFixed(4)),
+                        appliedRwMethod: appliedRw.method,
+                        appliedRefScale: refState ? Number(refState.scale.toFixed(4)) : null,
+                        diff,
+                        p0Check,
+                        shots: cli.saveShots ? shots : null,
+                    };
+                    results.push(entry);
+
+                    const wsPct = diff ? `${diff.workspace.diffAbove16Pct.toFixed(2)}%` : 'no-ref';
+                    const p0Str = p0Check ? ` | ${p0Check.check}=${p0Check.pass ? 'PASS' : 'FAIL'}` : '';
+                    console.log(
+                        `[${item.id}] zoom=${appliedRw.scale.toFixed(3)} (${appliedRw.method}) ` +
+                        `workspace>16=${wsPct}${p0Str}`
+                    );
+                }
+
+                // P0 Defect 4: Zoom Transition Performance Sweep (run on light_en & dark_ja, or first group when filtered)
+                const runPerfHere =
+                    group.key === 'light_en' ||
+                    group.key === 'dark_ja' ||
+                    (cli.filter && perfSweeps.length === 0);
+                if (runPerfHere) {
+                    const sweep = await measureRustWarpZoomPerfSweep(rwPage, currentRwZoom, cli.zoomMethod);
+                    const sweepPass = sweep.pass && rwDiag.panics.length === 0 && !rwDiag.crashed;
+                    perfSweeps.push({
+                        profile: group.key,
+                        ...sweep,
+                        pass: sweepPass,
+                    });
+                    console.log(
+                        `[perf:${group.key}] ${sweepPass ? 'PASS' : 'FAIL'} ` +
+                        `frames=${sweep.frames} fps=${sweep.fps} avg=${sweep.avgFrameMs}ms ` +
+                        `p95=${sweep.p95FrameMs}ms max=${sweep.maxFrameMs}ms total=${sweep.totalMs}ms`
+                    );
+                }
+
+                diagnostics[group.key] = {
+                    rustwarp: {
+                        consoleErrors: rwDiag.consoleErrors,
+                        pageErrors: rwDiag.pageErrors,
+                        panics: rwDiag.panics,
+                        crashed: rwDiag.crashed,
+                    },
+                    reference: refDiag
+                        ? {
+                            consoleErrors: refDiag.consoleErrors,
+                            pageErrors: refDiag.pageErrors,
+                            panics: refDiag.panics,
+                            crashed: refDiag.crashed,
+                        }
+                        : null,
+                };
+                totalConsoleErrors += rwDiag.consoleErrors.length + (refDiag?.consoleErrors.length ?? 0);
+                totalPageErrors += rwDiag.pageErrors.length + (refDiag?.pageErrors.length ?? 0);
+                totalPanics += rwDiag.panics.length + (refDiag?.panics.length ?? 0);
+            } finally {
+                await rwCtx.close().catch(() => {});
+                if (refCtx) await refCtx.close().catch(() => {});
+            }
+        }
+    };
+
+    try {
+        await withStaticSite(cli.buildDir, async rwBaseUrl => {
+            if (hasRef) {
+                await withStaticSite(cli.refDir, async refBaseUrl => {
+                    await runWithServers(rwBaseUrl, refBaseUrl);
+                });
+            } else {
+                await runWithServers(rwBaseUrl, null);
+            }
+        });
+    } finally {
+        await browser.close();
+    }
+
+    const compared = results.filter(r => r.diff?.workspace);
+    const avgWs = compared.length
+        ? Number((compared.reduce((s, r) => s + r.diff.workspace.diffAbove16Pct, 0) / compared.length).toFixed(4))
+        : null;
+    let worst = null;
+    for (const r of compared) {
+        if (!worst || r.diff.workspace.diffAbove16Pct > worst.diff.workspace.diffAbove16Pct) {
+            worst = r;
+        }
+    }
+
+    const allP0Checks = [
+        ...results.filter(r => r.p0Check).map(r => r.p0Check),
+        ...perfSweeps,
+    ];
+    const p0ChecksPassed = allP0Checks.filter(c => c.pass).length;
+
+    const report = {
+        schema: 'rustwarp-zoom-pixeldiff/v1',
+        generatedAt: new Date().toISOString(),
+        viewport: VIEWPORT,
+        dpr: cli.dpr,
+        zoomMethod: cli.zoomMethod,
+        buildDir: cli.buildDir,
+        refDir: hasRef ? cli.refDir : null,
+        fixture: {
+            blockCount: fixture.blockCount,
+            sb3Bytes: fixture.buffer.length,
+            scripts: [SCRIPT1_ORIGIN, SCRIPT2_ORIGIN],
+        },
+        regionsCss: REGIONS_CSS,
+        summary: {
+            totalCases: results.length,
+            comparedCases: compared.length,
+            avgWorkspaceDiffAbove16Pct: avgWs,
+            maxWorkspaceDiffAbove16Pct: worst ? worst.diff.workspace.diffAbove16Pct : null,
+            worstCaseId: worst ? worst.id : null,
+            p0ChecksPassed,
+            p0ChecksTotal: allP0Checks.length,
+            totalConsoleErrors,
+            totalPageErrors,
+            totalPanics,
+        },
+        cases: results,
+        perfSweeps,
+        diagnostics,
+    };
+
+    await mkdir(dirname(cli.outPath), { recursive: true });
+    await writeFile(cli.outPath, JSON.stringify(report, null, 2) + '\n', 'utf8');
+
+    const markdown = renderMarkdownSummary(report, cli.mdPath);
+    await mkdir(dirname(cli.mdPath), { recursive: true });
+    await writeFile(cli.mdPath, markdown, 'utf8');
+
+    console.log(`\nReport JSON: ${cli.outPath}`);
+    console.log(`Summary MD:  ${cli.mdPath}`);
+    if (cli.saveShots) console.log(`Screenshots: ${cli.shotsDir}`);
+
+    const hardFailure =
+        totalPanics > 0 ||
+        totalPageErrors > 0 ||
+        perfSweeps.some(p => !p.pass) ||
+        results.some(r => r.p0Check && !r.p0Check.pass);
+
+    if (hardFailure) {
+        process.exitCode = 1;
+    }
+}
+
+async function main() {
+    const cli = parseCli(process.argv);
+    if (cli.help) {
+        printUsage();
+        return;
+    }
+    if (cli.selfTest) {
+        runSelfTest();
+        return;
+    }
+    await runSuite(cli);
+}
+
+main().catch(err => {
+    console.error('[verify_zoom_pixeldiff] Fatal error:', err?.stack || err);
+    process.exitCode = 1;
+});
