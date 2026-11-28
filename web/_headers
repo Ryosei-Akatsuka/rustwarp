@@ -1,63 +1,60 @@
 # Cloudflare Pages static headers for RustWarp (no Functions / Workers / R2).
-# Rules are ordered from general to specific so exact paths override wildcards cleanly.
+# Rules are ordered from general to specific so exact paths take precedence.
+#
+# Every router page type and every wildcard `/<id>…` route serves the same
+# `index.html` shell (see `_redirects`), and those routes cannot be enumerated,
+# so the origin-wide default is `Cache-Control: no-cache`. The content-hashed
+# asset rules below detach it and take the immutable value instead.
 
 /*
   Document-Isolation-Policy: isolate-and-credentialless
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
-
-# HTML entrypoints must always revalidate.
-/
-  Cache-Control: no-cache
-
-/index.html
-  Cache-Control: no-cache
-
-/addons.html
-  Cache-Control: no-cache
-
-/embed.html
-  Cache-Control: no-cache
-
-/editor.html
-  Cache-Control: no-cache
-
-/fullscreen.html
   Cache-Control: no-cache
 
 # Pre-compressed WASM binary: intentionally omit Content-Encoding so the browser
 # streams raw gzip bytes into DecompressionStream('gzip') -> instantiateStreaming.
 /*.wasm.gz
+  ! Cache-Control
   Content-Type: application/octet-stream
   Cache-Control: public, max-age=31536000, immutable
 
 # Let Pages negotiate Brotli or gzip for the raw, content-hashed binary.
 /*.wasm
+  ! Cache-Control
   Content-Type: application/wasm
   Cache-Control: public, max-age=31536000, immutable
 
-# Content-hashed JS bundles (excludes /sw.js by explicit prefix).
+# Content-hashed JS bundles (excludes /sw.js by explicit prefix). These
+# detach the origin-wide `no-cache` above and take the immutable value.
 /main.*.js
+  ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
 /early-preload.*.js
+  ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
 /external-assets.*.js
+  ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
 # Static bundled fonts and locale tables.
 /static/fonts/*
+  ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
 /static/i18n/*
+  ! Cache-Control
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
 
 # Static unhashed icons / social card.
 /favicon.ico
+  ! Cache-Control
   Cache-Control: public, max-age=86400
 
 /og-card.png
+  ! Cache-Control
   Cache-Control: public, max-age=86400
 
 # Service Worker must always revalidate; explicitly detach any inherited Cache-Control header.

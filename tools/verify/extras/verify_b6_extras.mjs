@@ -7,6 +7,7 @@ import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { withStaticSite } from '../../pixeldiff/static-site.mjs';
 import {
+    capturePngSafe,
     DEFAULT_BUILD_DIR,
     DEFAULT_OUT_DIR,
     PNG,
@@ -239,12 +240,7 @@ async function getTelemetry(page) {
 }
 
 async function capturePng(page, saveTo = null) {
-    const buf = await page.screenshot({ type: 'png', scale: 'css' });
-    if (saveTo) {
-        await mkdir(dirname(saveTo), { recursive: true });
-        await writeFile(saveTo, buf);
-    }
-    return PNG.sync.read(buf);
+    return capturePngSafe(page, { savePath: saveTo });
 }
 
 function scanRegion(png, rect, predicate) {
