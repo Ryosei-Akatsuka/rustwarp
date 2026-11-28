@@ -610,13 +610,14 @@ pub(crate) fn draw(
                 // egui meshes carry no analytic edge coverage, so the CPU fallback reproduces the
                 // pre-AA hard-edged look: fill inset/fringe vertices collapse onto the hard fill
                 // and only the stroke core survives.
-                let (offset, coverage) = if v.extrude[0] > 0.0 {
-                    let (world_half, world_aa, coverage) = stroke_params(v.extrude[0], px_per_wu);
+                let (offset, coverage) = if v.extrude[0] > -50.0 {
+                    let (world_half, world_aa, coverage) =
+                        stroke_params(v.extrude[0].abs(), px_per_wu);
                     let offset = v.extrude[0] * world_half + v.extrude[1] * world_aa;
-                    let coverage = if v.extrude[1].abs() > 0.5 { 0.0 } else { coverage };
-                    (offset, coverage)
-                } else if v.extrude[0] < -0.5 {
-                    (0.0, if v.extrude[0] < -1.5 { 0.0 } else { 1.0 })
+                    let fringe = v.extrude[0] != 0.0 && v.extrude[1].abs() > 0.5;
+                    (offset, if fringe { 0.0 } else { coverage })
+                } else if v.extrude[0] < -150.0 {
+                    (0.0, 0.0)
                 } else {
                     (0.0, 1.0)
                 };

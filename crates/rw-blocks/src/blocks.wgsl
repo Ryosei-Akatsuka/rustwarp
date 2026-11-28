@@ -67,24 +67,26 @@ struct VertexOutput {
         // A device pixel spans `|nx| + |ny|` device pixels measured along the (unit) edge normal:
         // 1 for an axis-aligned edge, sqrt(2) at 45 degrees.
         let extent_px = (abs(normal.x) + abs(normal.y)) / n_len;
-        if extrude.x > 0.0 {
-            // Stroke ring vertex: the core edge sits `extrude.x / 2` world units either side of
-            // the path and `extrude.y` is the signed device-pixel distance from that core edge.
+        if extrude.x > -50.0 {
+            // Stroke ring vertex (geometry.rs `AA_FILL_*` sentinels are <= -100): `extrude.x` is
+            // the stroke width with its sign selecting the ring side, and `extrude.y` is the signed
+            // device-pixel distance from that side's band edge.
             let side = sign(extrude.x);
             let half_wu = abs(extrude.x) * 0.5;
             let half_px = half_wu * px_per_wu;
             let offset_px = side * half_px + extrude.y;
             world_pos = position + normal * (offset_px / px_per_wu);
             aa = vec4<f32>(offset_px * n_len, half_px, extent_px, 1.0);
-        } else if extrude.x > -1.5 {
-            // Filled block boundary: pull the hard interior edge one device pixel inside so it
-            // meets the analytic fill fringe (extrude.x == -2) without overlapping it, instead of
-            // leaving the rasterizer's pixel-centre snap on the boundary.
-            world_pos = position - normal * (1.0 / px_per_wu);
-        } else {
-            // Fill fringe vertex `extrude.y` device pixels from the path.
+        } else if extrude.x < -150.0 {
+            // Fill fringe vertex (geometry.rs `AA_FILL_FRINGE`) `extrude.y` device pixels from the
+            // block path.
             world_pos = position + normal * (extrude.y / px_per_wu);
             aa = vec4<f32>(extrude.y * n_len, 0.0, extent_px, 2.0);
+        } else {
+            // Filled block boundary (geometry.rs `AA_FILL_INSET`): pull the hard interior edge one
+            // device pixel inside so it meets the analytic fill fringe without overlapping it,
+            // instead of leaving the rasterizer's pixel-centre snap on the boundary.
+            world_pos = position - normal * (1.0 / px_per_wu);
         }
     }
     let xy = (world_pos * view.zoom + view.pan) / view.size;

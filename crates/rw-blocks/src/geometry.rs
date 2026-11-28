@@ -54,6 +54,13 @@ pub(crate) const FIELD_DROPDOWN_ARROW_SIZE: f32 = 12.0; // scratch-blocks/core/f
 pub(crate) const FIELD_DROPDOWN_ARROW_Y: f32 = 11.0; // scratch-blocks/core/field_dropdown.js:129
 pub(crate) const DEFINE_HAT_CORNER_RADIUS: f32 = 5.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:473
 
+/// `SolidVertex.extrude.x` discriminator for the WebGPU analytic edge-coverage roles
+/// (`blocks.wgsl` `vs_main`). Stroke-ring vertices carry the stroke width in world units, with the
+/// sign selecting the ring side, so the fill roles need sentinels that can never collide with a
+/// (sign-flipped) stroke width: the statement/hat renders never exceed a few world units.
+pub(crate) const AA_FILL_INSET: f32 = -100.0;
+pub(crate) const AA_FILL_FRINGE: f32 = -200.0;
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BlockMetrics {
     pub scale: ShapeScale,
@@ -600,8 +607,8 @@ pub(crate) fn triangulate_polygon_to_egui(
         let px = v.pos[0] + v.normal[0] * (v.extrude[0] * 0.5 + v.extrude[1] * 0.5);
         let py = v.pos[1] + v.normal[1] * (v.extrude[0] * 0.5 + v.extrude[1] * 0.5);
         // egui meshes have no analytic edge coverage, so the preview keeps the pre-AA look: the
-        // stroke's 1px fringe vertices stay transparent instead of being resolved in a shader.
-        let fringe = v.extrude[1].abs() > 0.5 || v.extrude[0] < -0.5;
+        // stroke's 1px fringe and both fill-AA roles stay transparent/substituted here.
+        let fringe = (v.extrude[0] != 0.0 && v.extrude[1].abs() > 0.5) || v.extrude[0] < -50.0;
         let color = if fringe {
             Color32::TRANSPARENT
         } else {
@@ -838,7 +845,7 @@ fn triangulate_convex_fan_inset(
         vertices.push(SolidVertex {
             pos: [wp.x, wp.y],
             normal: [nv.x, nv.y],
-            extrude: [-1.0, 0.0],
+            extrude: [AA_FILL_INSET, 0.0],
             color: c,
         });
     }
@@ -889,19 +896,19 @@ fn triangulate_fill_fringe(
         vertices.push(SolidVertex {
             pos: [p.x, p.y],
             normal: [nv.x, nv.y],
-            extrude: [-2.0, 1.0],
+            extrude: [AA_FILL_FRINGE, 1.0],
             color: c,
         });
         vertices.push(SolidVertex {
             pos: [p.x, p.y],
             normal: [nv.x, nv.y],
-            extrude: [-2.0, 0.0],
+            extrude: [AA_FILL_FRINGE, 0.0],
             color: c,
         });
         vertices.push(SolidVertex {
             pos: [p.x, p.y],
             normal: [nv.x, nv.y],
-            extrude: [-2.0, -2.0],
+            extrude: [AA_FILL_FRINGE, -2.0],
             color: c,
         });
     }
@@ -1084,7 +1091,7 @@ fn push_spine_rect(
     let base = vertices.len() as u32;
     let left = [-1.0, 0.0];
     let right = [1.0, 0.0];
-    let inset = [-1.0, 0.0];
+    let inset = [AA_FILL_INSET, 0.0];
     vertices.extend_from_slice(&[
         SolidVertex {
             pos: [rect.min.x, rect.min.y],
@@ -1166,13 +1173,13 @@ fn emit_monotone_band(
     vertices.push(SolidVertex {
         pos: [x + offset.x, yt + offset.y],
         normal: [top_normals[ti].x, top_normals[ti].y],
-        extrude: [-1.0, 0.0],
+        extrude: [AA_FILL_INSET, 0.0],
         color,
     });
     vertices.push(SolidVertex {
         pos: [x + offset.x, yb + offset.y],
         normal: [bot_normals[bi].x, bot_normals[bi].y],
-        extrude: [-1.0, 0.0],
+        extrude: [AA_FILL_INSET, 0.0],
         color,
     });
     let mut prev_top = base;
@@ -1208,13 +1215,13 @@ fn emit_monotone_band(
             vertices.push(SolidVertex {
                 pos: [next_x + offset.x, yt + offset.y],
                 normal: [top_normals[ti].x, top_normals[ti].y],
-                extrude: [-1.0, 0.0],
+                extrude: [AA_FILL_INSET, 0.0],
                 color,
             });
             vertices.push(SolidVertex {
                 pos: [next_x + offset.x, yb + offset.y],
                 normal: [bot_normals[bi].x, bot_normals[bi].y],
-                extrude: [-1.0, 0.0],
+                extrude: [AA_FILL_INSET, 0.0],
                 color,
             });
             let cur_bot = cur_top + 1;
@@ -1555,9 +1562,12 @@ mod tests {
             &mut scratch,
         );
         assert_eq!(idxs.len() % 3, 0);
-        let inset = verts.iter().filter(|v| v.extrude[0] == -1.0).count();
-        let fringe = verts.iter().filter(|v| v.extrude[0] == -2.0).count();
-        let stroke = verts.iter().filter(|v| v.extrude[0] > 0.0).count();
+        let inset = verts.iter().filter(|v| v.extrude[0] == AA_FILL_INSET).count();
+        let fringe = verts.iter().filter(|v| v.extrude[0] == AA_FILL_FRINGE).count();
+        let stroke = verts
+            .iter()
+            .filter(|v| v.extrude[0].abs() < 50.0 && v.extrude[0] != 0.0)
+            .count();
         assert!(inset >= 4, "band fill must emit inset vertices: {inset}");
         assert!(fringe >= 6, "band fill must emit a fill fringe: {fringe}");
         assert_eq!(stroke % 4, 0, "stroke ring emits four vertices per point");
@@ -1577,8 +1587,22 @@ mod tests {
             assert!(v.normal[0] > 0.9, "right edge normal {:?}", v.normal);
         }
         // Fringe vertices sit on the path and span one pixel outwards and two inwards.
-        assert!(verts.iter().filter(|v| v.extrude[0] == -2.0).any(|v| v.extrude[1] == 1.0));
-        assert!(verts.iter().filter(|v| v.extrude[0] == -2.0).any(|v| v.extrude[1] == -2.0));
+        assert!(
+            verts
+                .iter()
+                .filter(|v| v.extrude[0] == AA_FILL_FRINGE)
+                .any(|v| v.extrude[1] == 1.0)
+        );
+        assert!(
+            verts
+                .iter()
+                .filter(|v| v.extrude[0] == AA_FILL_FRINGE)
+                .any(|v| v.extrude[1] == -2.0)
+        );
+        // The stroke ring must stay in the stroke role on both sides: `extrude.x` is +-width.
+        assert!(verts.iter().any(|v| v.extrude[0] < -0.5 && v.extrude[0] > -50.0));
+        assert!(!verts.iter().any(|v| v.extrude[0] == -1.0));
+        assert!(!verts.iter().any(|v| v.extrude[0] == -2.0));
     }
 
     #[test]
@@ -1613,11 +1637,11 @@ mod tests {
         assert!(
             verts
                 .iter()
-                .any(|v| v.extrude[0] == -1.0 && v.normal == [-1.0, 0.0] && v.pos[0].abs() < 1e-3),
+                .any(|v| v.extrude[0] == AA_FILL_INSET && v.normal == [-1.0, 0.0] && v.pos[0].abs() < 1e-3),
             "spine left edge must inset inwards"
         );
         assert!(
-            verts.iter().any(|v| v.extrude[0] == -1.0
+            verts.iter().any(|v| v.extrude[0] == AA_FILL_INSET
                 && v.normal == [1.0, 0.0]
                 && (v.pos[0] - 16.0).abs() < 1e-3),
             "spine right edge must inset inwards from the mouth wall"

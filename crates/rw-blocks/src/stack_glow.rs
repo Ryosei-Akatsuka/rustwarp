@@ -207,11 +207,11 @@ fn rasterize(
         for &triangle in triangles {
             let vertices = triangle.map(|i| vertices[i as usize]);
             // The stroke's and fill's 1px anti-aliasing fringes are rasterization detail, not part
-            // of the glowing block's silhouette.
-            if vertices
-                .iter()
-                .any(|vertex| vertex.extrude[0] > 0.0 || vertex.extrude[0] < -1.5)
-            {
+            // of the glowing block's silhouette: keep only the plain and inset-fill triangles
+            // (geometry::AA_FILL_INSET).
+            if vertices.iter().any(|vertex| {
+                vertex.extrude[0] != 0.0 && vertex.extrude[0] != geometry::AA_FILL_INSET
+            }) {
                 continue;
             }
             let points = vertices.map(|vertex| {
