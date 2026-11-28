@@ -414,6 +414,20 @@ async function main() {
         return {next, withQuery};
     });
 
+    await add('Model', 'routing_exports', 'every routing helper host.js imports exists', async () => {
+        // A missing named export is `undefined` at runtime in the bundle (webpack
+        // only warns), which silently disabled the URL push once already.
+        const routing = await import('../routing.js');
+        const required = [
+            'canonicalProjectUrl', 'canonicalizeHashRoute', 'generateRoutePath',
+            'resolveRoute', 'runtimeSearchParams', 'searchParamsToString',
+            'readHashRoute', 'splitWildcardPath',
+        ];
+        const missing = required.filter(name => typeof routing[name] !== 'function');
+        expect('all exports present', missing.length === 0, `missing: ${missing.join(', ')}`);
+        return {required};
+    });
+
     await add('Model', 'generate_route_path', 'generateRoutePath matches TurboWarp shape', async () => {
         expect('editor id', generateRoutePath({projectId: '104', playerOnly: false}) === '/104/editor');
         expect('player id', generateRoutePath({projectId: '104', playerOnly: true}) === '/104');

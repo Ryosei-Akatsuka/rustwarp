@@ -325,9 +325,9 @@ export function urlSettingsFromRuntime(vm) {
 
 /**
  * `<origin>/<id>` for `link[rel=canonical]`, exactly like
- * `WildcardRouter.generateURL` (tw-state-manager-hoc.jsx:227).
+ * `WildcardRouter.generateURL` (tw-state-manager-hoc.jsx:227-228).
  */
-export function canonicalUrl(projectId, origin = '') {
+export function canonicalProjectUrl({projectId, origin = ''} = {}) {
     const id = projectId == null ? '' : String(projectId);
     return `${origin}${ROUTE_ROOT}${id === DEFAULT_PROJECT_ID ? '' : id}`;
 }
