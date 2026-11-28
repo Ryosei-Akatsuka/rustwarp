@@ -65,14 +65,14 @@ const COSTUME = {
     rotationCenterY: 58.864768144346826,
 };
 
-function stageTarget({ broadcasts = {}, variables = {} } = {}) {
+function stageTarget({ broadcasts = {}, variables = {}, blocks = {} } = {}) {
     return {
         isStage: true,
         name: 'Stage',
         variables,
         lists: {},
         broadcasts,
-        blocks: {},
+        blocks,
         comments: {},
         currentCostume: 0,
         costumes: [{ ...BACKDROP }],
@@ -119,14 +119,30 @@ function projectWith(targets) {
     };
 }
 
-const baseProject = () => projectWith([stageTarget(), spriteTarget()]);
+// The runner pivots zoom at (and waits for) the first top-level block, so every project
+// carries one hat even when the tested surface is chrome rather than the workspace.
+const HAT_ONLY = {
+    ui_hat: {
+        opcode: 'event_whenflagclicked',
+        next: null,
+        parent: null,
+        inputs: {},
+        fields: {},
+        shadow: false,
+        topLevel: true,
+        x: 420,
+        y: 60,
+    },
+};
 
-const stageOnlyProject = () => projectWith([stageTarget()]);
+const baseProject = () => projectWith([stageTarget(), spriteTarget({ blocks: { ...HAT_ONLY } })]);
+
+const stageOnlyProject = () => projectWith([stageTarget({ blocks: { ui_hat: { ...HAT_ONLY.ui_hat } } })]);
 
 const manySpritesProject = () => {
     const targets = [stageTarget()];
     for (let i = 1; i <= 30; i++) {
-        targets.push(spriteTarget({ name: `Sprite${i}`, layerOrder: i }));
+        targets.push(spriteTarget({ name: `Sprite${i}`, layerOrder: i, blocks: i === 1 ? { ...HAT_ONLY } : {} }));
     }
     return projectWith(targets);
 };
@@ -240,6 +256,7 @@ const longNamesProject = () => projectWith([
         name: LONG_SPRITE,
         variables: { 'var-long': [LONG_VARIABLE, 0] },
         costumes: [{ ...COSTUME, name: LONG_COSTUME }],
+        blocks: { ...HAT_ONLY },
     }),
 ]);
 
