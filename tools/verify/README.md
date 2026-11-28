@@ -1,0 +1,43 @@
+# RustWarp Verification Harnesses (`tools/verify`)
+
+Portable Playwright verification suites covering RustWarp's Wave 3 batches (`batch1`..`batch12`), deep batch extras (`extras/verify_b4..b12_extras.mjs`), and Wave 4 parity checks (`extras/verify_w4_extras.mjs`).
+
+## Prerequisites
+
+- Built RustWarp web bundle (`web/dist`, or override via `RUSTWARP_BUILD_DIR` / `--build`)
+- Playwright and `pngjs` installed in `tools/pixeldiff` (`npm --prefix tools/pixeldiff ci`)
+- Optional: pinned Reference TurboWarp `scratch-gui` build at `tools/pixeldiff/out/scratch-gui/build` (or override via `TURBOWARP_BUILD_DIR`) for reference-comparison checks in `verify_b4_extras.mjs` and `verify_b7_extras.mjs`
+
+## Running Locally
+
+```sh
+# Run all batch suites (writes report + artifacts under tools/verify/out/)
+node tools/verify/verify_batches.mjs --suite=all
+
+# Run a single batch without screenshots
+node tools/verify/verify_batches.mjs --suite=batch6 --no-screenshots
+
+# Run an individual deep extra harness
+node tools/verify/extras/verify_b4_extras.mjs --out=tools/verify/out/b4.json
+node tools/verify/extras/verify_b7_extras.mjs --no-ref --out tools/verify/out/b7.json
+node tools/verify/extras/verify_w4_extras.mjs --no-shots --out tools/verify/out/w4.json
+```
+
+## Environment Variables
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `RUSTWARP_BUILD_DIR` | `<repo>/web/dist` | Path to the built RustWarp `web/dist` directory |
+| `TURBOWARP_BUILD_DIR` | `<repo>/tools/pixeldiff/out/scratch-gui/build` | Path to the optional Reference TurboWarp build |
+| `VERIFY_OUT_DIR` | `<repo>/tools/verify/out` | Default output directory for JSON reports and screenshots |
+| `SOMATO_SB3_PATH` | *(unset)* | Optional path to a local Somato Labyrinth `.sb3` fixture for `batch2`'s playback benchmark; skipped cleanly when unset or missing |
+| `VERIFY_GPU_ARGS` / `SMOKE_GPU_ARGS` | `--enable-unsafe-swiftshader --enable-unsafe-webgpu` | Space-separated Chromium GPU flags (set to SwiftShader Vulkan/WebGPU flags on headless Linux CI) |
+| `CHROMIUM_PATH` | *(Playwright managed)* | Optional custom Chromium executable path |
+
+## GitHub Actions
+
+`.github/workflows/verify.yml` runs on pushes to `integration` and manual `workflow_dispatch`:
+
+1. **`build-web`** builds `web/dist` and uploads the `web-dist` artifact.
+2. **`build-reference`** restores or builds the pinned Reference TurboWarp `scratch-gui` bundle (`28132778f766e97d1cc7553bc5e4f269c6737bb8`) with `actions/cache`.
+3. **`verify-batches`** and **`verify-extras`** run the Playwright verification harnesses on headless Ubuntu with SwiftShader WebGPU flags (`continue-on-error: true` where software GPU / font rasterization diverges from hardware baselines) and upload all JSON reports as workflow artifacts.
