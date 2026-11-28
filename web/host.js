@@ -448,7 +448,6 @@ export function createHost(editorCanvas) {
     let playerOnly = isPlayerOnly;
     let inEditor = !isPlayerOnly;
     let isFullscreenState = isFullscreenInit;
-    let applyingPopstate = false;
 
     /**
      * `WildcardRouter.generateURL` + the `history.pushState` in
@@ -480,9 +479,15 @@ export function createHost(editorCanvas) {
      * project-id / player-only / fullscreen change. Embedded documents have
      * `routingStyle="none"` and never rewrite their URL
      * (scratch-gui `playground/embed.jsx:66`).
+     *
+     * No popstate flag: `buildRouteUrl` is a pure function of the live mode and
+     * `location`, and `applyBrowserRoute` derives the mode *from* the URL, so a
+     * popstate produces a URL identical to the current one and nothing is pushed.
+     * Keeping a flag out of the way means a mode change can never leave the address
+     * bar and the UI out of sync.
      */
     const syncHistoryUrl = () => {
-        if (isEmbedded || isPixelTest || applyingPopstate || typeof history?.pushState !== 'function') return;
+        if (isEmbedded || isPixelTest || typeof history?.pushState !== 'function') return;
         const nextUrl = buildRouteUrl({
             pid: projectId,
             isPlayer: playerOnly,
@@ -923,12 +928,13 @@ export function createHost(editorCanvas) {
                 editor.markEnteredEditor();
             }
             if (changedMode) {
-                // Rust owns the mode; echo the change back so its `player_only` /
-                // `fullscreen` state matches the URL this pushed. `routeChanged` is the
-                // single channel (scratch-gui routes the same transitions through Redux),
-                // and it is idempotent when Rust initiated the change itself.
-                emitRouteChanged();
+                // Push the URL first and publish to Rust second: the address bar must
+                // never depend on event delivery succeeding. Rust owns the mode, and
+                // `routeChanged` keeps its `player_only` / `fullscreen` in step with
+                // what this handler just did (scratch-gui routes the same transitions
+                // through Redux). It is idempotent when Rust initiated the change.
                 syncHistoryUrl();
+                emitRouteChanged();
             }
         },
         'tw.syncRoute': (nextPlayerOnly, nextFullscreen) => {
@@ -939,8 +945,8 @@ export function createHost(editorCanvas) {
             inEditor = !nextPlayer;
             isFullscreenState = nextFs;
             if (changed) {
-                emitRouteChanged();
                 syncHistoryUrl();
+                emitRouteChanged();
             }
         },
         'tw.fetchFeaturedProjects': async (studioId = '27205657', offset = 0) => {
@@ -1403,7 +1409,7 @@ export function createHost(editorCanvas) {
          * stays shareable. Shared by every mode, like upstream.
          */
         syncUrlParams() {
-            if (isPixelTest || applyingPopstate || typeof history?.replaceState !== 'function') return;
+            if (isPixelTest || typeof history?.replaceState !== 'function') return;
             const runtime = vm.runtime;
             const ro = runtime.runtimeOptions || {};
             const co = runtime.compilerOptions || {};
@@ -1570,19 +1576,14 @@ export function createHost(editorCanvas) {
             const applyBrowserRoute = () => {
                 if (isEmbedded || isPixelTest) return;
                 const route = parseRouteFromLocation();
-                applyingPopstate = true;
-                try {
-                    playerOnly = route.playerOnly;
-                    inEditor = !route.playerOnly;
-                    isFullscreenState = route.fullscreen;
-                    vm.setInEditor(inEditor);
-                    vm.setCompilerOptions({warpTimer: inEditor || forcedWarpTimer});
-                    window.rustwarpHost?.addons?.setEditorMode?.(inEditor);
-                    if (inEditor) editor.markEnteredEditor();
-                    emitRouteChanged();
-                } finally {
-                    applyingPopstate = false;
-                }
+                playerOnly = route.playerOnly;
+                inEditor = !route.playerOnly;
+                isFullscreenState = route.fullscreen;
+                vm.setInEditor(inEditor);
+                vm.setCompilerOptions({warpTimer: inEditor || forcedWarpTimer});
+                window.rustwarpHost?.addons?.setEditorMode?.(inEditor);
+                if (inEditor) editor.markEnteredEditor();
+                emitRouteChanged();
                 if (route.projectId && route.projectId !== projectId) {
                     const hashQuery = location.hash.includes('?') ? location.hash.slice(location.hash.indexOf('?')) : '';
                     enqueue(async () => {

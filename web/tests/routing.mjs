@@ -312,6 +312,12 @@ async function driveRoute(page, command, accept, timeout = 20_000) {
     // pathname, while a never-executed `syncHistoryUrl` shows nothing at all.
     const trace = await page.evaluate(async payload => {
         window.__routingErrors = [];
+        window.__routingPageErrors = [];
+        for (const type of ['error', 'unhandledrejection']) {
+            window.addEventListener(type, event => {
+                window.__routingPageErrors.push(String(event.reason?.stack || event.message || event.reason));
+            }, {once: true});
+        }
         const snap = () => ({
             pathname: location.pathname,
             search: location.search,
@@ -323,6 +329,7 @@ async function driveRoute(page, command, accept, timeout = 20_000) {
             bodyBg: getComputedStyle(document.body).backgroundColor,
             htmlStyleBg: document.documentElement.style.background,
             errors: [...window.__routingErrors],
+            pageErrors: [...window.__routingPageErrors],
         });
         const before = snap();
         window.rustwarpHost.send(JSON.stringify(payload));
