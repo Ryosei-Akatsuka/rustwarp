@@ -35,6 +35,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
         return;
     };
     let spec = frame::ModalSpec::new(request.title.clone()).width(WIDTH - 2.0 * frame::BORDER);
+    // scratch-gui addons/tw-disable-cloud-variables/userscript.js: hides cloud variable UI when enabled.
+    let cloud_disabled_by_addon = rw_addons::Addons::settings_for(ctx)
+        .is_some_and(|s| s.enabled("tw-disable-cloud-variables"));
 
     let mut ok = false;
     let mut cancel = false;
@@ -235,7 +238,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             }
                         }
 
-                        if *show_cloud_option {
+                        if cloud_disabled_by_addon {
+                            request.cloud_selected = false;
+                        }
+                        if *show_cloud_option && !cloud_disabled_by_addon {
                             for dash in egui::Shape::dashed_line(
                                 &[pos2(content.left(), y + 0.5), pos2(content.right(), y + 0.5)],
                                 Stroke::new(1.0, pal.ui_black_transparent),
@@ -457,5 +463,112 @@ fn radio(ui: &Ui, center: egui::Pos2, selected: bool, enabled: bool, pal: &Palet
         .circle(center, 6.5, pal.input_background, Stroke::new(1.0, outline));
     if selected {
         ui.painter().circle_filled(center, 3.5, accent);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rw_bridge::NullRuntime;
+    use rw_core::PromptRequest;
+    use std::sync::Arc;
+
+    fn make_variable_prompt(cloud_selected: bool) -> PromptRequest {
+        PromptRequest {
+            id: 1,
+            title: "New Variable".into(),
+            label: "New variable name:".into(),
+            default_value: String::new(),
+            value: String::new(),
+            global_selected: true,
+            cloud_selected,
+            kind: PromptKind::Variable {
+                show_variable_options: true,
+                is_stage: false,
+                show_list_message: false,
+                show_cloud_option: true,
+                can_add_cloud_variable: true,
+                is_adding_cloud_variable_scratch_safe: true,
+            },
+        }
+    }
+
+    #[test]
+    fn disable_cloud_variables_addon_hides_cloud_option_in_prompt() {
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
+
+        fn count_dashes(shape: &egui::Shape) -> usize {
+            match shape {
+                egui::Shape::Path(_) | egui::Shape::LineSegment { .. } => 1,
+                egui::Shape::Vec(v) => v.iter().map(count_dashes).sum(),
+                _ => 0,
+            }
+        }
+        let count_line_segments = |shapes: &[egui::epaint::ClippedShape]| -> usize {
+            shapes.iter().map(|cs| count_dashes(&cs.shape)).sum()
+        };
+
+        let run_prompt = |addon_enabled: bool| -> (bool, usize, f32) {
+            let ctx = egui::Context::default();
+            let theme = Theme::default();
+            theme.install(&ctx);
+            let mut rt = NullRuntime::default();
+            let mut settings = rw_addons::SettingsStore::default();
+            settings.force_enabled(if addon_enabled {
+                "tw-disable-cloud-variables"
+            } else {
+                ""
+            });
+            ctx.data_mut(|d| {
+                d.insert_temp(egui::Id::unique("rw-active-addons"), Arc::new(settings));
+            });
+            let mut state = AppState::default();
+            state.modals.prompt = Some(make_variable_prompt(true));
+            state.modals.open(rw_core::ModalKind::Prompt);
+            let mut dashes = 0;
+            // Run 2 frames so anchored egui::Modal completes its sizing pass and paints.
+            for _ in 0..2 {
+                let mut out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        show(ui.ctx(), &mut state, &mut rt, &theme);
+                    },
+                );
+                dashes = count_line_segments(&out.shapes);
+                out.textures_delta.clear();
+            }
+            let height = ctx
+                .memory(|m| m.area_rect(egui::Id::unique("prompt-modal")))
+                .map_or(0.0, |r| r.height());
+            let cloud_selected = state.modals.prompt.as_ref().unwrap().cloud_selected;
+            (cloud_selected, dashes, height)
+        };
+
+        let (off_selected, off_dashes, off_height) = run_prompt(false);
+        assert!(
+            off_selected,
+            "cloud_selected should remain true when tw-disable-cloud-variables is off"
+        );
+        assert!(
+            off_dashes > 10,
+            "cloud section dashed divider must render when tw-disable-cloud-variables is off (dashes={off_dashes})"
+        );
+
+        let (on_selected, on_dashes, on_height) = run_prompt(true);
+        assert!(
+            !on_selected,
+            "tw-disable-cloud-variables must force cloud_selected = false"
+        );
+        assert!(
+            off_dashes >= on_dashes + 30,
+            "cloud section must be omitted when tw-disable-cloud-variables is enabled (off={off_dashes}, on={on_dashes})"
+        );
+        assert!(
+            on_height + 40.0 < off_height,
+            "modal must shrink when cloud section is omitted (on={on_height}, off={off_height})"
+        );
     }
 }

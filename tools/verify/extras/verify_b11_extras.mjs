@@ -338,18 +338,13 @@ async function checkFindBarScrollHeight(baseUrl, browser) {
         await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
-        // Inject 10 distinct non-shadow blocks so unfiltered Code list has >= 11 items (natural height >= 240px)
+        // Inject event hats + 10 distinct Stage variables (matching upstream find-bar/userscript.js
+        // which indexes events, custom block definitions, variables, lists, and broadcasts) so
+        // unfiltered Code list has >= 12 items (natural height >= 240px) and "stop all" narrows to 1 item.
         const opcodes = [
             'event_whenflagclicked',
-            'motion_movesteps',
-            'motion_turnright',
-            'motion_turnleft',
-            'motion_gotoxy',
-            'looks_show',
-            'looks_hide',
-            'looks_nextcostume',
-            'sound_stopallsounds',
-            'control_wait',
+            'event_whenthisspriteclicked',
+            'control_start_as_clone',
         ];
         const defs = opcodes.map((opcode, i) => ({
             id: `fbh_${i}`,
@@ -363,6 +358,26 @@ async function checkFindBarScrollHeight(baseUrl, browser) {
             y: 40 + Math.floor(i / 2) * 70,
         }));
         await injectBlocksViaVm(page, defs);
+        await page.evaluate(() => {
+            const stage = window.vm.runtime.getTargetForStage();
+            const names = [
+                'alpha_counter',
+                'beta_speed',
+                'gamma_score',
+                'delta_timer',
+                'epsilon_health',
+                'zeta_level',
+                'eta_gravity',
+                'theta_jump',
+                'iota_coins',
+                'stop all',
+            ];
+            names.forEach((name, i) => {
+                stage.createVariable(`fbh_var_${i}`, name, '');
+            });
+            window.vm.emitTargetsUpdate();
+            window.vm.emitWorkspaceUpdate();
+        });
 
         // Also duplicate Sprite1's costume 6 times so Costumes tab has 8 costumes + 2 sprites = 10 items (>= 220px)
         await page.evaluate(async () => {

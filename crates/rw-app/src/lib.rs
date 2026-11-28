@@ -853,6 +853,22 @@ impl eframe::App for RustWarpApp {
                     paint_stage_surround(ui, layout.body, layout.stage_frame, theme.ui_primary, stage_radius);
                 }
 
+                // Sync active editor tab to the JS addon runtime (for editor-devtools shortcuts).
+                self.addons.set_editor_tab(match state.tab {
+                    EditorTab::Code => 0,
+                    EditorTab::Costumes => 1,
+                    EditorTab::Sounds => 2,
+                    EditorTab::Variables => 3,
+                });
+
+                // Consume Escape for an active Find Bar BEFORE tab editors (paint / sound) run so
+                // they cannot steal 1st Escape from Find Bar's two-stage Escape handling.
+                {
+                    let allow_find = !state.modals.blocks_input();
+                    let (settings, tools) = self.addons.blocks();
+                    tools.pre_handle_find_escape(&ctx, settings, allow_find);
+                }
+
                 // タブパネル（ブロック / コスチューム / 音）
                 let strip = self.backpack.layout(&ctx, layout.tab_panel, self.addons.active(), self.addons.show_backpack());
                 let tab_panel = Rect::from_min_max(layout.tab_panel.min, strip.right_top());
@@ -912,6 +928,68 @@ impl eframe::App for RustWarpApp {
                             asset_list::show_kind(ui, state, rt, &theme, kind, selected)
                         });
                         *selection = state.editing_target.clone().zip(selected);
+                        // scratch-gui addons/editor-devtools/DevTools.js:1167-1180
+                        // Ctrl/Cmd+Arrow switches costumes/sounds on Costumes/Sounds tabs before
+                        // paint/sound editors can swallow the arrow key.
+                        if self.addons.active().enabled("editor-devtools")
+                            && !ctx.text_edit_focused()
+                            && !state.modals.blocks_input()
+                            && let Some(target) = state.editing()
+                        {
+                            let delta = ctx.input_mut(|i| {
+                                let mut dir = 0_isize;
+                                i.events.retain(|ev| {
+                                    if dir == 0
+                                        && let egui::Event::Key {
+                                            key,
+                                            pressed: true,
+                                            modifiers,
+                                            ..
+                                        } = ev
+                                        && (modifiers.command || modifiers.ctrl || modifiers.mac_cmd)
+                                        && !modifiers.alt
+                                        && !modifiers.shift
+                                    {
+                                        match key {
+                                            egui::Key::ArrowLeft | egui::Key::ArrowUp => {
+                                                dir = -1;
+                                                return false;
+                                            }
+                                            egui::Key::ArrowRight | egui::Key::ArrowDown => {
+                                                dir = 1;
+                                                return false;
+                                            }
+                                            _ => {}
+                                        }
+                                    }
+                                    true
+                                });
+                                dir
+                            });
+                            if delta != 0 {
+                                match kind {
+                                    AssetKind::Costumes if target.costumes.len() > 1 => {
+                                        let len = target.costumes.len();
+                                        let cur = selected.unwrap_or(target.current_costume).min(len - 1);
+                                        let next_idx = ((cur as isize + delta).rem_euclid(len as isize)) as usize;
+                                        rt.send(rw_core::Command::Raw {
+                                            method: "setCostume".into(),
+                                            args_json: format!("[{next_idx}]"),
+                                        });
+                                        *selection = state.editing_target.clone().zip(Some(next_idx));
+                                    }
+                                    AssetKind::Sounds if target.sounds.len() > 1 => {
+                                        let len = target.sounds.len();
+                                        let cur = selected.unwrap_or(self.sound.selected_index()).min(len - 1);
+                                        let next_idx = ((cur as isize + delta).rem_euclid(len as isize)) as usize;
+                                        self.sound.set_selected_index(next_idx);
+                                        *selection = state.editing_target.clone().zip(Some(next_idx));
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                        let selected = selection.as_ref().map(|(_, idx)| *idx);
                         if let Some(restored) = backpack::accept(
                             &ctx, selector_rect,
                             state.editing_target.as_deref(), &[BackpackKind::Costume, BackpackKind::Sound], None,
@@ -946,32 +1024,6 @@ impl eframe::App for RustWarpApp {
                                 self.sound.set_folders_enabled(self.addons.active().enabled("folders"));
                                 self.sound.set_hide_labels(compact.hide_labels);
                                 self.sound.show(&mut child, state, rt, &theme);
-                            }
-                        }
-                        if kind == AssetKind::Costumes
-                            && self.addons.active().enabled("editor-devtools")
-                            && !ctx.text_edit_focused()
-                            && !state.modals.blocks_input()
-                            && let Some(target) = state.editing()
-                            && target.costumes.len() > 1
-                        {
-                            let len = target.costumes.len();
-                            let cur = selected.unwrap_or(target.current_costume).min(len - 1);
-                            let next = ctx.input_mut(|i| {
-                                if i.consume_key(egui::Modifiers::COMMAND, egui::Key::ArrowLeft) {
-                                    Some((cur + len - 1) % len)
-                                } else if i.consume_key(egui::Modifiers::COMMAND, egui::Key::ArrowRight) {
-                                    Some((cur + 1) % len)
-                                } else {
-                                    None
-                                }
-                            });
-                            if let Some(next_idx) = next {
-                                rt.send(rw_core::Command::Raw {
-                                    method: "setCostume".into(),
-                                    args_json: format!("[{next_idx}]"),
-                                });
-                                *selection = state.editing_target.clone().zip(Some(next_idx));
                             }
                         }
                     }

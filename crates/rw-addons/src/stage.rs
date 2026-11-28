@@ -659,6 +659,25 @@ impl Addons {
                 .resizable(true)
                 .open(&mut open)
                 .show(ctx, |ui| {
+                    // scratch-gui addons/debugger/style.css:44-47 (background: #29beb8, color: white, height: 42px)
+                    let header_h = 28.0;
+                    let (hdr_rect, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width().max(260.0), header_h),
+                        Sense::hover(),
+                    );
+                    ui.painter().rect_filled(
+                        hdr_rect,
+                        4.0,
+                        Color32::from_rgb(0x29, 0xBE, 0xB8),
+                    );
+                    ui.painter().text(
+                        pos2(hdr_rect.left() + 10.0, hdr_rect.center().y),
+                        Align2::LEFT_CENTER,
+                        "Debugger",
+                        FontId::proportional(13.0),
+                        Color32::WHITE,
+                    );
+                    ui.add_space(4.0);
                     ui.horizontal(|ui| {
                         for (tab, title) in [
                             (DebuggerTab::Logs, "Logs"),
@@ -966,7 +985,7 @@ impl Addons {
             && self.stage.gamepad
         {
             let mut open = true;
-            self.show_gamepad_settings(ctx, &mut open);
+            self.show_gamepad_settings(ctx, theme, &mut open);
             self.stage.gamepad = open;
             if !open {
                 self.stage.capturing_gamepad_key = None;
@@ -1076,7 +1095,7 @@ impl Addons {
         location
     }
 
-    fn show_gamepad_settings(&mut self, ctx: &egui::Context, open: &mut bool) {
+    fn show_gamepad_settings(&mut self, ctx: &egui::Context, theme: &Theme, open: &mut bool) {
         let state = &self.runtime.gamepad;
         if !state
             .controllers
@@ -1090,13 +1109,31 @@ impl Addons {
         }
         let mut controller = self.stage.controller.clone();
         let mut capturing = self.stage.capturing_gamepad_key;
-        // Place Gamepad below Debugger (Debugger occupies y=96..496) so opening both windows never
-        // occludes Debugger in light theme while keeping both within the left editor region (x<780, y<720).
-        // scratch-gui addons/gamepad/style.css:14,18 & gamepadlib.css:21,26-27
+        // Place Gamepad below Debugger (Debugger occupies y=96..496) with an explicit compact
+        // default height so egui::Area never clamps it upward onto Debugger (508 + 140 = 648 < 720).
+        // scratch-gui components/modal/modal.css:26-34 & addons/gamepad/style.css:12-28
         let resp = egui::Window::new("Gamepad settings")
             .default_pos(pos2(120.0, 508.0))
+            .default_size(vec2(340.0, 140.0))
+            .min_size(vec2(240.0, 96.0))
             .open(open)
             .show(ctx, |ui| {
+                // scratch-gui components/modal/modal.css:26-34 (background-color: $looks-secondary; color: white)
+                let header_h = 28.0;
+                let (hdr_rect, _) = ui.allocate_exact_size(
+                    vec2(ui.available_width().max(220.0), header_h),
+                    Sense::hover(),
+                );
+                ui.painter()
+                    .rect_filled(hdr_rect, 4.0, theme.looks_secondary);
+                ui.painter().text(
+                    pos2(hdr_rect.left() + 10.0, hdr_rect.center().y),
+                    Align2::LEFT_CENTER,
+                    "Gamepad settings",
+                    FontId::proportional(13.0),
+                    Color32::WHITE,
+                );
+                ui.add_space(4.0);
                 if state.controllers.is_empty() {
                     ui.label("Connect a gamepad and press a button.");
                     return;
@@ -1514,27 +1551,31 @@ mod tests {
         let theme = Theme::default();
         let mut state = AppState::default();
         let mut popups = Vec::new();
-        let mut out = ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0))),
-                ..Default::default()
-            },
-            |ui| {
-                addons.show_stage_dialogs(ui.ctx(), &mut state, &theme);
-                popups = rw_theme::foreground_popups(ui.ctx())
-                    .into_iter()
-                    .map(|[x, y, w, h]| Rect::from_min_size(pos2(x, y), vec2(w, h)))
-                    .collect();
-            },
-        );
-        out.textures_delta.clear();
+        // Run multiple frames so egui::Area applies post-layout clamping (matching real browser frames).
+        for _ in 0..4 {
+            rw_theme::begin_frame_popups(&ctx, false);
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    addons.show_stage_dialogs(ui.ctx(), &mut state, &theme);
+                    popups = rw_theme::foreground_popups(ui.ctx())
+                        .into_iter()
+                        .map(|[x, y, w, h]| Rect::from_min_size(pos2(x, y), vec2(w, h)))
+                        .collect();
+                },
+            );
+            out.textures_delta.clear();
+        }
         assert_eq!(popups.len(), 2, "expected Debugger and Gamepad popup rects, got {popups:?}");
         let dbg_rect = popups[0];
         let gp_rect = popups[1];
 
         assert!(
             !dbg_rect.intersects(gp_rect),
-            "Debugger {dbg_rect:?} and Gamepad {gp_rect:?} windows must not overlap"
+            "Debugger {dbg_rect:?} and Gamepad {gp_rect:?} windows must not overlap after layout settles"
         );
         assert!(dbg_rect.right() <= 780.0 && dbg_rect.bottom() <= 720.0);
         assert!(gp_rect.right() <= 780.0 && gp_rect.bottom() <= 720.0);
