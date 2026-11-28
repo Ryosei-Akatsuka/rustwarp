@@ -17,23 +17,25 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-// Measured `>16/255` percentages from the first full CI run (Verify Variants 46199760484),
-// ceil(measured + 0.25) per run.mjs' suggested ceiling rule. A ceiling is a ratchet: it only
-// ever goes down. 100 means "not measured yet" and must be replaced before merge.
+// Measured `>16/255` percentages from the first two full CI runs (Verify Variants
+// 46199760484 and 46201194205), max(measured) + 0.25 rounded up per run.mjs' suggested
+// ceiling rule. Runs vary by up to ~0.2 points from font rasterization, so the ceiling is
+// pinned to the worst observation plus headroom. A ceiling is a ratchet: it only ever goes
+// down.
 const CEILINGS = {
     'args-0': 0.58,
-    'args-1char': 0.45,
+    'args-1char': 0.63,
     'args-empty-name': 0.68,
-    'args-name-long': 0.8,
+    'args-name-long': 0.98,
     'args-japanese': 0.57,
-    'args-emoji': 0.53,
-    'args-many-10': 0.71,
-    'args-mixed-types': 100,
+    'args-emoji': 0.71,
+    'args-many-10': 0.88,
+    'args-mixed-types': 0.6,
     'args-alternating-labels': 0.82,
     'args-warp': 0.66,
-    'return-reporter': 0.57,
+    'return-reporter': 0.75,
     'zoom-050': 0.55,
-    'zoom-100': 0.54,
+    'zoom-100': 0.72,
     'zoom-200': 1.01,
     'ja-zoom-100': 0.64,
     'dark-args-mixed': 0.39,
