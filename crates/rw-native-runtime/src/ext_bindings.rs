@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use rw_core::Event;
-use rw_native_audio::AudioBackend;
+use rw_native_audio::{AudioBackend, DecodedSound};
 use rw_native_extensions::{
     NativeExtensions, PenColorParam, SensingAttribute, SpeechProvider, StereoPcmBuffer,
     TranslateProvider, VideoFrameProvider, VideoState, makey_key_to_scratch_key, synthesize_note,
