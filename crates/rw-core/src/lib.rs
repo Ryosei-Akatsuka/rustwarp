@@ -74,6 +74,16 @@ pub struct Sound {
     pub sample_count: u32,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetVariable {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub kind: String,
+    #[serde(default)]
+    pub is_cloud: bool,
+}
+
 /// scratch-vm の RenderedTarget を UI 向けに写したもの。
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Target {
@@ -90,6 +100,8 @@ pub struct Target {
     pub current_costume: usize,
     pub costumes: Vec<Costume>,
     pub sounds: Vec<Sound>,
+    #[serde(default)]
+    pub variables: Vec<TargetVariable>,
 }
 
 /// UI 側からランタイムへ送る操作。
@@ -306,6 +318,10 @@ pub struct AppState {
     /// モーダル・ライブラリ・ローダー・アラートの状態。描画は `rw_gui::modals`。
     /// 他のクレートは `state.modals.open(..)` などで開くだけでよい。
     pub modals: Modals,
+    /// ブロックドラッグ中かどうか（クロススプライト DnD のドロップ先ハイライト用）。
+    pub dragging_block: bool,
+    /// 今フレームのスプライト / ステージタイルの矩形（`rw-gui` が登録し、`rw-blocks` がドロップ判定する）。
+    pub block_drop_targets: Vec<(TargetId, [f32; 4])>,
 }
 
 #[derive(Clone, Debug)]
@@ -328,6 +344,7 @@ impl AppState {
                 self.costume_thumbnail_gen.clear();
                 self.thumbnail_project_gen = self.thumbnail_project_gen.wrapping_add(1);
                 self.project_changed = false;
+                self.procedure_returns_enabled = false;
                 self.has_started = !self.player_only && !self.embedded;
             }
             Event::ProjectChanged => self.project_changed = true,

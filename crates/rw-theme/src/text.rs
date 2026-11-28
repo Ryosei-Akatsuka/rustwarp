@@ -262,6 +262,17 @@ pub fn rasterize_atlas_batch(
     web::rasterize_atlas_batch(width, height, draws)
 }
 
+/// Rasterize a batch of white text runs onto the shared offscreen 2D canvas and return
+/// the `HtmlCanvasElement` directly for zero-readback `wgpu::Queue::copy_external_image_to_texture`.
+#[cfg(target_arch = "wasm32")]
+pub fn rasterize_atlas_canvas(
+    width: u32,
+    height: u32,
+    draws: &[AtlasDraw<'_>],
+) -> Option<web_sys::HtmlCanvasElement> {
+    web::rasterize_atlas_canvas(width, height, draws)
+}
+
 pub fn layout(ctx: &Context, value: &str, style: TextStyle, overflow: Overflow) -> TextLayout {
     let style = style.normalized();
     let mut lines = Vec::new();

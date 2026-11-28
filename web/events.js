@@ -25,6 +25,7 @@ function soundInfo(sound) {
 }
 
 function targetInfo(target) {
+    const vars = target.variables ? Object.values(target.variables) : [];
     return {
         id: target.id,
         name: target.name,
@@ -39,16 +40,103 @@ function targetInfo(target) {
         current_costume: target.currentCostume,
         costumes: target.costumes.map(costumeInfo),
         sounds: target.sounds.map(soundInfo),
+        variables: vars.map(v => ({
+            id: String(v.id ?? ''),
+            name: String(v.name ?? ''),
+            kind: String(v.type ?? ''),
+            is_cloud: Boolean(v.isCloud),
+        })),
     };
+}
+
+function normalizeMenuOptions(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    for (const item of raw) {
+        if (typeof item === 'string' || typeof item === 'number') {
+            const s = String(item);
+            out.push([s, s]);
+        } else if (Array.isArray(item) && item.length >= 2) {
+            out.push([String(item[0] ?? ''), item[1] == null ? null : String(item[1])]);
+        } else if (item && typeof item === 'object') {
+            const text = String(item.text ?? item.value ?? '');
+            const value = item.value == null ? text : String(item.value);
+            out.push([text, value]);
+        }
+    }
+    return out;
+}
+
+function prepareBlockJsonForTransport(blockJson, extensionMenuFns) {
+    if (!blockJson || typeof blockJson !== 'object') return blockJson;
+    let copy = null;
+    for (let i = 0; ; i++) {
+        const key = `args${i}`;
+        const args = blockJson[key];
+        if (!Array.isArray(args)) break;
+        let argsCopy = null;
+        for (let j = 0; j < args.length; j++) {
+            const arg = args[j];
+            if (arg && typeof arg.options === 'function') {
+                const fn = arg.options;
+                const menuKey = `${blockJson.type}\0${arg.name}`;
+                extensionMenuFns.set(menuKey, fn);
+                let initial = [];
+                try {
+                    initial = normalizeMenuOptions(fn());
+                } catch {
+                    initial = [];
+                }
+                if (!copy) copy = {...blockJson};
+                if (!argsCopy) {
+                    argsCopy = args.slice();
+                    copy[key] = argsCopy;
+                }
+                argsCopy[j] = {
+                    ...arg,
+                    options: initial,
+                    dynamicMenu: menuKey,
+                };
+            }
+        }
+    }
+    return copy ?? blockJson;
+}
+
+function prepareCategoryForTransport(category, extensionMenuFns) {
+    if (!category || typeof category !== 'object') return category;
+    const mapEntry = item => {
+        if (!item || typeof item !== 'object' || !item.json) return item;
+        const prepared = prepareBlockJsonForTransport(item.json, extensionMenuFns);
+        return prepared === item.json ? item : {...item, json: prepared};
+    };
+    const next = {...category};
+    if (Array.isArray(category.menus)) next.menus = category.menus.map(mapEntry);
+    if (Array.isArray(category.blocks)) next.blocks = category.blocks.map(mapEntry);
+    return next;
 }
 
 export function connectEvents(vm, stage, emit, reportError, emitBinary) {
     const runtime = vm.runtime;
     let cachedBlocksJson = null;
     const encodedWorkspaceCache = new Map();
+    const extensionMenuFns = new Map();
+    const evaluateExtensionMenu = (opcode, fieldName) => {
+        const fn = extensionMenuFns.get(`${opcode}\0${fieldName}`);
+        if (typeof fn !== 'function') return null;
+        try {
+            return normalizeMenuOptions(fn()).filter(pair => pair[1] !== null);
+        } catch {
+            return [];
+        }
+    };
     const getBlocksJson = () => {
         if (cachedBlocksJson === null) {
-            cachedBlocksJson = JSON.stringify(runtime.getBlocksJSON());
+            const raw = runtime.getBlocksJSON().map(entry => {
+                if (typeof entry === 'string') return entry;
+                return prepareBlockJsonForTransport(entry, extensionMenuFns);
+            });
+            cachedBlocksJson = JSON.stringify(raw);
         }
         return cachedBlocksJson;
     };
@@ -75,6 +163,12 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
             }
             for (let j = 0; j < s.length; j++) {
                 sig += `${s[j].assetId ?? ''},${s[j].name};`;
+            }
+            if (t.variables) {
+                for (const id in t.variables) {
+                    const v = t.variables[id];
+                    sig += `${id}:${v.name}:${v.type ?? ''}:${v.isCloud ? 1 : 0};`;
+                }
             }
         }
         return sig;
@@ -198,6 +292,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
     runtime.on('RUNTIME_DISPOSED', () => {
         cachedBlocksJson = null;
         encodedWorkspaceCache.clear();
+        extensionMenuFns.clear();
         lastTargetsSignature = null;
         pendingTargetsPayload = null;
         if (targetsFlushTimer !== null) {
@@ -232,7 +327,8 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
     const updateExtension = type => category => {
         cachedBlocksJson = null;
         encodedWorkspaceCache.clear();
-        emit(type, {id: category.id, category_json: JSON.stringify(category)});
+        const prepared = prepareCategoryForTransport(category, extensionMenuFns);
+        emit(type, {id: category.id, category_json: JSON.stringify(prepared)});
         updateToolbox();
     };
     vm.on('EXTENSION_ADDED', updateExtension('extensionAdded'));
@@ -253,6 +349,14 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
     vm.on('MONITORS_UPDATE', monitorMap => {
         const monitors = monitorMap.values().map(monitor => ({...monitor}));
         stage.updateMonitors(monitors);
+        // Keep runtime.monitorBlocks in sync when monitors are hidden/shown from the Stage.
+        for (let i = 0; i < monitors.length; i++) {
+            const monitor = monitors[i];
+            const block = runtime.monitorBlocks?.getBlock?.(monitor.id);
+            if (block) {
+                block.isMonitored = Boolean(monitor.visible);
+            }
+        }
         // Rust (rw-blocks) only reads `id` and `visible` for flyout checkboxes; avoid
         // flooding JSON every VM tick when only monitor values change.
         const visibleKey = monitors.filter(m => m.visible).map(m => m.id).sort().join('\0');
@@ -289,5 +393,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
     return {
         updateToolbox,
         invalidateWorkspaceCache: () => encodedWorkspaceCache.clear(),
+        invalidateBlocksJson: () => { cachedBlocksJson = null; },
+        evaluateExtensionMenu,
     };
 }

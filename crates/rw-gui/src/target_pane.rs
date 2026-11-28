@@ -152,7 +152,17 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
     sprite_info::show(ui, info_rect, editing.as_ref(), rt, theme);
 
     let list_rect = Rect::from_min_max(Pos2::new(inner.left(), info_rect.bottom()), inner.max);
-    sprite_list::show(ui, list_rect, &sprite_indices, state, rt, theme);
+    let mut drop_targets = Vec::with_capacity(sprite_indices.len() + 1);
+    sprite_list::show(
+        ui,
+        list_rect,
+        &sprite_indices,
+        state,
+        rt,
+        theme,
+        &mut drop_targets,
+    );
+    state.block_drop_targets = drop_targets;
     crate::backpack::accept(ui.ctx(), selector_rect, None, &[crate::backpack::Kind::Sprite], None);
 
     // 追加ボタン（LTR: `bottom: .75rem; right: 1rem;`, RTL: `left: 1rem;`）

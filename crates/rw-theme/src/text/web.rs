@@ -263,6 +263,62 @@ pub(super) fn measure_ink(value: &str, style: TextStyle) -> Option<super::TextIn
     })
 }
 
+fn draw_atlas_into_canvas(
+    canvas: &mut Canvas,
+    width: u32,
+    height: u32,
+    draws: &[super::AtlasDraw<'_>],
+) -> Option<()> {
+    if canvas.element.width() != width {
+        canvas.element.set_width(width);
+        canvas.last_font = None;
+    }
+    if canvas.element.height() != height {
+        canvas.element.set_height(height);
+        canvas.last_font = None;
+    }
+    let ctx = &canvas.ctx;
+    ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0).ok()?;
+    ctx.clear_rect(0.0, 0.0, f64::from(width), f64::from(height));
+    ctx.set_text_align("left");
+    ctx.set_text_baseline("alphabetic");
+    ctx.set_fill_style_str("#ffffff");
+    for draw in draws {
+        canvas.set_font(draw.style);
+        canvas
+            .ctx
+            .set_transform(
+                draw.scale,
+                0.0,
+                0.0,
+                draw.scale,
+                draw.origin_x,
+                draw.origin_y,
+            )
+            .ok()?;
+        let _ = canvas.ctx.fill_text(draw.text, 0.0, 0.0);
+    }
+    Some(())
+}
+
+pub(super) fn rasterize_atlas_canvas(
+    width: u32,
+    height: u32,
+    draws: &[super::AtlasDraw<'_>],
+) -> Option<HtmlCanvasElement> {
+    if width == 0 || height == 0 || draws.is_empty() {
+        return None;
+    }
+    ATLAS_CANVAS.with_borrow_mut(|state| {
+        if state.is_none() {
+            *state = Canvas::new();
+        }
+        let canvas = state.as_mut()?;
+        draw_atlas_into_canvas(canvas, width, height, draws)?;
+        Some(canvas.element.clone())
+    })
+}
+
 pub(super) fn rasterize_atlas_batch(
     width: u32,
     height: u32,
@@ -276,35 +332,7 @@ pub(super) fn rasterize_atlas_batch(
             *state = Canvas::new();
         }
         let canvas = state.as_mut()?;
-        if canvas.element.width() != width {
-            canvas.element.set_width(width);
-            canvas.last_font = None;
-        }
-        if canvas.element.height() != height {
-            canvas.element.set_height(height);
-            canvas.last_font = None;
-        }
-        let ctx = &canvas.ctx;
-        ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0).ok()?;
-        ctx.clear_rect(0.0, 0.0, f64::from(width), f64::from(height));
-        ctx.set_text_align("left");
-        ctx.set_text_baseline("alphabetic");
-        ctx.set_fill_style_str("#ffffff");
-        for draw in draws {
-            canvas.set_font(draw.style);
-            canvas
-                .ctx
-                .set_transform(
-                    draw.scale,
-                    0.0,
-                    0.0,
-                    draw.scale,
-                    draw.origin_x,
-                    draw.origin_y,
-                )
-                .ok()?;
-            let _ = canvas.ctx.fill_text(draw.text, 0.0, 0.0);
-        }
+        draw_atlas_into_canvas(canvas, width, height, draws)?;
         // Single readback for the entire batch (universal across WebGPU & WebGL2).
         let mut pixels = canvas
             .ctx

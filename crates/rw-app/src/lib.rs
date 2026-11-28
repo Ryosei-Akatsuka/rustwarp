@@ -105,6 +105,44 @@ impl RustWarpApp {
         #[cfg(not(target_arch = "wasm32"))]
         let url_config = url_params::UrlConfig::default();
 
+        let mut rt = rw_bridge::default_runtime();
+        let locale = rw_i18n::locale_code();
+        if locale != "en" {
+            fn push_json_str(out: &mut String, s: &str) {
+                out.push('"');
+                for ch in s.chars() {
+                    match ch {
+                        '"' => out.push_str("\\\""),
+                        '\\' => out.push_str("\\\\"),
+                        '\n' => out.push_str("\\n"),
+                        '\r' => out.push_str("\\r"),
+                        '\t' => out.push_str("\\t"),
+                        c if (c as u32) < 0x20 => {
+                            out.push_str(&format!("\\u{:04x}", c as u32));
+                        }
+                        c => out.push(c),
+                    }
+                }
+                out.push('"');
+            }
+            let mut args_json = String::from("[");
+            push_json_str(&mut args_json, locale);
+            args_json.push_str(",{");
+            for (i, (k, v)) in rw_i18n::extension_messages().into_iter().enumerate() {
+                if i > 0 {
+                    args_json.push(',');
+                }
+                push_json_str(&mut args_json, k);
+                args_json.push(':');
+                push_json_str(&mut args_json, v);
+            }
+            args_json.push_str("}]");
+            rt.send(rw_core::Command::Raw {
+                method: "tw.setLocale".into(),
+                args_json,
+            });
+        }
+
         Self {
             state: AppState {
                 project_title: "Project".into(),
@@ -116,7 +154,7 @@ impl RustWarpApp {
                 has_started: !url_config.player_only && !url_config.embedded,
                 ..Default::default()
             },
-            rt: rw_bridge::default_runtime(),
+            rt,
             theme,
             blocks: rw_blocks::Editor::new(
                 cc.wgpu_render_state
@@ -741,6 +779,8 @@ impl eframe::App for RustWarpApp {
                 component_ui(ui, target_wrapper, |ui| {
                     rw_gui::target_pane::show(ui, state, rt, &theme);
                 });
+            } else {
+                state.block_drop_targets.clear();
             }
             self.backpack.show(ui, strip, &theme, self.addons.active(), state.tab == EditorTab::Code && self.blocks.dragging_script());
 

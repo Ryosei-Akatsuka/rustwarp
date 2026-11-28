@@ -11,6 +11,10 @@ pub trait Runtime {
     fn poll(&mut self) -> Vec<Event>;
     /// ステージの canvas を置く矩形（論理ピクセル）。None なら隠す。
     fn set_stage_rect(&mut self, rect: Option<[f32; 4]>);
+    /// 動的関数メニューの選択肢を同期取得する（wasm32 のみ）。
+    fn extension_menu_options(&self, _opcode: &str, _field: &str) -> Option<Vec<(String, String)>> {
+        None
+    }
 }
 
 /// ランタイムなしで UI だけ動かすためのスタブ。
