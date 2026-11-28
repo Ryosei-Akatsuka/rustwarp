@@ -335,6 +335,8 @@ pub struct Editor {
     flyout_report_map: BTreeMap<Id, Id>,
     last_motion_xy: Option<(i32, i32)>,
     pending_alerts: Vec<String>,
+    /// Per-device-pixel coverage of the category bubble disc (see `widgets::BubbleRaster`).
+    bubble_raster: widgets::BubbleRaster,
 }
 
 impl Default for Editor {
@@ -437,6 +439,7 @@ impl Editor {
             flyout_report_map: BTreeMap::new(),
             last_motion_xy: None,
             pending_alerts: Vec::new(),
+            bubble_raster: widgets::BubbleRaster::default(),
         }
     }
 
@@ -1128,6 +1131,14 @@ impl Editor {
         if !size.x.is_finite() || !size.y.is_finite() || size.min_elem() <= 0.0 {
             return;
         }
+        // Publish the workspace zoom for chrome painters that must match Blink's text
+        // antialiasing mode (see `rw_theme::text::lcd_text_enabled`).
+        ui.ctx().data_mut(|d| {
+            d.insert_temp(
+                egui::Id::new("rw_workspace_zoom"),
+                self.zoom,
+            )
+        });
         if let Some(text) = self.pending_clipboard_text.take() {
             rw_addons::blocks::copy_text_to_clipboard(ui.ctx(), &text);
         }

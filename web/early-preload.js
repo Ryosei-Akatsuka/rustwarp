@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Early project & MD5 asset preloader.
 // Runs immediately on page open BEFORE the main bundle and WebAssembly finish loading:
-// 1. Parses TurboWarp URL routes (#123, #embed/123, #player/123, ?project_url=, ?token=)
+// 1. Parses TurboWarp URL routes (`/123/editor`, `/123`, `#123`, `?project_url=`, `?token=`)
+//    through `web/routing.js`, the single source of truth shared with host.js.
 // 2. Starts fetching the project token & project.json / .sb3 right away
 // 3. Discovers and deduplicates MD5 asset filenames from project.json, prioritizing
 //    initial visible costumes first, then remaining costumes, then sounds last
@@ -10,6 +11,7 @@
 // 5. Exposes `window.__rustwarpPreload` for main.js / scratch-storage / scratch-audio
 
 import wasmUrl from './pkg/rw_app_bg.wasm';
+import {resolveRoute} from './routing.js';
 
 (() => {
     if (typeof window === 'undefined' || typeof location === 'undefined') return;
@@ -53,41 +55,16 @@ import wasmUrl from './pkg/rw_app_bg.wasm';
     if (searchParams.get('pixeltest') === '1') return;
 
     function parseRoute() {
-        const rawHash = location.hash || '';
-        const strippedHash = rawHash.replace(/^#/, '');
-        const qIndex = strippedHash.indexOf('?');
-        const hashPath = (qIndex >= 0 ? strippedHash.slice(0, qIndex) : strippedHash).replace(/^\/+|\/+$/g, '');
-        const hashQuery = qIndex >= 0 ? strippedHash.slice(qIndex + 1) : '';
-        const hashParams = new URLSearchParams(hashQuery);
-
-        let projectId = null;
-        let mode = 'editor';
-
-        const modePrefixMatch = /^(embed|player|fullscreen|editor)\/(\d+)$/i.exec(hashPath);
-        const idSuffixMatch = /^(\d+)(?:\/(embed|player|fullscreen|editor))?$/i.exec(hashPath);
-        const pathMatch = /\/(\d+)\/(embed|fullscreen|editor|player)\/?$/i.exec(location.pathname);
-
-        if (modePrefixMatch) {
-            mode = modePrefixMatch[1].toLowerCase();
-            projectId = modePrefixMatch[2];
-        } else if (idSuffixMatch) {
-            projectId = idSuffixMatch[1];
-            if (idSuffixMatch[2]) mode = idSuffixMatch[2].toLowerCase();
-        } else if (pathMatch) {
-            projectId = pathMatch[1];
-            mode = pathMatch[2].toLowerCase();
-        }
-
-        // Normalize trailing slash on #embed/123/ or #player/123/ so host.js and url_params.rs
-        // both recognize embed/player mode cleanly without triggering navigation.
-        if (modePrefixMatch && rawHash !== `#${mode}/${projectId}${hashQuery ? `?${hashQuery}` : ''}`) {
-            try {
-                const normalizedHash = `#${mode}/${projectId}${hashQuery ? `?${hashQuery}` : ''}`;
-                history.replaceState(history.state, '', `${location.pathname}${location.search}${normalizedHash}`);
-            } catch {
-                // Ignore restricted history APIs (e.g. sandboxed iframes).
-            }
-        }
+        // `web/routing.js` is the single source of truth for the page-type routes
+        // (`/<id>/editor`, `/<id>`, `#<id>`, `?project_url=`); see its header for the
+        // scratch-gui references. The preloader only needs the project id, the mode
+        // (to skip the player-only preload work it does not need) and the token.
+        const resolved = resolveRoute({
+            pathname: location.pathname,
+            search: location.search,
+            hash: location.hash,
+            protocol: location.protocol,
+        });
 
         const rawProjectUrl = (searchParams.get('project_url') || '').trim();
         let projectUrl = null;
@@ -95,13 +72,16 @@ import wasmUrl from './pkg/rw_app_bg.wasm';
             projectUrl = /^(https?|data):/i.test(rawProjectUrl) ? rawProjectUrl : `https://${rawProjectUrl}`;
         }
 
+        const hashQuery = (location.hash || '').slice(Math.max(0, location.hash.indexOf('?')));
+        const hashParams = new URLSearchParams(hashQuery.replace(/^#?\?/, ''));
         const token = hashParams.get('token') ?? searchParams.get('token') ?? null;
 
         return {
-            projectId: projectId && projectId !== '0' ? projectId : null,
+            projectId: resolved.projectId,
             projectUrl,
             token,
-            mode,
+            mode: resolved.embedded ? 'embed' : resolved.fullscreen ? 'fullscreen'
+                : resolved.playerOnly ? 'player' : 'editor',
         };
     }
 

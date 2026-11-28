@@ -843,21 +843,48 @@ impl Widget for TextInput<'_> {
                 style.weight(text::Weight::Regular),
                 self.color.gamma_multiply(0.65),
             );
-        } else if overlay && !self.multiline && !self.centered && !focused {
+        } else if overlay && !self.multiline && !focused {
             let layout = text::layout(
                 ui.ctx(),
                 output.galley.text(),
                 style,
                 Overflow::Ellipsis(clip_rect.width()),
             );
-            let position = pos2(
-                if self.right_aligned {
-                    clip_rect.right() - layout.size.x
-                } else {
-                    clip_rect.left()
-                },
-                response.rect.center().y - layout.size.y / 2.0,
-            );
+            // `.input-small` centres its text (`forms/input.css:45-50` `text-align: center`).
+            let position = if self.centered {
+                pos2(
+                    clip_rect.center().x - layout.size.x / 2.0,
+                    response.rect.center().y - layout.size.y / 2.0,
+                )
+            } else {
+                pos2(
+                    if self.right_aligned {
+                        clip_rect.right() - layout.size.x
+                    } else {
+                        clip_rect.left()
+                    },
+                    response.rect.center().y - layout.size.y / 2.0,
+                )
+            };
+            // Reference inputs are HTML text on the opaque `$input-background` pill
+            // (scratch-gui components/forms/input.css:12), so Chromium uses LCD coverage.
+            #[cfg(target_arch = "wasm32")]
+            if let Some(theme) = theme
+                && text::paint_opaque(
+                    ui.ctx(),
+                    &ink,
+                    Rect::from_min_size(position, layout.size),
+                    &layout,
+                    self.color,
+                    theme.input_background,
+                )
+                .is_some()
+            {
+                // Already painted.
+            } else {
+                layout.paint(&ink, position, self.color);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             layout.paint(&ink, position, self.color);
         } else if overlay {
             let origin = output.galley_pos - vec2(output.galley.rect.left(), 0.0);

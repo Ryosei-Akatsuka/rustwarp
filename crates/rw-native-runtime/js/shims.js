@@ -820,6 +820,11 @@
         getSkinRotationCenter(id) {
             return g.__rw_stage_get_skin_rotation_center(id);
         }
+        // True when the skin's silhouette is entirely transparent (a costume that failed to
+        // rasterize). Used by the native verification harness.
+        skinIsBlank(id) {
+            return g.__rw_stage_skin_is_blank(id);
+        }
 
         // Pen operations (queued in order with sprite transforms!)
         penClear(penSkinId) {

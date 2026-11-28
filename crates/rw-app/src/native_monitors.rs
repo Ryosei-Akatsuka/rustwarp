@@ -94,6 +94,11 @@ impl Monitor {
             .map_or_else(|| label.to_owned(), |name| format!("{name}: {label}"))
     }
 
+    /// `containers/monitor.jsx` `handleExport` names the file after the variable.
+    fn list_name(&self) -> String {
+        self.params["LIST"].as_str().unwrap_or(&self.id).to_owned()
+    }
+
     fn color(&self) -> Color32 {
         // web/monitors.js COLOR_VARS light palette, from scratch-blocks.
         let rgb = match self.opcode.split('_').next().unwrap_or_default() {

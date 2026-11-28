@@ -7,11 +7,15 @@ pub mod batch;
 pub mod bounds;
 pub mod drawable;
 pub mod effects;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod headless;
 pub mod math;
 pub mod platform;
 pub mod renderer;
 pub mod skin;
 pub mod touching;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod svg;
 #[cfg(target_arch = "wasm32")]
 pub mod wasm;
 

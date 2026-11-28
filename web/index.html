@@ -34,7 +34,9 @@
     <link rel="preconnect" href="https://projects.scratch.mit.edu" crossorigin>
     <link rel="preconnect" href="https://assets.scratch.mit.edu" crossorigin>
     <link rel="preconnect" href="https://trampoline.turbowarp.org" crossorigin>
-    <link rel="icon" href="favicon.ico">
+    <!-- Origin-rooted, like turbowarp.org (scratch-gui copies static/ verbatim). A relative
+         `favicon.ico` resolves against the document directory and 404s on `/10128407/editor`. -->
+    <link rel="icon" href="/favicon.ico">
     <style>
         html[data-theme="dark"], html[data-theme="dark"] body { background: #111111; }
         #stage-canvas, #rustwarp-canvas { user-select: none; -webkit-user-select: none; }
