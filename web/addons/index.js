@@ -291,6 +291,7 @@ export function installAddons(vm, host) {
             return Boolean(records.get(id)?.enabled);
         },
         invoke: runtime.invoke,
+        getEditorTab: runtime.getEditorTab,
         state: runtime.state,
         pollState: runtime.pollState,
     };

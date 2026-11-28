@@ -805,6 +805,7 @@ async function checkAddonsHtmlPolish(baseUrl, browser) {
             const popupRegion = { x: 0, y: 0, w: 780, h: 720 };
             const dbgOpenDiff = diffRegion(pngBase, pngDbgOpen, popupRegion).changed;
             const bothOpenDiff = diffRegion(pngBase, pngBothOpen, popupRegion).changed;
+            const betweenDiff = diffRegion(pngDbgOpen, pngBothOpen, popupRegion);
 
             // Toggle BOTH off via stage-header buttons & move pointer away
             await page.mouse.click(dbgBtn.x, dbgBtn.y);
@@ -864,6 +865,10 @@ async function checkAddonsHtmlPolish(baseUrl, browser) {
                 gpBtn,
                 dbgOpenDiff,
                 bothOpenDiff,
+                dbgBbox: dbgOpenDiff.bbox,
+                bothBbox: bothOpenDiff.bbox,
+                betweenBbox: betweenDiff.bbox,
+                betweenChanged: betweenDiff.changed,
                 afterButtonCloseDiff,
                 afterDynamicToggleDiff,
                 popupResidueOk,
@@ -1911,13 +1916,45 @@ async function checkEditorDevtools(baseUrl, browser) {
         await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
-        // Part A: Ctrl/Cmd+ArrowRight / ArrowLeft switches costumes on Costumes tab
+        // Part A: Ctrl/Cmd+ArrowRight / ArrowLeft switches costumes on Costumes tab.
+        // The default project ships a single costume, so duplicate it first: DevTools.js:615-622
+        // only moves to the next/previous costume entry, which is a no-op with one costume.
+        await page.evaluate(async () => {
+            const target = window.vm.editingTarget;
+            const base = target.sprite.costumes[0];
+            for (let i = 2; i <= 4; i++) {
+                await window.vm.addCostume(`${base.assetId}.${base.dataFormat}`, {
+                    ...base,
+                    name: `dextra_costume_${i}`,
+                });
+            }
+            window.vm.emitTargetsUpdate();
+        });
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(200);
         await page.mouse.click(125, 72); // Costumes tab
         await waitForFrames(page, 8);
         await page.waitForTimeout(200);
         // Click neutral paint canvas area so no text input is focused
         await page.mouse.click(500, 400);
         await waitForFrames(page, 4);
+        await page.evaluate(() => {
+            window.__rwKeyDebug = [];
+            window.addEventListener('keydown', event => {
+                window.__rwKeyDebug.push({
+                    key: event.key,
+                    ctrl: event.ctrlKey,
+                    meta: event.metaKey,
+                    alt: event.altKey,
+                    shift: event.shiftKey,
+                    tab: window.rustwarpHost?.addons?.getEditorTab?.(),
+                    devtools: window.rustwarpHost?.addons?.isEnabled?.('editor-devtools'),
+                    tag: document.activeElement?.tagName ?? null,
+                    costumes: window.vm.editingTarget?.sprite?.costumes?.length ?? null,
+                    costume: window.vm.editingTarget?.currentCostume ?? null,
+                });
+            }, true);
+        });
         const costume0 = await page.evaluate(() => window.vm.editingTarget.currentCostume);
         await page.keyboard.press(`${MOD_KEY}+ArrowRight`);
         await waitForFrames(page, 8);
@@ -1928,6 +1965,7 @@ async function checkEditorDevtools(baseUrl, browser) {
         await page.waitForTimeout(200);
         const costumeBack = await page.evaluate(() => window.vm.editingTarget.currentCostume);
         const costumeShortcutOk = costume0 === 0 && costume1 === 1 && costumeBack === 0;
+        const keyDebug = await page.evaluate(() => window.__rwKeyDebug);
 
         // Part B: paste_at_cursor on Code tab
         await page.mouse.click(45, 72); // Code tab
@@ -1999,6 +2037,7 @@ async function checkEditorDevtools(baseUrl, browser) {
             pass,
             {
                 costumeSequence: [costume0, costume1, costumeBack],
+                keyDebug,
                 costumeShortcutOk,
                 blocksAfterPaste,
                 pasteAtCursorOk,
