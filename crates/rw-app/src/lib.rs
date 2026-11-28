@@ -117,6 +117,15 @@ impl RustWarpApp {
     ) {
         self.sound.set_native_preview(play);
     }
+
+    /// Mutable editor state for the desktop window shell.
+    ///
+    /// The native shell needs this to run host-side dialogs that must live in the egui modal
+    /// stack (the list monitor column prompt in `native_host.rs`). The Web build keeps those
+    /// flows entirely inside the JS host.
+    pub fn state_mut(&mut self) -> &mut AppState {
+        &mut self.state
+    }
 }
 
 impl RustWarpApp {

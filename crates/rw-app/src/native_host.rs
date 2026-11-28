@@ -99,6 +99,8 @@ pub struct ListImportRequest {
     pub monitor_id: String,
     pub text: String,
     pub columns: usize,
+    /// Egui prompt id once the window shell opens the column question.
+    pub prompt_id: Option<u64>,
 }
 
 /// Result of converting an OS drop into project changes.
@@ -2019,6 +2021,7 @@ impl DesktopRuntimeState {
             monitor_id: monitor_id.to_owned(),
             text,
             columns,
+            prompt_id: None,
         };
         if columns > 1 {
             // `containers/monitor.jsx` asks which column to use. The window shell owns the
@@ -2077,13 +2080,28 @@ impl DesktopRuntimeState {
         self.apply_list_import(&request, column);
     }
 
-    /// The pending list import needs a column answer for its prompt.
-    pub fn list_import_columns(&self) -> Option<usize> {
-        self.list_import_pending.as_ref().map(|request| request.columns)
+    /// Whether a pending list import still needs the column prompt shown.
+    pub fn list_import_needs_prompt(&self) -> Option<usize> {
+        self.list_import_pending
+            .as_ref()
+            .filter(|request| request.columns > 1 && request.prompt_id.is_none())
+            .map(|request| request.columns)
     }
 
-    /// Drop an unanswered column prompt (the user cancelled it).
-    pub fn cancel_list_import(&mut self) {
+    /// The egui prompt id created for the pending column question.
+    pub fn list_import_prompt(&self) -> Option<(u64, usize)> {
+        self.list_import_pending
+            .as_ref()
+            .and_then(|request| Some((request.prompt_id?, request.columns)))
+    }
+
+    pub fn set_list_import_prompt(&mut self, prompt_id: u64) {
+        if let Some(request) = self.list_import_pending.as_mut() {
+            request.prompt_id = Some(prompt_id);
+        }
+    }
+
+    pub fn clear_list_import_prompt(&mut self) {
         self.list_import_pending = None;
     }
 }

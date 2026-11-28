@@ -37,6 +37,7 @@ mod desktop {
         DesktopNativeRuntime, DesktopRuntimeHandle, DesktopStagePresenter, run_smoke_sb3,
     };
     use crate::native_projects;
+    use rw_core::PromptRequest;
 
     #[derive(Clone, Debug, Default)]
     struct CliArgs {
@@ -187,6 +188,45 @@ mod desktop {
             }
 
             self.inner.ui(ui, frame);
+
+            // List monitor import asks which CSV column to use (`containers/monitor.jsx`
+            // `handleImport`). The prompt belongs to the egui modal stack, so the shell opens it
+            // here and answers the pending import once the user picks a column.
+            if let Some(handle) = &self.runtime {
+                if let Some(columns) = handle.list_import_needs_prompt()
+                    && !self.inner.state_mut().modals.any_modal_open()
+                {
+                    let prompt_id = self.inner.state_mut().modals.request_prompt(
+                        PromptRequest::text(
+                            0,
+                            rw_i18n::t("gui.monitors.importListColumnPrompt", "Import list"),
+                            rw_i18n::t_args(
+                                "gui.monitors.importListColumnPrompt",
+                                "Which column should be used (1-{numberOfColumns})?",
+                                &[("numberOfColumns", &columns.to_string())],
+                            ),
+                            "1",
+                        ),
+                    );
+                    handle.set_list_import_prompt(prompt_id);
+                }
+                if let Some((prompt_id, columns)) = handle.list_import_prompt()
+                    && let Some(outcome) = self
+                        .inner
+                        .state_mut()
+                        .modals
+                        .take_prompt_result_matching(prompt_id)
+                {
+                    let column = outcome
+                        .value
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .filter(|column| *column >= 1 && *column <= columns);
+                    handle.apply_pending_list_import(column);
+                    handle.clear_list_import_prompt();
+                }
+            }
 
             if let (Some(handle), Some(presenter)) = (&self.runtime, &mut self.stage_presenter)
                 && let Some([x, y, w, h]) = handle.stage_rect()
