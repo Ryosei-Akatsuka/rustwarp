@@ -186,6 +186,7 @@ pub fn register_stage_bindings(
         cb_drawable_touching,
     );
     bind_fn(scope, global, "__rw_stage_pick", cb_pick);
+    bind_fn(scope, global, "__rw_stage_skin_is_blank", cb_skin_is_blank);
     bind_fn(scope, global, "__rw_stage_sample_color", cb_sample_color);
     bind_fn(scope, global, "__rw_stage_draw", cb_draw);
 }
@@ -858,6 +859,16 @@ fn cb_pick(
     let candidates = read_i32_array(scope, args.get(6));
     let hit = stage_mut(scope).pick(client_w, client_h, cx, cy, tw, th, candidates.as_deref());
     rv.set(v8::Integer::new(scope, hit).into());
+}
+
+fn cb_skin_is_blank(
+    scope: &mut v8::PinScope<'_, '_>,
+    args: v8::FunctionCallbackArguments,
+    mut rv: v8::ReturnValue,
+) {
+    let id = args.get(0).int32_value(scope).unwrap_or(ID_NONE);
+    let blank = stage_ref(scope).skin_is_blank(id);
+    rv.set(v8::Boolean::new(scope, blank).into());
 }
 
 fn cb_sample_color(

@@ -88,6 +88,15 @@ def check_load(report: dict) -> list[str]:
     renderer = report.get("renderer") or {}
     missing = renderer.get("missing_assets") or []
     require(not missing, f"{len(missing)} assets never reached the renderer: {missing[:5]}")
+    blank = renderer.get("blank_costumes") or []
+    require(
+        not blank,
+        f"{len(blank)} costumes rasterized to nothing (invisible sprites): {blank[:5]}",
+    )
+    lines.append(
+        f"assets: {renderer.get('costume_thumbnails')} costume thumbnails, "
+        f"{renderer.get('sound_buffers')} sound buffers, 0 blank costumes"
+    )
     drawables = renderer.get("drawables", 0)
     skins = renderer.get("skins", 0)
     lines.append(f"renderer: {drawables} drawables, {skins} skins")

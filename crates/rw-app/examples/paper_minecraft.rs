@@ -40,7 +40,7 @@ fn main() {
 mod desktop {
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
-    use std::time::{Duration, Instant};
+    use std::time::Instant;
 
     use rw_app::native_host::DesktopNativeRuntime;
     use rw_app::native_projects;
@@ -406,13 +406,51 @@ mod desktop {
             }
         }
         let (drawables, skins) = rt.renderer_counts();
+        // Every costume must rasterize to visible pixels. A costume that is completely blank is a
+        // real defect (`<image>` bitmaps resvg cannot decode, `<text>` with a missing font, a
+        // corrupt asset) that otherwise only shows up as an invisible sprite on the stage.
+        let mut blank_costumes: Vec<String> = Vec::new();
+        for target in targets.iter().filter(|t| !t.is_stage) {
+            for (index, costume) in target.costumes.iter().enumerate() {
+                let probe = eval_json(
+                    &mut rt,
+                    &format!(
+                        r#"(() => {{
+                            const target = runtime.getTargetById({target});
+                            if (!target) return {{missing: true}};
+                            const costume = target.sprite.costumes[{index}];
+                            if (!costume) return {{missing: true}};
+                            return {{blank: Boolean(vm.renderer.skinIsBlank(costume.skinId))}};
+                        }})()"#,
+                        target = serde_json::to_string(&target.id).unwrap_or_default(),
+                    ),
+                );
+                if probe["blank"].as_bool() == Some(true) {
+                    blank_costumes.push(format!("{} / {}", target.name, costume.name));
+                }
+            }
+        }
         report["renderer"] = json!({
             "drawables": drawables,
             "skins": skins,
             "costume_thumbnails": thumbnails,
             "sound_buffers": sound_buffers,
+            "blank_costumes": blank_costumes,
             "missing_assets": missing,
         });
+        if !blank_costumes.is_empty() {
+            let preview = blank_costumes.iter().take(10).cloned().collect::<Vec<_>>().join("; ");
+            report["diagnostics"] = json!(blank_costumes);
+            let report_path = args.out_dir.join("report.json");
+            let _ = std::fs::write(
+                &report_path,
+                serde_json::to_vec_pretty(&report).unwrap_or_default(),
+            );
+            return Err(format!(
+                "{} costumes rasterized to nothing: {preview}",
+                blank_costumes.len()
+            ));
+        }
         if !missing.is_empty() {
             let preview = missing.iter().take(10).cloned().collect::<Vec<_>>().join("; ");
             report["diagnostics"] = json!(missing);
