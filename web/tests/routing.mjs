@@ -355,7 +355,10 @@ async function driveRoute(page, command, accept, timeout = 20_000) {
     }, command);
     state = trace.settled;
     while (Date.now() < deadline) {
-        if (accept(state)) return Object.assign(state, {trace});
+        if (accept(state)) {
+            const {settled, ...rest} = trace;
+            return {...state, trace: rest};
+        }
         await page.waitForTimeout(50);
         state = await page.evaluate(() => ({
             pathname: location.pathname,
@@ -366,7 +369,8 @@ async function driveRoute(page, command, accept, timeout = 20_000) {
             errors: window.__routingErrors ?? [],
         }));
     }
-    throw new Error(`route did not update: ${JSON.stringify({state, trace})}`);
+    const {settled: _settled, ...rest} = trace;
+    throw new Error(`route did not update: ${JSON.stringify({state, trace: rest})}`);
 }
 
 const ROUTES = [

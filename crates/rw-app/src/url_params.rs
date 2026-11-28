@@ -68,7 +68,13 @@ impl UrlConfig {
         // a numeric first path segment is a project page, so `/10128407` is the player
         // and `/10128407/editor` / `/10128407/fullscreen` select their own modes.
         let (wildcard_id, wildcard_segment) = wildcard_route(&path_lower);
+        // Legacy `#<id>` URLs. Upstream serves the player from `index.html`, so
+        // `/#104` is the project page; `#104/editor` and `#embed/104` spell their own
+        // mode and are handled by the hash checks above.
+        let hash_has_bare_id = !hash_lower.is_empty()
+            && hash_lower.trim_start_matches('/').bytes().all(|b| b.is_ascii_digit());
         let player_path = player_path
+            || hash_has_bare_id
             || (wildcard_id && wildcard_segment.is_empty())
             || wildcard_segment == "player";
         let editor_path = editor_path || wildcard_segment == "editor";
@@ -575,6 +581,15 @@ mod tests {
         assert!(cfg.player_only);
         assert!(!cfg.embedded);
         assert!(!cfg.fullscreen);
+
+        // A legacy `#<id>` inherits the player `index.html` document upstream.
+        let cfg = UrlConfig::parse("/", "", "#10128407");
+        assert!(cfg.player_only);
+        // ...but an explicit hash mode wins.
+        let cfg = UrlConfig::parse("/", "", "#10128407/editor");
+        assert!(!cfg.player_only);
+        let cfg = UrlConfig::parse("/", "", "#embed/10128407");
+        assert!(cfg.embedded);
 
         let cfg = UrlConfig::parse("/10128407/", "", "");
         assert!(cfg.player_only);
