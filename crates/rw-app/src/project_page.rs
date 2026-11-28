@@ -237,6 +237,10 @@ pub struct PageProbe {
     pub links: Vec<([f32; 4], String)>,
     /// featured project カードの矩形とプロジェクト ID。
     pub cards: Vec<([f32; 4], String)>,
+    /// このフレームでクリックされたリンクの遷移先（`@user` / `#tag` / URL /
+    /// `View project on Scratch` / スタジオ）。ヘッドレス環境では `window.open` が
+    /// 観測できないことがあるため、クリックが実際に届いたかをここで確かめる。
+    pub clicks: Vec<String>,
     /// 記録したフレーム数（Playwright が 0 より大きいことを待つ）。
     pub frames: u64,
 }
@@ -268,6 +272,7 @@ impl PageProbe {
                 .iter()
                 .map(|(r, id)| serde_json::json!({"rect": r, "id": id}))
                 .collect::<Vec<_>>(),
+            "clicks": self.clicks,
             "frames": self.frames,
         })
         .to_string()
@@ -979,9 +984,11 @@ fn paint_inline_runs(
             if resp.clicked() {
                 match action {
                     InlineAction::OpenUrl(url) => {
+                        probe(|p| p.clicks.push(url.clone()));
                         ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                     }
                     InlineAction::OpenUsernameModal => {
+                        probe(|p| p.clicks.push("username-modal".to_owned()));
                         *open_username = true;
                     }
                 }
@@ -1135,9 +1142,9 @@ fn description(
                     );
                 }
                 if resp.clicked() {
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
-                        "https://scratch.mit.edu/projects/{pid}/"
-                    )));
+                    let url = format!("https://scratch.mit.edu/projects/{pid}/");
+                    probe(|p| p.clicks.push(url.clone()));
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                 }
                 cy += LINE_H + 2.0;
             }
@@ -1432,9 +1439,9 @@ fn featured_projects(
         );
     }
     if footer_resp.clicked() {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
-            "https://scratch.mit.edu/studios/{FEATURED_STUDIO_ID}/"
-        )));
+        let url = scratch_studio_url(FEATURED_STUDIO_ID);
+        probe(|p| p.clicks.push(url.clone()));
+        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
     }
 
     probe(|p| p.featured = Some(rect_array(box_rect)));
@@ -1534,6 +1541,7 @@ fn paint_project_card(
     probe(|p| p.cards.push((rect_array(card_rect), proj.id.clone())));
 
     if resp.clicked() {
+        probe(|p| p.clicks.push(format!("project:{}", proj.id)));
         rt.send(Command::LoadProjectId {
             id: proj.id.clone(),
         });

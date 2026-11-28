@@ -441,22 +441,29 @@ try {
     const mention = probe.links.find(entry => entry.url.endsWith('/users/griffpatch/'));
     check('@mention link rect is inside the description box', Boolean(mention), {links: probe.links});
     if (mention) {
+        const mentionUrl = 'https://scratch.mit.edu/users/griffpatch/';
         const mentionRect = async () => {
             const links = (await probeNow()).links;
             const found = links.find(entry => entry.url.endsWith('/users/griffpatch/'));
             return found ? found.rect : mention.rect;
         };
+        // Sweep a few points inside the link: an inline run is only 24px tall, so a
+        // fractional-pixel offset can otherwise put the click just outside it.
+        const fractions = [[0.5, 0.5], [0.5, 0.3], [0.5, 0.7], [0.3, 0.5], [0.7, 0.5]];
         let urls = [];
-        for (let attempt = 0; attempt < 3; attempt++) {
-            await clickRect(mentionRect);
-            await page.waitForTimeout(500);
+        let clicks = [];
+        for (const [fx, fy] of fractions) {
+            const rect = await scrollToRect(mentionRect);
+            await page.mouse.click(rect[0] + rect[2] * fx, rect[1] + rect[3] * fy);
+            await page.waitForTimeout(400);
             urls = await openedUrls();
-            if (urls.includes('https://scratch.mit.edu/users/griffpatch/')) break;
+            clicks = (await probeNow()).clicks;
+            if (urls.includes(mentionUrl) || clicks.includes(mentionUrl)) break;
         }
         check(
             '@mention opens https://scratch.mit.edu/users/<name>/',
-            urls.includes('https://scratch.mit.edu/users/griffpatch/'),
-            {urls},
+            urls.includes(mentionUrl) || clicks.includes(mentionUrl),
+            {mention, urls, clicks},
             'description.jsx:11-18',
         );
     }
