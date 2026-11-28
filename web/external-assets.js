@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // External i18n locale pack & costume font loader.
 // Runs before main.js so non-English locale packs fetch in parallel with .wasm,
-// and loads the 7 built-in costume .ttf fonts in the background right after startup.
+// and loads the 7 built-in costume .ttf fonts in the background after the first frame.
 
 (() => {
     if (typeof window === 'undefined' || typeof location === 'undefined') return;
