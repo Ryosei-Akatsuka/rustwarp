@@ -788,6 +788,10 @@ impl BlockAddons {
         const DROPDOWN_PAD_Y: f32 = 2.4; // scratch-gui addons/find-bar/userstyle.css:75-76 (`padding: 0.2em 0` at 0.75rem)
         const DROPDOWN_MAX_VH: f32 = 0.65; // scratch-gui addons/find-bar/userstyle.css:80 (`max-height: 65vh`)
         const DROPDOWN_MAX_PX: f32 = 500.0; // upper clamp within 720px+ viewports (65% of 720px = 468px)
+        /// `.sa-find-dropdown { min-height: 128px }` (scratch-gui addons/find-bar/userstyle.css:78).
+        /// scratch-gui sets `box-sizing: border-box` globally, so the 0.2em vertical padding is
+        /// included in the 128px; the list content area is 128px minus that padding.
+        const DROPDOWN_MIN_HEIGHT: f32 = 128.0;
         const ROW_HEIGHT: f32 = 24.0; // scratch-gui addons/find-bar/userstyle.css:76-77,93 (`line-height: 1` + `0.5em` * 2 at 12px)
         const ROW_PAD_X: f32 = 3.6; // scratch-gui addons/find-bar/userstyle.css:93 (`padding: 0.5em 0.3em` at 12px)
         const BULLET_RADIUS: f32 = 3.2; // scratch-gui addons/find-bar/userstyle.css:114 (`\25CF ` bullet at 12px)
@@ -1055,10 +1059,10 @@ impl BlockAddons {
         let card_y = wrapper_rect.center().y - INPUT_HEIGHT * 0.5 - CARD_PAD;
         let card_pos = pos2(card_x, card_y);
 
-        // Size the dropdown naturally to its matching rows (0px when empty so non-matching queries
-        // like `"costume1"` on Code tab do not render a blank 128px card; `choices.len() * ROW_HEIGHT`
-        // up to `min(65vh, 500px)` for 1..N items so narrow queries shrink cleanly and multi-item
-        // lists grow without clipping). Ref: scratch-gui addons/find-bar/userstyle.css:72-99.
+        // Size the dropdown like `.sa-find-dropdown` (scratch-gui addons/find-bar/userstyle.css:72-99):
+        // results are 24px rows inside a list that never shrinks below its 128px `min-height`
+        // (one match still paints the full-height panel TurboWarp shows) and grows up to
+        // `min(65vh, 500px)` for long result lists. An empty query keeps just the input card.
         let list_top =
             card_y + CARD_PAD + INPUT_HEIGHT + DROPDOWN_MARGIN_TOP + DROPDOWN_PAD_Y;
         let max_list_h = (viewport.height() * DROPDOWN_MAX_VH)
@@ -1068,7 +1072,9 @@ impl BlockAddons {
         let list_h = if choices.is_empty() {
             0.0
         } else {
-            (choices.len() as f32 * ROW_HEIGHT).min(max_list_h)
+            (choices.len() as f32 * ROW_HEIGHT)
+                .max(DROPDOWN_MIN_HEIGHT - DROPDOWN_PAD_Y * 2.0)
+                .min(max_list_h)
         };
         let card_h = if choices.is_empty() {
             CARD_PAD * 2.0 + INPUT_HEIGHT
@@ -1975,7 +1981,7 @@ fn is_green_flag_item(item: &FindItem) -> bool {
     if lower.contains("green flag") || lower.contains("⚑") {
         return true;
     }
-    let localized = rw_i18n::addon_msg("/_general/blocks/green-flag");
+    let localized = rw_i18n::addon_msg("_general/blocks/green-flag");
     !localized.is_empty() && lower.contains(&localized.to_lowercase())
 }
 
@@ -2574,6 +2580,33 @@ mod tests {
     }
 
     #[test]
+    fn green_flag_result_uses_the_green_marker_not_event_yellow() {
+        with_locale("en", || {
+            let settings = SettingsStore::default();
+            let theme = Theme::new(Mode::Light, Accent::Red, BlockTheme::Three);
+            let mut item = dummy_item("when flag clicked", "event", FindKind::Event);
+            // `.sa-find-flag` (scratch-gui addons/find-bar/userstyle.css:108-116) is applied when
+            // the procedure class is `flag`, keyed on the localized green-flag label.
+            assert!(
+                is_green_flag_item(&item),
+                "localized `when flag clicked` must be recognised as the green-flag hat"
+            );
+            let flag = FindKind::Event.row_colors(true, &settings, &theme);
+            assert_eq!(flag.text, Color32::from_rgb(0x4C, 0xBF, 0x56));
+
+            // A non-flag event keeps the category colour, which is not the flag green.
+            item.label = "when I receive message1".into();
+            assert!(!is_green_flag_item(&item));
+            let event = FindKind::Event.row_colors(false, &settings, &theme);
+            assert_ne!(event.text, flag.text);
+        });
+        with_locale("ja", || {
+            let item = dummy_item("緑の旗が押されたとき", "event", FindKind::Event);
+            assert!(is_green_flag_item(&item));
+        });
+    }
+
+    #[test]
     fn find_highlight_range_handles_ascii_and_unicode() {
         assert_eq!(
             find_highlight_range("define !!! Shutter <>", "shutte"),
@@ -2660,13 +2693,13 @@ mod tests {
             empty_rect.height()
         );
 
-        // Frame 3: narrow query matching 1 item ("block_11") -> natural 1-row height (~66.8px, well under 95px).
+        // Frame 3: narrow query matching 1 item -> the CSS `min-height: 128px` list keeps the panel
+        // at its full-height size (scratch-gui addons/find-bar/userstyle.css:78), like TurboWarp.
         addons.find_query = "block_11".into();
         let narrow_rect = run_frame(&mut addons, base_input()).expect("narrow dropdown rect");
         assert!(
-            narrow_rect.height() > empty_rect.height() && narrow_rect.height() <= 90.0,
-            "expected 1-match narrow dropdown height in ({}, 90], got {}",
-            empty_rect.height(),
+            narrow_rect.height() > 160.0 && narrow_rect.height() <= 172.0,
+            "expected 1-match dropdown to keep the 128px list minimum (~166px card), got {}",
             narrow_rect.height()
         );
 
