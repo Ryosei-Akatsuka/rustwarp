@@ -22,11 +22,13 @@ import {
     luminance,
     measureActiveFps,
     measureSelectedTileLabel,
+    samplePaintedTexts,
     scanRegion,
     scanSmallSpriteInfoRow,
     waitForAddonsCanvasReady,
     waitForEditorReady,
     waitForFrames,
+    waitForPaintedText,
 } from './helpers.mjs';
 
 const { values: cli } = parseArgs({
@@ -828,33 +830,36 @@ async function runBatch2(baseUrl, browser) {
             await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
-            // Click "My Blocks" category (index 8 in 9 built-in categories; rail starts y=92, row=46 => y=460..506)
+            // Click "My Blocks" category (index 8 in 9 built-in categories; rail starts y=92, row=46 => y=460..506).
+            // The flyout is polled on the wall clock: rw-theme rasterizes a label once and then
+            // reuses the texture, and one SwiftShader egui frame in CI has measured 153ms average /
+            // 417ms p95, so fixed rAF-counted waits can end before the frame that paints the button.
+            // The label is rasterized even while the flyout clip hides it, so this only proves the
+            // category click was processed — `rw-blocks` snaps the category scroll on press, which
+            // puts the button at (145, 150) before any flyout click is hit-tested.
             await clearTextTelemetry(page);
-            await page.mouse.click(30, 483);
-            await waitForFrames(page, 10);
-            await page.waitForTimeout(350);
+            let flyoutReady = false;
+            let categoryAttempts = 0;
+            while (!flyoutReady && categoryAttempts < 3) {
+                categoryAttempts++;
+                await page.mouse.click(30, 483);
+                flyoutReady = await waitForPaintedText(page, 'Make a Block', { timeoutMs: 3000 });
+            }
             await capturePng(page, shot('b2_myblocks_flyout'));
 
-            // Click "Make a Block" button in the flyout (below My Blocks heading; x=145, y=150)
-            await clearTextTelemetry(page);
-            await page.mouse.click(145, 150);
-            await waitForFrames(page, 6);
-            await page.waitForTimeout(200);
-            const afterBtnText = await getTextTelemetry(page);
-            let modalVisible =
-                afterBtnText.fillTexts.some(e => e.text.includes('Make a Block')) ||
-                afterBtnText.measureTexts.some(e => e.text.includes('Make a Block'));
-            // Fallback Y if flyout scroll offset differs slightly (e.g. backpack height or category scroll)
-            if (!modalVisible) {
-                for (const tryY of [135, 165, 190, 220]) {
-                    await page.mouse.click(145, tryY);
-                    await waitForFrames(page, 6);
-                    const t = await getTextTelemetry(page);
-                    if (t.fillTexts.some(e => e.text.includes('Make a Block')) || t.measureTexts.some(e => e.text.includes('Make a Block'))) {
-                        modalVisible = true;
-                        break;
-                    }
-                }
+            // Click "Make a Block" button in the flyout (below My Blocks heading; x=145, y=150;
+            // the button band is ~137..164 at the default 0.675 flyout scale, so y=150 is inside).
+            // Retries must re-click that button: the dialog is a 700px-wide centered egui::Modal
+            // (x=290..990) that closes on a backdrop click, so the old fallback clicks at x=145
+            // dismissed the dialog they were meant to open. Telemetry is cleared first so the
+            // "Make a Block" hit can only come from the dialog header, never the flyout button.
+            let modalVisible = false;
+            let modalAttempts = 0;
+            while (!modalVisible && modalAttempts < 3) {
+                modalAttempts++;
+                await clearTextTelemetry(page);
+                await page.mouse.click(145, 150);
+                modalVisible = await waitForPaintedText(page, 'Make a Block', { timeoutMs: 8000 });
             }
             await capturePng(page, shot('b2_make_block_modal'));
 
@@ -2088,54 +2093,78 @@ async function runBatch4(baseUrl, browser) {
             await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
-            // Open My Blocks category (30, 483) and click "Make a Block" (145, 150)
-            await page.mouse.click(30, 483);
-            await waitForFrames(page, 8);
-            await page.waitForTimeout(300);
-
+            // Open My Blocks category (30, 483) then click "Make a Block" (145, 150).
+            //
+            // Root cause of the old b4 failures: selecting a category eases the flyout scroll
+            // toward it (`+= remaining * 0.3` per egui frame in crates/rw-blocks/src/input.rs), and
+            // a press inside the flyout cancelled that pending scroll, freezing the flyout
+            // mid-slide. The check only waited 8 rAF ticks + 300ms (~1-3 SwiftShader frames, which
+            // measure 153ms average / 417ms p95 in CI), so it clicked during the jump, froze the
+            // flyout short of My Blocks, and then the x=145 "fallback" clicks — outside the
+            // 700px-wide centered egui::Modal (x=290..990) — dismissed any dialog that did open.
+            // `rw-blocks` now snaps a pending category scroll on press, and this check polls
+            // painted text on the wall clock and only ever re-clicks the flyout button.
             await clearTextTelemetry(page);
-            await page.mouse.click(145, 150);
-            await waitForFrames(page, 6);
-            await page.waitForTimeout(200);
-            let modalText = await getTextTelemetry(page);
-            let modalVisible = [...modalText.fillTexts, ...modalText.measureTexts].some(e =>
-                e.text.includes('Make a Block')
-            );
-            if (!modalVisible) {
-                for (const tryY of [135, 165, 190, 220]) {
-                    await page.mouse.click(145, tryY);
-                    await waitForFrames(page, 6);
-                    modalText = await getTextTelemetry(page);
-                    if ([...modalText.fillTexts, ...modalText.measureTexts].some(e => e.text.includes('Make a Block'))) {
-                        modalVisible = true;
-                        break;
-                    }
-                }
+            let flyoutReady = false;
+            let categoryAttempts = 0;
+            while (!flyoutReady && categoryAttempts < 3) {
+                categoryAttempts++;
+                await page.mouse.click(30, 483);
+                flyoutReady = await waitForPaintedText(page, 'Make a Block', { timeoutMs: 3000 });
             }
 
-            // Add 1st input (number/text) -> Card 0 (425, 390), type "firstArg"
-            await page.mouse.click(425, 390);
-            await waitForFrames(page, 5);
-            await page.keyboard.type('firstArg');
-            await waitForFrames(page, 4);
+            // Clear before every attempt so a "Make a Block" hit can only come from the dialog
+            // header; the flyout button paints the same string but is already rasterized/cached.
+            let modalVisible = false;
+            let modalAttempts = 0;
+            while (!modalVisible && modalAttempts < 3) {
+                modalAttempts++;
+                await clearTextTelemetry(page);
+                await page.mouse.click(145, 150);
+                modalVisible = await waitForPaintedText(page, 'Make a Block', { timeoutMs: 8000 });
+            }
+            const modalTextSample = await samplePaintedTexts(page, 16);
 
-            // Add 2nd input (boolean) -> Card 1 (640, 390), type "secondBool"
-            // Now part 2 ("secondBool") is focused!
-            await page.mouse.click(640, 390);
-            await waitForFrames(page, 5);
-            await page.keyboard.type('secondBool');
-            await waitForFrames(page, 6);
-            await page.waitForTimeout(200);
+            // Add an input through a dialog card (Card 0 = number/text at 425, Card 1 = boolean at
+            // 640, both y=390) and type its label. The card click has to be processed by an egui
+            // frame before keystrokes reach the new pill, so wait on the wall clock and retype only
+            // when the label never appears as painted text.
+            const addInput = async (cardX, label) => {
+                await page.mouse.click(cardX, 390);
+                await page.waitForTimeout(300);
+                await page.keyboard.type(label);
+                const painted = await waitForPaintedText(page, label, { timeoutMs: 4000 });
+                if (!painted) {
+                    await page.keyboard.type(label);
+                    await waitForPaintedText(page, label, { timeoutMs: 4000 });
+                }
+                return painted;
+            };
+            const firstArgPainted = await addInput(425, 'firstArg');
+            // Adding the second input leaves part 2 ("secondBool") focused.
+            const secondBoolPainted = await addInput(640, 'secondBool');
 
-            const previewPngBeforeReorder = await capturePng(page, shot('b4_reorder_before'));
-
-            // Find the focused white input pill inside the pink procedure block in preview (x=290..990, y=130..250).
-            // Since it's the rightmost (3rd) part, take the rightmost white box inside the pink block row.
-            const pinkBlock = scanRegion(
+            const previewRegion = { x: 300, y: 120, w: 680, h: 150 };
+            let previewPngBeforeReorder = await capturePng(page, shot('b4_reorder_before'));
+            let pinkBlock = scanRegion(
                 previewPngBeforeReorder,
-                { x: 300, y: 120, w: 680, h: 150 },
+                previewRegion,
                 (r, g, b) => r > 230 && g >= 85 && g <= 125 && b >= 110 && b <= 150
             );
+            // The preview repaints on its own egui frame; re-capture instead of scanning a frame
+            // that still shows the dialog before the inputs were added.
+            for (let attempt = 0; attempt < 2 && !pinkBlock.bbox; attempt++) {
+                await page.waitForTimeout(300);
+                previewPngBeforeReorder = await capturePng(page, shot('b4_reorder_before'));
+                pinkBlock = scanRegion(
+                    previewPngBeforeReorder,
+                    previewRegion,
+                    (r, g, b) => r > 230 && g >= 85 && g <= 125 && b >= 110 && b <= 150
+                );
+            }
+            // Find the focused white input pill inside the pink procedure block in preview
+            // (x=290..990, y=130..250). Since it's the rightmost (3rd) part, take the rightmost
+            // white box inside the pink block row.
             const focusedPill = pinkBlock.bbox
                 ? scanRegion(
                       previewPngBeforeReorder,
@@ -2186,44 +2215,55 @@ async function runBatch4(baseUrl, browser) {
             }
 
             let previewChangedOnArrowClick = false;
+            let reorderChangedPx = 0;
             if (leftArrowTarget) {
                 await page.mouse.click(leftArrowTarget.x, leftArrowTarget.y);
-                await waitForFrames(page, 8);
-                await page.waitForTimeout(200);
-                const previewPngAfterReorder = await capturePng(page, shot('b4_reorder_after'));
-                const reorderDiff = diffRegion(previewPngBeforeReorder, previewPngAfterReorder, {
-                    x: 300,
-                    y: 120,
-                    w: 680,
-                    h: 160,
-                });
-                previewChangedOnArrowClick = reorderDiff.changed >= 80;
+                // The reordered preview appears on the next egui frame; re-capture instead of
+                // measuring a screenshot that still shows the old order.
+                for (let attempt = 0; attempt < 3 && !previewChangedOnArrowClick; attempt++) {
+                    await page.waitForTimeout(attempt === 0 ? 150 : 300);
+                    const previewPngAfterReorder = await capturePng(page, shot('b4_reorder_after'));
+                    const reorderDiff = diffRegion(previewPngBeforeReorder, previewPngAfterReorder, {
+                        x: 300,
+                        y: 120,
+                        w: 680,
+                        h: 160,
+                    });
+                    reorderChangedPx = reorderDiff.changed;
+                    previewChangedOnArrowClick = reorderDiff.changed >= 80;
+                }
             }
 
-            // Click OK (920, 528) and check resulting VM procedures_prototype argument order
+            // Click OK (920, 528) and check resulting VM procedures_prototype argument order.
             await page.mouse.click(920, 528);
-            await waitForFrames(page, 10);
-            await page.waitForTimeout(300);
+            const readProcedureDefinition = () =>
+                page.evaluate(() => {
+                    const blocks = window.vm?.editingTarget?.blocks?._blocks ?? {};
+                    const defs = Object.values(blocks).filter(b => b.opcode === 'procedures_definition');
+                    const def = defs[0] || null;
+                    const protoId = def?.inputs?.custom_block?.block || def?.inputs?.custom_block?.shadow || null;
+                    const proto = protoId ? blocks[protoId] : null;
+                    let argNames = [];
+                    try {
+                        argNames = JSON.parse(proto?.mutation?.argumentnames || '[]');
+                    } catch {
+                        argNames = [];
+                    }
+                    return {
+                        defCount: defs.length,
+                        proccode: proto?.mutation?.proccode ?? null,
+                        argNames,
+                    };
+                });
+            // The dialog closes on the egui frame that handles the OK click, and the block reaches
+            // the VM in that same frame; poll instead of assuming one rAF tick is enough.
+            let vmCheck = await readProcedureDefinition();
+            for (let attempt = 0; attempt < 10 && vmCheck.defCount < 1; attempt++) {
+                await page.waitForTimeout(300);
+                vmCheck = await readProcedureDefinition();
+            }
+            await page.waitForTimeout(200);
             await capturePng(page, shot('b4_reorder_created'));
-
-            const vmCheck = await page.evaluate(() => {
-                const blocks = window.vm?.editingTarget?.blocks?._blocks ?? {};
-                const defs = Object.values(blocks).filter(b => b.opcode === 'procedures_definition');
-                const def = defs[0] || null;
-                const protoId = def?.inputs?.custom_block?.block || def?.inputs?.custom_block?.shadow || null;
-                const proto = protoId ? blocks[protoId] : null;
-                let argNames = [];
-                try {
-                    argNames = JSON.parse(proto?.mutation?.argumentnames || '[]');
-                } catch {
-                    argNames = [];
-                }
-                return {
-                    defCount: defs.length,
-                    proccode: proto?.mutation?.proccode ?? null,
-                    argNames,
-                };
-            });
 
             // Reordering secondBool (<) left of firstArg puts %b BEFORE %s!
             const orderSwappedInVm =
@@ -2240,6 +2280,7 @@ async function runBatch4(baseUrl, browser) {
                 diag.pageErrors.length === 0;
 
             const reasons = [];
+            if (!flyoutReady) reasons.push('My Blocks flyout never painted the "Make a Block" button');
             if (!modalVisible) reasons.push('Make a Block modal did not open');
             if (!leftArrowTarget) reasons.push('no < reorder arrow control rendered near focused custom block input');
             if (leftArrowTarget && !previewChangedOnArrowClick) reasons.push('clicking < arrow did not change preview layout');
@@ -2253,11 +2294,18 @@ async function runBatch4(baseUrl, browser) {
                     'drag-drop + reorder-custom-inputs: < / > reorder arrows in Make a Block preserve arg order on OK',
                     pass,
                     {
+                        flyoutReady,
+                        categoryAttempts,
                         modalVisible,
+                        modalAttempts,
+                        firstArgPainted,
+                        secondBoolPainted,
+                        modalTextSample,
                         pinkBlockBbox: pinkBlock.bbox,
                         focusedPillBbox: focusedPill.bbox,
                         leftArrowTarget,
                         previewChangedOnArrowClick,
+                        reorderChangedPx,
                         vmCheck,
                         orderSwappedInVm,
                         consoleErrors: diag.consoleErrors,

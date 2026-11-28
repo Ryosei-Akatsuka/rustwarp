@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, integration, "fix/**", "feat/**", "ci/**"]
+    branches: [main, integration]
   pull_request:
     branches: [main, integration]
   workflow_dispatch:

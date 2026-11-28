@@ -644,3 +644,40 @@ export async function getTextTelemetry(page) {
         measureTexts: window.__rwVerify?.measureTexts?.slice() ?? [],
     }));
 }
+
+// Cheap in-page probe for one painted string (no telemetry array is transferred).
+export async function hasPaintedText(page, needle) {
+    return page.evaluate(text => {
+        const state = window.__rwVerify;
+        if (!state) return false;
+        const has = value => typeof value === 'string' && value.includes(text);
+        return state.fillTexts.some(e => has(e.text)) || state.measureTexts.some(e => has(e.text));
+    }, needle);
+}
+
+// Unique painted strings, for failure diagnostics only.
+export async function samplePaintedTexts(page, limit = 24) {
+    return page.evaluate(max => {
+        const state = window.__rwVerify;
+        if (!state) return [];
+        const texts = [...new Set([...state.fillTexts, ...state.measureTexts].map(e => e.text))];
+        return texts.slice(-max);
+    }, limit);
+}
+
+// Poll the painted-text telemetry on the wall clock until `needle` is painted.
+//
+// rw-theme rasterizes each (text, style, pixel phase) run once and then reuses the texture
+// (crates/rw-theme/src/text/web.rs `TextureCache`), so a control's label only enters the
+// telemetry during the egui frame that first paints it. `waitForFrames` counts browser rAF
+// ticks (~16ms) while one SwiftShader egui frame in CI has measured 153ms average / 417ms p95
+// (zoom sweep in tools/verify/out/zoom-pixeldiff/summary.md), so a fixed "N frames + 200ms"
+// window can end before that frame is ever drawn. Polling wall clock time removes that race.
+export async function waitForPaintedText(page, needle, { timeoutMs = 10000, intervalMs = 50 } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+        if (await hasPaintedText(page, needle)) return true;
+        if (Date.now() >= deadline) return false;
+        await page.waitForTimeout(intervalMs);
+    }
+}

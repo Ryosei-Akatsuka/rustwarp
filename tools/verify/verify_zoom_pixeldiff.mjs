@@ -205,38 +205,38 @@ const STRUCTURAL_PATH = join(VERIFY_DIR, 'zoom_pixeldiff_structural.json');
 const PARITY_TARGET_WORKSPACE_DIFF_PCT = 2.0;
 
 // Ratchet-down upper-bound ceilings for workspace `>16/255` diff percentage per matrix case.
-// Verify run 46141616093 (PR #51 Wave E; workspace unchanged by #50) measured all 20 cases.
-// Each ceiling adds 0.25 percentage points to its measurement and rounds up to 0.01, and never
-// rises above the previous ceiling.
+// Verify run 46186334921 (integration 4e014d5) measured all 20 cases; each value mirrors the
+// `workspace` column of tools/verify/zoom_pixeldiff_ceilings.json, which is the same
+// ceil(measured + 0.25 pt to 0.01) ratchet and never rises above the previous ceiling.
 //
 // RATCHET POLICY: Every Pixel Parity PR MUST ratchet these numbers downward after measuring
 // its new CI diff. Passing a ratchet cap means "no regression above the current ceiling",
 // NOT "UI parity achieved".
 const RATCHET_MAX_WORKSPACE_DIFF_PCT = {
-    light_en_zmin: 1.98,
+    light_en_zmin: 1.97,
     light_ja_zmin: 2.02,
-    dark_en_zmin: 1.89,
+    dark_en_zmin: 1.88,
     dark_ja_zmin: 1.92,
 
-    light_en_zdefault: 2.81,
-    dark_en_zdefault: 2.85,
-    light_ja_zdefault: 3.13,
+    light_en_zdefault: 2.8,
+    dark_en_zdefault: 2.84,
+    light_ja_zdefault: 3.12,
     dark_ja_zdefault: 2.93,
 
     'light_en_z1.0': 0.95,
-    'light_ja_z1.0': 0.81,
-    'dark_en_z1.0': 1.69,
-    'dark_ja_z1.0': 1.73,
+    'light_ja_z1.0': 0.73,
+    'dark_en_z1.0': 1.68,
+    'dark_ja_z1.0': 1.65,
 
     'light_en_z2.0': 0.73,
-    'light_ja_z2.0': 0.72,
+    'light_ja_z2.0': 0.58,
     'dark_en_z2.0': 0.91,
-    'dark_ja_z2.0': 1.02,
+    'dark_ja_z2.0': 0.89,
 
     light_en_zmax: 0.81,
-    light_ja_zmax: 0.78,
+    light_ja_zmax: 0.66,
     dark_en_zmax: 1.04,
-    dark_ja_zmax: 1.03,
+    dark_ja_zmax: 0.91,
 };
 
 function getRatchetCeiling(caseId) {
