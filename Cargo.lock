@@ -2710,6 +2710,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rw-native-extensions"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "rw-stage-render",
+ "serde",
+]
+
+[[package]]
 name = "rw-native-runtime"
 version = "0.1.0"
 dependencies = [
