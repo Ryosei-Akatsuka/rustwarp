@@ -868,24 +868,24 @@ async function inspectSvgElements(page, svg) {
             }
             return map;
         };
+        const getWorldMatrix = el => {
+            // Use the SVG transform list so unitless translations and rotations about a point parse correctly.
+            let matrix = new DOMMatrix();
+            for (let cur = el; cur; cur = cur.parentElement) {
+                const transforms = cur.transform?.baseVal;
+                if (!transforms?.numberOfItems) continue;
+                let local = new DOMMatrix();
+                for (let i = 0; i < transforms.numberOfItems; i++) {
+                    local = local.multiply(transforms.getItem(i).matrix);
+                }
+                matrix = local.multiply(matrix);
+            }
+            return [matrix.a, matrix.b, matrix.c, matrix.d, matrix.e, matrix.f];
+        };
         const paths = [...doc.querySelectorAll('path')].map(el => {
             const d = el.getAttribute('d') || '';
             const style = el.getAttribute('style') || '';
             const sm = parseStyle(style);
-            // Collect ancestor transforms too (e.g. parent <g> transform)
-            const transforms = [];
-            for (let cur = el; cur && cur.nodeType === 1; cur = cur.parentElement) {
-                const tr = cur.getAttribute('transform');
-                if (tr) transforms.unshift(tr);
-            }
-            let worldMatrix = [1, 0, 0, 1, 0, 0];
-            try {
-                let m = new DOMMatrix();
-                for (const tr of transforms) m = m.multiply(new DOMMatrix(tr));
-                worldMatrix = [m.a, m.b, m.c, m.d, m.e, m.f];
-            } catch {
-                // fallback identity
-            }
             return {
                 d,
                 hasCloseZ: /[zZ]\s*$/.test(d.trim()),
@@ -895,7 +895,7 @@ async function inspectSvgElements(page, svg) {
                 effectiveFill: sm.fill ?? el.getAttribute('fill'),
                 effectiveStroke: sm.stroke ?? el.getAttribute('stroke'),
                 transform: el.getAttribute('transform') || '',
-                worldMatrix,
+                worldMatrix: getWorldMatrix(el),
             };
         });
         const rects = [...doc.querySelectorAll('rect')].map(el => {
@@ -916,7 +916,9 @@ async function inspectSvgElements(page, svg) {
             cx: Number(el.getAttribute('cx') ?? 0),
             cy: Number(el.getAttribute('cy') ?? 0),
             r: Number(el.getAttribute('r') ?? 0),
+            effectiveFill: parseStyle(el.getAttribute('style')).fill ?? el.getAttribute('fill'),
             transform: el.getAttribute('transform') || '',
+            worldMatrix: getWorldMatrix(el),
         }));
         const texts = [...doc.querySelectorAll('text')].map(el => ({
             text: el.textContent || '',
@@ -1777,6 +1779,7 @@ async function runChecks4(browser, rwUrl) {
         await page.mouse.click(...svgToScreen(175, 160));
         await waitFrames(page, 5);
         const before4D = await getCurrentCostumeSvg(page);
+        const before4DInspect = await inspectSvgElements(page, before4D.svg);
 
         // Drag top-left corner of purple rect (120, 100) by (-30, -30)
         const [gx, gy] = svgToScreen(120, 100);
@@ -1784,32 +1787,38 @@ async function runChecks4(browser, rwUrl) {
         const after4D = await getCurrentCostumeSvg(page);
         const after4DInspect = await inspectSvgElements(page, after4D.svg);
 
-        // In true <g> subselect:
-        //   - purple rect was reshaped into a <path> whose world-space top-left moved near (90,70) and bottom-right stayed near (230,220)
-        //   - <g> was NOT translated as a whole (orange circle stays at (310, 160))!
-        const groupHasTransform = after4DInspect.groups.some(g => /translate|matrix/.test(g.transform));
+        // Scratch Paint exports a crop translation and adjusts the saved rotation center by the same offset.
+        // Compare transformed points in the original costume's coordinate frame.
+        const originalCostumePoint = (costume, [a, b, c, d, e, f], x, y) => ({
+            x: a * x + c * y + e - costume.rotationCenterX + before4D.rotationCenterX,
+            y: b * x + d * y + f - costume.rotationCenterY + before4D.rotationCenterY,
+        });
         const purplePath = after4DInspect.paths.find(p => /9966ff|153,\s*102,\s*255/i.test(p.effectiveFill || p.fillAttr || p.style || ''));
         let rectCornerReshaped = false;
         let pathVertices = [];
         if (purplePath) {
-            const [a, b, c, d, e, f] = purplePath.worldMatrix || [1, 0, 0, 1, 0, 0];
             const cmds = parsePathCommands(purplePath.d).filter(cmd => cmd.cmd === 'M' || cmd.cmd === 'L' || cmd.cmd === 'C');
-            const worldPts = cmds.map(pt => ({
-                x: a * pt.x + c * pt.y + e,
-                y: b * pt.x + d * pt.y + f,
-            }));
+            const worldPts = cmds.map(pt => originalCostumePoint(after4D, purplePath.worldMatrix, pt.x, pt.y));
             pathVertices = worldPts.map(p => [Number(p.x.toFixed(1)), Number(p.y.toFixed(1))]);
             const hasMovedTopLeft = worldPts.some(p => p.x <= 105 && p.y <= 85);
             const hasUnmovedBottomRight = worldPts.some(p => Math.abs(p.x - 230) <= 6 && Math.abs(p.y - 220) <= 6);
             rectCornerReshaped = hasMovedTopLeft && hasUnmovedBottomRight;
         }
-        const orangeCircleUnmoved =
-            !groupHasTransform &&
-            after4DInspect.circles.some(c => Math.abs(c.cx - 310) <= 3 && Math.abs(c.cy - 160) <= 3 && !/translate|matrix/.test(c.transform));
+        const orangeCirclePoints = (costume, inspection) => {
+            const circle = inspection.circles.find(c => /ff9900|255,\s*153,\s*0/i.test(c.effectiveFill || ''));
+            if (!circle) return null;
+            const { cx, cy, r, worldMatrix } = circle;
+            return [[cx, cy], [cx + r, cy], [cx, cy + r]]
+                .map(([x, y]) => originalCostumePoint(costume, worldMatrix, x, y));
+        };
+        const beforeCircle = orangeCirclePoints(before4D, before4DInspect);
+        const afterCircle = orangeCirclePoints(after4D, after4DInspect);
+        const orangeCircleUnmoved = Boolean(beforeCircle && afterCircle && afterCircle.every(({ x, y }, i) =>
+            Math.abs(x - beforeCircle[i].x) <= 3 && Math.abs(y - beforeCircle[i].y) <= 3
+        ));
         const pass4D = before4D.svg !== after4D.svg && rectCornerReshaped && orangeCircleUnmoved && diag.pageErrors.length === 0;
         const reasons4D = [];
         if (before4D.svg === after4D.svg) reasons4D.push('Dragging corner of child inside <g> did not modify SVG');
-        if (groupHasTransform) reasons4D.push('Reshape moved entire <g> group instead of subselecting child shape');
         if (!rectCornerReshaped) reasons4D.push(`Purple rect corner was not reshaped (vertices=${JSON.stringify(pathVertices)})`);
         if (!orangeCircleUnmoved) reasons4D.push('Sibling orange circle inside <g> moved unexpectedly');
         results.push(
@@ -1819,9 +1828,10 @@ async function runChecks4(browser, rwUrl) {
                 pass4D,
                 {
                     svgChanged: before4D.svg !== after4D.svg,
-                    groupHasTransform,
                     rectCornerReshaped,
                     orangeCircleUnmoved,
+                    beforeCircle,
+                    afterCircle,
                     pathVertices,
                     groups: after4DInspect.groups,
                     circles: after4DInspect.circles,
