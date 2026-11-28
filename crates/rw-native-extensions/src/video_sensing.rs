@@ -731,7 +731,7 @@ impl VideoSensingExtension {
         attribute: SensingAttribute,
         renderer: &mut StageRenderer,
     ) -> f64 {
-        if self.privacy_restricted {
+        if self.privacy_restricted || !self.detector.has_prev {
             return -1.0;
         }
         self.detector.analyze_frame();
@@ -762,6 +762,6 @@ impl VideoSensingExtension {
             SensingAttribute::Motion,
             renderer,
         );
-        motion > reference
+        motion >= 0.0 && motion > reference
     }
 }
