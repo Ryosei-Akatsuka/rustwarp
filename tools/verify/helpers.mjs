@@ -127,7 +127,7 @@ export function installTelemetryScript({ disableWebGPU = false, localStorageInit
         // Track 2D text measurement and drawing used by rw_theme::text::web
         const origFillText = CanvasRenderingContext2D.prototype.fillText;
         CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
-            if (typeof text === 'string' && text.length > 0 && state.fillTexts.length < 4000) {
+            if (typeof text === 'string' && text.length > 0 && state.fillTexts.length < 12000) {
                 state.fillTexts.push({ text, font: this.font, x, y, t: performance.now() });
             }
             return origFillText.call(this, text, x, y, ...rest);
@@ -136,7 +136,7 @@ export function installTelemetryScript({ disableWebGPU = false, localStorageInit
         const origMeasureText = CanvasRenderingContext2D.prototype.measureText;
         CanvasRenderingContext2D.prototype.measureText = function (text) {
             const m = origMeasureText.call(this, text);
-            if (typeof text === 'string' && text.length > 0 && state.measureTexts.length < 4000) {
+            if (typeof text === 'string' && text.length > 0 && state.measureTexts.length < 12000) {
                 state.measureTexts.push({ text, font: this.font, width: m.width, t: performance.now() });
             }
             return m;
