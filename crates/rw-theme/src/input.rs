@@ -858,6 +858,25 @@ impl Widget for TextInput<'_> {
                 },
                 response.rect.center().y - layout.size.y / 2.0,
             );
+            // Reference inputs are HTML text on the opaque `$input-background` pill
+            // (scratch-gui components/forms/input.css:12), so Chromium uses LCD coverage.
+            #[cfg(target_arch = "wasm32")]
+            if let Some(theme) = theme
+                && text::paint_opaque(
+                    ui.ctx(),
+                    &ink,
+                    Rect::from_min_size(position, layout.size),
+                    &layout,
+                    self.color,
+                    theme.input_background,
+                )
+                .is_some()
+            {
+                // Already painted.
+            } else {
+                layout.paint(&ink, position, self.color);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             layout.paint(&ink, position, self.color);
         } else if overlay {
             let origin = output.galley_pos - vec2(output.galley.rect.left(), 0.0);
