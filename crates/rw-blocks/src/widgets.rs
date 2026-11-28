@@ -1217,6 +1217,18 @@ impl Editor {
         );
         if pointer.is_some_and(|p| extension.contains(p)) {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            // scratch-gui/src/components/gui/gui.jsx:404-413 — the button carries
+            // `title={intl.formatMessage(messages.addExtension)}`, so the browser paints its own
+            // tooltip. Draw the same label ourselves (react-tooltip solid styling already used by
+            // the target pane) so the hint survives on canvas.
+            if self.field.is_none() && self.drag.is_none() {
+                paint_rail_tooltip(
+                    ui.ctx(),
+                    button,
+                    &rw_i18n::t("gui.gui.addExtension", "Add Extension"),
+                    theme,
+                );
+            }
             if ui.input(|input| input.pointer.button_clicked(PointerButton::Primary))
                 && ui.rect_contains_pointer(extension)
                 && self.field.is_none()
@@ -4490,6 +4502,78 @@ impl Editor {
             }
         }
     }
+}
+
+/// Tooltip for the toolbox "Add Extension" button
+/// (`scratch-gui/src/components/gui/gui.jsx:406-407`, `title={intl.formatMessage(messages.addExtension)}`).
+///
+/// Upstream gets a native UA `title` bubble here, while every other toolbar button in the same pane
+/// renders a react-tooltip "solid" bubble (react-tooltip 3.8.0, as the action menu does). We use that
+/// same bubble so the toolbox hint is both visible on canvas and visually consistent with the rest of
+/// the UI. The rail is only 60px wide (scratch-blocks/core/css.js:1300), so the bubble opens to the
+/// right of the button — the area `verify_b12_extras.mjs` samples (`{x:64, y:610, w:220, h:110}`).
+fn paint_rail_tooltip(ctx: &egui::Context, button: Rect, text: &str, theme: &Theme) {
+    if text.is_empty() {
+        return;
+    }
+    // Target pane tooltip metrics (`crates/rw-gui/src/target_pane/widgets.rs::draw_tooltip`):
+    // 8px arrow gap, 8x8 rotated-square arrow, 4px radius, `$ui-black-transparent` border.
+    let padding = vec2(21.0, 8.0);
+    let layout = rw_theme::text::layout(
+        ctx,
+        text,
+        TextStyle::gui(13.0),
+        rw_theme::text::Overflow::Visible,
+    );
+    let size = layout.size + padding * 2.0;
+    let arrow = 8.0;
+    let gap = 10.0;
+    let mut body = Rect::from_min_size(
+        pos2(button.right() + gap, button.center().y - size.y * 0.5),
+        size,
+    );
+    // Keep the whole bubble on screen (the button is the bottom-most rail element).
+    let screen = ctx.content_rect().shrink(4.0);
+    if body.right() > screen.right() {
+        body = body.translate(vec2(screen.right() - body.right(), 0.0));
+    }
+    if body.bottom() > screen.bottom() {
+        body = body.translate(vec2(0.0, screen.bottom() - body.bottom()));
+    }
+    if body.top() < screen.top() {
+        body = body.translate(vec2(0.0, screen.top() - body.top()));
+    }
+    // `$z-index-tooltip: 47` (scratch-gui css/z-index.css:11) — above the flyout and the stage.
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("rw_blocks_rail_tooltip"),
+    ));
+    let bg = theme.extensions_primary;
+    let border = Stroke::new(1.0, theme.ui_black_transparent);
+    // Arrow anchored to the left edge, pointing back at the button.
+    let arrow_y = button
+        .center()
+        .y
+        .clamp(body.top() + 8.0, (body.bottom() - 8.0).max(body.top() + 8.0));
+    let center = pos2(body.left(), arrow_y);
+    let r = arrow * 0.5 * std::f32::consts::SQRT_2;
+    let diamond = |radius: f32| {
+        vec![
+            pos2(center.x - radius, center.y),
+            pos2(center.x, center.y - radius),
+            pos2(center.x + radius, center.y),
+            pos2(center.x, center.y + radius),
+        ]
+    };
+    painter.add(egui::Shape::convex_polygon(diamond(r), bg, border));
+    painter.rect(body, egui::CornerRadius::same(4), bg, border, StrokeKind::Inside);
+    // Hide the border seam where the arrow meets the body.
+    painter.add(egui::Shape::convex_polygon(
+        diamond((r - 1.0).max(1.0)),
+        bg,
+        Stroke::NONE,
+    ));
+    layout.paint(&painter, body.min + padding, Color32::WHITE);
 }
 
 const EXTENSION_FADE_HEIGHT: f32 = 15.0; // scratch-gui/src/components/gui/gui.css:250

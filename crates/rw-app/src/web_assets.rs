@@ -7,12 +7,18 @@ use wasm_bindgen::prelude::wasm_bindgen;
 thread_local! {
     static REPAINT_CTX: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
     static LOCALE_INSTALLED: Cell<bool> = const { Cell::new(false) };
+    static PAINT_VISIBLE: Cell<bool> = const { Cell::new(false) };
 }
 
 pub(crate) fn register_repaint_ctx(ctx: egui::Context) {
+    set_paint_visible(false);
     REPAINT_CTX.with(|slot| {
         *slot.borrow_mut() = Some(ctx);
     });
+}
+
+pub(crate) fn set_paint_visible(visible: bool) {
+    PAINT_VISIBLE.set(visible);
 }
 
 pub(crate) fn take_locale_installed() -> bool {
@@ -42,12 +48,13 @@ pub fn has_locale_pack(lang: &str) -> bool {
     rw_i18n::has_locale_pack(lang)
 }
 
-/// Installs an externally fetched costume `.ttf` font into `rw-paint`
-/// and schedules a UI repaint.
+/// Installs an externally fetched costume font and repaints the costume editor if visible.
 #[wasm_bindgen]
 pub fn install_paint_font(name: &str, bytes: Vec<u8>) {
     rw_paint::install_paint_font(name, bytes);
-    request_repaint();
+    if PAINT_VISIBLE.get() {
+        request_repaint();
+    }
 }
 
 /// Serializes GUI/extension messages for `lang` as JSON for `vm.setLocale`.

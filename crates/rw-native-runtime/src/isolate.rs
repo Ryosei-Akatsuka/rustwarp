@@ -221,6 +221,30 @@ impl V8Host {
         Ok(())
     }
 
+    pub(crate) fn add_recorded_sound(
+        &mut self,
+        target: &str,
+        name: &str,
+        sample_rate: u32,
+        sample_count: usize,
+        wav: Vec<u8>,
+    ) -> Result<(), NativeError> {
+        let scope = std::pin::pin!(v8::HandleScope::new(&mut self.isolate));
+        let scope = &mut scope.init();
+        let context = v8::Local::new(scope, &self.context);
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let target = v8::String::new(scope, target)
+            .ok_or_else(|| NativeError::JsException("Invalid recording target".into()))?;
+        let name = v8::String::new(scope, name)
+            .ok_or_else(|| NativeError::JsException("Invalid recording name".into()))?;
+        let rate = v8::Integer::new_from_unsigned(scope, sample_rate);
+        let count = v8::Number::new(scope, sample_count as f64);
+        let wav = crate::asset_bindings::byte_array(scope, wav)
+            .ok_or_else(|| NativeError::JsException("Could not allocate recording bytes".into()))?;
+        call_host_method(scope, "addRecordedSound", &[target.into(), name.into(), rate.into(), count.into(), wav.into()])?;
+        Ok(())
+    }
+
     /// Pump microtasks and timers until an in-flight `loadProject` promise settles.
     pub fn wait_project_loaded(&mut self, timeout: Duration) -> Result<(), NativeError> {
         let deadline = Instant::now() + timeout;

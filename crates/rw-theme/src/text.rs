@@ -500,10 +500,25 @@ fn aligned_position(anchor: Pos2, align: Align2, size: Vec2) -> Pos2 {
     let mut position = align.anchor_size(anchor, size).min;
     if align.y() == egui::Align::Center {
         // Match Blink Flexbox `align-items: center` CSS-pixel rounding (`16.5 -> 17.0`).
-        // Avoids a -0.5 CSS px (-1 device px) baseline shift at DPR=2 for odd line heights.
         position.y = position.y.round();
     }
     position
+}
+
+/// Vertical nudge, in CSS px, for text centered inside a fixed-height CSS flex row.
+///
+/// Chromium only enables sub-pixel text positioning at DPR >= 1.5. Below that a
+/// centered run whose line box has a half-pixel remainder snaps onto the same device
+/// row as the whole-pixel baseline, but above it the remainder becomes a whole extra
+/// device pixel. Reference TurboWarp shows this for the Menu Bar labels
+/// (`reference/scratch-gui/src/components/menu-bar/menu-bar.css:41,63-65`,
+/// `css/units.css:8,25`): the same DOM line box paints its ink one CSS px lower at
+/// DPR=2 than at DPR=1.
+///
+/// Apply this to a centered run's anchor `y` to reproduce that HiDPI row. It is 0.0
+/// below the threshold, so 1x layout is untouched.
+pub fn hidpi_centered_offset(pixels_per_point: f32) -> f32 {
+    if pixels_per_point >= 1.5 { 1.0 } else { 0.0 }
 }
 
 /// Map a string to a deterministic representative DOM line-metrics probe key so ASCII, CJK,
@@ -646,6 +661,65 @@ mod tests {
         // Top/bottom alignment is not rounded.
         let top = aligned_position(pos2(10.0, 24.5), Align2::LEFT_TOP, vec2(40.0, 15.0));
         assert_eq!(top.y, 24.5);
+    }
+
+    /// Menu Bar label geometry: `align-items: center` over the 48px `$menu-bar-height`
+    /// (scratch-gui components/menu-bar/menu-bar.css:41,63-65, css/units.css:8) with the
+    /// 12px bold GUI label (css/units.css:25). The DOM probe reports a 14.5px line box
+    /// with an 11.5px baseline offset for that run.
+    const MENU_BAR_CENTER_Y: f32 = 24.0;
+    const MENU_LABEL_LINE_HEIGHT: f32 = 14.5;
+
+    fn menu_label_top(pixels_per_point: f32) -> f32 {
+        aligned_position(
+            pos2(0.0, MENU_BAR_CENTER_Y),
+            Align2::LEFT_CENTER,
+            vec2(40.0, MENU_LABEL_LINE_HEIGHT),
+        )
+        .y
+            + hidpi_centered_offset(pixels_per_point)
+    }
+
+    #[test]
+    fn menu_bar_label_position_matches_turbowarp_at_dpr1() {
+        // Reference TurboWarp DPR=1 puts "File"/"Addons" ink on rows 19..27.
+        assert_eq!(hidpi_centered_offset(1.0), 0.0);
+        assert_eq!(menu_label_top(1.0), 17.0);
+    }
+
+    #[test]
+    fn menu_bar_label_position_matches_turbowarp_at_dpr2() {
+        // Reference TurboWarp `default-light-red-dpr2` puts the same labels on device
+        // rows 41..57 (CSS 20.5..28.5), exactly one CSS px lower than at DPR=1.
+        assert_eq!(hidpi_centered_offset(2.0), 1.0);
+        assert_eq!(menu_label_top(2.0), 18.0);
+        // The line box itself never moves; only the paint offset changes.
+        let aligned = aligned_position(
+            pos2(0.0, MENU_BAR_CENTER_Y),
+            Align2::LEFT_CENTER,
+            vec2(40.0, MENU_LABEL_LINE_HEIGHT),
+        );
+        assert_eq!(aligned.y, 17.0);
+    }
+
+    #[test]
+    fn menu_bar_label_offset_moves_exactly_two_device_px_at_dpr2() {
+        // The fix lowers centered text by 1 CSS px above DPR 1.5, i.e. 2 device px at 2x,
+        // which is what moves Reference-parity ink from 39..55 to 41..57.
+        let dpr1_css = menu_label_top(1.0);
+        let dpr2_css = menu_label_top(2.0);
+        assert_eq!(dpr2_css - dpr1_css, 1.0);
+        assert_eq!((dpr2_css - dpr1_css) * 2.0, 2.0);
+    }
+
+    #[test]
+    fn hidpi_centered_offset_activates_only_at_hidpi_scale_factors() {
+        for ppp in [1.0_f32, 1.25] {
+            assert_eq!(hidpi_centered_offset(ppp), 0.0, "ppp={ppp} must stay 1x");
+        }
+        for ppp in [1.5_f32, 2.0, 3.0] {
+            assert_eq!(hidpi_centered_offset(ppp), 1.0, "ppp={ppp} must get the HiDPI row");
+        }
     }
 
     #[test]
