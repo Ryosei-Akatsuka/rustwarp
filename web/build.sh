@@ -64,7 +64,7 @@ build() {
         node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).target_directory')
     "$bindgen" --target web --out-dir pkg "$target_dir/wasm32-unknown-unknown/$profile/rw_app.wasm"
     if [ "$profile" = release ] && [ -n "$wasm_opt" ] && [ -x "$wasm_opt" ]; then
-        "$wasm_opt" -O3 \
+        "$wasm_opt" -Oz \
             --enable-simd \
             --enable-bulk-memory \
             --enable-nontrapping-float-to-int \
