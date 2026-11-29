@@ -1052,6 +1052,60 @@ export function createHost(editorCanvas) {
         },
         reorderTarget: (from, to) => vm.reorderTarget(from, to),
         postSpriteInfo: data => vm.postSpriteInfo(data),
+        // Vim stage/monitor commands. The native host implements the same methods, so the
+        // Rust app can send one `Command::Raw` on both platforms.
+        updateStageMonitor: (id, changes, edited = true) => {
+            if (vm.runtime.requestUpdateMonitor({...changes, id}) && edited) {
+                vm.runtime.emitProjectChanged();
+            }
+        },
+        setStageMonitorValue: (id, value) => {
+            if (!Number.isFinite(value)) return;
+            const targets = [vm.runtime.getTargetForStage(), ...vm.runtime.targets];
+            for (const target of targets) {
+                const variable = target?.lookupVariableById?.(id);
+                if (variable) {
+                    vm.setVariableValue(target.id, id, value);
+                    vm.runtime.emitProjectChanged();
+                    return;
+                }
+            }
+        },
+        startHats: (opcode, fields) => {
+            vm.runtime.startHats(opcode, fields || {});
+            vm.runtime.emitProjectChanged();
+        },
+        /** `:pause` / `:resume`: freeze or restart the VM frame loop without stopping scripts. */
+        'tw.pause': () => {
+            if (vm.runtime.frameLoop.running) vm.runtime.frameLoop.stop();
+        },
+        'tw.resume': () => {
+            if (!vm.runtime.frameLoop.running) vm.runtime.frameLoop.start();
+        },
+        /** Keyboard pointer: inject a real DOM pointer event at CSS (x, y). */
+        vimPointer: (x, y, action) => {
+            if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+            const target = document.elementFromPoint(x, y) || editorCanvas;
+            if (!target) return;
+            const down = action === 'down';
+            const init = {
+                bubbles: true,
+                cancelable: true,
+                clientX: x,
+                clientY: y,
+                button: 0,
+                buttons: down ? 1 : 0,
+                pointerId: 1,
+                pointerType: 'mouse',
+                isPrimary: true,
+            };
+            const type = down ? 'pointerdown' : action === 'up' ? 'pointerup' : 'pointermove';
+            if (typeof PointerEvent === 'function') {
+                target.dispatchEvent(new PointerEvent(type, init));
+            } else {
+                target.dispatchEvent(new MouseEvent(type.replace('pointer', 'mouse'), init));
+            }
+        },
         setCostume: (value, id) => {
             const target = getTarget(vm, id);
             const index = typeof value === 'object' ? value.index : value;
@@ -1258,6 +1312,7 @@ export function createHost(editorCanvas) {
         'tw.securityManagerResponse', 'tw.unknownPlatformResponse',
         'uploadSprite', 'uploadCostume', 'uploadBackdrop', 'uploadSound', 'playSoundPreview', 'stopSoundPreview',
         'pickCustomFontFile', 'setPaintEyedropper', 'highlightTarget',
+        'vimPointer', 'tw.pause', 'tw.resume',
     ]);
 
     const commands = {
@@ -1385,7 +1440,9 @@ export function createHost(editorCanvas) {
         },
         /** Vim has exclusive keyboard focus. The stage must not forward these keys to the VM. */
         setVimCapture(capturing) {
-            window.__rustwarpVimCapture = Boolean(capturing);
+            const active = Boolean(capturing);
+            window.__rustwarpVimCapture = active;
+            if (active) stage.releaseKeys();
         },
         setStageInputBlocked(modalOpen, popupOpen, popupRectsJson = '[]') {
             const blocked = Boolean(modalOpen);
