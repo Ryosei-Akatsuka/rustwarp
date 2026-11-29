@@ -423,6 +423,18 @@ impl RustWarpApp {
         if vim::run_command(ctx, &mut self.state, self.rt.as_mut(), command) {
             return;
         }
+        let mut state = rw_vim::take_state(ctx);
+        let handled = self.blocks.vim_command(
+            ctx,
+            &mut state,
+            &self.state,
+            self.rt.as_mut(),
+            command,
+        );
+        rw_vim::set_state(ctx, state);
+        if handled {
+            return;
+        }
         rw_vim::with_state(ctx, |state| {
             state.set_message(format!("not a command: {command}"));
         });
