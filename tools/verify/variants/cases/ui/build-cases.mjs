@@ -16,33 +16,33 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-// Measured `>16/255` percentages from the first full CI run, rounded up by run.mjs'
-// suggested ceiling rule. A ceiling is a ratchet: it only ever goes down.
-// Keep 100 until a case has a measured value.
+// Measured `>16/255` percentages from the first full CI run with state resets in place
+// (Variant pixel parity 46204828617), ceil(measured + 0.25) per run.mjs' suggested ceiling
+// rule. A ceiling is a ratchet: it only ever goes down.
 const CEILINGS = {
-    'tooltip-menu-bar': 100,
-    'tooltip-stage-size': 100,
-    'tooltip-sprite-info-toggle': 100,
-    'menu-file': 100,
-    'menu-file-dark': 100,
-    'menu-edit': 100,
-    'context-workspace': 100,
-    'context-block': 100,
-    'context-sprite': 100,
-    'context-costume': 100,
-    'dropdown-go-to-30-sprites': 100,
-    'dropdown-broadcast-40-messages': 100,
-    'modal-make-a-block': 100,
-    'modal-advanced-settings': 100,
-    'empty-stage-only': 100,
-    'single-costume': 100,
-    'no-sounds': 100,
-    'long-sprite-name': 100,
-    'long-costume-name': 100,
-    'long-variable-name': 100,
-    'many-sprites-30': 100,
-    'rtl-ar-editor-light': 100,
-    'rtl-he-editor-dark': 100,
+    'tooltip-menu-bar': 4.69,
+    'tooltip-stage-size': 0.43,
+    'tooltip-sprite-info-toggle': 0.58,
+    'menu-file': 16.34,
+    'menu-file-dark': 1.75,
+    'menu-edit': 11.74,
+    'context-workspace': 2.23,
+    'context-block': 0.58,
+    'context-sprite': 0.82,
+    'context-costume': 8.81,
+    'dropdown-go-to-30-sprites': 59.56,
+    'dropdown-broadcast-40-messages': 16.3,
+    'modal-make-a-block': 62.34,
+    'modal-advanced-settings': 9.31,
+    'empty-stage-only': 0.7,
+    'single-costume': 2.62,
+    'no-sounds': 0.64,
+    'long-sprite-name': 0.87,
+    'long-costume-name': 2.37,
+    'long-variable-name': 41.5,
+    'many-sprites-30': 3.04,
+    'rtl-ar-editor-light': 3.72,
+    'rtl-he-editor-dark': 3.81,
 };
 
 // Default Scratch project costumes (web/default-project). The runner ships these bytes in
