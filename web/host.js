@@ -918,6 +918,9 @@ export function createHost(editorCanvas) {
                 updateToolbox();
             }
         },
+        setVimCapture: capturing => {
+            window.__rustwarpVimCapture = Boolean(capturing);
+        },
         'tw.reload': () => window.location.reload(),
         'tw.setInEditor': next => {
             const ed = Boolean(next);

@@ -87,7 +87,9 @@ pub fn begin_frame(ctx: &Context) {
     // source of truth; the URL/env override is applied there as well.
     state.enabled = state.settings.enabled;
 
-    if state.enabled {
+    // Toggle in both directions. The shortcut is consumed even while Vim is off, otherwise
+    // `Ctrl+Alt+V` could only ever disable the layer.
+    if state.settings.toggle_shortcut {
         let toggle = ctx.input_mut(|input| {
             input.consume_key(egui::Modifiers::CTRL | egui::Modifiers::ALT, egui::Key::V)
         });
@@ -97,6 +99,7 @@ pub fn begin_frame(ctx: &Context) {
             state.mode = Mode::Normal;
             state.command = None;
             state.help = false;
+            state.pointer.visible = false;
             state.message = Some(Message::new(if state.enabled {
                 "Vim enabled"
             } else {
