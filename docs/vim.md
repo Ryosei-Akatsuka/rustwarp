@@ -254,6 +254,9 @@ boot, enable, HUD, capture bridge, leak isolation, command line/help, block focu
 edit/undo/redo, tabs, sprite selection, menu activation, modal Esc, `:set novim`, the global
 toggle, pointer guard, navigation and page errors.
 
+`cargo test --workspace --locked -- --test-threads=1` passes 774 tests; the per-crate Vim counts are
+142 blocks, 76 GUI, 76 paint, 80 sound, 53 addons, 67 core and 102 app.
+
 ## Verification
 
 - `cargo check -p rw-vim` / `cargo test -p rw-vim`
