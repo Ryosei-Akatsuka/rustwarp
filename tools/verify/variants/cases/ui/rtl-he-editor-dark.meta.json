@@ -11,6 +11,11 @@
   ],
   "locale": "he",
   "theme": "dark",
-  "actions": [],
+  "actions": [
+    {
+      "type": "key",
+      "key": "Escape"
+    }
+  ],
   "ceiling": 100
 }

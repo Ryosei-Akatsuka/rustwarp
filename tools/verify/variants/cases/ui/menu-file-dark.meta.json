@@ -13,6 +13,15 @@
   "theme": "dark",
   "actions": [
     {
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "type": "click",
+      "x": 45,
+      "y": 72
+    },
+    {
       "type": "click",
       "x": 140,
       "y": 24

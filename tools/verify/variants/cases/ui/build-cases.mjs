@@ -260,7 +260,30 @@ const longNamesProject = () => projectWith([
     }),
 ]);
 
+// The runner reuses one page per (locale, theme) group and applies `actions` identically to
+// both editors, so a case that leaves a tab, dropdown or modal open would change the next
+// case's baseline. Every case therefore starts from a known state:
+//
+//   Escape        closes an open menu / dropdown / modal (scratch-gui key guards, and
+//                 crates/rw-gui/src/menu_bar.rs GAP-3 for the menu bar).
+//   Code tab      scratch-gui components/tabs/tabs.jsx tab order; (45, 72) is the Code tab
+//                 centre used by the existing suites (verify_b11_extras.mjs:1956).
+//
+// RTL groups hold a single case each and share the page with nobody, so they only need the
+// Escape (a fixed x would hit the mirrored layout).
+const RESET_LTR = [
+    { type: 'key', key: 'Escape' },
+    { type: 'click', x: 45, y: 72 },
+];
+const RESET_RTL = [{ type: 'key', key: 'Escape' }];
+
+// Tabs are at y = 72; Code 45, Costumes 125, Sounds 235 (verify_b11_extras.mjs:1938-1956).
+const CODE_TAB = { type: 'click', x: 45, y: 72 };
+const COSTUMES_TAB = { type: 'click', x: 125, y: 72 };
+const SOUNDS_TAB = { type: 'click', x: 235, y: 72 };
+
 function caseMeta({ title, target = 'Sprite1', zoom = 0.675, scrollToBlock = null, region, locale = 'en', theme = 'light', actions = [], ceiling }) {
+    const reset = locale === 'en' ? RESET_LTR : RESET_RTL;
     return {
         title,
         zoom,
@@ -269,7 +292,7 @@ function caseMeta({ title, target = 'Sprite1', zoom = 0.675, scrollToBlock = nul
         region,
         locale,
         theme,
-        actions,
+        actions: [...reset, ...actions],
         ceiling,
     };
 }
@@ -381,7 +404,7 @@ const CASES = [
             title: 'Costume right-click context menu',
             region: [0, 92, 420, 328],
             actions: [
-                { type: 'click', x: 125, y: 72 },
+                COSTUMES_TAB,
                 { type: 'rightclick', x: 75, y: 140 },
             ],
             ceiling: CEILINGS['context-costume'],
@@ -451,7 +474,7 @@ const CASES = [
         meta: caseMeta({
             title: 'Costume list with a single costume',
             region: [0, 92, 160, 208],
-            actions: [{ type: 'click', x: 125, y: 72 }],
+            actions: [COSTUMES_TAB],
             ceiling: CEILINGS['single-costume'],
         }),
     },
@@ -461,7 +484,7 @@ const CASES = [
         meta: caseMeta({
             title: 'Sound editor with no sounds',
             region: [0, 92, 780, 628],
-            actions: [{ type: 'click', x: 235, y: 72 }],
+            actions: [SOUNDS_TAB],
             ceiling: CEILINGS['no-sounds'],
         }),
     },
@@ -482,7 +505,7 @@ const CASES = [
             title: 'Very long costume name in the costume selector',
             target: LONG_SPRITE,
             region: [0, 92, 160, 308],
-            actions: [{ type: 'click', x: 125, y: 72 }],
+            actions: [COSTUMES_TAB],
             ceiling: CEILINGS['long-costume-name'],
         }),
     },
