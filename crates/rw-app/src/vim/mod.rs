@@ -559,7 +559,7 @@ fn dispatch_keys(
         }
 
         match key.key {
-            Some(egui::Key::Tab) => {
+            Some(egui::Key::Tab) if matches!(vim.scope, Scope::Tabs | Scope::Stage) => {
                 // Focus order is the registration order of the whole graph (tabs → stage →
                 // backdrop → sprites → monitors). Spatial `hjkl` stays inside one scope.
                 let delta = if key.is_shift() { -1 } else { 1 };
@@ -568,10 +568,10 @@ fn dispatch_keys(
                     handled = true;
                 }
             }
-            Some(egui::Key::Enter) => {
+            Some(egui::Key::Enter) if matches!(vim.scope, Scope::Tabs | Scope::Stage) => {
                 handled |= activate_active(ctx, vim, state, rt);
             }
-            Some(egui::Key::Space) => {
+            Some(egui::Key::Space) if matches!(vim.scope, Scope::Tabs | Scope::Stage) => {
                 handled |= pointer::press_active(ctx, vim);
             }
             _ => {
@@ -712,20 +712,9 @@ fn app_owns_prefix(scope: Scope) -> bool {
 
 /// Scopes where `hjkl` moves the focus ring instead of editing content.
 fn app_owns_navigation(scope: Scope) -> bool {
-    matches!(
-        scope,
-        Scope::Editor
-            | Scope::MenuBar
-            | Scope::Menu
-            | Scope::Tabs
-            | Scope::StageHeader
-            | Scope::SpriteList
-            | Scope::SpriteInfo
-            | Scope::StageSelector
-            | Scope::AssetList
-            | Scope::Backpack
-            | Scope::Modal
-    )
+    // Chrome surfaces own their own focus movement in `rw-gui`; the app only needs Tab order for
+    // the tab bar. Stage/workspace/paint/sound dispatch their own hjkl semantics.
+    matches!(scope, Scope::Tabs)
 }
 
 fn direction_for(ch: char) -> Option<rw_vim::Direction> {
