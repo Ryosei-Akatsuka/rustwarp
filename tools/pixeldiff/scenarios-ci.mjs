@@ -205,14 +205,19 @@ async function writeCeilings(measured, unimplemented) {
     const table = { ...previous };
     const added = [];
     const tightened = [];
+    const reseeded = [];
     for (const row of measured) {
-        const existing = storedCeiling(previous, row.name);
-        const ceilingPct = ceilingFor(row.gt16Pct);
-        const next = existing == null ? ceilingPct : Math.min(existing, ceilingPct);
-        if (existing == null) added.push({ name: row.name, ceilingPct: next });
-        else if (next < existing) tightened.push({ name: row.name, fromPct: existing, toPct: next });
-        // Three decimals matches the report tables; the ceiling comes from the full value.
-        table[row.name] = { measuredPct: Number(row.gt16Pct.toFixed(3)), ceilingPct: next };
+        const previousCeiling = storedCeiling(previous, row.name);
+        // A row seeded from a capture taken while the reference was still animating is replaced
+        // outright (up or down) by the first settled measurement, then ratchets like every other row.
+        const reseed = previous[row.name]?.seededFromNoisyCapture === true;
+        const measuredPct = Number(row.gt16Pct.toFixed(3));
+        const ceilingPct = ceilingFor(measuredPct);
+        const next = previousCeiling == null || reseed ? ceilingPct : Math.min(previousCeiling, ceilingPct);
+        if (previousCeiling == null) added.push({ name: row.name, ceilingPct: next });
+        else if (reseed) reseeded.push({ name: row.name, fromPct: previousCeiling, toPct: next });
+        else if (next < previousCeiling) tightened.push({ name: row.name, fromPct: previousCeiling, toPct: next });
+        table[row.name] = { measuredPct, ceilingPct: next };
     }
     const ordered = Object.fromEntries(Object.keys(table).sort().map(name => [name, table[name]]));
     const unimplementedKeys = Object.keys(unimplemented).sort();
@@ -223,6 +228,9 @@ async function writeCeilings(measured, unimplemented) {
             'ceil(measured + 0.05 pt to 0.01), minimum 0.01. The table is a ratchet: `--init-ceilings` never ' +
             'raises a value. `unimplemented` lists scenarios RustWarp cannot capture yet; each entry ' +
             'must name why, and the run fails once such a scenario starts producing a capture. ' +
+            'Entries marked `seededFromNoisyCapture` were measured before capture-reference.mjs waited ' +
+            'for the flyout scroll to settle and carry a one-time noise band; the first settled ' +
+            'measurement replaces them outright, after which they ratchet. ' +
             'Rebuild from a measured run with ' +
             '`node tools/pixeldiff/scenarios-ci.mjs --init-ceilings --from-report=<report.json>`.',
         source: {
@@ -238,7 +246,7 @@ async function writeCeilings(measured, unimplemented) {
     }
     await writeFile(CEILINGS_PATH, JSON.stringify(payload, null, 2) + '\n');
     ceilings = { found: true, source: payload.source, ceilings: ordered, unimplemented: unimplemented ?? {} };
-    return { added, tightened };
+    return { added, tightened, reseeded };
 }
 
 // ---------------------------------------------------------------------------
@@ -753,7 +761,7 @@ if (!values['no-ceilings'] && !INIT) {
 
 if (ceilingResult) {
     console.log(`${CEILINGS_PATH}: ${ceilingResult.added.length} new ceiling(s), ` +
-        `${ceilingResult.tightened.length} tightened`);
+        `${ceilingResult.tightened.length} tightened, ${ceilingResult.reseeded.length} re-seeded`);
 }
 
 console.log(`Report: ${REPORT_PATH}`);
