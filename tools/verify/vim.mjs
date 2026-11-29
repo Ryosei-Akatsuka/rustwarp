@@ -355,6 +355,11 @@ class Suite {
         if (ms > 0) await this.page.waitForTimeout(ms);
     }
 
+    async focusPane(letter) {
+        await this.press('Control+w', { frames: 2, ms: 60 });
+        await this.press(letter, { frames: 3, ms: 80 });
+    }
+
     async press(key, { frames = 3, ms = 70 } = {}) {
         // Playwright uses a US layout; keep punctuation keys explicit so the suite does not
         // depend on its single-character mapping.
