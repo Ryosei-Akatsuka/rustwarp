@@ -1,7 +1,7 @@
 # Vim layer verification (`tools/verify/vim.mjs`)
 
 Keyboard-only Playwright coverage for the optional Vim input layer (`crates/rw-vim` and its surface
-adapters). The suite boots a built RustWarp with `?vim=1`, then never touches the mouse.
+adapters). The suite boots a built RustWarp with `?vim=1` on `editor.html` (the root route is the player and force-disables Vim), then never touches the mouse.
 
 - Unit/integration coverage for the core lives in `crates/rw-vim/tests/vim_core.rs` and runs with
   `cargo test -p rw-vim`.
@@ -119,10 +119,9 @@ pixel gates, not here.
 
 ## Known gaps
 
-- **Scope entry.** `docs/vim.md` defines `Ctrl+w h/j/k/l` and `Ctrl+w w` for pane navigation. The
-  suite currently tabs until it finds the workspace / sprite-list / menu focus ring so it also
-  works before those bindings land; replace the traversal with the explicit keys once the app
-  router implements them.
+- **Scope entry.** `docs/vim.md` defines `Ctrl+w h/j/k/l`, the browser-safe `\\ h/j/k/l` leader and
+  `Ctrl+w w` for pane navigation. The suite uses `\\ s` / `\\ m` before the sprite/menu scenarios and
+  still has a Tab fallback for older builds.
 - **Numeric pixel thresholds** are tuned for the canonical 1280×720 / DPR 1 viewport used by
   `createConfiguredContext`. Font rasterization differences on CI are absorbed by the loose
   thresholds, but the suite is not intended for other viewports.
