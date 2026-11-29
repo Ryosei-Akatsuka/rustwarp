@@ -228,7 +228,7 @@ keyboard pointer reaches it.
 | Asset lists | implemented | pending | `cargo test -p rw-gui` |
 | Stage / monitors | pending | pending | pending |
 | Modals / library / settings | partial (close/nav/search) | pending | `cargo test -p rw-gui` |
-| Costume editor | implemented | pending | `cargo test -p rw-paint` |
+| Costume editor | implemented (incl. reshape/colour/addons) | pointer fallback | `cargo test -p rw-paint` |
 | Sound editor | implemented | pending | `cargo test -p rw-sound` |
 | Backpack | implemented | pending | `cargo test -p rw-gui` |
 
