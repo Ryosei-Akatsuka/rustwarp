@@ -2036,6 +2036,7 @@ mod tests {
                     favorite_copy: false,
                 },
                 outer: Rect::from_min_size(pos2(8.0, 8.0), vec2(316.0, 260.0)),
+                row_bottom: 0.0,
             },
             Cell {
                 kind: CellKind::Item {
@@ -2043,11 +2044,14 @@ mod tests {
                     favorite_copy: false,
                 },
                 outer: Rect::from_min_size(pos2(324.0, 8.0), vec2(316.0, 380.0)),
+                row_bottom: 0.0,
             },
         ];
         finish_row(&mut placed, &items, 0, 380.0);
         assert_eq!(placed[0].outer.height(), 380.0);
         assert_eq!(placed[1].outer.height(), 380.0);
+        assert_eq!(placed[0].row_bottom, 388.0);
+        assert_eq!(placed[1].row_bottom, 388.0);
     }
 
     #[test]
