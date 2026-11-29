@@ -12,44 +12,65 @@ use rw_vim::{Mode, Scope};
 use super::{focus, message, persist_now, set_enabled};
 
 /// Execute one `:` command line (without the leading `:`) and report through the HUD.
-pub fn run(ctx: &Context, state: &mut AppState, rt: &mut dyn Runtime, line: &str) {
+pub fn run(ctx: &Context, state: &mut AppState, rt: &mut dyn Runtime, line: &str) -> bool {
     let line = line.trim().trim_start_matches(':').trim();
     if line.is_empty() {
-        return;
+        return false;
     }
     let (name, args) = line
         .split_once(char::is_whitespace)
         .map_or((line, ""), |(name, args)| (name, args.trim()));
     ctx.request_repaint();
     match name {
-        "set" => set(ctx, args),
-        "help" => open_help(ctx),
-        "q" | "quit" => quit(ctx),
+        "set" => {
+            set(ctx, args);
+            true
+        }
+        "help" => {
+            open_help(ctx);
+            true
+        }
+        "q" | "quit" => {
+            quit(ctx);
+            true
+        }
         "run" => {
             rt.send(rw_core::Command::GreenFlag);
             message(ctx, "green flag");
+            true
         }
         "stop" => {
             rt.send(rw_core::Command::StopAll);
             message(ctx, "stop all");
+            true
         }
         "pause" => {
             rt.send(raw("tw.pause", "[]"));
             message(ctx, "paused");
+            true
         }
         "resume" => {
             rt.send(raw("tw.resume", "[]"));
             message(ctx, "resumed");
+            true
         }
-        "broadcast" => broadcast(ctx, rt, args),
-        "theme" => theme(ctx, state, args),
+        "broadcast" => {
+            broadcast(ctx, rt, args);
+            true
+        }
+        "theme" => {
+            theme(ctx, state, args);
+            true
+        }
         "addons" => {
             state.addon_settings = Some(rw_core::AddonSettingsRequest::All);
             message(ctx, "addons");
+            true
         }
         "sprites" => {
             focus::focus_scope(ctx, Scope::SpriteList);
             message(ctx, "sprites");
+            true
         }
         "assets" => {
             if state.tab == EditorTab::Code {
@@ -57,19 +78,28 @@ pub fn run(ctx: &Context, state: &mut AppState, rt: &mut dyn Runtime, line: &str
             }
             focus::focus_scope(ctx, Scope::AssetList);
             message(ctx, "assets");
+            true
         }
         "blocks" => {
             state.tab = EditorTab::Code;
             focus::focus_scope(ctx, Scope::Workspace);
             message(ctx, "blocks");
+            true
         }
         "stage" => {
             focus::focus_scope(ctx, Scope::Stage);
             message(ctx, "stage");
+            true
         }
-        "vim" => set_enabled(ctx, true),
-        "novim" => set_enabled(ctx, false),
-        _ => message(ctx, format!("not a command: {name}")),
+        "vim" => {
+            set_enabled(ctx, true);
+            true
+        }
+        "novim" => {
+            set_enabled(ctx, false);
+            true
+        }
+        _ => false,
     }
 }
 

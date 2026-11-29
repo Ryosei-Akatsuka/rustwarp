@@ -420,7 +420,12 @@ impl RustWarpApp {
     }
 
     fn run_vim_command(&mut self, ctx: &egui::Context, command: &str) {
-        vim::run_command(ctx, &mut self.state, self.rt.as_mut(), command);
+        if vim::run_command(ctx, &mut self.state, self.rt.as_mut(), command) {
+            return;
+        }
+        rw_vim::with_state(ctx, |state| {
+            state.set_message(format!("not a command: {command}"));
+        });
     }
 
     fn apply_theme(&mut self, ctx: &egui::Context, preferences: Preferences) {
