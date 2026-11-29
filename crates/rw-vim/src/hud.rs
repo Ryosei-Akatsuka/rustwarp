@@ -146,6 +146,10 @@ pub const HELP_ROWS: &[HelpRow] = &[
         description: "enable / disable Vim",
     },
     HelpRow {
+        keys: "Ctrl+Alt+V",
+        description: "toggle Vim from any surface",
+    },
+    HelpRow {
         keys: "Esc",
         description: "normal mode / close overlay",
     },
