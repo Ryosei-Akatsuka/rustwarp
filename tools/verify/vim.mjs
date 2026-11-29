@@ -356,9 +356,20 @@ class Suite {
     }
 
     async focusPane(letter) {
-        await this.press('Escape', { frames: 2, ms: 40 });
-        await this.press('\\', { frames: 2, ms: 60 });
-        await this.press(letter, { frames: 3, ms: 80 });
+        // Ex commands are the primary, browser-independent way to enter a pane in the suite.
+        const command = {
+            s: 'sprites',
+            m: 'menu',
+            a: 'assets',
+            t: 'tabs',
+            c: 'blocks',
+            p: 'paint',
+            o: 'sound',
+            b: 'backpack',
+        }[letter] ?? letter;
+        await this.press(':', { frames: 2, ms: 40 });
+        await this.type(command);
+        await this.press('Enter', { frames: 5, ms: 140 });
     }
 
     async press(key, { frames = 3, ms = 70 } = {}) {
@@ -814,6 +825,7 @@ class Suite {
         await this.loadFixture();
         const initial = await this.captureState();
         await this.focusPane('s');
+        await this.capture('sprite-after-pane');
         let previous = await this.captureClip('sprite-base', REGIONS.sprite_list);
         let ringSeen = false;
         let selected = null;

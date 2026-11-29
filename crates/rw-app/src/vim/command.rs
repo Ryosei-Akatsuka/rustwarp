@@ -72,6 +72,28 @@ pub fn run(ctx: &Context, state: &mut AppState, rt: &mut dyn Runtime, line: &str
             message(ctx, "sprites");
             true
         }
+        "tabs" => {
+            focus::focus_scope(ctx, Scope::Tabs);
+            message(ctx, "tabs");
+            true
+        }
+        "menu" => {
+            focus::focus_scope(ctx, Scope::MenuBar);
+            message(ctx, "menu");
+            true
+        }
+        "paint" | "costumes" => {
+            state.tab = EditorTab::Costumes;
+            focus::focus_scope(ctx, Scope::Paint);
+            message(ctx, "costumes");
+            true
+        }
+        "sound" | "sounds" => {
+            state.tab = EditorTab::Sounds;
+            focus::focus_scope(ctx, Scope::Sound);
+            message(ctx, "sounds");
+            true
+        }
         "assets" => {
             if state.tab == EditorTab::Code {
                 state.tab = EditorTab::Costumes;
