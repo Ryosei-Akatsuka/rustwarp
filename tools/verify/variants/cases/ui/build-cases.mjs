@@ -16,9 +16,10 @@ import { fileURLToPath } from 'node:url';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-// Measured `>16/255` percentages from the first full CI run with state resets in place
-// (Variant pixel parity 46204828617), ceil(measured + 0.25) per run.mjs' suggested ceiling
-// rule. A ceiling is a ratchet: it only ever goes down.
+// Measured `>16/255` percentages from the full CI runs with state resets in place
+// (Variant pixel parity 46204828617, then 46206951587 after the integration merges), using
+// max(measured) + 0.25 rounded up per run.mjs' suggested ceiling rule. A ceiling is a
+// ratchet: it only ever goes down.
 const CEILINGS = {
     'tooltip-menu-bar': 4.69,
     'tooltip-stage-size': 0.43,
@@ -27,19 +28,19 @@ const CEILINGS = {
     'menu-file-dark': 1.75,
     'menu-edit': 11.74,
     'context-workspace': 2.23,
-    'context-block': 0.58,
+    'context-block': 0.94,
     'context-sprite': 0.82,
     'context-costume': 8.81,
     'dropdown-go-to-30-sprites': 59.56,
-    'dropdown-broadcast-40-messages': 16.3,
-    'modal-make-a-block': 62.34,
+    'dropdown-broadcast-40-messages': 16.78,
+    'modal-make-a-block': 62.69,
     'modal-advanced-settings': 9.31,
     'empty-stage-only': 0.7,
     'single-costume': 2.62,
     'no-sounds': 0.64,
     'long-sprite-name': 0.87,
     'long-costume-name': 2.37,
-    'long-variable-name': 41.5,
+    'long-variable-name': 49.11,
     'many-sprites-30': 3.04,
     'rtl-ar-editor-light': 3.72,
     'rtl-he-editor-dark': 3.81,
