@@ -191,8 +191,12 @@ fn draw_focus_ring(ctx: &egui::Context, state: &VimState, theme: &Theme) {
     let Some(node) = state.focus.active() else {
         return;
     };
-    // Text edits draw their own caret/selection; a block cursor is owned by rw-blocks.
-    if node.kind == FocusKind::Text {
+    // Text edits draw their own caret/selection; block/paint/sound canvases draw their own
+    // cursors, so a generic rectangle would only add visual noise.
+    if matches!(
+        node.kind,
+        FocusKind::Text | FocusKind::Block | FocusKind::Field | FocusKind::Canvas
+    ) {
         return;
     }
     let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("rw-vim-ring")));
