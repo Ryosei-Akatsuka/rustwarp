@@ -1,6 +1,6 @@
 # RustWarp Verification Harnesses (`tools/verify`)
 
-Portable Playwright verification suites covering RustWarp's Wave 3 batches (`batch1`..`batch12`), deep batch extras (`extras/verify_b4..b12_extras.mjs`), Wave 4 parity checks (`extras/verify_w4_extras.mjs`), running-script glow and reporter value-bubble parity (`extras/verify_glow_parity.mjs`), and user-reported regression classes (`extras/verify_user_regressions.mjs`, see `docs/verify-coverage.md`).
+Portable Playwright verification suites covering RustWarp's Wave 3 batches (`batch1`..`batch12`), deep batch extras (`extras/verify_b4..b12_extras.mjs`), Wave 4 parity checks (`extras/verify_w4_extras.mjs`), running-script glow and reporter value-bubble parity (`extras/verify_glow_parity.mjs`), user-reported regression classes (`extras/verify_user_regressions.mjs`, see `docs/verify-coverage.md`), and the keyboard-only Vim layer (`vim.mjs`, see `VIM.md`).
 
 ## Prerequisites
 
@@ -22,6 +22,9 @@ node tools/verify/extras/verify_b4_extras.mjs --out=tools/verify/out/b4.json
 node tools/verify/extras/verify_b7_extras.mjs --no-ref --out tools/verify/out/b7.json
 node tools/verify/extras/verify_w4_extras.mjs --no-shots --out tools/verify/out/w4.json
 node tools/verify/extras/verify_glow_parity.mjs --out tools/verify/out/glow.json
+
+# Keyboard-only Vim layer (see VIM.md; `--require-all` makes feature-missing skips fail)
+node tools/verify/vim.mjs
 ```
 
 ## Environment Variables
