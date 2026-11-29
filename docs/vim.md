@@ -209,7 +209,7 @@ Ownership:
 | M2 chrome adapters | pending |
 | M3 modals/library/settings/backpack | pending |
 | M4 costume editor | pending |
-| M5 sound editor | pending |
+| M5 sound editor | implemented (`feat/vim-sound`), app wiring pending |
 | M6 stage/monitors/stage input isolation | pending |
 | M7 polish (which-key/help/marks/macros/audit) | pending |
 
@@ -229,7 +229,7 @@ keyboard pointer reaches it.
 | Stage / monitors | pending | pending | pending |
 | Modals / library / settings | pending | pending | pending |
 | Costume editor | pending | pending | pending |
-| Sound editor | pending | pending | pending |
+| Sound editor | implemented | pending | `cargo test -p rw-sound` |
 | Backpack | pending | pending | pending |
 
 ## Verification
