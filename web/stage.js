@@ -650,6 +650,8 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
             finishPress(press?.point, true);
             releaseAllButtons(press?.point);
         },
+        // Vim Normal mode owns the keyboard: drop any project key still held.
+        releaseKeys: releaseAllKeys,
         setEditorDragStyle: value => {
             editorDragStyle = value;
             monitors.setDraggable(value);

@@ -158,6 +158,8 @@ pub struct DesktopRuntimeState {
     popup_rects: Vec<[f32; 4]>,
     pointer_down_on_stage: bool,
     pointer_down_on_monitor: bool,
+    /// `:pause` freezes the VM tick loop without stopping its scripts.
+    paused: bool,
     pressed_keys: HashSet<&'static str>,
     project_title: String,
     current_file_path: Option<PathBuf>,
@@ -310,6 +312,7 @@ impl DesktopRuntimeState {
             popup_rects: Vec::new(),
             pointer_down_on_stage: false,
             pointer_down_on_monitor: false,
+            paused: false,
             pressed_keys: HashSet::new(),
             project_title: "Project".to_owned(),
             current_file_path: None,
@@ -330,6 +333,15 @@ impl DesktopRuntimeState {
     fn frame_interval(&self) -> Duration {
         let fps = self.fps.clamp(MIN_FPS, MAX_FPS) as f64;
         Duration::from_secs_f64(1.0 / fps)
+    }
+
+    /// Persist desktop preferences, preserving the Vim section that `rw_app::vim` writes
+    /// directly to the same `settings.json` (the app shell has no handle to this struct).
+    fn save_settings(&mut self) {
+        if let Some(vim) = NativeSettings::load(self.data_dir.as_deref()).vim {
+            self.settings.vim = Some(vim);
+        }
+        self.settings.save(self.data_dir.as_deref());
     }
 
     fn now_unix_ms() -> u64 {
@@ -590,6 +602,11 @@ impl DesktopRuntimeState {
             if !remaining.is_zero() {
                 return remaining;
             }
+        }
+        if self.paused {
+            // `:pause`: keep polling events and the clock, but do not advance the VM.
+            self.last_step_at = Some(Instant::now());
+            return interval;
         }
         if let Err(err) = self.step_frame() {
             log::error!("[rw-native-host] step error: {err}");
@@ -1055,7 +1072,7 @@ impl DesktopRuntimeState {
         vm_send_username(&mut self.vm, username);
         if persist {
             self.settings.username = Some(username.to_owned());
-            self.settings.save(self.data_dir.as_deref());
+            self.save_settings();
         }
         self.pending_events.push(Event::UsernameChanged {
             username: username.to_owned(),
@@ -1068,7 +1085,7 @@ impl DesktopRuntimeState {
         self.cloud.enabled = enabled;
         if persist {
             self.settings.cloud_enabled = Some(enabled);
-            self.settings.save(self.data_dir.as_deref());
+            self.save_settings();
         }
         self.sync_cloud();
     }
@@ -1248,6 +1265,28 @@ impl DesktopRuntimeState {
             return;
         }
         match method {
+            "tw.pause" => self.paused = true,
+            "tw.resume" => self.paused = false,
+            "startHats" => {
+                // `:broadcast` and other Vim hat triggers. `startHats` returns Thread objects,
+                // which are not JSON, so run it in a statement and return null.
+                let opcode = args
+                    .get(0)
+                    .and_then(Value::as_str)
+                    .unwrap_or("event_whenbroadcastreceived");
+                let fields = args.get(1).cloned().unwrap_or_else(|| json!({}));
+                let expression = format!(
+                    "(() => {{ vm.runtime.startHats({}, {}); return null; }})()",
+                    json!(opcode),
+                    fields
+                );
+                if let Err(err) = self.vm.eval_json(&expression) {
+                    log::warn!("[rw-native-host] startHats failed: {err}");
+                }
+            }
+            // Web-only DOM dispatch for the keyboard pointer; native input already travels
+            // through `forward_egui_input`.
+            "vimPointer" => {}
             "step" => {
                 if let Err(err) = self.step_frame() {
                     log::error!("[rw-native-host] raw step error: {err}");
@@ -1492,7 +1531,7 @@ impl DesktopRuntimeState {
                     self.restore.set_interval_ms(interval_ms);
                     self.restore.set_auto_save_baseline(Self::now_unix_ms());
                     self.settings.set_restore_interval_ms(interval_ms);
-                    self.settings.save(self.data_dir.as_deref());
+                    self.save_settings();
                     self.emit_restore_points_updated();
                 }
             }
@@ -1579,6 +1618,7 @@ impl DesktopRuntimeState {
             "tw.setInEditor"
             | "tw.syncRoute"
             | "setPaintEyedropper"
+            | "setVimCapture"
             | "tw.setWindowFullscreen"
             | "tw.fetchFeaturedProjects" => {
                 log::debug!("[rw-native-host] ignoring web-only raw command: {method}");
@@ -2412,6 +2452,10 @@ impl DesktopRuntimeHandle {
                     .hover_pos()
                     .is_some_and(|pos| state.is_point_blocked_by_popup(pos.x, pos.y))
             });
+        // Vim registers monitor focus nodes before the next frame draws them; the layout is
+        // already known here, so publish the rectangles for `crate::vim::register_stage`.
+        let vim_focus = state.monitors.vim_focus();
+        crate::vim::cache_monitors(ui.ctx(), vim_focus);
         let editor = state.monitor_editor_controls;
         let DesktopRuntimeState {
             monitors,
@@ -2505,8 +2549,9 @@ impl DesktopRuntimeHandle {
     pub fn forward_egui_input(&self, ctx: &egui::Context) {
         let mut st = self.inner.borrow_mut();
         let wants_keyboard = ctx.egui_wants_keyboard_input();
-        // One frame of lag is fine: `begin_frame` publishes this before the next input pass.
-        let vim_capturing = rw_vim::is_capturing(ctx);
+        // `vim::captures_input` reads the live mode, so entering `StageInput` releases the
+        // keyboard on the very next frame instead of one frame late.
+        let vim_capturing = crate::vim::captures_input(ctx);
 
         let (events, pointer_pos, primary_down, primary_pressed, primary_released) =
             ctx.input(|input| {

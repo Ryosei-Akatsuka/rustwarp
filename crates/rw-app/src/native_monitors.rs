@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 
 use egui::{Color32, Pos2, Rect, Shape, Stroke, StrokeKind, pos2, vec2};
+use crate::vim::stage::MonitorFocus;
 use rw_host_core::{MonitorLayout, MonitorRect};
 use rw_theme::text::TextStyle;
 use rw_theme::{Mode, Theme};
@@ -34,6 +35,8 @@ pub(crate) struct StageMonitors {
     monitors: Vec<Monitor>,
     views: HashMap<String, MonitorUi>,
     hit_rects: Vec<Rect>,
+    /// Visible monitor rectangles for the Vim focus graph (`crate::vim::stage`).
+    vim_nodes: Vec<MonitorFocus>,
 }
 
 pub(crate) struct MonitorCommand {
@@ -157,6 +160,12 @@ impl StageMonitors {
 
     pub(crate) fn clear_hit_rects(&mut self) {
         self.hit_rects.clear();
+        self.vim_nodes.clear();
+    }
+
+    /// Monitor rectangles for the Vim focus graph, published once per layout.
+    pub(crate) fn vim_focus(&self) -> Vec<MonitorFocus> {
+        self.vim_nodes.clone()
     }
 
     pub(crate) fn show(
@@ -196,6 +205,7 @@ impl StageMonitors {
         let mut shapes = Vec::new();
         let mut commands = Vec::new();
         self.hit_rects.clear();
+        self.vim_nodes.clear();
         let removed: Vec<_> = layout
             .monitors()
             .keys()
@@ -299,6 +309,21 @@ impl StageMonitors {
             let bounds = view.display_bounds(bounds);
             let rect = surface.rect(bounds);
             self.hit_rects.push(rect.intersect(stage));
+            self.vim_nodes.push(MonitorFocus {
+                id: monitor.id.clone(),
+                label: monitor.label(),
+                rect,
+                x: bounds.x,
+                y: bounds.y,
+                width: bounds.width,
+                height: bounds.height,
+                mode: monitor.mode.clone(),
+                opcode: monitor.opcode.clone(),
+                value: monitor.value.clone(),
+                slider_min: monitor.slider_min,
+                slider_max: monitor.slider_max,
+                is_discrete: monitor.is_discrete,
+            });
             let list_header = (row_height + 2.0 * PADDING) * scale.y;
             let drag_rect = if list {
                 Rect::from_min_max(

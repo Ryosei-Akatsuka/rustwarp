@@ -762,10 +762,30 @@ function installKeyboardGuards(canvas, isAddonsPage) {
         };
 
         // Vim Normal/Visual/Command owns plain keys. eframe listens on the canvas, so forward
-        // them even when the page body was focused, and stop the browser's default action.
-        if (window.__rustwarpVimCapture && bodyOrCanvas && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        // them even when another non-text element (a monitor button, the stage) has focus, and
+        // stop the browser's default action. Never steal keys from a real DOM input or from
+        // eframe's hidden text agent (Insert mode / `:` command line).
+        if (window.__rustwarpVimCapture && !isRealDomInput(active) && !isEframeTextAgent(active) &&
+                event.key !== 'Escape' &&
+                !event.ctrlKey && !event.metaKey && !event.altKey) {
             event.preventDefault();
-            forwardToCanvas();
+            canvas.focus({preventScroll: true});
+            if (event.target !== canvas) {
+                canvas.dispatchEvent(new KeyboardEvent('keydown', {
+                    key: event.key,
+                    code: event.code,
+                    keyCode: event.keyCode,
+                    which: event.which,
+                    ctrlKey: event.ctrlKey,
+                    metaKey: event.metaKey,
+                    shiftKey: event.shiftKey,
+                    altKey: event.altKey,
+                    repeat: event.repeat,
+                    bubbles: false,
+                    cancelable: true,
+                }));
+            }
+            window.rustwarpHost?.notify?.();
             return;
         }
 
