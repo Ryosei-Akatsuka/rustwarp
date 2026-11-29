@@ -67,4 +67,99 @@ impl VimSettings {
         self.enabled = enabled;
         self
     }
+
+    /// Apply one `:set` option. Returns a user-facing error for unknown options.
+    pub fn apply_option(&mut self, option: &str) -> Result<(), String> {
+        let option = option.trim();
+        if option.is_empty() {
+            return Err("missing option".into());
+        }
+        let (name, value) = match option.split_once('=') {
+            Some((name, value)) => (name.trim(), Some(value.trim())),
+            None => (option, None),
+        };
+        match (name, value) {
+            ("vim", None) => self.enabled = true,
+            ("novim", None) => self.enabled = false,
+            ("hud", None) => self.hud = true,
+            ("nohud", None) => self.hud = false,
+            ("whichkey", None) => self.which_key = true,
+            ("nowhichkey", None) => self.which_key = false,
+            ("statusline", None) => self.status_line = true,
+            ("nostatusline", None) => self.status_line = false,
+            ("pointer", None) => self.pointer_fallback = true,
+            ("nopointer", None) => self.pointer_fallback = false,
+            ("toggle", None) => self.toggle_shortcut = true,
+            ("notoggle", None) => self.toggle_shortcut = false,
+            ("scrolloff", Some(value)) => {
+                let parsed = value
+                    .parse::<f32>()
+                    .map_err(|_| format!("scrolloff: not a number: {value}"))?;
+                if !parsed.is_finite() {
+                    return Err(format!("scrolloff: not a finite number: {value}"));
+                }
+                self.scroll_off = parsed.clamp(0.0, 0.45);
+            }
+            ("navigation", Some(value)) => {
+                self.navigation = match value {
+                    "preorder" | "pre-order" => Navigation::PreOrder,
+                    "stack" => Navigation::Stack,
+                    _ => {
+                        return Err(format!(
+                            "navigation: expected preorder or stack, got {value}"
+                        ));
+                    }
+                };
+            }
+            ("commandhistory", Some(value)) => {
+                let parsed = value
+                    .parse::<usize>()
+                    .map_err(|_| format!("commandhistory: not a number: {value}"))?;
+                self.command_history = parsed.clamp(1, 10_000);
+            }
+            _ => return Err(format!("unknown option: {option}")),
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn applies_boolean_options() {
+        let mut settings = VimSettings::default();
+        settings.apply_option("vim").unwrap();
+        assert!(settings.enabled);
+        settings.apply_option("novim").unwrap();
+        assert!(!settings.enabled);
+        settings.apply_option("nohud").unwrap();
+        assert!(!settings.hud);
+        settings.apply_option("hud").unwrap();
+        assert!(settings.hud);
+    }
+
+    #[test]
+    fn applies_values_and_clamps() {
+        let mut settings = VimSettings::default();
+        settings.apply_option("scrolloff=0.4").unwrap();
+        assert_eq!(settings.scroll_off, 0.4);
+        settings.apply_option("scrolloff=9").unwrap();
+        assert_eq!(settings.scroll_off, 0.45);
+        settings.apply_option("navigation=stack").unwrap();
+        assert_eq!(settings.navigation, Navigation::Stack);
+        settings.apply_option("navigation=preorder").unwrap();
+        assert_eq!(settings.navigation, Navigation::PreOrder);
+        settings.apply_option("commandhistory=500").unwrap();
+        assert_eq!(settings.command_history, 500);
+    }
+
+    #[test]
+    fn rejects_unknown_options() {
+        let mut settings = VimSettings::default();
+        assert!(settings.apply_option("nonsense").is_err());
+        assert!(settings.apply_option("navigation=sideways").is_err());
+        assert!(settings.apply_option("scrolloff=nan").is_err());
+    }
 }
