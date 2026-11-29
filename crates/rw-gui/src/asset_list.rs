@@ -188,6 +188,8 @@ pub fn show_kind(
     let Some(target) = asset_target(state) else {
         return selected;
     };
+    let vim_enabled = crate::vim::registering(ui.ctx());
+    let activation = crate::vim::take_activation(ui.ctx(), rw_vim::Scope::AssetList);
     let is_stage = target.is_stage;
     let settings = rw_addons::Addons::settings_for(ui.ctx());
     let folders_enabled = settings
@@ -388,6 +390,26 @@ pub fn show_kind(
                     name,
                     occurrence,
                 ));
+                let focus_id = crate::vim::id(
+                    rw_vim::Scope::AssetList,
+                    format!(
+                        "folder:{}:{name}:{occurrence}",
+                        kind == AssetKind::Sounds
+                    ),
+                );
+                if vim_enabled {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            focus_id.clone(),
+                            item_rect,
+                            rw_vim::FocusKind::ListItem,
+                            name.clone(),
+                            disp_idx,
+                        ),
+                    );
+                }
+                let activated_here = activation.as_ref() == Some(&focus_id);
                 let details = folders_ui::folder_details(*open);
                 let (thumbnail, collage) = if *open {
                     (Some(folders::folder_icon()), None)
@@ -467,6 +489,15 @@ pub fn show_kind(
                     }
                     ui.ctx().request_repaint();
                 }
+                if item.response.clicked() || item.response.secondary_clicked() {
+                    crate::vim::sync_click(ui.ctx(), &focus_id);
+                }
+                if activated_here {
+                    if !pane.open_folders.remove(name) {
+                        pane.open_folders.insert(name.clone());
+                    }
+                    ui.ctx().request_repaint();
+                }
                 if drag.active {
                     if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
                         && index_at(p, rect, scroll.offset, display_count) == disp_idx
@@ -494,6 +525,33 @@ pub fn show_kind(
             } => {
                 let index = *real_index;
                 let item_id = ui.make_persistent_id(("asset_item", kind == AssetKind::Sounds, index));
+                let vim_key = format!(
+                    "{}:{index}",
+                    if kind == AssetKind::Sounds {
+                        "sound"
+                    } else {
+                        "costume"
+                    }
+                );
+                let focus_id = crate::vim::id(rw_vim::Scope::AssetList, vim_key.clone());
+                if vim_enabled {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            focus_id.clone(),
+                            item_rect,
+                            rw_vim::FocusKind::ListItem,
+                            label.clone(),
+                            disp_idx,
+                        ),
+                    );
+                }
+                let activated_here = activation.as_ref() == Some(&focus_id);
+                let vim_context = crate::vim::take_context_menu(
+                    ui.ctx(),
+                    rw_vim::Scope::AssetList,
+                    &vim_key,
+                );
                 let (details, thumbnail, placeholder) = match kind {
                     AssetKind::Costumes => {
                         let Some(costume) = target.costumes.get(index) else {
@@ -551,6 +609,8 @@ pub fn show_kind(
                     Some(item_rect.center())
                 } else if item.response.secondary_clicked() {
                     ui.ctx().pointer_interact_pos()
+                } else if vim_context {
+                    Some(item_rect.center())
                 } else {
                     None
                 };
@@ -651,7 +711,12 @@ pub fn show_kind(
                     drag.active = false;
                     widgets::clear_drag_preview(ui.ctx());
                 }
-                if !delete_this && item.response.clicked() && !item.response.dragged() {
+                if item.response.clicked() || item.response.secondary_clicked() {
+                    crate::vim::sync_click(ui.ctx(), &focus_id);
+                }
+                if !delete_this
+                    && ((item.response.clicked() && !item.response.dragged()) || activated_here)
+                {
                     clicked_index = Some(index);
                 }
 
@@ -786,7 +851,17 @@ pub fn show_kind(
             action_menu::apply_hd_upload(ui.ctx(), asset, &mut spec);
         }
         action_menu::apply_default(ui.ctx(), asset, &mut spec);
-        action_menu::show(ui, menu_id.with("add"), main_rect, &spec, state, rt, theme);
+        action_menu::show(
+            ui,
+            menu_id.with("add"),
+            main_rect,
+            &spec,
+            state,
+            rt,
+            theme,
+            rw_vim::Scope::AssetList,
+            "add_asset",
+        );
     }
 
     // 削除・選択の反映

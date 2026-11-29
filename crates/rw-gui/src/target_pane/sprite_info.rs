@@ -199,6 +199,22 @@ pub fn show_with_addons(
                 "sprite-properties/close-properties-panel-tooltip",
                 "Collapse properties panel",
             ));
+        let vim_close = crate::vim::id(rw_vim::Scope::SpriteInfo, "close");
+        if crate::vim::registering(ui.ctx()) {
+            crate::vim::register(
+                ui.ctx(),
+                rw_vim::FocusNode::new(
+                    vim_close.clone(),
+                    bar,
+                    rw_vim::FocusKind::Button,
+                    "Collapse properties",
+                    99,
+                ),
+            );
+        }
+        if resp.clicked() {
+            crate::vim::sync_click(ui.ctx(), &vim_close);
+        }
         if resp.hovered() {
             painter.rect_filled(bar, 0.0, theme.ui_tertiary);
         }
@@ -213,7 +229,7 @@ pub fn show_with_addons(
         rw_addons::stage::sprite_collapse_icon()
             .tint(theme.text_primary)
             .paint_at(ui, icon_rect);
-        close_clicked = resp.clicked();
+        close_clicked = resp.clicked() || crate::vim::activate(ui.ctx(), &vim_close);
     }
 
     if content.width() <= 0.0 || content.height() <= 0.0 {
@@ -358,9 +374,21 @@ fn sprite_name_input(
         Some(t) => (None, t.name.as_str()),
         None => (None, ""),
     };
+    let edit_id = ui.make_persistent_id(("sprite_name", id));
+    let focus_id = crate::vim::id(rw_vim::Scope::SpriteInfo, "name");
+    if !disabled {
+        crate::vim::register_text(
+            ui.ctx(),
+            focus_id.clone(),
+            edit_id,
+            name_rect,
+            rw_i18n::t("gui.SpriteInfo.spritePlaceholder", "Name"),
+            0,
+        );
+    }
     let events = buffered_input(
         ui,
-        ui.make_persistent_id(("sprite_name", id)),
+        edit_id,
         name_rect,
         display_name,
         &rw_i18n::t("gui.SpriteInfo.spritePlaceholder", "Name"),
@@ -368,6 +396,9 @@ fn sprite_name_input(
         disabled,
         theme,
     );
+    if events.clicked {
+        crate::vim::sync_click(ui.ctx(), &focus_id);
+    }
     if let Some(value) = events.submitted
         && let Some(target) = target
         && !value.is_empty()
@@ -621,9 +652,26 @@ fn position_field(
         widgets::paint_icon(ui, icon_rect, source);
     }
     draw_label(painter, label_right, rect.center().y, label, theme, false);
+    let edit_id = ui.make_persistent_id(id_key);
+    let focus_key = match label {
+        "x" => "x",
+        "y" => "y",
+        _ => "value",
+    };
+    let focus_id = crate::vim::id(rw_vim::Scope::SpriteInfo, focus_key);
+    if !disabled {
+        crate::vim::register_text(
+            ui.ctx(),
+            focus_id.clone(),
+            edit_id,
+            field,
+            label.to_ascii_uppercase(),
+            if focus_key == "x" { 1 } else { 2 },
+        );
+    }
     let events = buffered_input(
         ui,
-        ui.make_persistent_id(id_key),
+        edit_id,
         field,
         &if disabled {
             String::new()
@@ -635,6 +683,9 @@ fn position_field(
         disabled,
         theme,
     );
+    if events.clicked {
+        crate::vim::sync_click(ui.ctx(), &focus_id);
+    }
     if let Some(text) = events.submitted
         && let Ok(v) = text.trim().parse::<f64>()
         && v.is_finite()
@@ -789,10 +840,33 @@ fn row_secondary(
         None
     };
     // scratch-gui components/sprite-info/icon--{show,hide}.svg:2 (intrinsic 16x16px, unscaled in toggle-buttons.css:26-30)
+    let visibility_id = crate::vim::id(rw_vim::Scope::SpriteInfo, "visible");
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                visibility_id.clone(),
+                toggles,
+                rw_vim::FocusKind::Toggle,
+                if visible {
+                    rw_i18n::t("gui.SpriteInfo.showSpriteAction", "Show sprite")
+                } else {
+                    rw_i18n::t("gui.SpriteInfo.hideSpriteAction", "Hide sprite")
+                },
+                3,
+            ),
+        );
+    }
     let clicked = toggle_buttons(ui, toggles, &buttons, 16.0, disabled, theme);
+    let vim_toggled = crate::vim::activate(ui.ctx(), &visibility_id);
     if let Some(clicked) = captured.or(clicked) {
         let visible = if rtl { clicked == 1 } else { clicked == 0 };
         rt.send(raw("postSpriteInfo", format!("{{\"visible\":{visible}}}")));
+    } else if vim_toggled {
+        rt.send(raw(
+            "postSpriteInfo",
+            format!("{{\"visible\":{}}}", !visible),
+        ));
     }
 
     // サイズ
@@ -838,9 +912,21 @@ fn row_secondary(
         )
     };
     let size = target.map(|t| t.size).unwrap_or(100.0);
+    let size_edit = ui.make_persistent_id(("sprite_size", id));
+    let size_focus = crate::vim::id(rw_vim::Scope::SpriteInfo, "size");
+    if !disabled {
+        crate::vim::register_text(
+            ui.ctx(),
+            size_focus.clone(),
+            size_edit,
+            size_field,
+            rw_i18n::t("gui.SpriteInfo.size", "Size"),
+            4,
+        );
+    }
     let events = buffered_input(
         ui,
-        ui.make_persistent_id(("sprite_size", id)),
+        size_edit,
         size_field,
         &if disabled {
             String::new()
@@ -852,6 +938,9 @@ fn row_secondary(
         disabled,
         theme,
     );
+    if events.clicked {
+        crate::vim::sync_click(ui.ctx(), &size_focus);
+    }
     if let Some(text) = events.submitted
         && let Ok(v) = text.trim().parse::<f64>()
         && v.is_finite()
@@ -905,9 +994,21 @@ fn row_secondary(
     };
     let direction = target.map(|t| t.direction).unwrap_or(90.0);
     let popover_id = egui::Id::unique("rw_direction_popover");
+    let direction_edit = ui.make_persistent_id(("sprite_direction", id));
+    let direction_focus = crate::vim::id(rw_vim::Scope::SpriteInfo, "direction");
+    if !disabled {
+        crate::vim::register_text(
+            ui.ctx(),
+            direction_focus.clone(),
+            direction_edit,
+            direction_field,
+            rw_i18n::t("gui.SpriteInfo.direction", "Direction"),
+            5,
+        );
+    }
     let events = buffered_input(
         ui,
-        ui.make_persistent_id(("sprite_direction", id)),
+        direction_edit,
         direction_field,
         &if disabled {
             String::new()
@@ -919,6 +1020,9 @@ fn row_secondary(
         disabled,
         theme,
     );
+    if events.clicked {
+        crate::vim::sync_click(ui.ctx(), &direction_focus);
+    }
     if let Some(text) = events.submitted
         && let Ok(v) = text.trim().parse::<f64>()
         && v.is_finite()

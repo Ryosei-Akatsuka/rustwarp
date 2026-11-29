@@ -290,7 +290,10 @@ fn show_player_inner(
         menu.right() - BUTTON_SIZE
     };
     let rect = Rect::from_min_size(pos2(x, y), vec2(BUTTON_SIZE, BUTTON_SIZE));
-    if stage_button(ui, rect, Icon::Fullscreen, theme, rtl).clicked() {
+    let fullscreen_id = vim_button_id(Icon::Fullscreen);
+    if stage_button(ui, rect, Icon::Fullscreen, theme, rtl).clicked()
+        || crate::vim::activate(ui.ctx(), &fullscreen_id)
+    {
         state.fullscreen = true;
     }
     if let Some(addons) = addons
@@ -379,7 +382,10 @@ fn show_overlay_buttons(
     } else {
         Icon::Fullscreen
     };
-    if stage_button(ui, fs_rect, fs_icon, theme, rtl).clicked() {
+    let fs_id = vim_button_id(fs_icon);
+    if stage_button(ui, fs_rect, fs_icon, theme, rtl).clicked()
+        || crate::vim::activate(ui.ctx(), &fs_id)
+    {
         state.fullscreen = !state.fullscreen;
     }
 
@@ -393,7 +399,10 @@ fn show_overlay_buttons(
             edge_rect.min.x - TOGGLE_GAP - BUTTON_SIZE
         };
         let settings_rect = Rect::from_min_size(pos2(settings_x, y), vec2(BUTTON_SIZE, BUTTON_SIZE));
-        if stage_button(ui, settings_rect, Icon::Settings, theme, rtl).clicked() {
+        let settings_id = vim_button_id(Icon::Settings);
+        if stage_button(ui, settings_rect, Icon::Settings, theme, rtl).clicked()
+            || crate::vim::activate(ui.ctx(), &settings_id)
+        {
             state.modals.open(rw_core::ModalKind::Settings);
         }
         edge_rect = settings_rect;
@@ -456,7 +465,10 @@ fn show_editor_buttons(
         menu.max.x - btn_w
     };
     let fullscreen_rect = Rect::from_min_size(pos2(fullscreen_x, y), vec2(btn_w, btn_h));
-    if stage_button(ui, fullscreen_rect, Icon::Fullscreen, theme, rtl).clicked() {
+    let fullscreen_id = vim_button_id(Icon::Fullscreen);
+    if stage_button(ui, fullscreen_rect, Icon::Fullscreen, theme, rtl).clicked()
+        || crate::vim::activate(ui.ctx(), &fullscreen_id)
+    {
         state.fullscreen = true;
     }
 
@@ -528,6 +540,19 @@ fn show_editor_buttons(
             }
         };
         let id = ui.scope_id().with(("stage_size_toggle", index));
+        let vim_id = crate::vim::id(rw_vim::Scope::StageHeader, format!("size:{index}"));
+        if crate::vim::registering(ui.ctx()) {
+            crate::vim::register(
+                ui.ctx(),
+                rw_vim::FocusNode::new(
+                    vim_id.clone(),
+                    rect,
+                    rw_vim::FocusKind::Toggle,
+                    tooltip.clone(),
+                    index + 2,
+                ),
+            );
+        }
         let response = ui
             .interact(rect, id, Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -608,6 +633,9 @@ fn show_editor_buttons(
             icons::paint(ui, icon, filter, theme.looks_secondary, icon_rect);
         }
         if response.clicked() {
+            crate::vim::sync_click(ui.ctx(), &vim_id);
+        }
+        if response.clicked() || crate::vim::activate(ui.ctx(), &vim_id) {
             match *item {
                 ToggleItem::HideStage => {
                     if let Some(addons) = addons.as_deref_mut() {
@@ -677,6 +705,11 @@ pub(super) fn row(ui: &mut Ui, rect: Rect, reverse: bool) -> Ui {
     child
 }
 
+/// Stable Vim focus id for a stage button; callers use it to treat `Enter` as a click.
+fn vim_button_id(icon: Icon) -> rw_vim::FocusId {
+    crate::vim::id(rw_vim::Scope::StageHeader, format!("button:{}", icon as u8))
+}
+
 /// `.stage-button`（全画面 / 全画面解除 / 設定）。
 fn stage_button(ui: &mut Ui, rect: Rect, icon: Icon, theme: &Theme, rtl: bool) -> Response {
     let tooltip = match icon {
@@ -687,6 +720,23 @@ fn stage_button(ui: &mut Ui, rect: Rect, icon: Icon, theme: &Theme, rtl: bool) -
         Icon::Settings => rw_i18n::t("tw.openAdvanced", "Open advanced settings"),
         _ => String::new(),
     };
+    let vim_id = vim_button_id(icon);
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                vim_id.clone(),
+                rect,
+                rw_vim::FocusKind::Button,
+                if tooltip.is_empty() {
+                    format!("{icon:?}")
+                } else {
+                    tooltip.clone()
+                },
+                1,
+            ),
+        );
+    }
     let mut response = ui
         .interact(
             rect,
@@ -694,6 +744,9 @@ fn stage_button(ui: &mut Ui, rect: Rect, icon: Icon, theme: &Theme, rtl: bool) -
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if response.clicked() {
+        crate::vim::sync_click(ui.ctx(), &vim_id);
+    }
     if !tooltip.is_empty() {
         response = response.on_hover_text(tooltip);
     }

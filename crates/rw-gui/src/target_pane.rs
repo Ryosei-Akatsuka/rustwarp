@@ -353,6 +353,8 @@ pub fn show(
         state,
         rt,
         theme,
+        rw_vim::Scope::SpriteList,
+        "add_sprite",
     );
 
     let stage_id = stage_index.and_then(|idx| state.targets.get(idx).map(|s| s.id.clone()));

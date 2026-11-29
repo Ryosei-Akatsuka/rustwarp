@@ -94,6 +94,19 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
                 let ok_resp = ui
                     .interact(ok, ui.scope_id().with("confirm-ok"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
+                let ok_id = crate::vim::id(rw_vim::Scope::Modal, "confirm:ok");
+                if crate::vim::registering(ui.ctx()) {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            ok_id.clone(),
+                            ok,
+                            rw_vim::FocusKind::Button,
+                            request.confirm_label.clone(),
+                            0,
+                        ),
+                    );
+                }
                 let fill = if request.danger {
                     pal.data_primary
                 } else {
@@ -111,6 +124,19 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
                 let cancel_resp = ui
                     .interact(cancel, ui.scope_id().with("confirm-cancel"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
+                let cancel_id = crate::vim::id(rw_vim::Scope::Modal, "confirm:cancel");
+                if crate::vim::registering(ui.ctx()) {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            cancel_id.clone(),
+                            cancel,
+                            rw_vim::FocusKind::Button,
+                            cancel_label.clone(),
+                            1,
+                        ),
+                    );
+                }
                 ui.painter().rect(
                     cancel,
                     CornerRadius::same(4),
@@ -126,10 +152,13 @@ fn confirm(ctx: &egui::Context, state: &mut AppState, theme: &Theme) {
                     TextStyle::gui(13.6),
                     pal.text_primary,
                 );
-                if ok_resp.clicked() || ui.ctx().input(|i| i.key_pressed(egui::Key::Enter)) {
+                if ok_resp.clicked()
+                    || crate::vim::activate(ui.ctx(), &ok_id)
+                    || ui.ctx().input(|i| i.key_pressed(egui::Key::Enter))
+                {
                     confirmed = Some(true);
                 }
-                if cancel_resp.clicked() {
+                if cancel_resp.clicked() || crate::vim::activate(ui.ctx(), &cancel_id) {
                     confirmed = Some(false);
                 }
                 ui.allocate_rect(
@@ -1639,6 +1668,14 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                 let valid = is_valid_username(&um.value);
                 let input_rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), 48.0));
                 let input_id = ui.scope_id().with("tw-username-input");
+                crate::vim::register_text(
+                    ui.ctx(),
+                    crate::vim::id(rw_vim::Scope::Modal, "username:input"),
+                    input_id,
+                    input_rect,
+                    "Username",
+                    0,
+                );
                 let focused = !um.initialized || ui.memory(|m| m.has_focus(input_id));
                 let border_color = if !valid {
                     pal.error_primary
@@ -1719,6 +1756,19 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                 let reset_resp = ui
                     .interact(reset_rect, ui.scope_id().with("username-reset"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
+                let reset_id = crate::vim::id(rw_vim::Scope::Modal, "username:reset");
+                if crate::vim::registering(ui.ctx()) {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            reset_id.clone(),
+                            reset_rect,
+                            rw_vim::FocusKind::Button,
+                            reset_label.clone(),
+                            1,
+                        ),
+                    );
+                }
                 ui.painter().rect(
                     reset_rect,
                     CornerRadius::same(4),
@@ -1731,6 +1781,19 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                 let cancel_resp = ui
                     .interact(cancel_rect, ui.scope_id().with("username-cancel"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
+                let cancel_id = crate::vim::id(rw_vim::Scope::Modal, "username:cancel");
+                if crate::vim::registering(ui.ctx()) {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            cancel_id.clone(),
+                            cancel_rect,
+                            rw_vim::FocusKind::Button,
+                            cancel_label.clone(),
+                            2,
+                        ),
+                    );
+                }
                 ui.painter().rect(
                     cancel_rect,
                     CornerRadius::same(4),
@@ -1743,15 +1806,31 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                 let ok_resp = ui
                     .interact(ok_rect, ui.scope_id().with("username-ok"), if valid { Sense::click() } else { Sense::hover() })
                     .on_hover_cursor(if valid { CursorIcon::PointingHand } else { CursorIcon::Default });
+                let ok_id = crate::vim::id(rw_vim::Scope::Modal, "username:ok");
+                if crate::vim::registering(ui.ctx()) {
+                    let node = rw_vim::FocusNode::new(
+                        ok_id.clone(),
+                        ok_rect,
+                        rw_vim::FocusKind::Button,
+                        ok_label.clone(),
+                        3,
+                    );
+                    crate::vim::register(
+                        ui.ctx(),
+                        if valid { node } else { node.disabled() },
+                    );
+                }
                 let ok_alpha = if valid { 1.0 } else { 0.5 };
                 ui.painter().rect_filled(ok_rect, CornerRadius::same(4), pal.looks_secondary.gamma_multiply(ok_alpha));
                 text::paint_aligned(ui.painter(), ok_rect.center(), Align2::CENTER_CENTER, &ok_label, btn_style, Color32::WHITE.gamma_multiply(ok_alpha));
 
-                if reset_resp.clicked() {
+                if reset_resp.clicked() || crate::vim::activate(ui.ctx(), &reset_id) {
                     reset = true;
-                } else if cancel_resp.clicked() {
+                } else if cancel_resp.clicked() || crate::vim::activate(ui.ctx(), &cancel_id) {
                     cancel = true;
-                } else if valid && ok_resp.clicked() {
+                } else if valid
+                    && (ok_resp.clicked() || crate::vim::activate(ui.ctx(), &ok_id))
+                {
                     submit = true;
                 }
 

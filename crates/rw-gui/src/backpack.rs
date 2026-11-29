@@ -339,6 +339,20 @@ impl Backpack {
             let response = ui
                 .interact(header, Id::unique("rw-backpack-header"), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            let header_focus = crate::vim::id(rw_vim::Scope::Backpack, "header");
+            if crate::vim::registering(&ctx) {
+                crate::vim::register(
+                    &ctx,
+                    rw_vim::FocusNode::new(
+                        header_focus.clone(),
+                        header,
+                        rw_vim::FocusKind::Button,
+                        t("gui.backpack.header", "Backpack"),
+                        0,
+                    ),
+                );
+            }
+            let header_activated = crate::vim::activate(&ctx, &header_focus);
             // scratch-gui components/backpack/backpack.css:22-28 (border-top-right/left-radius: $space)
             let corners = CornerRadius {
                 nw: if rtl { HEADER_RADIUS } else { 0 },
@@ -366,7 +380,10 @@ impl Backpack {
             if self.expanded && list.is_positive() {
                 self.show_contents(ui, list, theme, settings, dragging_script);
             }
-            if response.clicked() {
+            if response.clicked() || header_activated {
+                if response.clicked() {
+                    crate::vim::sync_click(&ctx, &header_focus);
+                }
                 self.expanded = !self.expanded;
                 self.error = None;
                 if self.expanded {
@@ -565,6 +582,31 @@ impl Backpack {
                                 if enlarge { None } else { Some(32.0) },
                             )
                             .response;
+                            let item_focus = crate::vim::id(
+                                rw_vim::Scope::Backpack,
+                                item.id.to_string(),
+                            );
+                            if crate::vim::registering(ui.ctx()) {
+                                crate::vim::register(
+                                    ui.ctx(),
+                                    rw_vim::FocusNode::new(
+                                        item_focus.clone(),
+                                        tile,
+                                        rw_vim::FocusKind::ListItem,
+                                        item.name.clone(),
+                                        item.id as usize,
+                                    ),
+                                );
+                            }
+                            let vim_context = crate::vim::take_context_menu(
+                                ui.ctx(),
+                                rw_vim::Scope::Backpack,
+                                &item.id.to_string(),
+                            );
+                            let vim_activate = crate::vim::activate(ui.ctx(), &item_focus);
+                            if response.clicked() {
+                                crate::vim::sync_click(ui.ctx(), &item_focus);
+                            }
                             if response.drag_started() {
                                 DragAndDrop::set_payload(
                                     ui.ctx(),
@@ -596,8 +638,12 @@ impl Backpack {
                             if response.drag_stopped() {
                                 widgets::clear_drag_preview(ui.ctx());
                             }
-                            if response.secondary_clicked()
-                                && let Some(pos) = ui.ctx().pointer_interact_pos()
+                            if (response.secondary_clicked() || vim_context || vim_activate)
+                                && let Some(pos) = response
+                                    .secondary_clicked()
+                                    .then(|| ui.ctx().pointer_interact_pos())
+                                    .flatten()
+                                    .or(Some(tile.center()))
                             {
                                 let mut items = Vec::new();
                                 if item.kind != Kind::Sprite {
