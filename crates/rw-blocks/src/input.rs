@@ -814,26 +814,36 @@ impl Editor {
         }
     }
 
-    /// `WorkspaceSvg.isDeleteArea` for the flyout/toolbox: on the toolbox side of the flyout edge
-    /// and within the flyout's vertical span (`core/workspace_svg.js:1342-1357`,
-    /// `core/flyout_vertical.js:718-740`).
-    fn over_delete_area(&self, pointer: Pos2, flyout: Rect, categories: Rect) -> bool {
-        let area = if self.options.show_flyout && flyout.is_positive() {
-            flyout
-        } else {
-            categories
+    /// `WorkspaceSvg.isDeleteArea` for the toolbox (`core/workspace_svg.js:1342-1357`).
+    ///
+    /// `Toolbox.getClientRect` returns `flyout_.getClientRect()` (`core/toolbox.js:295-303`) and
+    /// `VerticalFlyout.getClientRect` is that element's *current* client rect extended all the way
+    /// to the viewport edge on the toolbox side, keeping its own top/bottom
+    /// (`core/flyout_vertical.js:718-740`). So the delete area is the palette as drawn: the open
+    /// flyout (whose rect extends over the `.blocklyToolboxDiv` category rail in LTR, and over the
+    /// rail on the right in RTL) plus the rail itself.
+    ///
+    /// The rail is always a delete area: upstream's toolbox div stays in place while the flyout
+    /// slides away, so a block dropped on the rail is trashed even when the flyout is closed
+    /// (hide-flyout addon). The flyout only counts while it is actually shown — the hidden
+    /// (`hide-flyout`) area is ordinary workspace there, which is exactly the addon's documented
+    /// "Palette area hover mode only extends the viewing area" behaviour.
+    pub(crate) fn over_delete_area(&self, pointer: Pos2, flyout: Rect, categories: Rect) -> bool {
+        let within_span = |area: Rect| {
+            area.is_positive() && pointer.y >= area.top() && pointer.y <= area.bottom()
         };
-        if !area.is_positive() || pointer.y < area.top() || pointer.y > area.bottom() {
-            return false;
-        }
-        if rw_i18n::is_rtl() {
-            pointer.x >= area.left()
-        } else {
-            pointer.x <= area.right()
-        }
+        let past_edge = |area: Rect| {
+            if rw_i18n::is_rtl() {
+                pointer.x >= area.left()
+            } else {
+                pointer.x <= area.right()
+            }
+        };
+        within_span(categories) && past_edge(categories)
+            || self.options.show_flyout && within_span(flyout) && past_edge(flyout)
     }
 
-    fn drag_would_delete(&self, pointer: Pos2, flyout: Rect, categories: Rect) -> bool {
+    pub(crate) fn drag_would_delete(&self, pointer: Pos2, flyout: Rect, categories: Rect) -> bool {
         let Some(drag) = &self.drag else {
             return false;
         };
@@ -877,15 +887,18 @@ impl Editor {
             );
             return;
         }
-        // 2. `WorkspaceSvg.isDeleteArea`: the flyout ("toolbox") delete rectangle is the flyout's
-        // own client rect, extended to the viewport edge on the toolbox side; its top/bottom are
-        // the flyout's, so dropping above/below it is an outside drop (undo), not a delete
-        // (`core/workspace_svg.js:1342-1357`, `core/flyout_vertical.js:718-740`).
-        if !workspace.contains(pointer) {
+        // 2. `WorkspaceSvg.isDeleteArea` wins over workspace containment: the toolbox delete
+        // rectangle is the palette as drawn — the category rail plus the flyout rect extended to
+        // the viewport edge, both keeping their own top/bottom (`core/workspace_svg.js:1342-1357`,
+        // `core/toolbox.js:295-303`, `core/flyout_vertical.js:718-740`). It must be checked before
+        // workspace containment because with the hide-flyout addon the workspace rect covers the
+        // palette area too, and a block released there must still be trashed.
+        let over_delete = self.over_delete_area(pointer, flyout, categories);
+        if over_delete || !workspace.contains(pointer) {
             let deletable = self.drag_would_delete(pointer, flyout, categories);
             if !deletable {
                 let proc_blocked = self.drag.is_some()
-                    && self.over_delete_area(pointer, flyout, categories)
+                    && over_delete
                     && self.drag.as_ref().is_some_and(|drag| {
                         drag.before.as_ref().map_or_else(
                             || self.is_procedure_blocked(&drag.workspace, &drag.root, false),
@@ -908,7 +921,9 @@ impl Editor {
             .addon_settings
             .as_deref()
             .is_some_and(|s| s.enabled("no-script-bumping"));
-        if workspace.contains(pointer) {
+        // A delete-area release never re-inserts: with hide-flyout the workspace rect overlaps the
+        // palette, and scratch-blocks trashes the block there regardless of containment.
+        if workspace.contains(pointer) && !over_delete {
             let did_snap = drag.snap.is_some();
             let at = self
                 .addon_settings

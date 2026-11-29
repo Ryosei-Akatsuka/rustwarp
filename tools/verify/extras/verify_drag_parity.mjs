@@ -274,6 +274,19 @@ function fixtureSb3() {
             y: 260,
         },
         ...numShadow('delB_deg', 'delB', '15'),
+        // Block dragged onto the category rail (a second delete area).
+        railB: {
+            opcode: 'motion_turnleft',
+            next: null,
+            parent: null,
+            inputs: { DEGREES: { name: 'DEGREES', block: 'railB_deg', shadow: 'railB_deg' } },
+            fields: {},
+            shadow: false,
+            topLevel: true,
+            x: 80,
+            y: 330,
+        },
+        ...numShadow('railB_deg', 'railB', '30'),
         // Click-without-drag stack: clicking the second block must toggle the hat stack.
         clickHat: {
             opcode: 'event_whenflagclicked',
@@ -477,6 +490,7 @@ function vmSnapshot(page) {
             say: info('say'),
             wait: info('wait'),
             delB: info('delB'),
+            railB: info('railB'),
             clickHat: info('clickHat'),
         };
     });
@@ -540,12 +554,26 @@ async function runScenario(page, kind, url) {
         );
     }
     await waitForFrames(page, 3);
-    const deleteCursor = await page.evaluate(() => {
+    const deleteFeedback = await page.evaluate(() => {
         const canvas = document.getElementById('rustwarp-canvas');
-        if (canvas) return getComputedStyle(canvas).cursor;
+        if (canvas) {
+            return { kind: 'rustwarp', cursor: getComputedStyle(canvas).cursor };
+        }
         const toolbox = document.querySelector('.blocklyToolboxDiv');
-        return toolbox ? getComputedStyle(toolbox).cursor : '';
+        return {
+            kind: 'reference',
+            // BlockDragger.startBlockDrag tags the toolbox for deletable blocks
+            // (core/block_dragger.js:182-187), and updateCursorDuringBlockDrag_ adds
+            // `.blocklyDraggingDelete` to the dragged stack only while it is over a delete area
+            // (core/block_dragger.js:364-385, core/block_svg.js:1082-1091).
+            toolboxClass: toolbox ? toolbox.className : '',
+            toolboxCursor: toolbox ? getComputedStyle(toolbox).cursor : '',
+            draggingDeleteCount: document.querySelectorAll('.blocklyDraggingDelete').length,
+        };
     });
+    const deleteCursor = deleteFeedback.kind === 'rustwarp'
+        ? deleteFeedback.cursor
+        : `${deleteFeedback.toolboxClass}|${deleteFeedback.toolboxCursor}|draggingDelete=${deleteFeedback.draggingDeleteCount}`;
     await page.mouse.up();
     await page.waitForFunction(
         () => !window.__dragVm?.editingTarget?.blocks?.getBlock('delB'),
@@ -555,6 +583,39 @@ async function runScenario(page, kind, url) {
     await waitForFrames(page, 4);
     await page.waitForTimeout(120);
     const afterDelete = await vmSnapshot(page);
+
+    // ---- drag onto the category rail (the toolbox delete area) ----
+    // `.blocklyToolboxDiv` covers the whole rail (`core/css.js:859-868`), and
+    // `WorkspaceSvg.isDeleteArea` returns DELETE_AREA_TOOLBOX for it
+    // (`core/workspace_svg.js:1342-1357`), so the block is deleted, not re-inserted.
+    const railStart = screen(80 + 20, 330 + 20);
+    const railAt = { x: 28, y: 420 };
+    await page.mouse.move(railStart.x, railStart.y);
+    await page.mouse.down();
+    for (let step = 1; step <= 10; step++) {
+        const t = step / 10;
+        await page.mouse.move(
+            railStart.x + (railAt.x - railStart.x) * t,
+            railStart.y + (railAt.y - railStart.y) * t
+        );
+    }
+    await waitForFrames(page, 3);
+    const railCursor = await page.evaluate(() => {
+        const canvas = document.getElementById('rustwarp-canvas');
+        if (canvas) return getComputedStyle(canvas).cursor;
+        const toolbox = document.querySelector('.blocklyToolboxDiv');
+        const draggingDelete = document.querySelectorAll('.blocklyDraggingDelete').length;
+        return `${toolbox ? toolbox.className : ''}|draggingDelete=${draggingDelete}`;
+    });
+    await page.mouse.up();
+    await page.waitForFunction(
+        () => !window.__dragVm?.editingTarget?.blocks?.getBlock('railB'),
+        null,
+        { timeout: 5000 }
+    ).catch(() => {});
+    await waitForFrames(page, 4);
+    await page.waitForTimeout(120);
+    const afterRailDelete = await vmSnapshot(page);
 
     // ---- click without drag: the second block toggles its whole stack ----
     const clickAt = screen(80 + 14, 500);
@@ -580,11 +641,13 @@ async function runScenario(page, kind, url) {
         before,
         after,
         afterDelete,
+        afterRailDelete,
         midPng,
         finalPng,
         idlePng: idle,
         markerMid,
         deleteCursor,
+        railCursor,
         clickThreads,
     };
 }
@@ -697,16 +760,28 @@ async function main() {
                     `>16 ${report.frames.final.gt16Pct}% (<=${MAX_FINAL_GT16_PCT}), >64 ${report.frames.final.gt64Pct}% (<=${MAX_FINAL_GT64_PCT})`
                 ));
 
-                // Drag-to-delete over the flyout: reference uses handdelete.cur from
-                // `.blocklyToolboxDelete` (core/css.js:440-442); RustWarp maps the same state to
-                // the no-drop cursor.
-                const refCursorOk = /handdelete|no-drop/i.test(reference.deleteCursor || '');
+                // Drag-to-delete over the flyout. `updateCursorDuringBlockDrag_` adds
+                // `.blocklyDraggingDelete` to the dragged stack only while it is over a delete
+                // area (`core/block_dragger.js:364-385`, `core/block_svg.js:1082-1091`); the
+                // cursor itself is the handdelete cursor from `css.js:432-442`. RustWarp maps the
+                // same state to the no-drop cursor.
+                const refCursorOk = /draggingDelete=[1-9]/i.test(reference.deleteCursor || '');
                 const rwCursorOk = /no-drop/i.test(rustwarp.deleteCursor || '');
                 const deleted = !reference.afterDelete.delB && !rustwarp.afterDelete.delB;
                 report.checks.push(passLine(
                     'drag over flyout: delete cursor + deletion',
                     refCursorOk && rwCursorOk && deleted,
                     `referenceCursor=${JSON.stringify(reference.deleteCursor)} rustwarpCursor=${JSON.stringify(rustwarp.deleteCursor)} referenceDeleted=${!reference.afterDelete.delB} rustwarpDeleted=${!rustwarp.afterDelete.delB}`
+                ));
+
+                // Same for the category rail (`Toolbox.getClientRect`, core/toolbox.js:295-330).
+                const refRailCursorOk = /blocklyToolboxDelete|draggingDelete=[1-9]/i.test(reference.railCursor || '');
+                const rwRailCursorOk = /no-drop/i.test(rustwarp.railCursor || '');
+                const railDeleted = !reference.afterRailDelete.railB && !rustwarp.afterRailDelete.railB;
+                report.checks.push(passLine(
+                    'drag over category rail: delete cursor + deletion',
+                    refRailCursorOk && rwRailCursorOk && railDeleted,
+                    `referenceCursor=${JSON.stringify(reference.railCursor)} rustwarpCursor=${JSON.stringify(rustwarp.railCursor)} referenceDeleted=${!reference.afterRailDelete.railB} rustwarpDeleted=${!rustwarp.afterRailDelete.railB}`
                 ));
 
                 // The VM thread target id is not part of the block snapshot; require only the
