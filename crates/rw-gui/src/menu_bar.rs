@@ -2214,12 +2214,15 @@ mod tests {
             .iter()
             .find(|(t, _)| t == "RustWarp GitHub")
             .expect("Feedback button label");
-        // The span is a `.main-menu` flex child after the Feedback item: one `gap: 0.5rem` (8px) to
-        // its right, and `.main-menu { flex-grow: 1 }` keeps the trailing buttons where they were
-        // (components/menu-bar/menu-bar.css:5-11,38-46).
+        // The span is a `.main-menu` flex child after the Feedback `.menu-bar-item`: one
+        // `gap: 0.5rem` (8px) to the right of that item, whose button label starts `.75rem` inside
+        // the button (`button.css:10-11`); `.main-menu { flex-grow: 1 }` keeps the trailing buttons
+        // where they were (components/menu-bar/menu-bar.css:5-11,38-46).
+        let feedback_item_right = feedback_one.left() + text_width(&ctx, "RustWarp GitHub") + BUTTON_PAD_X;
         assert!(
-            (count_rect.left() - (feedback_one.right() + GAP)).abs() < 0.01,
-            "block count must start 8px after the Feedback button: count={count_rect:?} feedback={feedback_one:?}"
+            (count_rect.left() - (feedback_item_right + GAP)).abs() < 0.01,
+            "block count must start one gap after the Feedback item: count={count_rect:?} \
+             feedback ink {feedback_one:?} -> item right {feedback_item_right}"
         );
         assert!(
             (feedback_one.left() - plain_feedback.left()).abs() < 0.01,
