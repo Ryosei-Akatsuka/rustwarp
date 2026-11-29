@@ -21,6 +21,9 @@ use crate::locales::{Locale, display_value};
 use crate::platform::Platform;
 use crate::settings::SettingsStore;
 
+#[path = "settings_vim.rs"]
+mod vim;
+
 // scratch-gui addons/settings/settings.css:52-57 (`padding: 8px 20px` around the 38px row)
 const HEADER_HEIGHT: f32 = 54.0;
 // settings.css:47-50 (`.section { max-width: 1280px; margin: auto; }`)
@@ -102,6 +105,8 @@ pub struct SettingsPage {
     error: Option<String>,
     json: String,
     viewport_width: f32,
+    /// Optional Vim layer (focus graph, HUD, Normal-mode keys). Inert while Vim is off.
+    vim: vim::PageVim,
 }
 
 enum Dialog {
@@ -176,6 +181,15 @@ impl SettingsPage {
         locale: &str,
     ) -> PageOutcome {
         self.locale.set(locale);
+        // `begin_frame` (Vim) must consume the keys it owns before any widget sees them. The
+        // standalone `addons.html` page owns the whole viewport, so it runs the whole frame;
+        // inside the editor `rw-app` already did it and only the page adapter runs here.
+        self.vim.begin(ui.ctx(), !state.closable, state.closable);
+        if self.vim.enabled {
+            // The reference halo is a DOM focus indicator; with Vim the ring shows the real
+            // focus instead of pretending the search box is focused.
+            self.autofocus_ring = false;
+        }
         self.escape_consumed = false;
         let modal_open_before = self.dialog.is_some() || self.error.is_some();
         let had_focus_before = ui.ctx().text_edit_focused();
@@ -245,23 +259,50 @@ impl SettingsPage {
         body.spacing_mut().item_spacing = vec2(0.0, 0.0);
         body.visuals_mut().override_text_color = Some(colors.text);
 
-        egui::ScrollArea::vertical()
+        let mut scroll_area = egui::ScrollArea::vertical()
             .id_salt("addons-list")
             .auto_shrink([false; 2])
             // The reference page relies on macOS overlay scrollbars, which the capture never
             // shows; drawing an egui scrollbar would add a visible bar on the right edge.
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(&mut body, |ui| {
-                ui.set_min_width(width);
-                ui.add_space(ADDONS_PADDING);
-                self.list(ui, state.store, state.dirty, &colors);
-                self.footer(ui, state.store, &colors, state.platform);
-                ui.add_space(ADDONS_PADDING);
-            });
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        // Vim's `gg` / `G` / `Ctrl+d` / focus reveal queue a one-shot offset for the next frame.
+        // Nothing is set while Vim is off, so wheel/scrolling behaviour is untouched.
+        if let Some(offset) = self.vim.take_scroll_request() {
+            scroll_area = scroll_area.vertical_scroll_offset(offset);
+        }
+        let scroll_output = scroll_area.show(&mut body, |ui| {
+            ui.set_min_width(width);
+            ui.add_space(ADDONS_PADDING);
+            self.list(ui, state.store, state.dirty, &colors);
+            self.footer(ui, state.store, &colors, state.platform);
+            ui.add_space(ADDONS_PADDING);
+        });
+        self.vim.remember_scroll(
+            scroll_output.state.clamped_offset().y,
+            scroll_output.inner_rect,
+            scroll_output.content_size.y,
+        );
+        // The list itself is a focus stop so `Ctrl+d/u` and `Enter` (page down) have a target
+        // equivalent to the wheel / scrollbar. It is registered last: Tab reaches it after the
+        // footer, mirroring the DOM order of a trailing scroll region.
+        self.vim.node(
+            vim::KEY_LIST,
+            list,
+            rw_vim::FocusKind::Canvas,
+            "addons list",
+            true,
+        );
         self.dialogs(ui, state.store, &colors);
+        // Registration is collected during the draw and flushed once; dispatch needs the graph
+        // and the text-field ids from this frame.
+        self.vim.flush(ui.ctx());
+        self.vim_dispatch(ui, theme, state.store, state.platform);
+        self.vim.end(ui.ctx());
         ui.advance_cursor_after_rect(area);
         self.first_frame = true;
+        let (vim_reload, vim_close) = self.vim.take_requests();
         let close = close_clicked
+            || vim_close
             || (state.closable
                 && !modal_open_before
                 && !had_focus_before
@@ -269,7 +310,10 @@ impl SettingsPage {
                 && self.dialog.is_none()
                 && self.error.is_none()
                 && ui.input(|i| i.key_pressed(egui::Key::Escape)));
-        PageOutcome { reload, close }
+        PageOutcome {
+            reload: reload || vim_reload,
+            close,
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -287,6 +331,15 @@ impl SettingsPage {
         let search = Rect::from_min_size(pos2(left, rect.min.y + 8.0), vec2(203.0, 38.0));
         let tip = self.locale.label("search");
         let search_id = ui.make_persistent_id("addon-search");
+        self.vim.remember_search(search_id);
+        self.vim.text(
+            vim::KEY_SEARCH,
+            search_id,
+            search,
+            rw_vim::FocusKind::Field,
+            tip,
+            true,
+        );
         let pressed_outside = ui.input(|i| {
             i.pointer.any_pressed()
                 && i.pointer
@@ -419,6 +472,18 @@ impl SettingsPage {
         let clear = ui
             .interact(button, search_id.with("button"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let clear_label = if self.search.is_empty() {
+            "Focus search"
+        } else {
+            "Clear search"
+        };
+        self.vim.node(
+            vim::KEY_SEARCH_CLEAR,
+            button,
+            rw_vim::FocusKind::Button,
+            clear_label,
+            true,
+        );
         let (icon, size) = if self.search.is_empty() {
             (icon_tinted!("search", colors.icon), 24.0) // icons/search.svg is 24x24
         } else {
@@ -444,6 +509,13 @@ impl SettingsPage {
         let feedback_resp = ui
             .interact(feedback, search_id.with("feedback"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        self.vim.node(
+            vim::KEY_FEEDBACK,
+            feedback,
+            rw_vim::FocusKind::Button,
+            title,
+            true,
+        );
         ui.painter().rect(
             feedback,
             4,
@@ -472,6 +544,13 @@ impl SettingsPage {
                 vec2(close_w, 32.0),
             );
             if close_rect.left() > feedback.right() + 8.0 {
+                self.vim.node(
+                    vim::KEY_CLOSE,
+                    close_rect,
+                    rw_vim::FocusKind::Button,
+                    &close_label,
+                    true,
+                );
                 return css_button(
                     ui,
                     close_rect,
@@ -584,6 +663,13 @@ impl SettingsPage {
             .locale
             .label(key)
             .replace("{number}", &count.to_string());
+        self.vim.node(
+            &vim::group_key(category),
+            rect,
+            rw_vim::FocusKind::Button,
+            &label,
+            true,
+        );
         let x = rect.left() + 38.0;
         let cy = rect.center().y;
         let style = TextStyle::gui(16.0);
@@ -678,11 +764,38 @@ impl SettingsPage {
                 title_right = id_left + text::measure_width(ui.ctx(), &id_text, title_style);
             }
 
+            // Vim: the card row (title, icon, tags area) and the switch are separate stops; both
+            // activate the same mouse action (clicking the label toggles the addon).
+            self.vim.node(
+                &vim::card_key(&addon.id),
+                Rect::from_min_max(
+                    pos2(glyph_rect.left(), cy - SWITCH_HEIGHT * 0.5),
+                    pos2(title_right, cy + SWITCH_HEIGHT * 0.5),
+                ),
+                rw_vim::FocusKind::ListItem,
+                &name,
+                true,
+            );
+            self.vim.node(
+                &vim::toggle_key(&addon.id),
+                switch,
+                rw_vim::FocusKind::Toggle,
+                &name,
+                true,
+            );
+
             // settings.css:252-278 (`.addon-operations` right-aligned; reset icon 16x18, radius 4)
             let ops_left = if enabled && !addon.settings.is_empty() {
                 let reset = Rect::from_min_size(
                     pos2(header.right() - 10.0 - 16.0, cy - 9.0),
                     vec2(16.0, 18.0),
+                );
+                self.vim.node(
+                    &vim::reset_key(&addon.id),
+                    reset,
+                    rw_vim::FocusKind::Button,
+                    self.locale.label("reset"),
+                    true,
                 );
                 let reset_response =
                     ui.interact(reset, ui.scope_id().with("reset"), Sense::click());
@@ -894,6 +1007,15 @@ impl SettingsPage {
                             Sense::click(),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let key = vim::credit_key(&addon.id, index);
+                    self.vim.node(
+                        &key,
+                        name_rect,
+                        rw_vim::FocusKind::Button,
+                        &credit.name,
+                        true,
+                    );
+                    self.vim.link(&key, link);
                     if response.clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(link.as_str()));
                     }
@@ -1063,6 +1185,7 @@ impl SettingsPage {
                     ui,
                     addon,
                     cell.setting,
+                    &cell.label,
                     &value,
                     control_x,
                     cy,
@@ -1113,6 +1236,13 @@ impl SettingsPage {
                 let button_width =
                     text::measure_width(ui.ctx(), &label, TextStyle::gui(14.0)) + 26.0;
                 let button = Rect::from_min_size(pos2(x, cy - 16.0), vec2(button_width, 32.0));
+                self.vim.node(
+                    &vim::preset_key(&addon.id, &preset.id),
+                    button,
+                    rw_vim::FocusKind::Button,
+                    &label,
+                    true,
+                );
                 let id = ui
                     .id()
                     .with(("preset", addon.id.as_str(), preset.id.as_str()));
@@ -1137,6 +1267,7 @@ impl SettingsPage {
         ui: &mut Ui,
         addon: &Manifest,
         setting: &Setting,
+        label: &str,
         value: &Value,
         x: f32,
         cy: f32,
@@ -1145,10 +1276,18 @@ impl SettingsPage {
     ) {
         let mut update: Option<Value> = None;
         let key_id = setting.id.as_str();
+        let focus_key = vim::setting_key(&addon.id, key_id);
         match setting.kind {
             SettingKind::Boolean => {
                 let mut checked = value.as_bool().unwrap_or(false);
                 let rect = Rect::from_min_size(pos2(x, cy - 10.0), vec2(20.0, 20.0));
+                self.vim.node(
+                    &focus_key,
+                    rect,
+                    rw_vim::FocusKind::Toggle,
+                    label,
+                    true,
+                );
                 let id = ui.scope_id().with((key_id, "checkbox"));
                 if fancy_checkbox(ui, rect, id, &mut checked, colors) {
                     update = Some(json!(checked));
@@ -1157,6 +1296,7 @@ impl SettingsPage {
             SettingKind::Select => {
                 // settings.css:477-509 (10px padding, 1px borders, radius 4px on the ends)
                 let count = setting.potential_values.len();
+                let select_start = x;
                 let mut option_x = x;
                 for (index, choice) in setting.potential_values.iter().enumerate() {
                     let key = format!(
@@ -1220,6 +1360,18 @@ impl SettingsPage {
                     }
                     option_x += width;
                 }
+                // The radio group is one focus stop; `h`/`l` walk the options, matching a click
+                // on the neighbouring option.
+                self.vim.node(
+                    &focus_key,
+                    Rect::from_min_size(
+                        pos2(select_start, cy - 19.0),
+                        vec2((option_x - select_start).max(0.0), 38.0),
+                    ),
+                    rw_vim::FocusKind::Range,
+                    label,
+                    true,
+                );
             }
             SettingKind::Color => {
                 // settings.css:449-458 (100x30 colour field, left radius 4px)
@@ -1228,6 +1380,14 @@ impl SettingsPage {
                 let mut color = color_from_json(value).unwrap_or(Color32::BLACK);
                 let [r, g, b, _] = color.to_srgba_unmultiplied();
                 let swatch = Rect::from_min_size(pos2(x, cy - 15.0), vec2(100.0, 30.0));
+                self.vim.node(
+                    &focus_key,
+                    swatch,
+                    rw_vim::FocusKind::Button,
+                    label,
+                    true,
+                );
+                self.vim.popup(&focus_key, popup_id);
                 let swatch_response = ui
                     .interact(
                         swatch,
@@ -1298,6 +1458,26 @@ impl SettingsPage {
                                                 .font(FontId::monospace(13.0))
                                                 .text_color(colors.text),
                                         );
+                                        let hex_key = format!("{focus_key}:hex");
+                                        self.vim.text(
+                                            &hex_key,
+                                            hex_id,
+                                            hex_response.rect,
+                                            rw_vim::FocusKind::Field,
+                                            "Hex",
+                                            true,
+                                        );
+                                        // Opening the picker from the keyboard focuses the hex
+                                        // field: it produces the same value as the sliders.
+                                        if self.vim.pending_hex.as_deref()
+                                            == Some(focus_key.as_str())
+                                        {
+                                            self.vim.pending_hex = None;
+                                            hex_response.request_focus();
+                                            rw_vim::with_state(ui.ctx(), |vim| {
+                                                vim.enter_insert(Some(hex_id));
+                                            });
+                                        }
                                         let commit = hex_response.lost_focus()
                                             || (hex_response.has_focus()
                                                 && ui.input(|i| i.key_pressed(egui::Key::Enter)));
@@ -1343,6 +1523,13 @@ impl SettingsPage {
                 }
                 // settings.css:460-475 (`border-left-width: 0`, right radius 4px, 30px high)
                 let reset_id = ui.scope_id().with((key_id, "reset"));
+                self.vim.node(
+                    &vim::setting_reset_key(&addon.id, key_id),
+                    Rect::from_min_size(pos2(x + 100.0, cy - 15.0), vec2(RESET_WIDTH, 30.0)),
+                    rw_vim::FocusKind::Button,
+                    self.locale.label("reset"),
+                    true,
+                );
                 if self.reset_control(
                     ui,
                     Rect::from_min_size(pos2(x + 100.0, cy - 15.0), vec2(RESET_WIDTH, 30.0)),
@@ -1361,11 +1548,20 @@ impl SettingsPage {
             | SettingKind::Key => {
                 // settings.css:441-448,460-475 (75x35 input, left radius 20px; 44x35 reset)
                 let id = ui.scope_id().with((key_id, "value"));
+                let input = Rect::from_min_size(pos2(x, cy - 17.5), vec2(75.0, 35.0));
+                let kind = if matches!(
+                    setting.kind,
+                    SettingKind::Integer | SettingKind::PositiveInteger
+                ) {
+                    rw_vim::FocusKind::Range
+                } else {
+                    rw_vim::FocusKind::Field
+                };
+                self.vim.text(&focus_key, id, input, kind, label, true);
                 let draft = self
                     .drafts
                     .entry(id)
                     .or_insert_with(|| display_value(value).into_owned());
-                let input = Rect::from_min_size(pos2(x, cy - 17.5), vec2(75.0, 35.0));
                 ui.painter().rect(
                     input,
                     CornerRadius {
@@ -1422,6 +1618,13 @@ impl SettingsPage {
                     self.drafts.remove(&id);
                 }
                 let reset_id = ui.scope_id().with((key_id, "reset"));
+                self.vim.node(
+                    &vim::setting_reset_key(&addon.id, key_id),
+                    Rect::from_min_size(pos2(x + 75.0, cy - 17.5), vec2(RESET_WIDTH, 35.0)),
+                    rw_vim::FocusKind::Button,
+                    self.locale.label("reset"),
+                    true,
+                );
                 if self.reset_control(
                     ui,
                     Rect::from_min_size(pos2(x + 75.0, cy - 17.5), vec2(RESET_WIDTH, 35.0)),
@@ -1502,6 +1705,17 @@ impl SettingsPage {
             let width = width_of(ui, label, 14.0) + 26.0;
             let rect = Rect::from_min_size(pos2(x, top), vec2(width, 32.0));
             let id = ui.id().with(("footer", index, label));
+            self.vim.node(
+                [
+                    vim::KEY_FOOTER_RESET_ALL,
+                    vim::KEY_FOOTER_EXPORT,
+                    vim::KEY_FOOTER_IMPORT,
+                ][index],
+                rect,
+                rw_vim::FocusKind::Button,
+                label,
+                true,
+            );
             clicked[index] = css_button(ui, rect, id, label, colors).clicked();
             x += width + 10.0;
         }
@@ -1565,6 +1779,13 @@ impl SettingsPage {
         let layout = text::layout(ui.ctx(), &version, style, Overflow::Visible);
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), layout.size.y), Sense::click());
+        self.vim.node(
+            vim::KEY_VERSION,
+            rect,
+            rw_vim::FocusKind::Button,
+            &version,
+            true,
+        );
         layout.paint(
             ui.painter(),
             pos2(rect.left(), rect.top()),
@@ -1577,7 +1798,7 @@ impl SettingsPage {
     }
 
     fn dirty_notice(
-        &self,
+        &mut self,
         ui: &mut Ui,
         header: Rect,
         colors: &Colors<'_>,
@@ -1624,6 +1845,13 @@ impl SettingsPage {
                                 vec2(width_of(ui, button, 14.0) + 26.0, 32.0),
                             );
                             ui.advance_cursor_after_rect(button_rect);
+                            self.vim.node(
+                                vim::KEY_RELOAD,
+                                button_rect,
+                                rw_vim::FocusKind::Button,
+                                button,
+                                !modal_open,
+                            );
                             let response = css_button(
                                 ui,
                                 button_rect,
@@ -1667,16 +1895,28 @@ impl SettingsPage {
                     );
                     ui.add_space(12.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let rect = Rect::from_min_size(
-                            ui.cursor().min,
+                        // `ui.cursor().min.x` is `-inf` inside a right-to-left layout in egui
+                        // 0.37; allocate the rect through the layout so the button lands at the
+                        // right edge instead of at negative infinity.
+                        let (rect, response) = ui.allocate_exact_size(
                             vec2(width_of(ui, &ok_label, 14.0) + 26.0, 32.0),
+                            Sense::click(),
                         );
-                        ui.advance_cursor_after_rect(rect);
-                        css_button(ui, rect, ui.id().with("error-ok"), &ok_label, colors).clicked()
+                        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        self.vim.node(
+                            "dialog:ok",
+                            rect,
+                            rw_vim::FocusKind::Button,
+                            &ok_label,
+                            true,
+                        );
+                        paint_css_button(ui, rect, &ok_label, &response, colors);
+                        response.clicked()
                     })
                     .inner
                 });
-            if outcome.inner || outcome.should_close() {
+            let cancelled = self.vim.take_dialog_cancel();
+            if outcome.inner || outcome.should_close() || cancelled {
                 self.error = None;
             }
             return;
@@ -1717,12 +1957,20 @@ impl SettingsPage {
                         );
                         ui.add_space(8.0);
                         // The JSON body is monospace in both TurboWarp and the browser's textarea.
-                        ui.add(
+                        let json_response = ui.add(
                             TextEdit::multiline(&mut self.json)
                                 .desired_rows(10)
                                 .desired_width(420.0)
                                 .font(FontId::monospace(13.0))
                                 .text_color(colors.text),
+                        );
+                        self.vim.text(
+                            "dialog:json",
+                            json_response.id,
+                            json_response.rect,
+                            rw_vim::FocusKind::Field,
+                            "JSON",
+                            true,
                         );
                     }
                 }
@@ -1736,16 +1984,21 @@ impl SettingsPage {
                         Dialog::Export => rw_i18n::t("tw.addons.copy", "Copy"),
                     };
                     let cancel_label = rw_i18n::t("gui.prompt.cancel", "Cancel");
-                    // `Layout::right_to_left` paints the first widget at the right edge, so the
-                    // accept button goes first to match TurboWarp's Cancel | OK order.
+                    // `Layout::right_to_left` places the first allocation at the right edge, so
+                    // the accept button goes first to match TurboWarp's Cancel | OK order.
                     let accept = {
-                        let rect = Rect::from_min_size(
-                            ui.cursor().min,
+                        let (rect, response) = ui.allocate_exact_size(
                             vec2(width_of(ui, &accept_label, 14.0) + 26.0, 32.0),
+                            Sense::click(),
                         );
-                        ui.advance_cursor_after_rect(rect);
-                        let response =
-                            ui.interact(rect, ui.id().with("dialog-accept"), Sense::click());
+                        self.vim.node(
+                            "dialog:accept",
+                            rect,
+                            rw_vim::FocusKind::Button,
+                            &accept_label,
+                            true,
+                        );
+                        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                         ui.painter().rect_filled(
                             rect,
                             4,
@@ -1766,25 +2019,28 @@ impl SettingsPage {
                         response.clicked()
                     };
                     let cancel = {
-                        let rect = Rect::from_min_size(
-                            ui.cursor().min,
+                        let (rect, response) = ui.allocate_exact_size(
                             vec2(width_of(ui, &cancel_label, 14.0) + 26.0, 32.0),
+                            Sense::click(),
                         );
-                        ui.advance_cursor_after_rect(rect);
-                        css_button(
-                            ui,
+                        let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                        self.vim.node(
+                            "dialog:cancel",
                             rect,
-                            ui.id().with("dialog-cancel"),
+                            rw_vim::FocusKind::Button,
                             &cancel_label,
-                            colors,
-                        )
-                        .clicked()
+                            true,
+                        );
+                        paint_css_button(ui, rect, &cancel_label, &response, colors);
+                        response.clicked()
                     };
                     (cancel, accept)
                 })
                 .inner
             });
-        let (cancel, accept) = outcome.inner;
+        let (cancel_clicked, accept_clicked) = outcome.inner;
+        let cancel = cancel_clicked || self.vim.take_dialog_cancel();
+        let accept = accept_clicked || self.vim.take_dialog_accept();
         if accept {
             match dialog {
                 Dialog::ResetAll => {
@@ -1837,6 +2093,19 @@ fn css_button(ui: &mut Ui, rect: Rect, id: Id, label: &str, colors: &Colors<'_>)
     let response = ui
         .interact(rect, id, Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    paint_css_button(ui, rect, label, &response, colors);
+    response
+}
+
+/// Paint a `.button` for an already allocated rect (used inside right-to-left layouts, where
+/// `ui.cursor().min` is `-inf` and rects must come from the layout).
+fn paint_css_button(
+    ui: &Ui,
+    rect: Rect,
+    label: &str,
+    response: &Response,
+    colors: &Colors<'_>,
+) {
     let fill = if response.hovered() {
         colors.theme.ui_tertiary
     } else {
@@ -1852,7 +2121,6 @@ fn css_button(ui: &mut Ui, rect: Rect, id: Id, label: &str, colors: &Colors<'_>)
         TextStyle::gui(14.0),
         colors.text,
     );
-    response
 }
 
 fn fancy_checkbox(

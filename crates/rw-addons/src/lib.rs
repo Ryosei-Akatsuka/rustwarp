@@ -190,7 +190,7 @@ impl Addons {
             self.platform.set_search(query);
         }
         let closable = !self.is_settings_page();
-        let outcome = self.page.show(
+        let mut outcome = self.page.show(
             ui,
             settings_ui::PageState {
                 store: &mut self.desired,
@@ -203,6 +203,14 @@ impl Addons {
             locale,
         );
         self.commit_settings();
+        if !closable {
+            // `addons.html` is a page of its own: `rw-app`'s Vim frame router is not running, so
+            // the page draws the HUD/command line/help itself and dispatches `:` commands.
+            self.page.vim_show(ui.ctx(), theme);
+            let (reload, close) = self.page.vim_take_requests();
+            outcome.reload |= reload;
+            outcome.close |= close;
+        }
         if outcome.reload {
             self.reload();
         }
