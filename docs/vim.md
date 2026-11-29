@@ -233,6 +233,19 @@ keyboard pointer reaches it.
 | Backpack | implemented | pending | `cargo test -p rw-gui` |
 | Addon settings | implemented | pending | `cargo test -p rw-addons` |
 
+## Known gaps
+
+- Web monitors are DOM overlays and are not in the Rust focus graph; they are reachable with the
+  keyboard pointer. Native monitors have semantic focus and editing.
+- The full-surface project-load error modal and the sprite delete badge are still pointer-only (the
+  delete badge duplicates the `x` shortcut).
+- Paint addon settings popups and the native colour-chip popup are reached through the pointer
+  fallback; the colour picker itself has semantic controls.
+- `"+`/`"*` in the block workspace alias the internal unnamed register; text fields use the normal
+  OS clipboard.
+- Player/embedded/fullscreen player pages keep Vim disabled so the project owns the keyboard.
+- The block adapter's `H`/`M`/`L`, `{`/`}`, `(`/`)` are structural approximations over the buffer.
+
 ## Verification
 
 - `cargo check -p rw-vim` / `cargo test -p rw-vim`
