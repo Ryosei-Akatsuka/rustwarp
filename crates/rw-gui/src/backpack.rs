@@ -168,6 +168,17 @@ fn take_rename_cancel(ctx: &Context) -> bool {
     })
 }
 
+#[cfg(test)]
+pub(crate) fn set_rename_open(ctx: &Context, open: bool) {
+    ctx.data_mut(|data| data.insert_temp(rename_flag_id(), open));
+}
+
+#[cfg(test)]
+pub(crate) fn rename_cancel_requested(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(rename_cancel_id()))
+        .unwrap_or(false)
+}
+
 fn forget_contents_images(ctx: &Context, contents: &Contents) {
     for item in &contents.items {
         ctx.forget_image(&format!("bytes://backpack/{}.png", item.id));

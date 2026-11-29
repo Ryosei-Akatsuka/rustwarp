@@ -123,6 +123,17 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             let resp = ui
                 .interact(btn_rect, ui.scope_id().with("unknown-platform-continue"), sense)
                 .on_hover_cursor(if can_close { CursorIcon::PointingHand } else { CursorIcon::Default });
+            let continue_focus = crate::vim::id(rw_vim::Scope::Modal, "unknown:continue");
+            if crate::vim::registering(ui.ctx()) {
+                let node = rw_vim::FocusNode::new(
+                    continue_focus.clone(),
+                    btn_rect,
+                    rw_vim::FocusKind::Button,
+                    label.clone(),
+                    0,
+                );
+                crate::vim::register(ui.ctx(), if can_close { node } else { node.disabled() });
+            }
             let alpha = if can_close { 1.0 } else { BUTTON_DISABLED_OPACITY };
             ui.painter().rect(
                 btn_rect,
@@ -139,7 +150,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 TextStyle::gui(BODY_FONT_SIZE).bold(),
                 Color32::WHITE.gamma_multiply(alpha),
             );
-            if can_close && resp.clicked() {
+            if can_close && (resp.clicked() || crate::vim::activate(ui.ctx(), &continue_focus)) {
                 acknowledged = true;
             }
 

@@ -393,7 +393,7 @@ pub fn modal<R>(
                         help_clicked = true;
                     }
                 }
-                close |= close_button(ui, &pal, header, "modal-close");
+                close |= close_button(ui, &pal, header, id);
             }
 
             // Area の前フレームの矩形に引きずられないよう、本文の領域は画面から計算する。

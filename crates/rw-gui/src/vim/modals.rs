@@ -112,6 +112,24 @@ pub(crate) fn default_focus(ctx: &Context, vim: &mut VimState) {
     }
 }
 
+/// Called by the modal stack after drawing: when a modal is open but the focus ring is still on
+/// editor chrome (a modal just opened, or the focused node disappeared), move it into the modal.
+pub fn focus_modal_default(ctx: &Context) {
+    rw_vim::with_state(ctx, |state| {
+        if !(state.enabled && state.capturing) {
+            return;
+        }
+        if state
+            .focus
+            .active()
+            .is_some_and(|node| node.id.scope() == Scope::Modal)
+        {
+            return;
+        }
+        default_focus(ctx, state);
+    });
+}
+
 pub(crate) fn handle_key(ctx: &Context, vim: &mut VimState, key: &VimKey) -> bool {
     // Library-only shortcuts first: they are meaningful only when the library modal is open.
     if crate::modals::library_is_open(ctx) && super::library::handle_key(ctx, vim, key) {

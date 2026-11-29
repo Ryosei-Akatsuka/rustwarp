@@ -1746,6 +1746,11 @@ fn about(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme:
                                             1,
                                         ),
                                     );
+                                    if crate::vim::is_focused(ui.ctx(), &link_focus)
+                                        && !ui.clip_rect().intersects(rect)
+                                    {
+                                        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                                    }
                                 }
                                 paint_text_line(
                                     ui,

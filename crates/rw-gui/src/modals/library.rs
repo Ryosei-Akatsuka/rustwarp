@@ -866,7 +866,6 @@ fn filter_bar(
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn grid(
     ui: &mut Ui,
     body: Rect,
@@ -1462,7 +1461,9 @@ fn favorite_star(
             ),
         );
     }
-    let focused = crate::vim::is_focused(ui.ctx(), &focus_id);
+    let focused = !visible
+        && crate::vim::registering(ui.ctx())
+        && crate::vim::is_focused(ui.ctx(), &focus_id);
     if !(visible || focused) {
         return false;
     }
@@ -1812,9 +1813,23 @@ fn featured_item(
                     Sense::click(),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
+            let link_focus =
+                crate::vim::id(rw_vim::Scope::Modal, format!("library:docs:{data_index}"));
+            if crate::vim::registering(ui.ctx()) {
+                crate::vim::register(
+                    ui.ctx(),
+                    rw_vim::FocusNode::new(
+                        link_focus.clone(),
+                        rect,
+                        rw_vim::FocusKind::Button,
+                        label.to_owned(),
+                        data_index * 4 + 3,
+                    ),
+                );
+            }
             frame::text_left(ui, rect, label, 16.0, muted);
             underline(ui, rect, muted);
-            if resp.clicked() {
+            if resp.clicked() || crate::vim::activate(ui.ctx(), &link_focus) {
                 link_clicked = true;
                 *action = Some(Action::OpenUrl(url.to_string()));
             }
@@ -1841,9 +1856,23 @@ fn featured_item(
                     Sense::click(),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
+            let sample_focus =
+                crate::vim::id(rw_vim::Scope::Modal, format!("library:sample:{data_index}"));
+            if crate::vim::registering(ui.ctx()) {
+                crate::vim::register(
+                    ui.ctx(),
+                    rw_vim::FocusNode::new(
+                        sample_focus.clone(),
+                        rect,
+                        rw_vim::FocusKind::Button,
+                        label.to_owned(),
+                        data_index * 4 + 4,
+                    ),
+                );
+            }
             frame::text_left(ui, rect, label, 16.0, muted);
             underline(ui, rect, muted);
-            if resp.clicked() {
+            if resp.clicked() || crate::vim::activate(ui.ctx(), &sample_focus) {
                 link_clicked = true;
                 *action = Some(Action::OpenUrl(href.clone()));
             }
@@ -1889,7 +1918,23 @@ fn featured_item(
                         Sense::click(),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);
-                if resp.clicked() {
+                let credit_focus = crate::vim::id(
+                    rw_vim::Scope::Modal,
+                    format!("library:credit:{data_index}:{idx}"),
+                );
+                if crate::vim::registering(ui.ctx()) {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            credit_focus.clone(),
+                            rect,
+                            rw_vim::FocusKind::Button,
+                            token.text.clone(),
+                            data_index * 4 + 5 + idx,
+                        ),
+                    );
+                }
+                if resp.clicked() || crate::vim::activate(ui.ctx(), &credit_focus) {
                     link_clicked = true;
                     *action = Some(Action::OpenUrl(link.to_string()));
                 }

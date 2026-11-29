@@ -137,6 +137,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             | ModalKind::Username => dialogs::show(ctx, state, rt, theme, kind),
         }
     }
+
+    // Vim: a freshly opened modal takes the focus ring so `Enter`/`Esc` act on it immediately.
+    if state.modals.any_modal_open() {
+        crate::vim::modals::focus_modal_default(ctx);
+    }
 }
 
 /// 開発用: 環境変数 `RUSTWARP_MODAL` で指定したモーダルを起動時に開く。

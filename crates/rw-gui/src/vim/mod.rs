@@ -1064,9 +1064,13 @@ pub fn vim_help() -> &'static [(&'static str, &'static str)] {
         ("J / K", "reorder the focused asset"),
         ("v", "show or hide the focused sprite"),
         ("m", "open the context menu for the focused item"),
+        ("f / p", "favorite / preview the focused library card"),
+        ("t / T", "next / previous library category"),
+        ("s", "focus the library search field"),
+        ("h / l", "adjust a focused range (direction dial, trim, interval)"),
         ("r / s / f", "run / stop / fullscreen on the stage header"),
         ("1 / 2 / 3", "small / large / full stage size"),
-        ("Esc", "close menu / modal, or leave the surface"),
+        ("Esc", "close menu / modal / popup, or leave the surface"),
         ("? / :", "help / command line"),
     ]
 }
@@ -1284,5 +1288,270 @@ mod tests {
             rt.commands.as_slice(),
             [Command::Raw { method, .. }] if method == "deleteSprite"
         ));
+    }
+
+    fn enabled_ctx() -> Context {
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        rw_vim::apply_settings(&ctx, VimSettings::default().with_enabled(true));
+        rw_vim::begin_frame(&ctx);
+        ctx
+    }
+
+    fn focus_ids(ctx: &Context) -> Vec<FocusId> {
+        rw_vim::with_state(ctx, |state| {
+            state
+                .focus
+                .nodes()
+                .iter()
+                .map(|node| node.id.clone())
+                .collect()
+        })
+    }
+
+    /// Draw the alert bar / loader / modal stack once and swallow the texture deltas.
+    fn draw_modals(
+        ctx: &Context,
+        app: &mut AppState,
+        rt: &mut dyn rw_bridge::Runtime,
+        theme: &Theme,
+    ) {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_ui| {
+            crate::modals::show(ctx, app, rt, theme);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn h_and_l_adjust_a_range_node_instead_of_moving_focus() {
+        let ctx = enabled_ctx();
+        let dial = FocusId::item(Scope::SpriteInfo, "direction_dial");
+        register(
+            &ctx,
+            FocusNode::new(
+                dial.clone(),
+                Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0)),
+                FocusKind::Range,
+                "Direction",
+                0,
+            ),
+        );
+        focus_id(&ctx, dial.clone());
+        let mut vim = rw_vim::take_state(&ctx);
+        vim.keys = vec![VimKey::from_key(
+            egui::Key::L,
+            egui::Modifiers::NONE,
+            false,
+        )];
+        let mut app = AppState::default();
+        let mut rt = rw_bridge::NullRuntime::default();
+        assert!(vim_input(
+            &ctx,
+            &mut vim,
+            &mut app,
+            &mut rt,
+            &Theme::default()
+        ));
+        rw_vim::set_state(&ctx, vim);
+        assert_eq!(take_adjust(&ctx, &dial), Some(1.0));
+
+        // Shift scales the step for coarse range edits.
+        let mut vim = rw_vim::take_state(&ctx);
+        vim.keys = vec![VimKey::from_key(
+            egui::Key::H,
+            egui::Modifiers::SHIFT,
+            false,
+        )];
+        assert!(vim_input(
+            &ctx,
+            &mut vim,
+            &mut app,
+            &mut rt,
+            &Theme::default()
+        ));
+        rw_vim::set_state(&ctx, vim);
+        assert_eq!(take_adjust(&ctx, &dial), Some(-10.0));
+    }
+
+    #[test]
+    fn library_tag_cycle_focuses_the_next_pill_and_queues_activation() {
+        let ctx = enabled_ctx();
+        for (order, tag) in ["all", "animals", "music"].into_iter().enumerate() {
+            register(
+                &ctx,
+                FocusNode::new(
+                    FocusId::item(Scope::Modal, format!("library:tag:{tag}")),
+                    Rect::from_min_size(
+                        egui::pos2(order as f32 * 60.0, 0.0),
+                        egui::vec2(56.0, 32.0),
+                    ),
+                    FocusKind::Tab,
+                    tag,
+                    order,
+                ),
+            );
+        }
+        focus_id(&ctx, FocusId::item(Scope::Modal, "library:tag:all"));
+        let mut vim = rw_vim::take_state(&ctx);
+        let key = VimKey::from_key(egui::Key::T, egui::Modifiers::NONE, false);
+        assert!(library::handle_key(&ctx, &mut vim, &key));
+        assert_eq!(
+            vim.focus.active_id(),
+            Some(&FocusId::item(Scope::Modal, "library:tag:animals"))
+        );
+        rw_vim::set_state(&ctx, vim);
+        assert_eq!(
+            take_activation(&ctx, Scope::Modal),
+            Some(FocusId::item(Scope::Modal, "library:tag:animals"))
+        );
+    }
+
+    #[test]
+    fn restore_points_modal_registers_rows_and_actions_and_delete_all_confirms() {
+        let ctx = enabled_ctx();
+        let mut app = AppState::default();
+        app.modals.restore_points.points = vec![rw_core::RestorePoint {
+            id: 42,
+            label: "Project".into(),
+            size_bytes: 1024,
+            created: 1_764_267_843,
+            asset_count: 3,
+        }];
+        app.modals.open(ModalKind::RestorePoints);
+        let mut rt = rw_bridge::NullRuntime::default();
+        let theme = Theme::default();
+        draw_modals(&ctx, &mut app, &mut rt, &theme);
+
+        let ids = focus_ids(&ctx);
+        for key in [
+            "restore:interval",
+            "restore:row:42",
+            "restore:export:42",
+            "restore:delete:42",
+            "restore:delete_all",
+            "close:restore-points-modal",
+        ] {
+            let id = FocusId::item(Scope::Modal, key);
+            assert!(ids.contains(&id), "missing focus node {key}");
+        }
+
+        request_activation(
+            &ctx,
+            FocusId::item(Scope::Modal, "restore:delete_all"),
+        );
+        draw_modals(&ctx, &mut app, &mut rt, &theme);
+        assert!(app.modals.is_open(ModalKind::Confirm));
+    }
+
+    #[test]
+    fn settings_modal_registers_help_links_and_store_button() {
+        let ctx = enabled_ctx();
+        let mut app = AppState::default();
+        app.modals.settings.help_open[1] = true;
+        app.modals.open(ModalKind::Settings);
+        let mut rt = rw_bridge::NullRuntime::default();
+        let theme = Theme::default();
+        draw_modals(&ctx, &mut app, &mut rt, &theme);
+
+        let ids = focus_ids(&ctx);
+        for key in [
+            "settings:1",
+            "settings:help:1",
+            "settings:learn:1",
+            "settings:stage_help",
+            "settings:store_project_options",
+        ] {
+            let id = FocusId::item(Scope::Modal, key);
+            assert!(ids.contains(&id), "missing focus node {key}");
+        }
+    }
+
+    #[test]
+    fn alerts_register_their_close_button() {
+        let ctx = enabled_ctx();
+        let mut app = AppState::default();
+        app.modals
+            .alert(rw_core::Alert::warn("Could not save the project."));
+        let mut rt = rw_bridge::NullRuntime::default();
+        let theme = Theme::default();
+        draw_modals(&ctx, &mut app, &mut rt, &theme);
+        let ids = focus_ids(&ctx);
+        assert!(ids.contains(&FocusId::item(Scope::Modal, "alert:0:close")));
+    }
+
+    #[test]
+    fn library_registers_tags_items_open_links_and_sound_controls() {
+        let ctx = enabled_ctx();
+        let mut app = AppState::default();
+        app.modals.open_library(rw_core::LibraryKind::Sound);
+        let mut rt = rw_bridge::NullRuntime::default();
+        let theme = Theme::default();
+        draw_modals(&ctx, &mut app, &mut rt, &theme);
+
+        let keys: Vec<String> = focus_ids(&ctx)
+            .into_iter()
+            .filter_map(|id| match id {
+                FocusId::Item { key, .. } => Some(key),
+                FocusId::Scope(_) => None,
+            })
+            .collect();
+        assert!(keys.iter().any(|key| key == "library:search"));
+        assert!(keys.iter().any(|key| key == "library:tag:all"));
+        assert!(keys.iter().any(|key| key.starts_with("library:item:")));
+        assert!(keys.iter().any(|key| key.starts_with("library:play:")));
+        assert!(keys.iter().any(|key| key.starts_with("library:favorite:")));
+
+        // `s` jumps to the search field, `f` queues a favorite toggle for the focused card.
+        let mut vim = rw_vim::take_state(&ctx);
+        let s = VimKey::from_key(egui::Key::S, egui::Modifiers::NONE, false);
+        assert!(library::handle_key(&ctx, &mut vim, &s));
+        assert_eq!(
+            vim.focus.active_id(),
+            Some(&FocusId::item(Scope::Modal, "library:search"))
+        );
+        rw_vim::set_state(&ctx, vim);
+    }
+
+    #[test]
+    fn vim_off_registers_no_focus_nodes() {
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let mut app = AppState::default();
+        app.modals.restore_points.points = vec![rw_core::RestorePoint {
+            id: 7,
+            label: "Project".into(),
+            size_bytes: 10,
+            created: 0,
+            asset_count: 1,
+        }];
+        app.modals.open(ModalKind::RestorePoints);
+        let mut rt = rw_bridge::NullRuntime::default();
+        let theme = Theme::default();
+        draw_modals(&ctx, &mut app, &mut rt, &theme);
+        assert!(focus_ids(&ctx).is_empty());
+        assert!(rw_vim::focus_snapshot(&ctx).nodes().is_empty());
+    }
+
+    #[test]
+    fn escape_requests_backpack_rename_cancel() {
+        let ctx = enabled_ctx();
+        crate::backpack::set_rename_open(&ctx, true);
+        let mut vim = rw_vim::take_state(&ctx);
+        vim.keys = vec![VimKey::from_key(
+            egui::Key::Escape,
+            egui::Modifiers::NONE,
+            false,
+        )];
+        let mut app = AppState::default();
+        let mut rt = rw_bridge::NullRuntime::default();
+        assert!(vim_input(
+            &ctx,
+            &mut vim,
+            &mut app,
+            &mut rt,
+            &Theme::default()
+        ));
+        rw_vim::set_state(&ctx, vim);
+        assert!(crate::backpack::rename_cancel_requested(&ctx));
     }
 }

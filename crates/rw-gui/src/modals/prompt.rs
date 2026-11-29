@@ -383,11 +383,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     if can { node } else { node.disabled() },
                                 );
                             }
-                            if ((cloud_resp.clicked()
+                            if (cloud_resp.clicked()
                                 || (cloud_resp.has_focus()
                                     && ui.input(|i| i.key_pressed(egui::Key::Space)))
                                 || crate::vim::activate(ui.ctx(), &cloud_focus))
-                                && can)
+                                && can
                             {
                                 request.cloud_selected = !request.cloud_selected;
                                 if request.cloud_selected {
