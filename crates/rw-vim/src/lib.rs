@@ -9,6 +9,7 @@
 //! without threading another parameter through every `show` function.
 
 pub mod command;
+pub mod ex;
 pub mod focus;
 pub mod hud;
 pub mod key;
@@ -20,6 +21,7 @@ pub mod state;
 use egui::Context;
 
 pub use command::{CommandEvent, CommandKind, CommandLineState};
+pub use ex::{ExCommand, ExRange};
 pub use focus::{Direction, FocusId, FocusKind, FocusNode, FocusRegistry};
 pub use key::{VimKey, is_app_shortcut};
 pub use pane::{PaneCommand, parse as parse_pane_command};
