@@ -66,6 +66,7 @@ Factual details live in the docs:
 | `crates/rw-paint` | Costume editor (scratch-paint parity). |
 | `crates/rw-sound` | Sound editor. |
 | `crates/rw-addons` | Reimplementation of the addons bundled with TurboWarp. |
+| `crates/rw-vim` | Optional Vim-style modal input, focus graph, command line and keyboard pointer. |
 | `crates/rw-stage-render` | Rust/wgpu port of `scratch-render`; the desktop stage renderer and the opt-in Web renderer. |
 | `crates/rw-native-runtime` | Embedded V8 + `scratch-vm` runtime for the desktop app. |
 | `crates/rw-native-audio` | Native audio engine (CPAL) implementing `scratch-audio` semantics. |

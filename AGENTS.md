@@ -41,6 +41,7 @@ backward compatible, and list it under "Cross-boundary edits" in your final repo
 - `rw-paint` – costume editor (scratch-paint parity).
 - `rw-sound` – sound editor.
 - `rw-addons` – reimplementation of the addons bundled in TurboWarp.
+- `rw-vim` – optional Vim-style modal input: global mode/scope state, key capture, focus graph, command line, HUD and keyboard pointer.
 - `rw-app` – app shell and layout; native binary and wasm entry `start(canvas_id)`.
 - `web/` – JS host page that loads TurboWarp's runtime and the wasm app.
 - `tools/pixeldiff/` – reference screenshots of real TurboWarp and pixel comparison against RustWarp.

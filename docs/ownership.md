@@ -17,6 +17,7 @@ else needs the smallest additive, backward-compatible change and a note in the t
 | `crates/rw-paint` | Costume editor. | scratch-paint, scratch-gui `containers/costume-tab.jsx` |
 | `crates/rw-sound` | Sound editor. | scratch-gui `containers/sound-editor.jsx`, `components/sound-editor/` |
 | `crates/rw-addons` | Reimplementation of the addons bundled with TurboWarp. | scratch-gui `src/addons/` |
+| `crates/rw-vim` | Optional modal input layer: mode/scope state, key capture, focus graph, command line, HUD and keyboard pointer. | Vim conventions; Scratch-specific semantics in the surface adapters |
 | `crates/rw-stage-render` | Shared Rust/wgpu port of `scratch-render`: drawables, skins, effects, bounds, pen, touching. | scratch-render |
 | `crates/rw-native-runtime` | Embedded V8 + `scratch-vm` runtime implementing `rw-bridge::Runtime`. | scratch-vm (pinned bundle) |
 | `crates/rw-native-audio` | Native audio engine (CPAL) implementing `scratch-audio` semantics. | scratch-audio |
