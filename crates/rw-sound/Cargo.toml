@@ -9,6 +9,7 @@ egui.workspace = true
 rw-core.workspace = true
 rw-theme.workspace = true
 rw-i18n.workspace = true
+rw-vim.workspace = true
 rw-bridge.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -13,6 +13,7 @@ rw-theme.workspace = true
 rw-i18n.workspace = true
 rw-bridge.workspace = true
 rw-addons.workspace = true
+rw-vim.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 roxmltree = "0.20"

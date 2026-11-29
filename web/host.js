@@ -1383,6 +1383,10 @@ export function createHost(editorCanvas) {
                 reportError(error, 'setStageRect');
             }
         },
+        /** Vim has exclusive keyboard focus. The stage must not forward these keys to the VM. */
+        setVimCapture(capturing) {
+            window.__rustwarpVimCapture = Boolean(capturing);
+        },
         setStageInputBlocked(modalOpen, popupOpen, popupRectsJson = '[]') {
             const blocked = Boolean(modalOpen);
             lastModalBlocked = blocked;

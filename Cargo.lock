@@ -3375,6 +3375,7 @@ dependencies = [
  "rw-sound",
  "rw-stage-render",
  "rw-theme",
+ "rw-vim",
  "serde",
  "serde_json",
  "ureq",
@@ -3401,6 +3402,7 @@ dependencies = [
  "rw-core",
  "rw-i18n",
  "rw-theme",
+ "rw-vim",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -3442,6 +3444,7 @@ dependencies = [
  "rw-core",
  "rw-i18n",
  "rw-theme",
+ "rw-vim",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -3527,6 +3530,7 @@ dependencies = [
  "rw-core",
  "rw-i18n",
  "rw-theme",
+ "rw-vim",
  "serde_json",
  "svgtypes",
  "wasm-bindgen",
@@ -3546,6 +3550,7 @@ dependencies = [
  "rw-core",
  "rw-i18n",
  "rw-theme",
+ "rw-vim",
  "serde",
  "serde_json",
  "wasm-bindgen",
@@ -3576,6 +3581,19 @@ dependencies = [
  "wasm-bindgen",
  "web-sys",
  "woff2-patched",
+]
+
+[[package]]
+name = "rw-vim"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "log",
+ "rw-core",
+ "rw-i18n",
+ "rw-theme",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

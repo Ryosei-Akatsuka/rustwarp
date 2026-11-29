@@ -761,6 +761,14 @@ function installKeyboardGuards(canvas, isAddonsPage) {
             }
         };
 
+        // Vim Normal/Visual/Command owns plain keys. eframe listens on the canvas, so forward
+        // them even when the page body was focused, and stop the browser's default action.
+        if (window.__rustwarpVimCapture && bodyOrCanvas && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            event.preventDefault();
+            forwardToCanvas();
+            return;
+        }
+
         if (mod && !event.altKey) {
             const isFind = key === 'f' && !event.shiftKey && (isAddonsPage || findBarEnabled);
             const isSaveOrOpen = !isAddonsPage && !event.shiftKey && (key === 's' || key === 'o');

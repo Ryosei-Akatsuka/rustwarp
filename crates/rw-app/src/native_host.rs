@@ -2505,6 +2505,8 @@ impl DesktopRuntimeHandle {
     pub fn forward_egui_input(&self, ctx: &egui::Context) {
         let mut st = self.inner.borrow_mut();
         let wants_keyboard = ctx.egui_wants_keyboard_input();
+        // One frame of lag is fine: `begin_frame` publishes this before the next input pass.
+        let vim_capturing = rw_vim::is_capturing(ctx);
 
         let (events, pointer_pos, primary_down, primary_pressed, primary_released) =
             ctx.input(|input| {
@@ -2535,7 +2537,11 @@ impl DesktopRuntimeHandle {
                 } => {
                     if let Some(key) = egui_key_to_scratch_key(*key) {
                         if *pressed {
-                            if !wants_keyboard && !st.input_blocked && st.pressed_keys.insert(key) {
+                            if !wants_keyboard
+                                && !vim_capturing
+                                && !st.input_blocked
+                                && st.pressed_keys.insert(key)
+                            {
                                 st.post_key(key, true);
                             }
                         } else if st.pressed_keys.remove(key) {

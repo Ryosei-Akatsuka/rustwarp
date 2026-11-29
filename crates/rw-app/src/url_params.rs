@@ -15,6 +15,8 @@ pub struct UrlConfig {
     pub fullscreen_background: Option<[u8; 4]>,
     pub project_title: Option<String>,
     pub pixel_test: bool,
+    /// `?vim=1` enables the optional Vim layer for this session. Off by default.
+    pub vim: bool,
 }
 
 impl UrlConfig {
@@ -136,6 +138,16 @@ impl UrlConfig {
         {
             config.project_title = Some(raw.clone());
         }
+
+        config.vim = params
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("vim"))
+            .is_some_and(|(_, raw)| {
+                !matches!(
+                    raw.to_ascii_lowercase().as_str(),
+                    "0" | "false" | "no" | "off"
+                )
+            });
 
         config
     }

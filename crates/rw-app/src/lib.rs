@@ -142,6 +142,8 @@ pub struct RustWarpApp {
     last_in_editor: Option<bool>,
     last_route_state: Option<(bool, bool)>,
     last_viewport_size: Option<egui::Vec2>,
+    /// Last published Vim key-capture state (Web host bridge).
+    last_vim_capture: Option<bool>,
     dismiss_popups: bool,
     #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
     pixel_test: Option<pixel_test::Driver>,
@@ -292,6 +294,21 @@ impl RustWarpApp {
             (pending, listener, key)
         };
 
+        #[cfg(target_arch = "wasm32")]
+        let vim_enabled = url_config.vim && !state.player_only && !state.embedded;
+        #[cfg(not(target_arch = "wasm32"))]
+        let vim_enabled = std::env::var_os("RUSTWARP_VIM").is_some_and(|value| {
+            !matches!(
+                value.to_string_lossy().to_ascii_lowercase().as_str(),
+                "0" | "false" | "no" | "off"
+            )
+        }) && !state.player_only
+            && !state.embedded;
+        rw_vim::apply_settings(
+            &cc.egui_ctx,
+            rw_vim::VimSettings::default().with_enabled(vim_enabled),
+        );
+
         Self {
             state,
             rt,
@@ -316,6 +333,7 @@ impl RustWarpApp {
             last_in_editor: None,
             last_route_state: Some((url_config.player_only, url_config.fullscreen)),
             last_viewport_size: None,
+            last_vim_capture: None,
             dismiss_popups: false,
             #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
             pixel_test: pixel_test::Driver::register(&cc.egui_ctx),
@@ -327,6 +345,44 @@ impl RustWarpApp {
             _system_pref_listener: system_pref_listener,
             #[cfg(target_arch = "wasm32")]
             last_doc_title_key,
+        }
+    }
+
+    fn run_vim_command(&mut self, ctx: &egui::Context, command: &str) {
+        let command = command.trim();
+        let (name, args) = command
+            .split_once(char::is_whitespace)
+            .map_or((command, ""), |(name, args)| (name, args.trim()));
+        match name {
+            "set" => match args {
+                "vim" => {
+                    rw_vim::set_enabled(ctx, true);
+                    rw_vim::with_state(ctx, |state| state.set_message("Vim enabled"));
+                }
+                "novim" | "no-vim" => {
+                    rw_vim::set_enabled(ctx, false);
+                }
+                _ => {
+                    rw_vim::with_state(ctx, |state| {
+                        state.set_message(format!("unknown option: {args}"))
+                    });
+                }
+            },
+            "help" => rw_vim::open_help(ctx),
+            "run" => self.rt.send(rw_core::Command::GreenFlag),
+            "stop" => self.rt.send(rw_core::Command::StopAll),
+            "pause" => self.rt.send(rw_core::Command::Raw {
+                method: "tw.pause".into(),
+                args_json: "[]".into(),
+            }),
+            "resume" => self.rt.send(rw_core::Command::Raw {
+                method: "tw.resume".into(),
+                args_json: "[]".into(),
+            }),
+            "" => {}
+            _ => rw_vim::with_state(ctx, |state| {
+                state.set_message(format!("not a command: {name}"))
+            }),
         }
     }
 
@@ -817,6 +873,15 @@ impl eframe::App for RustWarpApp {
             startup_mark("first-egui-begin");
         }
         self.pump_events();
+        rw_vim::begin_frame(&ctx);
+        let vim_capturing = rw_vim::is_capturing(&ctx);
+        if self.last_vim_capture != Some(vim_capturing) {
+            self.last_vim_capture = Some(vim_capturing);
+            self.rt.send(rw_core::Command::Raw {
+                method: "setVimCapture".into(),
+                args_json: format!("[{vim_capturing}]"),
+            });
+        }
         rw_theme::text::set_rtl(rw_i18n::is_rtl());
         let viewport_size = ctx.content_rect().size();
         let resized = self
@@ -1336,6 +1401,12 @@ impl eframe::App for RustWarpApp {
         }
         if let Some(start) = perf_start {
             perf_measure("first-pass-total", start, perf_now());
+        }
+        let vim_events = rw_vim::show(&ctx, &theme);
+        for event in vim_events {
+            if let rw_vim::CommandEvent::Submit(command) = event {
+                self.run_vim_command(&ctx, &command);
+            }
         }
         #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
         pixel_test::finish_frame(self, &ctx);

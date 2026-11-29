@@ -453,6 +453,9 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
             return;
         }
         if (modalBlocked) return;
+        // The Rust Vim layer owns Normal/Visual/Command keys. `StageInput` mode clears this flag
+        // so project input continues to work while testing.
+        if (window.__rustwarpVimCapture) return;
         if (!rect || event.isComposing ||
             ![document, document.body, editorCanvas].includes(event.target)) return;
         const {keyCode} = event;
