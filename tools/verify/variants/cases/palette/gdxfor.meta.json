@@ -1,0 +1,6 @@
+{
+  "title": "Vernier Go Direct Force and Acceleration",
+  "target": "Sprite1",
+  "palette": "gdxfor",
+  "ceiling": 100
+}

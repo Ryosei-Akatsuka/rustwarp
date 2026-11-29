@@ -1,0 +1,6 @@
+{
+  "title": "Face Sensing",
+  "target": "Sprite1",
+  "palette": "faceSensing",
+  "ceiling": 100
+}

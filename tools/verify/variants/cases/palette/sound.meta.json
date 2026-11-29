@@ -1,0 +1,6 @@
+{
+  "title": "Sound",
+  "target": "Sprite1",
+  "palette": "sound",
+  "ceiling": 100
+}

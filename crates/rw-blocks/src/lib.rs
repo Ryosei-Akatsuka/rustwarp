@@ -631,6 +631,7 @@ impl Editor {
                         }
                         self.target_cache.clear();
                         self.layout_dirty = true;
+                        self.flyout_dirty = true;
                     }
                 }
                 let xml_changed = self.extension_xml != *xml || self.toolbox_target != *target;
@@ -1304,6 +1305,8 @@ impl Editor {
         }
         state.dragging_block = self.drag.is_some();
         self.rebuild(ui.ctx(), state, theme, palette);
+        #[cfg(target_arch = "wasm32")]
+        let _ = browser_text::capture_palette(self, flyout);
         self.draw(ui, outer, workspace, flyout, categories, state, rt, theme, palette);
         self.context_menu(ui, &response, workspace, flyout, state, rt, palette);
         self.show_field(ui, outer, workspace, flyout, state, rt, palette);
