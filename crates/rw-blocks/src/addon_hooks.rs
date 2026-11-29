@@ -588,7 +588,7 @@ fn image_token(source: &str) -> Option<&'static str> {
     }
 }
 
-fn flyout_key(block: &model::Block) -> String {
+pub(crate) fn flyout_key(block: &model::Block) -> String {
     block
         .mutation
         .as_ref()
@@ -616,7 +616,7 @@ fn block_label(block: &layout::PlacedBlock, fallback: &str) -> String {
     }
 }
 
-fn build_block_choice(
+pub(crate) fn build_block_choice(
     workspace: &model::Workspace,
     layout: &layout::Layout,
     block_id: &str,

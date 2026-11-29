@@ -3964,7 +3964,12 @@ impl Editor {
             self.flyout_dirty = true;
             return;
         }
-        let previous = self.workspace.clone();
+        // A Vim `c` command may have deleted the old value before opening this editor. Its
+        // pre-delete workspace is the undo transaction's start, so delete + typed value undo as
+        // one step.
+        let previous = self
+            .vim
+            .take_change_before(&edit.block, &name, self.workspace.clone());
         if let Some(block) = self.workspace.blocks.get_mut(&edit.block) {
             if block.opcode == "control_stop" && name == "STOP_OPTION" {
                 let has_next = value.starts_with("other scripts");
@@ -3984,7 +3989,7 @@ impl Editor {
                 .get_mut(&edit.block)
                 .expect("edited block exists")
                 .fields
-                .insert(name, field);
+                .insert(name.clone(), field);
         }
         let target_root = {
             let parents = self.workspace.parents();
@@ -4009,6 +4014,7 @@ impl Editor {
         {
             connect::bump_neighbours(&mut self.workspace, &layout, &self.definitions, &target_root);
         }
+        self.vim.note_field_commit(&edit.block, &name);
         self.finish(previous, rt);
     }
 

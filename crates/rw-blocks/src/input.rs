@@ -1144,32 +1144,16 @@ impl Editor {
             .iter()
             .find(|f| f.rect.contains(offset))
         {
+            let id = block.id.clone();
+            let at = block.at;
+            let field = field.clone();
             let value = model
                 .blocks
-                .get(&block.id)
+                .get(&id)
                 .and_then(|b| b.fields.get(&field.arg.name))
                 .map(|f| f.id.as_ref().unwrap_or(&f.text).clone())
                 .unwrap_or_else(|| field.arg.default_value());
-            self.field = Some(FieldEdit {
-                search: String::new(),
-                highlighted: None,
-                block: block.id.clone(),
-                from_flyout,
-                field: field.clone(),
-                value,
-                anchor: view.rect(field.rect.translate(block.at.to_vec2())),
-                fresh: true,
-                touch,
-                popup_size: None,
-                opened_at: None,
-                hsv: None,
-                eyedropper: false,
-                matrix_painting: None,
-                cached_options: None,
-                displayed_octave: None,
-                last_glissando: None,
-                selection: None,
-            });
+            self.open_field_hit(&id, at, &field, from_flyout, touch, view, value);
         } else if from_flyout {
             let root_id = self
                 .flyout
@@ -1207,6 +1191,88 @@ impl Editor {
                 json!({"type":"ui","element":"stackclick","blockId":root}),
             );
         }
+    }
+
+    /// Open the inline editor for one hit-tested field.
+    pub(crate) fn open_field_hit(
+        &mut self,
+        block_id: &str,
+        block_at: Pos2,
+        field: &crate::layout::FieldHit,
+        from_flyout: bool,
+        touch: bool,
+        view: crate::render::View,
+        value: String,
+    ) {
+        self.field = Some(FieldEdit {
+            search: String::new(),
+            highlighted: None,
+            block: block_id.to_owned(),
+            from_flyout,
+            field: field.clone(),
+            value,
+            anchor: view.rect(field.rect.translate(block_at.to_vec2())),
+            fresh: true,
+            touch,
+            popup_size: None,
+            opened_at: None,
+            hsv: None,
+            eyedropper: false,
+            matrix_painting: None,
+            cached_options: None,
+            displayed_octave: None,
+            last_glissando: None,
+            selection: None,
+        });
+    }
+
+    /// Open a field editor by block id and field name.
+    pub(crate) fn begin_field_edit_named(&mut self, block_id: &str, field_name: &str) -> bool {
+        let Some(block) = self.layout.block(block_id) else {
+            return false;
+        };
+        let at = block.at;
+        let Some(field) = block
+            .measure
+            .fields
+            .iter()
+            .find(|field| field.arg.name == field_name)
+            .cloned()
+        else {
+            return false;
+        };
+        let view = self.view(self.workspace_rect);
+        let value = self
+            .workspace
+            .blocks
+            .get(block_id)
+            .and_then(|block| block.fields.get(&field.arg.name))
+            .map(|f| f.id.as_ref().unwrap_or(&f.text).clone())
+            .unwrap_or_else(|| field.arg.default_value());
+        self.open_field_hit(block_id, at, &field, false, false, view, value);
+        true
+    }
+
+    /// Open a field by its index in the layout's field order (Vim `h`/`l` position).
+    #[allow(dead_code)]
+    pub(crate) fn begin_field_edit(&mut self, block_id: &str, index: usize) -> bool {
+        let Some(block) = self.layout.block(block_id) else {
+            return false;
+        };
+        let at = block.at;
+        let Some(field) = block.measure.fields.get(index).cloned() else {
+            return false;
+        };
+        let view = self.view(self.workspace_rect);
+        let value = self
+            .workspace
+            .blocks
+            .get(block_id)
+            .and_then(|block| block.fields.get(&field.arg.name))
+            .map(|f| f.id.as_ref().unwrap_or(&f.text).clone())
+            .unwrap_or_else(|| field.arg.default_value());
+        self.open_field_hit(block_id, at, &field, false, false, view, value);
+        true
     }
 
     fn click_flyout(&mut self, pointer: Pos2, flyout: Rect, rt: &mut dyn Runtime) {
