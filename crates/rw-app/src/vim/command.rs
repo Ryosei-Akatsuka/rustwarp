@@ -6,7 +6,7 @@
 
 use egui::Context;
 use rw_bridge::Runtime;
-use rw_core::{AppState, EditorTab};
+use rw_core::{AppState, EditorTab, ModalKind};
 use rw_vim::{Mode, Scope};
 
 use super::{focus, message, persist_now, set_enabled};
@@ -89,6 +89,16 @@ pub fn run(ctx: &Context, state: &mut AppState, rt: &mut dyn Runtime, line: &str
         "stage" => {
             focus::focus_scope(ctx, Scope::Stage);
             message(ctx, "stage");
+            true
+        }
+        "settings" => {
+            state.modals.open(ModalKind::Settings);
+            message(ctx, "settings");
+            true
+        }
+        "restore" | "restore-points" => {
+            state.modals.open(ModalKind::RestorePoints);
+            message(ctx, "restore points");
             true
         }
         "vim" => {

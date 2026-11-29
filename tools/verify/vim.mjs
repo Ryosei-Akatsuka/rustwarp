@@ -957,25 +957,36 @@ class Suite {
     }
 
     async modalScenario() {
-        if (!this.modalFromMenu) {
+        // `:settings` is a documented Ex command and opens a real modal, so this does not depend
+        // on which menu item happened to open an overlay.
+        const base = await this.captureClip('modal-base', CENTER_REGION);
+        await this.press(':');
+        await this.type('settings');
+        await this.press('Enter', { frames: 4, ms: 120 });
+        await this.settle(6, 120);
+        const open = await this.captureClip('modal-open', CENTER_REGION);
+        const opened = this.diffClip(base, open, CENTER_REGION);
+        if (opened.ratio < 0.02) {
             this.skip(
                 'modal_escape',
                 'a modal opens from the keyboard and closes with Esc',
-                'no documented Normal-mode binding opened a modal in this build; the menu popup itself is covered by menu_activate and `:help`/Esc by help_escape',
+                '`:settings` did not open a modal overlay in this build',
+                { opened },
             );
+            await this.press('Escape', { frames: 3, ms: 80 });
             return;
         }
 
         await this.press('Escape', { frames: 4, ms: 120 });
         const closed = await this.captureClip('modal-closed', CENTER_REGION);
-        const diff = this.diffClip(this.modalFromMenu.centerBase, closed, CENTER_REGION);
+        const diff = this.diffClip(base, closed, CENTER_REGION);
         const ok = diff.ratio < 0.002;
         this.add(
             'modal_escape',
             'a modal opens from the keyboard and closes with Esc',
             ok ? 'pass' : 'fail',
-            { closed: diff },
-            ok ? null : 'the modal/overlay stayed on screen after Esc',
+            { opened, closed: diff },
+            ok ? null : 'the modal overlay stayed on screen after Esc',
         );
     }
 
