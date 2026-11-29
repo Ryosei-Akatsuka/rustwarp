@@ -122,15 +122,15 @@ pub const HELP_ROWS: &[HelpRow] = &[
         description: "next / previous tab",
     },
     HelpRow {
-        keys: "Ctrl+w h/j/k/l",
+        keys: "Ctrl+w h/j/k/l  (or \\ h/j/k/l)",
         description: "focus the pane left / below / above / right",
     },
     HelpRow {
-        keys: "Ctrl+w w",
+        keys: "Ctrl+w w  (or \\ w)",
         description: "cycle editor panes",
     },
     HelpRow {
-        keys: "Ctrl+w m/s/a/c/p/o",
+        keys: "Ctrl+w m/s/a/c/p/o  (or \\ ...)",
         description: "menu / sprites / assets / code / paint / sound",
     },
     HelpRow {
