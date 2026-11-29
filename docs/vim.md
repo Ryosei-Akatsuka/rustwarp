@@ -153,6 +153,26 @@ Default (`Navigation::PreOrder`):
 `I`/`A` value edit, `Enter` field edit, `gd`, `Ctrl+o`/`Ctrl+i`, `m`/`'`, `q`/`@`, `s` flash,
 `zz`/`zt`/`zb`, `+`/`-`, `gt`/`gT`.
 
+## Pane navigation
+
+Every surface registers a `FocusId::Scope(scope)` rectangle. `Ctrl+w` is the pane prefix:
+
+| Key | Pane |
+| --- | --- |
+| `Ctrl+w h/j/k/l` | nearest pane to the left / below / above / right |
+| `Ctrl+w w` | cycle panes |
+| `Ctrl+w m` | menu bar |
+| `Ctrl+w t` | tabs |
+| `Ctrl+w s` | sprite pane |
+| `Ctrl+w a` | asset list |
+| `Ctrl+w c` | code workspace |
+| `Ctrl+w p` | costume editor |
+| `Ctrl+w o` | sound editor |
+| `Ctrl+w b` | backpack |
+
+Inside a pane, `Tab`/`Shift+Tab` walks its registered items and `hjkl` moves spatially. `Esc`
+returns to the pane's parent scope.
+
 ## Settings and activation
 
 - Default off.
