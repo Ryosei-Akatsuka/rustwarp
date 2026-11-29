@@ -302,6 +302,7 @@ pub fn open_command(ctx: &Context) {
     with_state(ctx, |state| {
         state.mode = Mode::Command;
         state.command = Some(CommandLineState::new(CommandKind::Command));
+        state.last_command_kind = Some(CommandKind::Command);
     });
 }
 
@@ -312,6 +313,7 @@ pub fn open_search(ctx: &Context, backwards: bool) {
         state.search_backwards = backwards;
         state.search_text.clear();
         state.command = Some(CommandLineState::new(CommandKind::Search));
+        state.last_command_kind = Some(CommandKind::Search);
     });
 }
 
@@ -320,5 +322,6 @@ pub fn open_help(ctx: &Context) {
     with_state(ctx, |state| {
         state.mode = Mode::Help;
         state.help = true;
+        state.last_command_kind = Some(CommandKind::Help);
     });
 }

@@ -12,6 +12,7 @@
 //! UI, not TurboWarp CSS; Vim is off in every pixel gate.
 
 mod buffer;
+mod ex_commands;
 
 mod insert;
 mod macros;
@@ -27,12 +28,12 @@ mod textobjects;
 mod tests;
 
 use egui::{
-    Align2, Color32, Context, CornerRadius, Id as EguiId, Key, LayerId, Order, Pos2, Rect,
+    Align2, Color32, Context, CornerRadius, Event, Id as EguiId, Key, LayerId, Order, Pos2, Rect,
     RichText, Stroke, StrokeKind, TextEdit, pos2, vec2,
 };
 use rw_bridge::Runtime;
 use rw_core::AppState;
-use rw_vim::{Mode, Navigation, Scope, VimKey, VimState};
+use rw_vim::{CommandKind, CommandLineState, Mode, Navigation, Scope, VimKey, VimState};
 use serde_json::json;
 
 use crate::Editor;
@@ -74,6 +75,7 @@ enum Change {
         value: String,
         id: Option<String>,
     },
+    Substitute(ex_commands::Substitute),
 }
 
 struct PendingChange {
@@ -95,12 +97,6 @@ struct FieldSession {
     pending: bool,
 }
 
-struct Prompt {
-    text: String,
-    backwards: bool,
-    focus: bool,
-}
-
 /// Per-editor Vim block state. Lives on [`Editor`] so it survives frames without being part of
 /// `AppState` (the core crate stays UI-framework independent).
 #[derive(Default)]
@@ -113,15 +109,20 @@ pub struct BlockVim {
     buffer_layout: usize,
     visual_anchor: Option<Position>,
     visual_line: bool,
+    visual_block: bool,
+    last_visual: Option<(Position, Position, bool)>,
     registers: Registers,
     marks: marks::Marks,
     jumps: marks::JumpList,
+    changes: Vec<Position>,
+    change_index: usize,
     macros: macros::Macros,
     last_change: Option<Change>,
     last_find: Option<(bool, bool, char)>,
     find_arm: Option<(bool, bool)>,
     search: Option<search::SearchState>,
-    prompt: Option<Prompt>,
+    search_history: Vec<String>,
+    text_clipboard: Option<String>,
     picker: Option<Picker>,
     list_picker: Option<ListPicker>,
     pending_change: Option<PendingChange>,
@@ -208,7 +209,6 @@ impl BlockVim {
         self.parser.reset();
         self.picker = None;
         self.list_picker = None;
-        self.prompt = None;
         self.pending_change = None;
         self.deferred_field = None;
         self.field_session = None;
@@ -219,6 +219,16 @@ impl BlockVim {
 
     fn record(&mut self, change: Change) {
         self.last_change = Some(change);
+    }
+
+    fn note_change(&mut self) {
+        if let Some(cursor) = self.cursor.clone() {
+            self.changes.push(cursor);
+            if self.changes.len() > 100 {
+                self.changes.remove(0);
+            }
+            self.change_index = self.changes.len();
+        }
     }
 
     fn finalize_pending(&mut self, editor: &mut Editor, rt: &mut dyn Runtime, committed: bool) {
@@ -317,6 +327,14 @@ impl Editor {
         }
 
         let mut state = std::mem::take(&mut self.vim);
+        if let Some(paste) = ctx.input(|input| {
+            input.events.iter().rev().find_map(|event| match event {
+                Event::Paste(text) => Some(text.clone()),
+                _ => None,
+            })
+        }) {
+            state.text_clipboard = Some(paste);
+        }
         if state.target != app.editing_target {
             if state.target.is_some() {
                 state.reset_transient();
@@ -330,7 +348,6 @@ impl Editor {
         }
         let had_overlay = state.picker.is_some()
             || state.list_picker.is_some()
-            || state.prompt.is_some()
             || state.field_session.is_some()
             || state.deferred_field.is_some();
         // Mode changes owned by `begin_frame`: close the overlays that were waiting for Escape.
@@ -347,12 +364,6 @@ impl Editor {
         }
         if state.list_picker.is_some() {
             state.show_list_picker(ctx, vim, self, app, rt);
-            state.sync(vim);
-            self.vim = state;
-            return true;
-        }
-        if state.prompt.is_some() {
-            state.show_prompt(ctx, vim, self, app, rt);
             state.sync(vim);
             self.vim = state;
             return true;
@@ -400,6 +411,11 @@ impl Editor {
                 state.parser.reset();
                 state.find_arm = None;
                 if vim.mode.is_visual() {
+                    if let (Some(anchor), Some(cursor)) =
+                        (state.visual_anchor.clone(), state.cursor.clone())
+                    {
+                        state.last_visual = Some((anchor, cursor, state.visual_line));
+                    }
                     vim.mode = Mode::Normal;
                     state.visual_anchor = None;
                 }
@@ -583,9 +599,6 @@ impl BlockVim {
             if self.pending_change.is_some() {
                 self.finalize_pending(editor, rt, false);
             }
-        }
-        if self.prompt.is_some() && vim.mode != Mode::Search {
-            self.prompt = None;
         }
         if self.visual_anchor.is_some() && !vim.mode.is_visual() {
             self.visual_anchor = None;
@@ -804,6 +817,7 @@ impl BlockVim {
         self.visual_anchor = Some(anchor.clone());
         self.cursor = Some(anchor);
         self.visual_line = line;
+        self.visual_block = false;
         vim.mode = if line { Mode::VisualLine } else { Mode::Visual };
         self.status(if line { "V" } else { "v" });
     }
@@ -813,7 +827,7 @@ impl BlockVim {
         let cursor = self.cursor.as_ref()?;
         let a = motions::block_index(buffer, anchor)?;
         let c = motions::block_index(buffer, cursor)?;
-        let mut blocks = if self.visual_line {
+        let mut blocks = if self.visual_line || self.visual_block {
             let first_stack = buffer.blocks[a.min(c)].stack;
             let last_stack = buffer.blocks[a.max(c)].stack;
             let first = buffer.roots[first_stack];
@@ -826,9 +840,7 @@ impl BlockVim {
         } else {
             buffer.between(a, c)
         };
-        if self.visual_line {
-            blocks.sort_unstable();
-        }
+        blocks.sort_unstable();
         Some(motions::Selection {
             blocks,
             focus: Some(cursor.clone()),
@@ -852,6 +864,12 @@ impl BlockVim {
         let Some(cursor) = self.cursor.clone() else {
             return;
         };
+        if let (Some(anchor), true) = (
+            self.visual_anchor.clone(),
+            matches!(subject, Subject::VisualRange { .. }),
+        ) {
+            self.last_visual = Some((anchor, cursor.clone(), self.visual_line));
+        }
         let mut subject = subject;
         let selection = match &subject {
             Subject::VisualRange { line, .. } => {
@@ -877,6 +895,25 @@ impl BlockVim {
             self.change(
                 editor, vim, app, rt, &buffer, &cursor, subject, count, selection,
             );
+            return;
+        }
+
+        if op == Op::Yank
+            && matches!(register, Some('+' | '*'))
+            && let Some((block, name)) = cursor.field()
+        {
+            let text = editor
+                .workspace
+                .blocks
+                .get(block)
+                .and_then(|block| block.fields.get(name))
+                .map(|field| field.text.clone())
+                .unwrap_or_default();
+            if !text.is_empty() {
+                editor.pending_clipboard_text = Some(text.clone());
+                self.text_clipboard = Some(text);
+                self.status("copied field");
+            }
             return;
         }
 
@@ -942,6 +979,7 @@ impl BlockVim {
         count: u32,
         register: Option<char>,
     ) {
+        self.note_change();
         let before = editor.workspace.clone();
         let outcome = operators::delete(editor, buffer, blocks);
         editor.finish(before, rt);
@@ -1001,6 +1039,7 @@ impl BlockVim {
                 holder: block.clone(),
                 name: name.clone(),
             };
+            self.note_change();
             let before = editor.workspace.clone();
             if let Some(occupant) = occupant
                 && let Some(info) = buffer.get(&occupant)
@@ -1064,6 +1103,7 @@ impl BlockVim {
             name: name.to_owned(),
         };
         let before = editor.workspace.clone();
+        self.note_change();
         let Some((replacement, field)) = insert::value_at(editor, &buffer, &cursor, false) else {
             self.status("boolean slot");
             return;
@@ -1157,6 +1197,18 @@ impl BlockVim {
         true
     }
 
+    fn open_search_line(&mut self, vim: &mut VimState, backwards: bool) {
+        vim.mode = Mode::Search;
+        vim.search_backwards = backwards;
+        vim.search_text.clear();
+        let mut line = CommandLineState::new(CommandKind::Search);
+        line.history = self.search_history.clone();
+        line.request_focus = true;
+        vim.command = Some(line);
+        vim.last_command_kind = Some(CommandKind::Search);
+        self.status(if backwards { "?" } else { "/" });
+    }
+
     fn open_field(
         &mut self,
         editor: &mut Editor,
@@ -1166,6 +1218,9 @@ impl BlockVim {
         pending: Option<PendingChange>,
     ) {
         self.ensure_visible(editor, &Position::Block(block.to_owned()));
+        if self.field_session.is_none() {
+            self.note_change();
+        }
         let old_value = editor
             .workspace
             .blocks
@@ -1337,6 +1392,48 @@ impl BlockVim {
                 }
             }
             Simple::Paste { before } => {
+                if matches!(register, Some('+' | '*'))
+                    && let Some((block, name)) = self
+                        .cursor
+                        .as_ref()
+                        .and_then(Position::field)
+                        .map(|(block, name)| (block.to_owned(), name.to_owned()))
+                {
+                    let Some(text) = self.text_clipboard.clone() else {
+                        self.status("text clipboard empty");
+                        return;
+                    };
+                    let is_variable = editor
+                        .workspace
+                        .blocks
+                        .get(&block)
+                        .and_then(|block| block.fields.get(&name))
+                        .is_some_and(|field| field.id.is_some());
+                    if is_variable {
+                        self.status("variable field");
+                        return;
+                    }
+                    self.note_change();
+                    let before_workspace = editor.workspace.clone();
+                    if let Some(field) = editor
+                        .workspace
+                        .blocks
+                        .get_mut(&block)
+                        .and_then(|node| node.fields.get_mut(&name))
+                    {
+                        field.text.clone_from(&text);
+                    }
+                    editor.finish(before_workspace, rt);
+                    self.invalidate();
+                    self.record(Change::SetField {
+                        block: block.clone(),
+                        field: name.clone(),
+                        value: text,
+                        id: None,
+                    });
+                    self.status("pasted field");
+                    return;
+                }
                 let Some(value) = self.registers.get(register).cloned() else {
                     self.status("empty register");
                     return;
@@ -1443,16 +1540,7 @@ impl BlockVim {
                 }
             }
             Simple::Search { forward } => {
-                self.prompt = Some(Prompt {
-                    text: self
-                        .search
-                        .as_ref()
-                        .map(|search| search.query.clone())
-                        .unwrap_or_default(),
-                    backwards: !forward,
-                    focus: true,
-                });
-                vim.mode = Mode::Search;
+                self.open_search_line(vim, !forward);
             }
             Simple::SearchRepeat { forward } => {
                 let Some(search) = self.search.clone() else {
@@ -1548,6 +1636,102 @@ impl BlockVim {
                         }),
                     );
                     self.status("run");
+                }
+            }
+            Simple::TabPayload { forward } => {
+                vim.command_payload = Some(if forward { "gt" } else { "gT" }.into());
+                self.status(if forward { "gt" } else { "gT" });
+            }
+            Simple::ChangeOlder => {
+                if self.change_index > 0 {
+                    self.change_index -= 1;
+                }
+                if let Some(position) = self.changes.get(self.change_index).cloned() {
+                    self.set_cursor(Some(position));
+                    self.reveal_cursor(editor);
+                } else {
+                    self.status("no older change");
+                }
+            }
+            Simple::ChangeNewer => {
+                if self.change_index + 1 < self.changes.len() {
+                    self.change_index += 1;
+                }
+                if let Some(position) = self.changes.get(self.change_index).cloned() {
+                    self.set_cursor(Some(position));
+                    self.reveal_cursor(editor);
+                } else {
+                    self.status("no newer change");
+                }
+            }
+            Simple::ReselectVisual => {
+                if let Some((anchor, cursor, line)) = self.last_visual.clone() {
+                    self.visual_anchor = Some(anchor);
+                    self.set_cursor(Some(cursor));
+                    self.visual_block = false;
+                    vim.mode = if line { Mode::VisualLine } else { Mode::Visual };
+                    self.status("gv");
+                } else {
+                    self.status("no visual selection");
+                }
+            }
+            Simple::PasteSelect => {
+                let Some(value) = self.registers.get(register).cloned() else {
+                    self.status("empty register");
+                    return;
+                };
+                let buffer = self.buffer(editor);
+                let Some(cursor) = self.cursor.clone() else {
+                    return;
+                };
+                self.note_change();
+                let pre = editor.workspace.clone();
+                let head =
+                    operators::paste_at_count(editor, &buffer, &value, &cursor, false, count);
+                editor.finish(pre, rt);
+                if let Some(head) = head {
+                    self.note_change();
+                    self.set_cursor(Some(Position::Block(head.clone())));
+                    if let Some(next) = editor
+                        .workspace
+                        .blocks
+                        .get(&head)
+                        .and_then(|b| b.next.clone())
+                    {
+                        self.set_cursor(Some(Position::Block(next)));
+                    }
+                    self.reveal_cursor(editor);
+                }
+                self.record(Change::Paste {
+                    register: value,
+                    before: false,
+                    count,
+                });
+                self.status("gp");
+            }
+            Simple::VisualBlock => {
+                self.enter_visual(editor, vim, false, count);
+                vim.mode = Mode::VisualBlock;
+                self.visual_block = true;
+            }
+            Simple::FlashJump(ch) => {
+                let buffer = self.buffer(editor);
+                let Some(cursor) = self.cursor.clone() else {
+                    return;
+                };
+                let from = motions::block_index(&buffer, &cursor).unwrap_or(0);
+                let needle = ch.to_lowercase().to_string();
+                let len = buffer.blocks.len();
+                let target = (1..=len)
+                    .map(|offset| (from + offset) % len.max(1))
+                    .find(|index| buffer.blocks[*index].search.contains(&needle));
+                if let Some(target) = target {
+                    let position = Position::Block(buffer.blocks[target].id.clone());
+                    self.set_cursor(Some(position.clone()));
+                    self.reveal_cursor(editor);
+                    self.status(format!("flash {ch}"));
+                } else {
+                    self.status(format!("no label with {ch}"));
                 }
             }
             Simple::SetMark(name) => {
@@ -1734,6 +1918,20 @@ impl BlockVim {
                 editor.finish(pre, rt);
                 self.ensure_cursor(editor);
                 self.reveal_cursor(editor);
+            }
+            Change::Substitute(subst) => {
+                let Some(cursor) = self.cursor.clone() else {
+                    return;
+                };
+                self.note_change();
+                let before = editor.workspace.clone();
+                ex_commands::apply_substitute_ids(
+                    &mut editor.workspace,
+                    &[cursor.block().clone()],
+                    &subst,
+                );
+                editor.finish(before, rt);
+                self.invalidate();
             }
             Change::SetField {
                 block,
@@ -2085,6 +2283,7 @@ impl BlockVim {
             .as_mut()
             .and_then(|pending| pending.before.take())
             .unwrap_or_else(|| editor.workspace.clone());
+        self.note_change();
         let pre_insert = editor.workspace.clone();
         let head = insert::insert_choice(editor, &choice, &picker.placement);
         editor.finish(before, rt);
@@ -2214,6 +2413,7 @@ impl BlockVim {
                     vim.mode = Mode::Normal;
                     return;
                 }
+                self.note_change();
                 let before = editor.workspace.clone();
                 if insert::apply_menu(editor, &picker.block, &picker.field, &label, &value) {
                     if let Some(pending) = self.pending_change.take()
@@ -2244,68 +2444,6 @@ impl BlockVim {
             vim.mode = Mode::Normal;
         } else {
             self.list_picker = Some(picker);
-        }
-        let _ = rt;
-    }
-
-    fn show_prompt(
-        &mut self,
-        ctx: &Context,
-        vim: &mut VimState,
-        editor: &mut Editor,
-        _app: &AppState,
-        rt: &mut dyn Runtime,
-    ) {
-        let Some(mut prompt) = self.prompt.take() else {
-            return;
-        };
-        let mut commit = false;
-        let width = 420.0_f32
-            .min(editor.workspace_rect.width() - 16.0)
-            .max(200.0);
-        let id = EguiId::unique("rw-vim-search-prompt");
-        let anchor = pos2(
-            editor.workspace_rect.center().x - width * 0.5,
-            editor.workspace_rect.bottom() - 48.0,
-        );
-        egui::Area::new(id)
-            .order(Order::Foreground)
-            .fixed_pos(anchor)
-            .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
-                    ui.set_width(width);
-                    if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Enter)) {
-                        commit = true;
-                    }
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(if prompt.backwards { "?" } else { "/" }).monospace(),
-                        );
-                        let response = ui.add(
-                            TextEdit::singleline(&mut prompt.text)
-                                .id(id.with("edit"))
-                                .desired_width(width - 32.0)
-                                .lock_focus(true)
-                                .return_key(None),
-                        );
-                        if prompt.focus || !ui.memory(|memory| memory.has_focus(id.with("edit"))) {
-                            response.request_focus();
-                            prompt.focus = false;
-                        }
-                    });
-                });
-            });
-        if commit {
-            let query = prompt.text.trim().to_owned();
-            if !query.is_empty() {
-                let backwards = prompt.backwards;
-                self.search = Some(search::SearchState::new(query.clone(), backwards));
-                self.search_move(editor, &query, backwards);
-                self.status(format!("/{query}"));
-            }
-            vim.mode = Mode::Normal;
-        } else {
-            self.prompt = Some(prompt);
         }
         let _ = rt;
     }
@@ -2350,7 +2488,13 @@ const VIM_HELP: &[(&str, &str)] = &[
     ),
     ("I / A", "edit first / last argument"),
     ("Enter", "edit field"),
-    ("v / V / o", "visual / line visual / swap ends"),
+    (
+        "v / V / Ctrl+v / o",
+        "visual / line visual / block visual / swap ends",
+    ),
+    ("gv", "reselect last visual range"),
+    ("g; / g,", "older / newer change"),
+    ("gp", "paste and select"),
     ("/ ? n N * #", "search"),
     ("m{a-z} / '{a-z}", "set / jump mark"),
     ("q{a-z} / @{a-z} / @@", "record / replay macro"),
@@ -2360,6 +2504,8 @@ const VIM_HELP: &[(&str, &str)] = &[
     ("+ / -", "zoom in / out"),
     ("r", "run the script under the cursor"),
     ("f/t/F/T ;/,", "label search / repeat"),
+    ("s{char}", "flash jump to a matching label"),
+    ("gt / gT", "next / previous editor tab"),
     ("%", "parent / first child"),
     ("{ } ( )", "C-block / argument boundary"),
     (".", "repeat last change"),

@@ -146,6 +146,7 @@ pub fn show(ctx: &egui::Context, state: &mut VimState, theme: &Theme) -> Option<
         });
 
     if let Some(CommandEvent::Submit(text)) = &event {
+        state.last_command_kind = Some(kind);
         let line = state.command.as_mut().expect("command line exists");
         if !text.is_empty() && line.history.last() != Some(text) {
             line.history.push(text.clone());

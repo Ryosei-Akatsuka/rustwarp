@@ -61,6 +61,13 @@ pub enum Simple {
     ScrollLine { down: bool },
     Zoom(i32),
     RunStack,
+    TabPayload { forward: bool },
+    ChangeOlder,
+    ChangeNewer,
+    ReselectVisual,
+    PasteSelect,
+    VisualBlock,
+    FlashJump(char),
     SetMark(char),
     JumpMark(char),
     RecordMacro(char),
@@ -103,6 +110,7 @@ pub enum Prefix {
     MarkJump,
     MacroRecord,
     MacroPlay,
+    Flash,
     Register,
 }
 
@@ -173,6 +181,7 @@ impl Parser {
             Some(Prefix::MarkJump) => out.push('\''),
             Some(Prefix::MacroRecord) => out.push('q'),
             Some(Prefix::MacroPlay) => out.push('@'),
+            Some(Prefix::Flash) => out.push('s'),
             Some(Prefix::Register) => out.push('"'),
             None => {}
         }
@@ -304,15 +313,33 @@ impl Parser {
             }
             Some(Prefix::G) => {
                 self.prefix = None;
+                let no_count_operator = self.op.is_none() && self.count.is_none();
                 return match key.ch {
                     Some('g') => {
                         self.motion(Motion::NthStack(self.count.unwrap_or(1).max(1) as usize))
                     }
                     Some('d') => self.simple(Simple::GotoDefinition),
+                    Some('t') if no_count_operator => {
+                        self.simple(Simple::TabPayload { forward: true })
+                    }
+                    Some('T') if no_count_operator => {
+                        self.simple(Simple::TabPayload { forward: false })
+                    }
+                    Some(';') => self.simple(Simple::ChangeOlder),
+                    Some(',') => self.simple(Simple::ChangeNewer),
+                    Some('v') => self.simple(Simple::ReselectVisual),
+                    Some('p') => self.simple(Simple::PasteSelect),
                     _ => {
                         self.clear_operator();
                         Output::Cancel
                     }
+                };
+            }
+            Some(Prefix::Flash) => {
+                self.prefix = None;
+                return match key.ch {
+                    Some(ch) => self.simple(Simple::FlashJump(ch)),
+                    None => Output::Cancel,
                 };
             }
             Some(Prefix::Z) => {
@@ -379,6 +406,7 @@ impl Parser {
                 'y' => self.simple(Simple::ScrollLine { down: false }),
                 'o' => self.simple(Simple::JumpBack),
                 'i' => self.simple(Simple::JumpForward),
+                'v' => self.simple(Simple::VisualBlock),
                 _ => Output::Cancel,
             };
         }
@@ -433,6 +461,10 @@ impl Parser {
             }
             'z' => {
                 self.prefix = Some(Prefix::Z);
+                Output::Pending
+            }
+            's' => {
+                self.prefix = Some(Prefix::Flash);
                 Output::Pending
             }
             'm' => {
@@ -561,7 +593,6 @@ pub struct KeyInput {
 }
 
 impl KeyInput {
-    #[cfg(test)]
     pub fn ch(ch: char) -> Self {
         Self {
             ch: Some(ch),
@@ -571,7 +602,6 @@ impl KeyInput {
         }
     }
 
-    #[cfg(test)]
     pub fn upper(ch: char) -> Self {
         Self {
             ch: Some(ch),
