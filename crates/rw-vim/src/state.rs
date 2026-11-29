@@ -3,7 +3,7 @@
 use egui::{Id, Pos2};
 use serde::{Deserialize, Serialize};
 
-use crate::command::CommandLineState;
+use crate::command::{CommandKind, CommandLineState};
 use crate::focus::FocusRegistry;
 use crate::pointer::PointerState;
 use crate::settings::VimSettings;
@@ -174,6 +174,9 @@ pub struct VimState {
     pub last_pointer_pos: Option<Pos2>,
     /// Scratch extension commands (intercepted by `:` handlers) can put a one-shot payload here.
     pub command_payload: Option<String>,
+    /// The kind of the most recently opened command line. Domain adapters use this after
+    /// `rw_vim::show` returns a `Submit` event because the event itself carries only the text.
+    pub last_command_kind: Option<CommandKind>,
 }
 
 impl Default for VimState {
@@ -201,6 +204,7 @@ impl Default for VimState {
             which_key_rows: Vec::new(),
             last_pointer_pos: None,
             command_payload: None,
+            last_command_kind: None,
         }
     }
 }

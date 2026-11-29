@@ -50,6 +50,21 @@ fn press(editor: &mut Editor, vim: &mut VimState, keys: &str) {
     editor.vim = state;
 }
 
+fn press_ctrl(editor: &mut Editor, vim: &mut VimState, ch: char) {
+    let app = AppState::default();
+    let mut rt = NullRuntime::default();
+    let mut state = std::mem::take(&mut editor.vim);
+    state.ensure_cursor(editor);
+    let input = KeyInput {
+        ch: Some(ch),
+        ctrl: true,
+        shift: false,
+        enter: false,
+    };
+    state.handle_input(editor, vim, &app, &mut rt, input);
+    editor.vim = state;
+}
+
 fn buffer(editor: &Editor) -> Buffer {
     Buffer::build(&editor.workspace, &editor.layout, &editor.definitions)
 }
@@ -553,6 +568,22 @@ fn deleting_a_branch_block_clears_the_statement_input() {
 }
 
 #[test]
+fn tab_payload_does_not_move_the_cursor() {
+    let mut editor = editor(STACK);
+    let mut vim = vim();
+    editor.vim.set_cursor(Some(Position::Block("b".into())));
+    press(&mut editor, &mut vim, "gt");
+    assert_eq!(vim.command_payload.as_deref(), Some("gt"));
+    assert_eq!(editor.vim.cursor, Some(Position::Block("b".into())));
+    press(&mut editor, &mut vim, "gT");
+    assert_eq!(vim.command_payload.as_deref(), Some("gT"));
+    assert_eq!(editor.vim.cursor, Some(Position::Block("b".into())));
+    // The existing g bindings are untouched.
+    press(&mut editor, &mut vim, "gg");
+    assert_eq!(editor.vim.cursor, Some(Position::Block("a".into())));
+}
+
+#[test]
 fn gd_jumps_to_the_custom_block_definition() {
     let mut editor = editor(
         r#"<xml>
@@ -757,4 +788,341 @@ fn visual_line_selects_whole_stacks() {
     press(&mut editor, &mut vim, "d");
     assert!(!editor.workspace.blocks.contains_key("a"));
     assert!(editor.workspace.blocks.contains_key("d"));
+}
+
+fn command(editor: &mut Editor, vim: &mut VimState, line: &str) -> bool {
+    let ctx = Context::default();
+    let app = AppState::default();
+    let mut rt = NullRuntime::default();
+    editor.vim_command(&ctx, vim, &app, &mut rt, line)
+}
+
+#[test]
+fn ex_ranges_delete_and_yank() {
+    let mut ed = editor(STACK);
+    let mut vs = vim();
+    ed.vim.set_cursor(Some(Position::Block("a".into())));
+    assert!(command(&mut ed, &mut vs, "1,2d"));
+    assert!(!ed.workspace.blocks.contains_key("a"));
+    assert!(!ed.workspace.blocks.contains_key("b"));
+    assert!(ed.workspace.blocks.contains_key("c"));
+    assert_eq!(ed.workspace.roots, vec!["c"]);
+
+    let mut ed = editor(STACK);
+    let mut vs = vim();
+    ed.vim.set_cursor(Some(Position::Block("a".into())));
+    ed.vim.last_visual = Some((
+        Position::Block("a".into()),
+        Position::Block("b".into()),
+        false,
+    ));
+    assert!(command(&mut ed, &mut vs, "'<,'>y"));
+    assert!(ed.vim.registers.get(None).is_some());
+}
+
+#[test]
+fn ex_percent_delete_and_undo_are_one_transaction() {
+    let mut ed = editor(STACK);
+    let mut vs = vim();
+    ed.vim.set_cursor(Some(Position::Block("b".into())));
+    assert!(command(&mut ed, &mut vs, "%d"));
+    assert!(ed.workspace.blocks.is_empty());
+    press(&mut ed, &mut vs, "u");
+    assert!(ed.workspace.blocks.contains_key("a"));
+    assert!(ed.workspace.blocks.contains_key("b"));
+    assert!(ed.workspace.blocks.contains_key("c"));
+}
+
+#[test]
+fn ex_normal_replays_keys_with_one_undo() {
+    let mut ed = editor(STACK);
+    let mut vs = vim();
+    ed.vim.set_cursor(Some(Position::Block("a".into())));
+    assert!(command(&mut ed, &mut vs, "normal 2x"));
+    assert!(!ed.workspace.blocks.contains_key("a"));
+    assert!(!ed.workspace.blocks.contains_key("b"));
+    press(&mut ed, &mut vs, "u");
+    assert!(ed.workspace.blocks.contains_key("a"));
+    assert!(ed.workspace.blocks.contains_key("b"));
+    assert!(ed.workspace.blocks.contains_key("c"));
+}
+
+#[test]
+fn ex_substitute_updates_fields_and_dot_repeats() {
+    let mut ed = editor(
+        r#"<xml><block type="looks_say" id="say">
+            <value name="MESSAGE"><shadow type="text" id="t"><field name="TEXT">foo foo</field></shadow></value>
+        </block></xml>"#,
+    );
+    let mut vs = vim();
+    ed.vim.set_cursor(Some(Position::Block("say".into())));
+    assert!(command(&mut ed, &mut vs, "s/foo/bar/g"));
+    assert_eq!(ed.workspace.blocks["t"].fields["TEXT"].text, "bar bar");
+    assert!(matches!(ed.vim.last_change, Some(Change::Substitute(_))));
+    // The dot replay applies to the current block.
+    press(&mut ed, &mut vs, ".");
+    assert_eq!(ed.workspace.blocks["t"].fields["TEXT"].text, "bar bar");
+}
+
+#[test]
+fn ex_make_rename_and_global_delete() {
+    let mut ed = editor(STACK);
+    let mut vs = vim();
+    assert!(command(&mut ed, &mut vs, "mk var score -l"));
+    assert!(
+        ed.workspace
+            .variables
+            .values()
+            .any(|variable| variable.name == "score" && variable.local)
+    );
+    assert!(command(&mut ed, &mut vs, "rename var score points"));
+    assert!(
+        ed.workspace
+            .variables
+            .values()
+            .any(|variable| variable.name == "points")
+    );
+    press(&mut ed, &mut vs, "u");
+    assert!(
+        ed.workspace
+            .variables
+            .values()
+            .any(|variable| variable.name == "score")
+    );
+
+    let mut ed = editor(
+        r#"<xml>
+            <block type="looks_say" id="say"><value name="MESSAGE"><shadow type="text" id="t"><field name="TEXT">needle</field></shadow></value></block>
+            <block type="motion_movesteps" id="move"/>
+        </xml>"#,
+    );
+    let mut vs = vim();
+    assert!(command(&mut ed, &mut vs, "g/needle/d"));
+    assert!(!ed.workspace.blocks.contains_key("say"));
+    assert!(ed.workspace.blocks.contains_key("move"));
+}
+
+#[test]
+fn ex_returns_false_for_app_commands() {
+    let mut ed = editor(STACK);
+    let mut vs = vim();
+    assert!(!command(&mut ed, &mut vs, "set novim"));
+    assert!(!command(&mut ed, &mut vs, "theme dark"));
+}
+
+#[test]
+fn search_submission_uses_the_shared_command_kind() {
+    let mut ed = editor(
+        r#"<xml>
+            <block type="motion_movesteps" id="a"/>
+            <block type="looks_say" id="b" x="0" y="100">
+                <value name="MESSAGE"><shadow type="text" id="t"><field name="TEXT">hello</field></shadow></value>
+            </block>
+        </xml>"#,
+    );
+    let mut vs = vim();
+    ed.vim.set_cursor(Some(Position::Block("a".into())));
+    vs.last_command_kind = Some(rw_vim::CommandKind::Search);
+    vs.search_backwards = false;
+    assert!(command(&mut ed, &mut vs, "hello"));
+    assert_eq!(ed.vim.cursor, Some(Position::Block("b".into())));
+}
+
+#[test]
+fn gv_reselects_and_ctrl_v_enters_visual_block() {
+    let mut editor = editor(STACK);
+    let mut vim = vim();
+    editor.vim.last_visual = Some((
+        Position::Block("a".into()),
+        Position::Block("b".into()),
+        false,
+    ));
+    editor.vim.set_cursor(Some(Position::Block("c".into())));
+    press(&mut editor, &mut vim, "gv");
+    assert_eq!(vim.mode, Mode::Visual);
+    assert_eq!(editor.vim.visual_anchor, Some(Position::Block("a".into())));
+    assert_eq!(editor.vim.cursor, Some(Position::Block("b".into())));
+
+    // The helper has no escape key path; leave visual directly.
+    vim.mode = Mode::Normal;
+    editor.vim.visual_anchor = None;
+    editor.vim.set_cursor(Some(Position::Block("a".into())));
+    press_ctrl(&mut editor, &mut vim, 'v');
+    assert_eq!(vim.mode, Mode::VisualBlock);
+}
+
+#[test]
+fn s_jumps_to_the_next_matching_label_character() {
+    let mut editor = editor(
+        &STACK.replace(
+            "</xml>",
+            r#"<block type="looks_say" id="d" x="0" y="200">
+                <value name="MESSAGE"><shadow type="text" id="t"><field name="TEXT">xylophone</field></shadow></value>
+            </block></xml>"#,
+        ),
+    );
+    let mut vim = vim();
+    editor.vim.set_cursor(Some(Position::Block("a".into())));
+    press(&mut editor, &mut vim, "sx");
+    assert_eq!(editor.vim.cursor, Some(Position::Block("d".into())));
+}
+
+#[test]
+fn g_semicolon_uses_the_change_list() {
+    let mut editor = editor(STACK);
+    let mut vim = vim();
+    editor.vim.changes.push(Position::Block("c".into()));
+    editor.vim.change_index = editor.vim.changes.len();
+    editor.vim.set_cursor(Some(Position::Block("a".into())));
+    press(&mut editor, &mut vim, "g;");
+    assert_eq!(editor.vim.cursor, Some(Position::Block("c".into())));
+}
+
+#[test]
+fn ex_dollar_ranges_resolve_to_the_last_block() {
+    let mut editor = editor(STACK);
+    let mut vim = vim();
+    editor.vim.set_cursor(Some(Position::Block("a".into())));
+    assert!(command(&mut editor, &mut vim, ":$d"));
+    assert!(editor.workspace.blocks.contains_key("a"));
+    assert!(editor.workspace.blocks.contains_key("b"));
+    assert!(!editor.workspace.blocks.contains_key("c"));
+}
+
+#[test]
+fn ex_dot_dollar_range_starts_at_the_current_block() {
+    let mut editor = editor(STACK);
+    let mut vim = vim();
+    editor.vim.set_cursor(Some(Position::Block("b".into())));
+    assert!(command(&mut editor, &mut vim, ".,$d"));
+    assert!(editor.workspace.blocks.contains_key("a"));
+    assert!(!editor.workspace.blocks.contains_key("b"));
+    assert!(!editor.workspace.blocks.contains_key("c"));
+}
+
+#[test]
+fn ex_substitute_dot_repeats_on_the_current_block() {
+    let mut editor = editor(
+        r#"<xml>
+            <block type="looks_say" id="one"><value name="MESSAGE"><shadow type="text" id="t1"><field name="TEXT">foo</field></shadow></value></block>
+            <block type="looks_say" id="two" x="0" y="100"><value name="MESSAGE"><shadow type="text" id="t2"><field name="TEXT">foo</field></shadow></value></block>
+        </xml>"#,
+    );
+    let mut vim = vim();
+    editor.vim.set_cursor(Some(Position::Block("one".into())));
+    assert!(command(&mut editor, &mut vim, "s/foo/bar/"));
+    assert_eq!(editor.workspace.blocks["t1"].fields["TEXT"].text, "bar");
+    editor.vim.set_cursor(Some(Position::Block("two".into())));
+    press(&mut editor, &mut vim, ".");
+    assert_eq!(editor.workspace.blocks["t2"].fields["TEXT"].text, "bar");
+}
+
+#[test]
+fn slash_opens_the_shared_search_command_line() {
+    let mut editor = editor(STACK);
+    let mut vim = vim();
+    let ctx = Context::default();
+    let app = AppState::default();
+    let mut rt = NullRuntime::default();
+    editor.vim.set_cursor(Some(Position::Block("a".into())));
+    vim.keys.push(rw_vim::VimKey::from_key(
+        egui::Key::Slash,
+        egui::Modifiers::NONE,
+        false,
+    ));
+    let mut output = ctx.run_pass(egui::RawInput::default(), |ctx| {
+        editor.vim_input(ctx, &mut vim, &app, &mut rt);
+    });
+    output.textures_delta.clear();
+    assert_eq!(vim.mode, Mode::Search);
+    assert_eq!(
+        vim.command.as_ref().map(|command| command.kind),
+        Some(rw_vim::CommandKind::Search)
+    );
+}
+
+#[test]
+fn ex_put_uses_the_yank_register() {
+    let mut editor = editor(STACK);
+    let mut vim = vim();
+    editor.vim.set_cursor(Some(Position::Block("c".into())));
+    assert!(command(&mut editor, &mut vim, "y"));
+    editor.vim.set_cursor(Some(Position::Block("a".into())));
+    assert!(command(&mut editor, &mut vim, "put"));
+    let copy = editor.workspace.blocks["a"].next.clone().unwrap();
+    assert_ne!(copy, "b");
+    assert_eq!(editor.workspace.blocks[&copy].next.as_deref(), Some("b"));
+}
+
+#[test]
+fn ex_format_and_define_are_block_commands() {
+    let mut editor = editor(STACK);
+    let mut vim = vim();
+    assert!(command(&mut editor, &mut vim, "format"));
+    assert!(command(&mut editor, &mut vim, "define"));
+    assert!(matches!(
+        editor.dialog,
+        Some(crate::widgets::Dialog::Procedure(_))
+    ));
+}
+
+#[test]
+fn ex_make_list_and_substitute_range() {
+    let mut editor = editor(
+        r#"<xml>
+            <block type="looks_say" id="one"><value name="MESSAGE"><shadow type="text" id="t1"><field name="TEXT">cat</field></shadow></value></block>
+            <block type="looks_say" id="two" x="0" y="100"><value name="MESSAGE"><shadow type="text" id="t2"><field name="TEXT">cat</field></shadow></value></block>
+        </xml>"#,
+    );
+    let mut vim = vim();
+    assert!(command(&mut editor, &mut vim, "mk list names"));
+    assert!(
+        editor
+            .workspace
+            .variables
+            .values()
+            .any(|variable| variable.name == "names" && variable.kind == "list")
+    );
+    editor.vim.set_cursor(Some(Position::Block("one".into())));
+    editor.vim.last_visual = Some((
+        Position::Block("one".into()),
+        Position::Block("two".into()),
+        false,
+    ));
+    assert!(command(&mut editor, &mut vim, "'<,'>s/cat/dog/"));
+    assert_eq!(editor.workspace.blocks["t1"].fields["TEXT"].text, "dog");
+    assert_eq!(editor.workspace.blocks["t2"].fields["TEXT"].text, "dog");
+}
+
+#[test]
+fn dot_repeats_the_change_recorded_by_normal() {
+    let mut editor = editor(STACK);
+    let mut vim = vim();
+    editor.vim.set_cursor(Some(Position::Block("a".into())));
+    assert!(command(&mut editor, &mut vim, "normal x"));
+    assert!(!editor.workspace.blocks.contains_key("a"));
+    editor.vim.set_cursor(Some(Position::Block("c".into())));
+    press(&mut editor, &mut vim, ".");
+    assert!(!editor.workspace.blocks.contains_key("c"));
+}
+
+#[test]
+fn system_register_copies_a_text_field() {
+    let mut editor = editor(
+        r#"<xml><block type="looks_switchcostumeto" id="b"><field name="COSTUME">costume1</field></block></xml>"#,
+    );
+    let mut vim = vim();
+    editor.vim.set_cursor(Some(Position::Field {
+        block: "b".into(),
+        name: "COSTUME".into(),
+    }));
+    press(&mut editor, &mut vim, "\"+yy");
+    assert_eq!(editor.pending_clipboard_text.as_deref(), Some("costume1"));
+    assert_eq!(editor.vim.text_clipboard.as_deref(), Some("costume1"));
+    editor.vim.text_clipboard = Some("costume2".into());
+    press(&mut editor, &mut vim, "\"+p");
+    assert_eq!(
+        editor.workspace.blocks["b"].fields["COSTUME"].text,
+        "costume2"
+    );
 }
