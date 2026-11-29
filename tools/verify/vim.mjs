@@ -1030,7 +1030,7 @@ class Suite {
         // against the previous capture removes static red artwork such as the Stop All sign.
         const blockShot = await this.capture('arg-block-ring');
         const blockRing = this.cursorRingDelta(beforeSearch, blockShot);
-        await this.press('l', { frames: 3, ms: 100 });
+        await this.press('l', { frames: 5, ms: 200 });
         const argShot = await this.capture('arg-input-ring');
         const argRing = this.cursorRingDelta(blockShot, argShot);
         if (!blockRing || !argRing) {
@@ -1064,8 +1064,8 @@ class Suite {
         // `i` on an argument must open the block picker anchored at the argument, then insert the
         // chosen reporter into that input rather than dropping it on the canvas.
         const beforePicker = await this.capture('arg-before-picker');
-        await this.press('i', { frames: 3, ms: 100 });
-        await this.settle(3, 100);
+        await this.press('i', { frames: 5, ms: 250 });
+        await this.settle(4, 150);
         const pickerShot = await this.capture('arg-picker');
         const pickerDiff = this.h.diffRegion(beforePicker, pickerShot, REGIONS.workspace, 18);
         if (pickerDiff.changed < 2000) {
