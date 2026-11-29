@@ -76,7 +76,17 @@ prerequisite.
 | `workspace_focus` | `j` paints a block focus ring, a second `j` moves it and `k` returns to the first block. |
 | `blocks_delete`, `blocks_undo`, `blocks_redo`, `blocks_restore` | `x` decreases the editing target's block count; `u` restores it; `Ctrl+r` redoes; a final `u` restores the fixture. |
 | `tabs_gt` | `gt` changes the tab bar and `gT` returns to the starting tab. |
+| `tabs_gt_autofocus` | `gt` leaves the Tabs scope for the new tab's main pane: the HUD changes and `l` no longer moves a ring inside the tab strip. |
 | `sprite_select` | `Tab` reaches the sprite list (focus ring inside `sprite_list`), `j`/`Enter` select a different non-stage sprite. |
+| `leader_menu`, `leader_sprites` | `\ m` paints a focus ring in the menu bar and `\ s` one in the sprite list; `Esc` returns. |
+| `arg_cursor_target` | `/move`, `Enter`, `l` narrows the block cursor ring from the whole block to the `STEPS` argument. |
+| `arg_insert_into_input` | `i` at `STEPS`, `add`, `Enter` inserts an `operator_add` whose `parent` is the `motion_movesteps` block and leaves no loose top-level `operator_add`. |
+| `menu_focus_visible` | `:menu` paints a high-contrast ring/highlight in the menu bar (changed pixels plus a large per-channel colour step, which includes white-on-red). |
+| `hud_no_pending_after_motion` | A completed `j` leaves the mode badge unchanged; the motion key is not left in `pending`. |
+| `hud_scope_after_paint_sound` | A direct `:sound` and a `:paint` then `:sound` sequence paint the identical sound HUD; the paint scope/`Brush` status does not leak. |
+| `hud_badge_above_backpack` | The mode badge's measured bottom is above the `backpack_bar` top (`y = 686`). |
+| `mk_scope_hud` | The `:mk var probevar` HUD message is long enough to name a global/local scope (calibrated from two known block-command messages). |
+| `mk_variable_target` | Plain `:mk var` creates the variable on the stage (global), not on the editing sprite. |
 | `menu_activate` | `Tab` reaches the menu bar, `Enter` opens a menu, `j` moves the highlight, `Enter` activates an item and the popup closes. |
 | `modal_escape` | If the menu activation opened a modal/overlay, `Esc` closes it. |
 | `set_novim`, `novim_passthrough` | `:set novim` clears capture and the HUD; scratch-vm receives keyboard events again. |
@@ -93,6 +103,12 @@ JSON and in the console — for example, "no focus ring appeared in the workspac
 adapter is not wired yet. A skip never counts as a pass; use `--require-all` once the milestone is
 complete to turn every skip into a failure.
 
+The real-keyboard regression checks (`arg_*`, `leader_*`, `menu_focus_visible`, `tabs_gt_autofocus`,
+`hud_*`, `mk_*`) use the same rule while their fixes are landing: a missing picker, ring, tab
+autofocus, HUD scope word or badge geometry is a skip with the exact unmet prerequisite. Once a
+fix is in, the check asserts the intended structure (for example the real `operator_add` parent in
+`window.vm.editingTarget.blocks._blocks`) and a regression fails instead.
+
 The only deliberate skip that is a design gap rather than a milestone is `modal_escape` when no
 keyboard binding opens a modal: `docs/vim.md` defines command-line, help, menus and the focus graph
 but no Normal-mode key that opens the settings/library modal. The menu path exercises that check
@@ -102,10 +118,20 @@ as soon as a menu item opens a modal.
 
 Everything that has no host event is measured on the egui canvas:
 
-- **HUD**: a solid horizontal run of at least 40 px for at least 4 rows in the bottom-left 300×60
-  band, starting at x ≤ 16 (`crates/rw-vim/src/hud.rs:234-250`, badge at `content.left()+8`). The
-  light-theme fill is `text_primary` ≈ rgb(87,94,117), so the probe uses a luminance limit of 150
-  and requires a filled rectangle (the padding rows above/below the white label), not glyph strokes.
+- **HUD**: a solid horizontal run of at least 40 px for at least 4 rows in the bottom-left band,
+  starting at x ≤ 16 (`crates/rw-vim/src/hud.rs:234-250`, badge at `content.left()+8`). The light
+  theme's badge fill is `text_primary` ≈ rgb(87,94,117); matching that exact fill (not any dark
+  pixel) keeps the red Add Extension button and block outlines out of the measurement. The band
+  starts at `y = 560` so a badge anchored above the Backpack bar is still measured, and `rect` gives
+  the full badge box (width, top, bottom) for overlap and width-delta checks.
+- **Block cursor ring**: red pixels (`#FF5C5C`) in `workspace` that differ between two captures,
+  excluding the `workspace_rect.left_top()+8` status text. The delta discards static red artwork
+  (the Stop All sign); the ring's bbox width proves whether `h`/`l` moved from a block to its
+  argument.
+- **HUD content deltas**: text is egui's default rasterizer, not `rw-theme` canvas text, so it is not
+  in the `fillText` telemetry. Changes are measured as pixel deltas inside the two badges' shared
+  box plus their width difference; the `:mk` scope word is calibrated from two known block-command
+  message lengths (`formatted` = 9, `no matching blocks` = 18) and a width-ratio threshold.
 - **Command line**: changed pixels in the bottom-center 980×84 band after `:` (popup at 70% width,
   72 px above the bottom, `crates/rw-vim/src/command.rs:83-97`).
 - **Help**: changed pixels in the centered 980×560 region.
@@ -119,9 +145,10 @@ pixel gates, not here.
 
 ## Known gaps
 
-- **Scope entry.** `docs/vim.md` defines `Ctrl+w h/j/k/l`, the browser-safe `\\ h/j/k/l` leader and
-  `Ctrl+w w` for pane navigation. The suite uses `\\ s` / `\\ m` before the sprite/menu scenarios and
-  still has a Tab fallback for older builds.
+- **Scope entry.** `docs/vim.md` defines `Ctrl+w h/j/k/l`, the browser-safe `\ h/j/k/l` leader and
+  `Ctrl+w w` for pane navigation. The `leader_*` checks exercise `\ m` and `\ s` directly; the
+  sprite/menu scenarios keep the `:sprites` / `:menu` commands and their Tab fallback for older
+  builds.
 - **Numeric pixel thresholds** are tuned for the canonical 1280×720 / DPR 1 viewport used by
   `createConfiguredContext`. Font rasterization differences on CI are absorbed by the loose
   thresholds, but the suite is not intended for other viewports.

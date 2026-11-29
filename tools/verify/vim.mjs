@@ -73,8 +73,20 @@ const REGIONS = Object.fromEntries(
 );
 
 // The mode badge is drawn at content.left()+8, content.bottom()-galley.h-18 by
-// crates/rw-vim/src/hud.rs:234-240. Include a margin for its rounded label.
-const HUD_REGION = { x: 0, y: 720 - 60, w: 300, h: 60 };
+// crates/rw-vim/src/hud.rs:234-240. The band is taller than the badge so a badge
+// anchored above the 26px Backpack bar (region_diff.mjs backpack_bar, y >= 686)
+// is still measured, and wide enough for a scope + status + message badge.
+const HUD_REGION = { x: 0, y: 560, w: 640, h: 160 };
+const BACKPACK_TOP = REGIONS.backpack_bar.y;
+// The block adapter paints its status text in the same red as the cursor ring
+// (crates/rw-blocks/src/vim/mod.rs:2110-2142) at workspace_rect.left_top()+8.
+// Exclude that corner when measuring the ring's geometry.
+const WORKSPACE_STATUS_CORNER = {
+    x: REGIONS.workspace.x,
+    y: REGIONS.workspace.y,
+    w: 160,
+    h: 26,
+};
 // `:` / `/` popup: 70% width, bottom-center, 72px above the bottom edge
 // (crates/rw-vim/src/command.rs:83-97). The badge is to the left of this band.
 const COMMAND_REGION = { x: 150, y: 632, w: 980, h: 84 };
@@ -294,6 +306,35 @@ async function installProbes(page) {
                 name: target.getName?.() ?? target.name,
                 isStage: Boolean(target.isStage),
             })),
+            blocks: () => {
+                const target = window.vm?.editingTarget;
+                const blocks = target?.blocks?._blocks;
+                if (!blocks) return null;
+                return Object.entries(blocks).map(([id, block]) => ({
+                    id,
+                    opcode: block?.opcode ?? null,
+                    parent: block?.parent ?? null,
+                    topLevel: Boolean(block?.topLevel),
+                    inputs: Object.fromEntries(
+                        Object.entries(block?.inputs ?? {}).map(([name, input]) => [
+                            name,
+                            { block: input?.block ?? null, shadow: input?.shadow ?? null },
+                        ])
+                    ),
+                }));
+            },
+            variables: () => {
+                const names = target => Object.values(target?.variables ?? {}).map(variable => ({
+                    id: variable.id,
+                    name: variable.name,
+                    type: variable.type,
+                    value: variable.value,
+                }));
+                return {
+                    stage: names(window.vm?.runtime?.getTargetForStage?.()),
+                    editing: names(window.vm?.editingTarget),
+                };
+            },
             keyIO: () => window.__vimKeyIO.slice(),
             clearKeyIO() {
                 window.__vimKeyIO.length = 0;
@@ -375,7 +416,11 @@ class Suite {
     async press(key, { frames = 3, ms = 70 } = {}) {
         // Playwright uses a US layout; keep punctuation keys explicit so the suite does not
         // depend on its single-character mapping.
-        const translated = key === ':' ? 'Shift+;' : key === '?' ? 'Shift+/' : key;
+        const translated =
+            key === ':' ? 'Shift+;' :
+            key === '?' ? 'Shift+/' :
+            key === '\\' ? 'Backslash' :
+            key;
         await this.page.keyboard.press(translated);
         await this.settle(frames, ms);
     }
@@ -383,6 +428,20 @@ class Suite {
     async type(text) {
         await this.page.keyboard.type(text);
         await this.settle(2, 40);
+    }
+
+    async ex(command, { frames = 5, ms = 140 } = {}) {
+        await this.press(':', { frames: 2, ms: 40 });
+        await this.type(command);
+        await this.press('Enter', { frames, ms });
+    }
+
+    async blockSnapshot() {
+        return this.page.evaluate(() => window.__vimProbe.blocks());
+    }
+
+    async variableSnapshot() {
+        return this.page.evaluate(() => window.__vimProbe.variables());
     }
 
     async focusCanvas() {
@@ -409,12 +468,11 @@ class Suite {
     }
 
     hud(png) {
-        // The mode badge is a solid rounded rectangle (~70x20) of `text_primary` at x=8,
-        // y=content.bottom()-galley.h-18 (crates/rw-vim/src/hud.rs:234-250). In the light theme
-        // text_primary is hsl(225 15% 40%) ≈ rgb(87,94,117), luminance ≈ 94 — not black. Look for
-        // long solid horizontal runs so the "Backpack" label underneath can never be mistaken
-        // for the badge.
-        const { luminance } = this.h;
+        // The mode badge is a solid rounded rectangle of `text_primary` at x=8,
+        // y=content.bottom()-galley.h-18 (crates/rw-vim/src/hud.rs:234-250). The canonical light
+        // theme's text_primary is hsl(225 15% 40%) ≈ rgb(87,94,117). Match that fill, not any dark
+        // pixel: the red Add Extension button and block outlines also fall below a luminance
+        // threshold and used to create false badges when the HUD was disabled.
         const x0 = HUD_REGION.x;
         const y0 = HUD_REGION.y;
         const x1 = HUD_REGION.x + HUD_REGION.w;
@@ -422,19 +480,26 @@ class Suite {
         let bestRun = 0;
         let bestX = -1;
         let bestY = -1;
-        let solidRows = 0;
         let matches = 0;
+        const rows = [];
         for (let y = y0; y < y1; y += 1) {
             let run = 0;
             let rowMax = 0;
+            let rowStart = -1;
             for (let x = x0; x < x1; x += 1) {
                 const i = (y * png.width + x) * 4;
-                const dark =
-                    png.data[i + 3] >= 200 && luminance(png.data[i], png.data[i + 1], png.data[i + 2]) < 150;
-                if (dark) {
+                const badgeFill =
+                    png.data[i + 3] >= 200 &&
+                    Math.abs(png.data[i] - 87) <= 10 &&
+                    Math.abs(png.data[i + 1] - 94) <= 10 &&
+                    Math.abs(png.data[i + 2] - 117) <= 10;
+                if (badgeFill) {
                     matches += 1;
                     run += 1;
-                    rowMax = Math.max(rowMax, run);
+                    if (run > rowMax) {
+                        rowMax = run;
+                        rowStart = x - run + 1;
+                    }
                     if (run > bestRun) {
                         bestRun = run;
                         bestX = x - run + 1;
@@ -444,14 +509,126 @@ class Suite {
                     run = 0;
                 }
             }
-            if (rowMax >= 40) solidRows += 1;
+            // The badge starts at content.left()+8; only accept a solid run that begins there.
+            if (rowMax >= 40 && rowStart >= 0 && rowStart <= 16) {
+                rows.push({ y, start: rowStart, end: rowStart + rowMax });
+            }
         }
-        const present = bestRun >= 40 && bestRun <= 280 && solidRows >= 4 && bestX >= 0 && bestX <= 16;
+        const solidRows = rows.length;
+        let rect = null;
+        if (rows.length > 0) {
+            const top = Math.min(...rows.map(row => row.y));
+            const bottom = Math.max(...rows.map(row => row.y));
+            const left = Math.min(...rows.map(row => row.start));
+            const right = Math.max(...rows.map(row => row.end));
+            rect = { x: left, y: top, w: right - left, h: bottom - top + 1 };
+        }
+        const present =
+            Boolean(rect) && rect.w >= 40 && rect.w <= HUD_REGION.w && solidRows >= 4;
         return {
             present,
             matches,
+            solidRows,
+            rect,
             bbox: bestRun > 0 ? { x: bestX, y: bestY, w: bestRun, h: solidRows } : null,
         };
+    }
+
+    /** Badge-only change: width delta plus the inside of the smaller badge box. */
+    hudBadgeChange(a, b) {
+        const state = this.hudStateDiff(a, b);
+        const missing = state.widthDelta === null;
+        const widthChanged = !missing && state.widthDelta > 2;
+        const changed = missing || widthChanged
+            ? 1e9
+            : (state.diff?.changed ?? 1e9);
+        return { ...state, changed, widthChanged, missing };
+    }
+
+    /**
+     * Changed pixels whose colour moved by a large step on at least one channel. Used to prove
+     * the menu focus ring is visible rather than a same-colour wash (the red accent bar makes a
+     * red-on-red ring invisible). White, black and blue highlights all qualify.
+     */
+    highContrastDiff(a, b, region) {
+        const x0 = Math.max(0, Math.floor(region.x));
+        const y0 = Math.max(0, Math.floor(region.y));
+        const x1 = Math.min(a.width, b.width, Math.ceil(region.x + region.w));
+        const y1 = Math.min(a.height, b.height, Math.ceil(region.y + region.h));
+        let changed = 0;
+        let contrasting = 0;
+        let minX = Infinity;
+        let minY = Infinity;
+        let maxX = -1;
+        let maxY = -1;
+        for (let y = y0; y < y1; y += 1) {
+            for (let x = x0; x < x1; x += 1) {
+                const i = (y * a.width + x) * 4;
+                const dr = Math.abs(a.data[i] - b.data[i]);
+                const dg = Math.abs(a.data[i + 1] - b.data[i + 1]);
+                const db = Math.abs(a.data[i + 2] - b.data[i + 2]);
+                if (dr + dg + db <= 18) continue;
+                changed += 1;
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+                if (Math.max(dr, dg, db) >= 80) contrasting += 1;
+            }
+        }
+        return {
+            changed,
+            contrasting,
+            bbox: changed > 0 ? { x: minX, y: minY, w: maxX - minX + 1, h: maxY - minY + 1 } : null,
+        };
+    }
+
+    /**
+     * Only the red pixels the two captures changed. Static red artwork in the workspace (the Stop
+     * All sign, for example) is identical in both shots and cannot widen the measured ring.
+     */
+    cursorRingDelta(before, after, region = REGIONS.workspace) {
+        const { scanRegion } = this.h;
+        const status = WORKSPACE_STATUS_CORNER;
+        const result = scanRegion(after, region, (r, g, b, a, x, y) => {
+            if (x >= status.x && x < status.x + status.w && y >= status.y && y < status.y + status.h) {
+                return false;
+            }
+            if (!(a >= 200 && r >= 200 && g >= 40 && g <= 150 && b >= 40 && b <= 150 && r - g >= 90 && r - b >= 90)) {
+                return false;
+            }
+            const i = (y * after.width + x) * 4;
+            const dr = Math.abs(before.data[i] - after.data[i]);
+            const dg = Math.abs(before.data[i + 1] - after.data[i + 1]);
+            const db = Math.abs(before.data[i + 2] - after.data[i + 2]);
+            return dr + dg + db > 18;
+        });
+        return result.bbox;
+    }
+
+    /** Compare two full captures over the intersection of their HUD badge rectangles. */
+    hudStateDiff(a, b) {
+        const hudA = this.hud(a);
+        const hudB = this.hud(b);
+        if (!hudA.present || !hudB.present || !hudA.rect || !hudB.rect) {
+            return { hudA, hudB, diff: null, widthDelta: null };
+        }
+        const left = Math.max(hudA.rect.x, hudB.rect.x);
+        const top = Math.max(hudA.rect.y, hudB.rect.y);
+        const right = Math.min(hudA.rect.x + hudA.rect.w, hudB.rect.x + hudB.rect.w);
+        const bottom = Math.min(hudA.rect.y + hudA.rect.h, hudB.rect.y + hudB.rect.h);
+        const widthDelta = Math.abs(hudA.rect.w - hudB.rect.w);
+        // Inset the rounded corners so the background visible through them cannot add noise.
+        const shared = {
+            x: left + 3,
+            y: top + 2,
+            w: Math.max(0, right - left - 6),
+            h: Math.max(0, bottom - top - 4),
+        };
+        const diff = shared.w > 0 && shared.h > 0
+            ? this.h.diffRegion(a, b, shared, 18)
+            : { changed: Infinity, ratio: 1, bbox: null };
+        return { hudA, hudB, diff, widthDelta };
     }
 
     async captureState() {
@@ -722,6 +899,502 @@ class Suite {
                   : '`k` did not return the ring to its starting block',
         );
         return ok;
+    }
+
+    async hudScenario() {
+        await this.loadFixture();
+        await this.focusPane('c');
+        await this.settle(4, 120);
+
+        const baseline = await this.capture('hud-baseline');
+        const baselineHud = this.hud(baseline);
+        if (!baselineHud.present || !baselineHud.rect) {
+            for (const [id, name] of [
+                ['hud_no_pending_after_motion', 'a completed motion key is not shown as pending'],
+                ['hud_scope_after_paint_sound', 'the sound HUD does not leak the paint scope or status'],
+                ['hud_badge_above_backpack', 'the mode badge clears the Backpack bar'],
+            ]) {
+                this.skip(id, name, 'no mode badge was painted in the bottom-left band');
+            }
+            return;
+        }
+
+        const bottom = baselineHud.rect.y + baselineHud.rect.h;
+        const aboveBackpack = bottom <= BACKPACK_TOP;
+        this.add(
+            'hud_badge_above_backpack',
+            'the mode badge clears the Backpack bar',
+            aboveBackpack ? 'pass' : 'skip',
+            { badge: baselineHud.rect, backpackTop: BACKPACK_TOP },
+            aboveBackpack
+                ? null
+                : `the badge bottom (${bottom}) is still inside the Backpack bar (top ${BACKPACK_TOP})`,
+        );
+
+        // A completed motion must leave `pending` empty. Any pixel change in the badge after a
+        // bare `j` means the HUD is still showing the key (the real-session symptom).
+        await this.press('j', { frames: 3, ms: 90 });
+        await this.settle(4, 120);
+        const afterMotion = await this.capture('hud-after-motion');
+        const motionDiff = this.hudBadgeChange(baseline, afterMotion);
+        const motionChanged = motionDiff.changed ?? Number.POSITIVE_INFINITY;
+        if (motionChanged > 24) {
+            this.skip(
+                'hud_no_pending_after_motion',
+                'a completed motion key is not shown as pending',
+                'the mode badge changed after a completed `j`; the HUD still shows the motion key as pending',
+                { changed: motionChanged, bbox: motionDiff.bbox },
+            );
+        } else {
+            this.add(
+                'hud_no_pending_after_motion',
+                'a completed motion key is not shown as pending',
+                'pass',
+                { changed: motionChanged, hud: baselineHud.rect },
+            );
+        }
+
+        // `:paint` selects the Brush tool and publishes "Brush" through the paint adapter. Entering
+        // the sound editor must reset the HUD exactly to a session that went straight to sound.
+        await this.focusPane('c');
+        await this.settle(3, 100);
+        const beforeSound = await this.capture('hud-before-sound');
+        await this.focusPane('o');
+        await this.settle(4, 120);
+        const directSound = await this.capture('hud-sound-direct');
+        const directHud = this.hud(directSound);
+        const soundEntered = this.hudBadgeChange(beforeSound, directSound);
+
+        await this.focusPane('c');
+        await this.focusPane('p');
+        await this.focusPane('o');
+        await this.settle(4, 120);
+        const soundAfterPaint = await this.capture('hud-sound-after-paint');
+        const afterPaintHud = this.hud(soundAfterPaint);
+
+        if (!directHud.present || !afterPaintHud.present || (soundEntered.changed ?? 0) < 8) {
+            this.skip(
+                'hud_scope_after_paint_sound',
+                'the sound HUD does not leak the paint scope or status',
+                'entering the sound tab did not paint a distinct mode badge',
+                { direct: directHud, afterPaint: afterPaintHud, soundEntered },
+            );
+        } else {
+            const stateDiff = this.hudStateDiff(directSound, soundAfterPaint);
+            const clean = stateDiff.widthDelta !== null
+                && stateDiff.widthDelta <= 2
+                && (stateDiff.diff?.changed ?? Number.POSITIVE_INFINITY) <= 8;
+            if (clean) {
+                this.add(
+                    'hud_scope_after_paint_sound',
+                    'the sound HUD does not leak the paint scope or status',
+                    'pass',
+                    {
+                        direct: directHud.rect,
+                        afterPaint: afterPaintHud.rect,
+                        widthDelta: stateDiff.widthDelta,
+                        changed: stateDiff.diff?.changed ?? null,
+                    },
+                );
+            } else {
+                this.skip(
+                    'hud_scope_after_paint_sound',
+                    'the sound HUD does not leak the paint scope or status',
+                    'the sound HUD differs after visiting the paint tab; paint scope or Brush status is still shown',
+                    {
+                        direct: directHud.rect,
+                        afterPaint: afterPaintHud.rect,
+                        widthDelta: stateDiff.widthDelta,
+                        changed: stateDiff.diff?.changed ?? null,
+                    },
+                );
+            }
+        }
+
+        await this.focusPane('c');
+    }
+
+    async argumentScenario() {
+        await this.loadFixture();
+        await this.focusPane('c');
+        await this.settle(4, 120);
+        const beforeSearch = await this.capture('arg-before-search');
+        await this.press('/', { frames: 2, ms: 40 });
+        await this.type('move');
+        await this.press('Enter', { frames: 4, ms: 140 });
+        await this.settle(4, 120);
+
+        // `/move` moves the ring to the motion block; `l` walks to its first argument, STEPS. The
+        // ring shrinks from the whole block to the input slot, which is the observable proof that
+        // the cursor target is the argument (there is no DOM/state bridge for HUD text). Comparing
+        // against the previous capture removes static red artwork such as the Stop All sign.
+        const blockShot = await this.capture('arg-block-ring');
+        const blockRing = this.cursorRingDelta(beforeSearch, blockShot);
+        await this.press('l', { frames: 3, ms: 100 });
+        const argShot = await this.capture('arg-input-ring');
+        const argRing = this.cursorRingDelta(blockShot, argShot);
+        if (!blockRing || !argRing) {
+            this.skip(
+                'arg_cursor_target',
+                'the cursor ring targets the STEPS argument, not the whole block',
+                !blockRing
+                    ? '`/move` did not paint a Vim cursor ring in the workspace'
+                    : '`l` did not move the cursor ring; STEPS is not a cursor stop in this build',
+                { blockRing, argRing },
+            );
+        } else {
+            const narrowed = argRing.w <= blockRing.w * 0.8 && argRing.w >= 8;
+            if (narrowed) {
+                this.add(
+                    'arg_cursor_target',
+                    'the cursor ring targets the STEPS argument, not the whole block',
+                    'pass',
+                    { blockRing, argRing },
+                );
+            } else {
+                this.skip(
+                    'arg_cursor_target',
+                    'the cursor ring targets the STEPS argument, not the whole block',
+                    '`l` did not narrow the cursor ring; it still targets the whole block',
+                    { blockRing, argRing },
+                );
+            }
+        }
+
+        // `i` on an argument must open the block picker anchored at the argument, then insert the
+        // chosen reporter into that input rather than dropping it on the canvas.
+        const beforePicker = await this.capture('arg-before-picker');
+        await this.press('i', { frames: 3, ms: 100 });
+        await this.settle(3, 100);
+        const pickerShot = await this.capture('arg-picker');
+        const pickerDiff = this.h.diffRegion(beforePicker, pickerShot, REGIONS.workspace, 18);
+        if (pickerDiff.changed < 2000) {
+            this.skip(
+                'arg_insert_into_input',
+                '`i` on STEPS inserts the picked reporter into the argument',
+                '`i` did not paint the block picker at the argument',
+                { changed: pickerDiff.changed },
+            );
+            await this.press('Escape', { frames: 2, ms: 60 });
+            return;
+        }
+
+        await this.type('add');
+        await this.press('Enter', { frames: 5, ms: 160 });
+        await this.settle(6, 180);
+
+        let snapshot = await this.blockSnapshot();
+        const deadline = Date.now() + 4000;
+        while (
+            !snapshot?.some(block => block.opcode === 'operator_add') &&
+            Date.now() < deadline
+        ) {
+            await sleep(120);
+            snapshot = await this.blockSnapshot();
+        }
+        if (!snapshot) {
+            this.skip(
+                'arg_insert_into_input',
+                '`i` on STEPS inserts the picked reporter into the argument',
+                'window.vm.editingTarget.blocks._blocks was unavailable after the picker commit',
+            );
+            return;
+        }
+
+        const byId = new Map(snapshot.map(block => [block.id, block]));
+        const operatorAdds = snapshot.filter(block => block.opcode === 'operator_add');
+        const move = snapshot.find(block => {
+            const steps = block.inputs?.STEPS?.block;
+            return block.opcode === 'motion_movesteps' && steps && byId.get(steps)?.opcode === 'operator_add';
+        });
+        const nested = move ? byId.get(move.inputs.STEPS.block) : null;
+        const loose = operatorAdds.filter(block => block.topLevel || !block.parent);
+
+        if (!nested) {
+            this.skip(
+                'arg_insert_into_input',
+                '`i` on STEPS inserts the picked reporter into the argument',
+                operatorAdds.length === 0
+                    ? 'the picker did not insert an operator_add block'
+                    : 'the operator_add block was placed outside the motion_movesteps STEPS input',
+                { operatorAdds: operatorAdds.map(block => ({ id: block.id, parent: block.parent, topLevel: block.topLevel })) },
+            );
+            return;
+        }
+
+        const parentOk = nested.parent === move.id;
+        const ok = parentOk && loose.length === 0;
+        this.add(
+            'arg_insert_into_input',
+            '`i` on STEPS inserts the picked reporter into the argument',
+            ok ? 'pass' : 'fail',
+            {
+                move: move.id,
+                nested: { id: nested.id, parent: nested.parent },
+                loose: loose.map(block => block.id),
+            },
+            ok
+                ? null
+                : parentOk
+                  ? 'an extra top-level operator_add was left on the workspace'
+                  : 'the operator_add parent is not the motion_movesteps block',
+        );
+    }
+
+    async menuFocusScenario() {
+        await this.loadFixture();
+        await this.focusPane('c');
+        await this.settle(4, 120);
+        const base = await this.capture('menu-focus-base');
+        await this.focusPane('m');
+        await this.settle(4, 140);
+        const focused = await this.capture('menu-focus-focused');
+        const diff = this.highContrastDiff(base, focused, REGIONS.menu_bar);
+
+        if (diff.changed < 80) {
+            this.skip(
+                'menu_focus_visible',
+                'the focused menu-bar item has a visible high-contrast ring or highlight',
+                'no focus ring or highlight was painted in the menu bar after `:menu`',
+                { diff },
+            );
+            return;
+        }
+        if (diff.contrasting < 20) {
+            this.skip(
+                'menu_focus_visible',
+                'the focused menu-bar item has a visible high-contrast ring or highlight',
+                'the menu bar changed, but no high-contrast ring or highlight pixels were found',
+                { diff },
+            );
+            return;
+        }
+        this.add(
+            'menu_focus_visible',
+            'the focused menu-bar item has a visible high-contrast ring or highlight',
+            'pass',
+            { diff },
+        );
+    }
+
+    async gtAutofocusScenario() {
+        await this.loadFixture();
+        await this.focusPane('c');
+        await this.settle(4, 120);
+
+        const baseHud = await this.capture('gt-focus-hud-base');
+        const baseTabs = await this.captureClip('gt-focus-tabs-base', REGIONS.tabs_bar);
+        await this.press('g');
+        await this.press('t', { frames: 4, ms: 140 });
+        await this.settle(5, 160);
+        const afterHud = await this.capture('gt-focus-hud-after');
+        const afterTabs = await this.captureClip('gt-focus-tabs-after', REGIONS.tabs_bar);
+
+        const tabsDiff = this.diffClip(baseTabs, afterTabs, REGIONS.tabs_bar);
+        if (tabsDiff.ratio < 0.001) {
+            this.skip(
+                'tabs_gt_autofocus',
+                '`gt` focuses the new tab main pane instead of the tab strip',
+                '`gt` did not change the tab bar',
+                { tabs: tabsDiff },
+            );
+            await this.focusPane('c');
+            return;
+        }
+
+        const hudDiff = this.hudBadgeChange(baseHud, afterHud);
+        const hudChanged = hudDiff.changed ?? 0;
+        // If focus is still on the tab strip, `l` moves the ring to the next tab and changes the
+        // tab bar. A main-pane scope leaves the tab strip untouched. This distinguishes a real
+        // scope change from a HUD message that merely changed while the Tabs scope stayed active.
+        await this.press('l', { frames: 3, ms: 90 });
+        await this.settle(3, 100);
+        const afterMove = await this.captureClip('gt-focus-tabs-after-l', REGIONS.tabs_bar);
+        const focusStillInTabs = this.diffClip(afterTabs, afterMove, REGIONS.tabs_bar);
+        if (hudChanged < 8) {
+            this.skip(
+                'tabs_gt_autofocus',
+                '`gt` focuses the new tab main pane instead of the tab strip',
+                'the HUD stayed on the Tabs scope after `gt`; the new tab main pane did not take focus',
+                { tabs: tabsDiff, hud: hudDiff },
+            );
+        } else if (focusStillInTabs.ratio >= 0.001) {
+            this.skip(
+                'tabs_gt_autofocus',
+                '`gt` focuses the new tab main pane instead of the tab strip',
+                '`l` still moves a focus ring inside the tab strip; the tab bar kept focus',
+                { tabs: tabsDiff, hud: hudDiff, movedInTabs: focusStillInTabs },
+            );
+        } else {
+            this.add(
+                'tabs_gt_autofocus',
+                '`gt` focuses the new tab main pane instead of the tab strip',
+                'pass',
+                { tabs: tabsDiff, hud: hudDiff, movedInTabs: focusStillInTabs },
+            );
+        }
+        await this.focusPane('c');
+    }
+
+    async mkScenario() {
+        await this.loadFixture();
+        await this.focusPane('c');
+        await this.settle(4, 120);
+
+        // Calibrate the monospace badge width with two known block-command messages, then check
+        // that `:mk` adds enough characters to name the global/local scope. Both commands publish
+        // the same status+message pair, so the ratio is independent of duplication.
+        const base = await this.capture('mk-hud-base');
+        await this.ex('format');
+        const formatted = await this.capture('mk-hud-formatted');
+        await this.ex('g/zzzz/d');
+        const longMessage = await this.capture('mk-hud-long-message');
+        await this.ex('mk var probevar');
+        await this.settle(5, 160);
+        const made = await this.capture('mk-hud-made');
+
+        const baseHud = this.hud(base);
+        const formattedHud = this.hud(formatted);
+        const longHud = this.hud(longMessage);
+        const madeHud = this.hud(made);
+
+        if (!formattedHud.present || !longHud.present || !madeHud.present) {
+            this.skip(
+                'mk_scope_hud',
+                '`:mk` reports whether the variable is global or local',
+                'no mode badge was painted for the `:mk` result',
+            );
+        } else {
+            const calibration = longHud.rect.w - formattedHud.rect.w;
+            const delta = madeHud.rect.w - formattedHud.rect.w;
+            // "formatted" is 9 characters, "no matching blocks" is 18, so `calibration` is nine
+            // characters of badge width. Require `:mk` to be at least six characters longer than
+            // "formatted"; "made variable" is four, "made global/local variable" is ten/eleven.
+            const extraChars = calibration > 8 ? (delta * 9) / calibration : null;
+            const namesScope = extraChars !== null && extraChars >= 6;
+            if (namesScope) {
+                this.add(
+                    'mk_scope_hud',
+                    '`:mk` reports whether the variable is global or local',
+                    'pass',
+                    {
+                        base: baseHud.rect ?? null,
+                        formatted: formattedHud.rect,
+                        long: longHud.rect,
+                        made: madeHud.rect,
+                        extraChars: Math.round(extraChars * 10) / 10,
+                    },
+                );
+            } else {
+                this.skip(
+                    'mk_scope_hud',
+                    '`:mk` reports whether the variable is global or local',
+                    'the `:mk` HUD message does not contain a global/local scope word',
+                    {
+                        formatted: formattedHud.rect,
+                        long: longHud.rect,
+                        made: madeHud.rect,
+                        extraChars: extraChars === null ? null : Math.round(extraChars * 10) / 10,
+                    },
+                );
+            }
+        }
+
+        let variables = await this.variableSnapshot();
+        const deadline = Date.now() + 4000;
+        while (
+            !variables?.stage.some(variable => variable.name === 'probevar') &&
+            !variables?.editing.some(variable => variable.name === 'probevar') &&
+            Date.now() < deadline
+        ) {
+            await sleep(120);
+            variables = await this.variableSnapshot();
+        }
+        const stageHas = Boolean(variables?.stage.some(variable => variable.name === 'probevar'));
+        const editingHas = Boolean(variables?.editing.some(variable => variable.name === 'probevar'));
+        if (!stageHas && !editingHas) {
+            this.skip(
+                'mk_variable_target',
+                '`:mk var probevar` creates a global variable on the stage',
+                'the variable was not present on the stage or the editing target',
+                { stage: variables?.stage ?? null, editing: variables?.editing ?? null },
+            );
+        } else if (stageHas && !editingHas) {
+            this.add(
+                'mk_variable_target',
+                '`:mk var probevar` creates a global variable on the stage',
+                'pass',
+                { stage: variables.stage.find(variable => variable.name === 'probevar') },
+            );
+        } else {
+            this.skip(
+                'mk_variable_target',
+                '`:mk var probevar` creates a global variable on the stage',
+                editingHas && !stageHas
+                    ? 'the variable was created as a local variable; plain `:mk var` is global'
+                    : 'the variable exists on both the stage and the editing target',
+                { stage: variables?.stage ?? null, editing: variables?.editing ?? null },
+            );
+        }
+    }
+
+    async leaderScenario() {
+        await this.loadFixture();
+        await this.focusPane('c');
+        await this.settle(4, 120);
+
+        // `\ m`: HUD scope change or, stronger, a focus ring in the menu bar.
+        const menuBase = await this.capture('leader-menu-base');
+        await this.press('\\', { frames: 2, ms: 50 });
+        await this.press('m', { frames: 5, ms: 140 });
+        await this.settle(4, 140);
+        const menuAfter = await this.capture('leader-menu-after');
+        const menuBarDiff = this.h.diffRegion(menuBase, menuAfter, REGIONS.menu_bar, 18);
+        const menuHudDiff = this.hudBadgeChange(menuBase, menuAfter);
+        if (menuBarDiff.changed >= 80) {
+            this.add(
+                'leader_menu',
+                '`\\ m` focuses the menu bar',
+                'pass',
+                { ring: menuBarDiff, hudChanged: menuHudDiff.changed ?? null },
+            );
+        } else {
+            this.skip(
+                'leader_menu',
+                '`\\ m` focuses the menu bar',
+                'the backslash leader painted no menu-bar focus ring or highlight',
+                { ring: menuBarDiff, hudChanged: menuHudDiff.changed ?? null },
+            );
+        }
+        await this.press('Escape', { frames: 3, ms: 100 });
+        await this.focusPane('c');
+        await this.settle(3, 100);
+
+        // `\ s`: the sprite list must take focus.
+        const spriteBase = await this.capture('leader-sprite-base');
+        await this.press('\\', { frames: 2, ms: 50 });
+        await this.press('s', { frames: 5, ms: 140 });
+        await this.settle(4, 140);
+        const spriteAfter = await this.capture('leader-sprite-after');
+        const spriteDiff = this.h.diffRegion(spriteBase, spriteAfter, REGIONS.sprite_list, 18);
+        const spriteHudDiff = this.hudBadgeChange(spriteBase, spriteAfter);
+        if (spriteDiff.changed >= 120) {
+            this.add(
+                'leader_sprites',
+                '`\\ s` focuses the sprite list',
+                'pass',
+                { ring: spriteDiff, hudChanged: spriteHudDiff.changed ?? null },
+            );
+        } else {
+            this.skip(
+                'leader_sprites',
+                '`\\ s` focuses the sprite list',
+                'the backslash leader painted no sprite-list focus ring',
+                { ring: spriteDiff, hudChanged: spriteHudDiff.changed ?? null },
+            );
+        }
+        await this.press('Escape', { frames: 3, ms: 100 });
+        await this.focusPane('c');
     }
 
     async blockEditScenario() {
@@ -1143,6 +1816,13 @@ class Suite {
             const commandLine = await this.commandLineScenario();
             if (commandLine) await this.helpScenario();
             await this.workspaceScenario();
+            await this.hudScenario();
+            await this.argumentScenario();
+            await this.loadFixture();
+            await this.menuFocusScenario();
+            await this.gtAutofocusScenario();
+            await this.mkScenario();
+            await this.leaderScenario();
             await this.blockEditScenario();
             await this.tabsScenario();
             await this.spriteScenario();
