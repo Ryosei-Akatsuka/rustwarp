@@ -109,7 +109,10 @@ jobs:
     name: Web (wasm build, every fixture)
     needs: [fixtures]
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    # Build (~25 min) + sweep. The sweep is ~7 min replaying the baseline and 12 min in the
+    # pathological all-timeout case (measured with MALICIOUS_ADVISORY_BUDGET_MS=30000); run
+    # 46207552417 took 74 min only because teardown of two wedged pages was unbounded.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
@@ -152,7 +155,10 @@ jobs:
           MALICIOUS_FIXTURES_DIR: ${{ github.workspace }}/tools/e2e/malicious/out/fixtures
           MALICIOUS_OUT: ${{ github.workspace }}/tools/e2e/malicious/out
           MALICIOUS_GPU_ARGS: ${{ env.E2E_GPU_ARGS }}
+          # Navigation timeout only; the per-load budget is MALICIOUS_ADVISORY_BUDGET_MS (30 s)
+          # while the terminal gate is advisory, so the whole sweep stays inside the job timeout.
           MALICIOUS_TIMEOUT_MS: "60000"
+          MALICIOUS_ADVISORY_BUDGET_MS: "30000"
           PLAYWRIGHT_MODULE: ${{ github.workspace }}/tools/e2e/node_modules/playwright
         run: node tools/e2e/malicious/web.mjs
       - name: Publish the measured table
@@ -161,6 +167,17 @@ jobs:
           if [ -f tools/e2e/malicious/out/malicious-web.md ]; then
             cat tools/e2e/malicious/out/malicious-web.md >> "$GITHUB_STEP_SUMMARY"
           fi
+          # Annotate advisory misses so a crash/timeout is visible in the run UI itself, not only
+          # in the artifact, while the loader limits are still landing.
+          node -e '
+            const fs = require("node:fs");
+            const file = "tools/e2e/malicious/out/malicious-web.json";
+            if (!fs.existsSync(file)) process.exit(0);
+            const r = JSON.parse(fs.readFileSync(file, "utf8"));
+            const missed = (r.checks || []).filter(c => c.soft && !c.passed);
+            for (const c of missed) console.log(`::warning title=Advisory::${c.name} — ${c.detail}`);
+            console.log(`Advisory misses: ${missed.length}; hard failures: ${r.failed}.`);
+          '
       - name: Upload the web report
         if: always()
         uses: actions/upload-artifact@v4
@@ -178,6 +195,7 @@ jobs:
     # eframe is built without winit's x11/wayland features, so the native app only compiles on
     # macOS (see ci.yml's `native` job).
     runs-on: macos-latest
+    # The V8 release build dominates; the fixture sweep itself was ~5 min in run 46207552417.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -211,6 +229,9 @@ jobs:
           MALICIOUS_NATIVE_BIN: ${{ github.workspace }}/target/release/rustwarp
           MALICIOUS_FIXTURES_DIR: ${{ github.workspace }}/tools/e2e/malicious/out/fixtures
           MALICIOUS_OUT: ${{ github.workspace }}/tools/e2e/malicious/out
+          # Advisory mode: a fixture that hangs is reported as a timeout, not allowed to run the
+          # full two minutes per load path.
+          MALICIOUS_ADVISORY_BUDGET_MS: "30000"
           RUST_BACKTRACE: "1"
         run: node tools/e2e/malicious/native.mjs
       - name: Publish the measured table
@@ -219,6 +240,15 @@ jobs:
           if [ -f tools/e2e/malicious/out/malicious-native.md ]; then
             cat tools/e2e/malicious/out/malicious-native.md >> "$GITHUB_STEP_SUMMARY"
           fi
+          node -e '
+            const fs = require("node:fs");
+            const file = "tools/e2e/malicious/out/malicious-native.json";
+            if (!fs.existsSync(file)) process.exit(0);
+            const r = JSON.parse(fs.readFileSync(file, "utf8"));
+            const missed = (r.checks || []).filter(c => c.soft && !c.passed);
+            for (const c of missed) console.log(`::warning title=Advisory::${c.name} — ${c.detail}`);
+            console.log(`Advisory misses: ${missed.length}; hard failures: ${r.failed}.`);
+          '
       - name: Upload the native report
         if: always()
         uses: actions/upload-artifact@v4

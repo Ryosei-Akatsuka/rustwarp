@@ -71,6 +71,11 @@ node tools/e2e/malicious/native.mjs
 | `MALICIOUS_OUT` | `out/` | Where the JSON/Markdown report is written |
 | `MALICIOUS_TERMINAL_MS` | `120000` | Per-fixture terminal-state budget |
 | `MALICIOUS_ENFORCE_TERMINAL` | unset | `1` makes the terminal deadline a hard failure (the default records it as advisory) |
+| `MALICIOUS_ENFORCE_PANIC` | unset | web only: `1` fails on a crash overlay / wasm panic in a live tab |
+| `MALICIOUS_ENFORCE_CRASH` | unset | native only: `1` fails when the process dies from a signal |
+| `MALICIOUS_ADVISORY_BUDGET_MS` | `30000` | Per-load budget while the terminal gate is advisory (the sweep was 37 s healthy / 12 min in the pathological all-timeout case) |
+| `MALICIOUS_TEARDOWN_EVAL_MS` | `3000` | Deadline for reading the final page state |
+| `MALICIOUS_TEARDOWN_CLOSE_MS` | `10000` | Deadline for closing a context / browser |
 | `MALICIOUS_TIMEOUT_MS` | `60000` | Per-navigation Playwright timeout |
 | `MALICIOUS_URL_MAX_BYTES` | `67108864` | Above this, only the `file` path runs (the URL path would re-download) |
 | `MALICIOUS_NATIVE_BIN` | `target/release/rustwarp` | Desktop binary for the native runner |
