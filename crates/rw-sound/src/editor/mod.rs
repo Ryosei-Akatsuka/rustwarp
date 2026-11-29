@@ -4,6 +4,8 @@
 //! 右側のサウンド一覧（asset panel）は rw-gui の担当。このクレートは詳細ペインだけを描く。
 
 mod icons;
+#[path = "../vim.rs"]
+pub mod vim;
 
 use std::collections::VecDeque;
 
@@ -503,10 +505,21 @@ pub struct Editor {
     folders_enabled: bool,
     hide_labels: bool,
     name_input_id: Id,
+    /// Vim adapter state (cursor, visual anchor, viewport, loop, repeat).
+    vim: vim::SoundVim,
+    /// True while Vim owns the sound scope this frame. Keeps all Vim-only pixels and
+    /// coordinate mapping out of the default editor.
+    vim_active: bool,
+    /// Rects of the last drawn editor, used by [`Editor::vim_focus`] to register nodes.
+    vim_layout: Option<Layout>,
+    /// Cached waveform for the zoomed viewport.
+    vim_waveform: Option<vim::ZoomWaveform>,
     #[cfg(target_arch = "wasm32")]
     test_load_sound: bool,
     test_hover: Option<Effect>,
     last_waveform_uri: Option<String>,
+    /// Texture URI of the zoomed waveform (Vim only).
+    last_zoom_uri: Option<String>,
 }
 
 impl Default for Editor {
@@ -537,10 +550,15 @@ impl Default for Editor {
             folders_enabled: false,
             hide_labels: false,
             name_input_id: Id::unique("rw_sound_name_input"),
+            vim: vim::SoundVim::default(),
+            vim_active: false,
+            vim_layout: None,
+            vim_waveform: None,
             #[cfg(target_arch = "wasm32")]
             test_load_sound: false,
             test_hover: None,
             last_waveform_uri: None,
+            last_zoom_uri: None,
         }
     }
 }
@@ -778,19 +796,27 @@ impl Editor {
     ) {
         let editor_rect = ui.available_rect_before_wrap();
 
-        if self.player.is_playing() {
-            self.playhead = self.player.poll();
-            if self.player.is_playing() {
-                ui.ctx().request_repaint();
-            }
+        self.vim_active = rw_vim::with_state(ui.ctx(), |vim| {
+            vim.enabled && vim.scope == rw_vim::Scope::Sound
+        });
+        self.vim_layout = None;
+        if !self.vim_active {
+            // Vim off: the waveform always shows the whole sound, exactly like TurboWarp.
+            self.vim.reset_view();
+            self.vim.loop_range = None;
+            self.vim.paused_at = None;
         }
 
+        self.vim_update_playback(ui.ctx());
+
         let Some(sound) = self.resolve_sound(state) else {
+            self.vim_active = false;
             self.last_key = None;
             self.reset_for_sound_change(false);
             return;
         };
         if !state.audio_supported {
+            self.vim_active = false;
             let inner = editor_rect.shrink(EDITOR_PADDING);
             if inner.width() > 0.0 && inner.height() > 0.0 {
                 let message = rw_i18n::t(
@@ -865,6 +891,7 @@ impl Editor {
             .as_ref()
             .is_some_and(|l| l.target == key.0 && l.index == key.1);
         if !loaded_matches {
+            self.vim_layout = None;
             if !sound.demo && self.requested.as_ref() != Some(&key) {
                 send_json(rt, "getSoundBuffer", &serde_json::json!([key.1, key.0]));
                 self.requested = Some(key.clone());
@@ -934,8 +961,12 @@ impl Editor {
             rw_i18n::is_rtl(),
         );
         if layout.content.width() < 100.0 || layout.content.height() < 100.0 {
+            self.vim_layout = None;
             return;
         }
+        self.vim_refresh_status(ui.ctx());
+        // `vim_focus` needs the rectangles of the frame we are drawing right now.
+        self.vim_layout = self.vim_active.then(|| layout.clone());
 
         let alerts = self.alert_rects(&layout);
         self.handle_pointer(ui, &layout, &alerts);
@@ -1114,6 +1145,9 @@ impl Editor {
         self.trim_end = None;
         self.undo_stack.clear();
         self.redo_stack.clear();
+        self.vim.reset_for_sound_change();
+        self.vim_waveform = None;
+        self.vim_layout = None;
         if !keep_loaded {
             self.loaded = None;
             self.asset_id = None;
@@ -1167,6 +1201,7 @@ impl Editor {
             // 編集結果はモノラルで書き戻すので、ステレオ警告は消える。
             loaded.channels = 1;
         }
+        self.vim_waveform = None;
         self.player.stop();
         self.playhead = None;
 
@@ -1198,11 +1233,15 @@ impl Editor {
         };
         self.player.play(&loaded.buffer, start, end);
         self.playhead = self.player.is_playing().then_some(start);
+        self.vim.paused_at = None;
+        self.vim.loop_range = (self.vim_active && self.vim.loop_enabled).then_some((start, end));
     }
 
     fn stop(&mut self) {
         self.player.stop();
         self.playhead = None;
+        self.vim.loop_range = None;
+        self.vim.paused_at = None;
     }
 
     fn apply_action(&mut self, action: Action, rt: &mut dyn Runtime) {
@@ -1528,8 +1567,10 @@ impl Editor {
                 };
             } else if inner.contains(pos) {
                 self.stop();
-                let initial =
-                    (f64::from(pos.x - inner.left()) / f64::from(inner.width())).clamp(0.0, 1.0);
+                let initial = self.x_to_time(inner, pos.x);
+                if self.vim_active {
+                    self.vim.cursor = self.vim_index(initial);
+                }
                 self.trim_start = Some(initial);
                 self.trim_end = Some(initial);
                 self.drag = Drag::NewSelection {
@@ -1548,14 +1589,21 @@ impl Editor {
 
         if down && let Some(pos) = pointer {
             let width = f64::from(inner.width().max(1.0));
+            let span = {
+                let (start, end) = self.wave_view();
+                end - start
+            };
             match self.drag {
                 Drag::NewSelection {
                     initial, press_x, ..
                 } => {
-                    let delta = f64::from(pos.x - press_x) / width;
+                    let delta = f64::from(pos.x - press_x) / width * span;
                     let (start, end) = drag_new_selection(initial, delta);
                     self.trim_start = Some(start);
                     self.trim_end = Some(end);
+                    if self.vim_active {
+                        self.vim.cursor = self.vim_index(end);
+                    }
                 }
                 Drag::Handle {
                     side,
@@ -1563,13 +1611,19 @@ impl Editor {
                     initial_end,
                     press_x,
                 } => {
-                    let delta = f64::from(pos.x - press_x) / width;
+                    let delta = f64::from(pos.x - press_x) / width * span;
                     let (start, end) = match side {
                         Side::Start => drag_start_handle(initial_start, initial_end, delta),
                         Side::End => drag_end_handle(initial_start, initial_end, delta),
                     };
                     self.trim_start = Some(start);
                     self.trim_end = Some(end);
+                    if self.vim_active {
+                        self.vim.cursor = self.vim_index(match side {
+                            Side::Start => start,
+                            Side::End => end,
+                        });
+                    }
                 }
                 Drag::None => {}
             }
@@ -1602,8 +1656,8 @@ impl Editor {
         let (Some(start), Some(end)) = (self.trim_start, self.trim_end) else {
             return None;
         };
-        let x0 = inner.left() + (start * f64::from(inner.width())) as f32;
-        let x1 = inner.left() + (end * f64::from(inner.width())) as f32;
+        let x0 = self.time_to_x(inner, start);
+        let x1 = self.time_to_x(inner, end);
         let top = inner.top() + TOP_HANDLE_OFFSET_Y;
         let bottom = inner.bottom() + BOTTOM_HANDLE_OFFSET_Y;
         let left_line = Rect::from_min_max(
@@ -1980,20 +2034,43 @@ impl Editor {
             Stroke::new(1.0, wave_border),
             StrokeKind::Inside,
         );
-        if let Some(loaded) = self.loaded.as_ref() {
-            let painted_uri = loaded.waveform.paint(ui, layout.wave_inner);
+        let view = self.wave_view();
+        let zoomed = self.vim_active && (view.1 - view.0) < 0.999_999;
+        let painted_uri = if zoomed {
+            self.vim_zoomed_waveform(view)
+                .and_then(|waveform| waveform.paint(ui, layout.wave_inner))
+        } else {
+            self.loaded
+                .as_ref()
+                .and_then(|loaded| loaded.waveform.paint(ui, layout.wave_inner))
+        };
+        if zoomed {
+            if painted_uri.as_deref() != self.last_zoom_uri.as_deref() {
+                if let Some(previous) = self.last_zoom_uri.take() {
+                    ui.ctx().forget_image(&previous);
+                }
+                self.last_zoom_uri = painted_uri;
+            }
+        } else {
             if painted_uri.as_deref() != self.last_waveform_uri.as_deref() {
                 if let Some(previous) = self.last_waveform_uri.take() {
                     ui.ctx().forget_image(&previous);
                 }
                 self.last_waveform_uri = painted_uri;
             }
+            if let Some(previous) = self.last_zoom_uri.take() {
+                ui.ctx().forget_image(&previous);
+            }
         }
 
         if let (Some(start), Some(end)) = (self.trim_start, self.trim_end) {
             let inner = layout.wave_inner;
-            let x0 = inner.left() + (start * f64::from(inner.width())) as f32;
-            let x1 = inner.left() + (end * f64::from(inner.width())) as f32;
+            let x0 = self.time_to_x(inner, start);
+            let x1 = self.time_to_x(inner, end);
+            let (cx0, cx1) = (
+                x0.clamp(inner.left(), inner.right()),
+                x1.clamp(inner.left(), inner.right()),
+            );
             let selection = Color32::from_rgba_unmultiplied(
                 theme.looks_secondary.r(),
                 theme.looks_secondary.g(),
@@ -2001,85 +2078,93 @@ impl Editor {
                 SELECTION_ALPHA,
             );
             painter.rect_filled(
-                Rect::from_min_max(Pos2::new(x0, inner.top()), Pos2::new(x1, inner.bottom())),
+                Rect::from_min_max(Pos2::new(cx0, inner.top()), Pos2::new(cx1, inner.bottom())),
                 0.0,
                 selection,
             );
             // scratch-gui components/audio-trimmer/audio-trimmer.css:61,67 (.trim-line width: 0; border: 1px solid $looks-secondary -> 2px total)
-            painter.rect_filled(
-                Rect::from_min_max(
-                    Pos2::new(x0 - 1.0, inner.top()),
-                    Pos2::new(x0 + 1.0, inner.bottom()),
-                ),
-                0.0,
-                theme.looks_secondary,
-            );
-            painter.rect_filled(
-                Rect::from_min_max(
-                    Pos2::new(x1 - 1.0, inner.top()),
-                    Pos2::new(x1 + 1.0, inner.bottom()),
-                ),
-                0.0,
-                theme.looks_secondary,
-            );
+            let in_view = |t: f64| t >= view.0 - 1e-9 && t <= view.1 + 1e-9;
+            for x in [x0, x1] {
+                let t = if x == x0 { start } else { end };
+                if !in_view(t) {
+                    continue;
+                }
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(x - 1.0, inner.top()),
+                        Pos2::new(x + 1.0, inner.bottom()),
+                    ),
+                    0.0,
+                    theme.looks_secondary,
+                );
+            }
 
             // SelectionHandle: 上は scaleY(-1)、右側は親の scaleX(-1) も受ける。
             let top_y = inner.top() + TOP_HANDLE_OFFSET_Y;
             let bottom_y = inner.bottom() + BOTTOM_HANDLE_OFFSET_Y;
             let accent = theme.looks_secondary;
-            self.icons.paint(
-                ui,
-                Icon::Handle,
-                Rect::from_min_size(
-                    Pos2::new(x0 + LEFT_HANDLE_OFFSET_X, top_y),
-                    Vec2::splat(HANDLE_SIZE),
-                ),
-                accent,
-                1.0,
-                false,
-                true,
-            );
-            self.icons.paint(
-                ui,
-                Icon::Handle,
-                Rect::from_min_size(
-                    Pos2::new(x0 + LEFT_HANDLE_OFFSET_X, bottom_y),
-                    Vec2::splat(HANDLE_SIZE),
-                ),
-                accent,
-                1.0,
-                false,
-                false,
-            );
-            self.icons.paint(
-                ui,
-                Icon::Handle,
-                Rect::from_min_size(
-                    Pos2::new(x1 + RIGHT_HANDLE_OFFSET_X, top_y),
-                    Vec2::splat(HANDLE_SIZE),
-                ),
-                accent,
-                1.0,
-                true,
-                true,
-            );
-            self.icons.paint(
-                ui,
-                Icon::Handle,
-                Rect::from_min_size(
-                    Pos2::new(x1 + RIGHT_HANDLE_OFFSET_X, bottom_y),
-                    Vec2::splat(HANDLE_SIZE),
-                ),
-                accent,
-                1.0,
-                true,
-                false,
-            );
+            let left_visible = in_view(start);
+            let right_visible = in_view(end);
+            if left_visible {
+                self.icons.paint(
+                    ui,
+                    Icon::Handle,
+                    Rect::from_min_size(
+                        Pos2::new(x0 + LEFT_HANDLE_OFFSET_X, top_y),
+                        Vec2::splat(HANDLE_SIZE),
+                    ),
+                    accent,
+                    1.0,
+                    false,
+                    true,
+                );
+                self.icons.paint(
+                    ui,
+                    Icon::Handle,
+                    Rect::from_min_size(
+                        Pos2::new(x0 + LEFT_HANDLE_OFFSET_X, bottom_y),
+                        Vec2::splat(HANDLE_SIZE),
+                    ),
+                    accent,
+                    1.0,
+                    false,
+                    false,
+                );
+            }
+            if right_visible {
+                self.icons.paint(
+                    ui,
+                    Icon::Handle,
+                    Rect::from_min_size(
+                        Pos2::new(x1 + RIGHT_HANDLE_OFFSET_X, top_y),
+                        Vec2::splat(HANDLE_SIZE),
+                    ),
+                    accent,
+                    1.0,
+                    true,
+                    true,
+                );
+                self.icons.paint(
+                    ui,
+                    Icon::Handle,
+                    Rect::from_min_size(
+                        Pos2::new(x1 + RIGHT_HANDLE_OFFSET_X, bottom_y),
+                        Vec2::splat(HANDLE_SIZE),
+                    ),
+                    accent,
+                    1.0,
+                    true,
+                    false,
+                );
+            }
         }
 
-        if let Some(playhead) = self.playhead {
+        if let Some(playhead) = self.playhead
+            && playhead >= view.0 - 1e-9
+            && playhead <= view.1 + 1e-9
+        {
             let inner = layout.wave_inner;
-            let x = inner.left() + (playhead.clamp(0.0, 1.0) * f64::from(inner.width())) as f32;
+            let x = self.time_to_x(inner, playhead.clamp(0.0, 1.0));
             // scratch-gui components/audio-trimmer/audio-trimmer.css:86 (border-left: 1px solid $looks-secondary)
             painter.rect_filled(
                 Rect::from_min_max(
@@ -2089,6 +2174,35 @@ impl Editor {
                 0.0,
                 theme.looks_secondary,
             );
+        }
+
+        if self.vim_active
+            && let Some(loaded) = self.loaded.as_ref()
+            && !loaded.buffer.samples.is_empty()
+        {
+            let inner = layout.wave_inner;
+            let cursor = self.vim_cursor_norm(loaded.buffer.samples.len());
+            if cursor >= view.0 - 1e-9 && cursor <= view.1 + 1e-9 {
+                let x = self.time_to_x(inner, cursor).round();
+                // A hairline cursor plus a grip triangle, readable on both themes.
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(x - 0.5, inner.top()),
+                        Pos2::new(x + 0.5, inner.bottom()),
+                    ),
+                    0.0,
+                    theme.text_primary,
+                );
+                painter.add(egui::Shape::convex_polygon(
+                    vec![
+                        Pos2::new(x - 4.0, inner.top()),
+                        Pos2::new(x + 4.0, inner.top()),
+                        Pos2::new(x, inner.top() + 6.0),
+                    ],
+                    theme.text_primary,
+                    Stroke::NONE,
+                ));
+            }
         }
     }
 }
