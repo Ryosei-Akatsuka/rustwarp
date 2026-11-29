@@ -118,7 +118,8 @@ copied from it.
 - Macros: recorded key sequences, counts, recursive guard.
 - Marks, jump list (`Ctrl+o/i`), change list (`g;`/`g,`).
 - Command line: history, completion, ranges, `:help`, `:set`, `:normal`, `:s`, `:g`, `:w`, `:q`,
-  `:run`, `:stop`, `:pause`, `:resume`, `:broadcast`, `:mk`, `:rename`, `:define`, `:format`.
+  `:run`, `:stop`, `:pause`, `:resume`, `:broadcast`, `:mk`, `:rename`, `:define`, `:format`,
+  `:sprites`, `:menu`, `:tabs`, `:paint`, `:sound`, `:settings`, `:restore`.
 
 ### Block navigation
 
