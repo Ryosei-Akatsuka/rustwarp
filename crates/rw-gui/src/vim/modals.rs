@@ -52,11 +52,11 @@ pub(crate) fn close_top(ctx: &Context, app: &mut AppState, rt: &mut dyn Runtime)
             return;
         }
         ModalKind::SecurityManager => {
-            crate::modals::deny_security_prompt(app, rt);
+            crate::modals::deny_security_prompt(app, rt, ctx.input(|i| i.time));
             return;
         }
         ModalKind::UnknownPlatform => {
-            crate::modals::acknowledge_unknown_platform(app, rt);
+            crate::modals::acknowledge_unknown_platform(app, rt, ctx.input(|i| i.time));
             return;
         }
         ModalKind::Connection => {
@@ -67,6 +67,14 @@ pub(crate) fn close_top(ctx: &Context, app: &mut AppState, rt: &mut dyn Runtime)
                     args_json: serde_json::json!([ext_id]).to_string(),
                 });
             }
+        }
+        ModalKind::Fonts
+            if app.modals.fonts.screen != rw_core::modals::FontsModalScreen::Main =>
+        {
+            // The frame's Escape goes Back to the font list before closing the modal.
+            app.modals.fonts.screen = rw_core::modals::FontsModalScreen::Main;
+            ctx.request_repaint();
+            return;
         }
         _ => {}
     }
@@ -104,7 +112,8 @@ pub(crate) fn default_focus(ctx: &Context, vim: &mut VimState) {
                 && node.id.scope() == Scope::Modal
                 && !matches!(
                     &node.id,
-                    rw_vim::FocusId::Item { key, .. } if key.starts_with("close:")
+                    rw_vim::FocusId::Item { key, .. }
+                        if key.starts_with("close:") || key.starts_with("alert:")
                 )
         })
         .map(|node| node.id.clone());

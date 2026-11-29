@@ -83,13 +83,13 @@ pub(crate) fn cancel_sound_recorder(ctx: &egui::Context, app: &mut AppState, rt:
 }
 
 /// Security manager Escape cleanup (answers "deny" so the project is not left waiting).
-pub(crate) fn deny_security_prompt(app: &mut AppState, rt: &mut dyn Runtime) {
-    security_manager::deny(app, rt);
+pub(crate) fn deny_security_prompt(app: &mut AppState, rt: &mut dyn Runtime, now: f64) {
+    security_manager::deny(app, rt, now);
 }
 
 /// Unknown platform Escape cleanup (answers like the Continue button).
-pub(crate) fn acknowledge_unknown_platform(app: &mut AppState, rt: &mut dyn Runtime) {
-    unknown_platform::acknowledge(app, rt);
+pub(crate) fn acknowledge_unknown_platform(app: &mut AppState, rt: &mut dyn Runtime, now: f64) {
+    unknown_platform::acknowledge(app, rt, now);
 }
 
 /// モーダルを開く（他クレート向けの入口）。

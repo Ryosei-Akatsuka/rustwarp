@@ -31,11 +31,18 @@ fn platform_to_string(name: Option<&str>, url: Option<&str>) -> String {
     }
 }
 
-/// Acknowledge the prompt (Vim `Esc`/`Enter`), matching the Continue button.
-pub(crate) fn acknowledge(state: &mut AppState, rt: &mut dyn Runtime) {
-    let Some(prompt_id) = state.modals.unknown_platform.as_ref().map(|s| s.id) else {
+/// Acknowledge the prompt (Vim `Esc`/`Enter`), matching the Continue button. Ignored until the
+/// same one-second delay the mouse path enforces has elapsed.
+pub(crate) fn acknowledge(state: &mut AppState, rt: &mut dyn Runtime, now: f64) {
+    let Some(prompt) = state.modals.unknown_platform.as_ref() else {
         return;
     };
+    let prompt_id = prompt.id;
+    if let Some(opened_at) = prompt.opened_at
+        && (now - opened_at).max(0.0) < BUTTON_DELAY_SECS
+    {
+        return;
+    }
     rt.send(Command::Raw {
         method: "tw.unknownPlatformResponse".into(),
         args_json: format!("[{prompt_id}]"),

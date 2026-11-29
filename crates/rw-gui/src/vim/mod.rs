@@ -1542,6 +1542,30 @@ mod tests {
     }
 
     #[test]
+    fn modal_default_focus_skips_alert_buttons() {
+        let ctx = enabled_ctx();
+        let mut app = AppState::default();
+        app.modals
+            .alert(rw_core::Alert::warn("Could not save the project."));
+        app.modals.open(ModalKind::Settings);
+        let mut rt = rw_bridge::NullRuntime::default();
+        let theme = Theme::default();
+        draw_modals(&ctx, &mut app, &mut rt, &theme);
+
+        let state = rw_vim::take_state(&ctx);
+        let active = state.focus.active().expect("settings modal takes focus");
+        let key = match &active.id {
+            FocusId::Item { key, .. } => key.clone(),
+            FocusId::Scope(_) => String::new(),
+        };
+        assert!(
+            !key.starts_with("alert:"),
+            "default focus must not land on an alert button, got {key}"
+        );
+        rw_vim::set_state(&ctx, state);
+    }
+
+    #[test]
     fn vim_off_registers_no_focus_nodes() {
         let ctx = Context::default();
         Theme::default().install(&ctx);

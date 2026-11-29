@@ -60,11 +60,18 @@ fn is_definitely_executable(name: &str) -> bool {
     DEFINITELY_EXECUTABLE.contains(&lower.as_str())
 }
 
-/// Deny the pending security prompt (Vim `Esc`), matching the modal's Deny button.
-pub(crate) fn deny(state: &mut AppState, rt: &mut dyn Runtime) {
-    let Some(prompt_id) = state.modals.security_manager.as_ref().map(|s| s.id) else {
+/// Deny the pending security prompt (Vim `Esc`), matching the modal's Deny button. Ignored until
+/// the same `BUTTON_DELAY` the mouse path enforces has elapsed.
+pub(crate) fn deny(state: &mut AppState, rt: &mut dyn Runtime, now: f64) {
+    let Some(prompt) = state.modals.security_manager.as_ref() else {
         return;
     };
+    let prompt_id = prompt.id;
+    if let Some(opened_at) = prompt.opened_at
+        && (now - opened_at).max(0.0) < BUTTON_DELAY_SECS
+    {
+        return;
+    }
     rt.send(Command::Raw {
         method: "tw.securityManagerResponse".into(),
         args_json: format!("[{prompt_id},false,false]"),
