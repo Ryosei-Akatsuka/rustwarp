@@ -1276,16 +1276,21 @@ async function main() {
     const browser = await helpers.launchChromium();
     let report;
     try {
+        const editorUrl = value => {
+            const url = new URL(value);
+            // `/` is the player/homepage route, which force-disables the editor chrome and Vim.
+            if (url.pathname === '/' || url.pathname === '/index.html') {
+                url.pathname = '/editor.html';
+            }
+            url.searchParams.set('vim', '1');
+            return url.toString();
+        };
         if (serve) {
             await withStaticSite(resolve(cli.build), async baseUrl => {
-                const url = new URL(baseUrl);
-                url.searchParams.set('vim', '1');
-                report = await runAgainst(browser, helpers, url.toString());
+                report = await runAgainst(browser, helpers, editorUrl(baseUrl));
             });
         } else {
-            const url = new URL(explicitUrl);
-            url.searchParams.set('vim', '1');
-            report = await runAgainst(browser, helpers, url.toString());
+            report = await runAgainst(browser, helpers, editorUrl(explicitUrl));
         }
     } finally {
         await browser.close().catch(() => {});
