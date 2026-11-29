@@ -256,10 +256,19 @@ impl FocusRegistry {
 
     /// Focus the first enabled node belonging to `scope`, falling back to its scope rectangle.
     pub fn focus_scope(&mut self, scope: Scope) -> bool {
+        // Prefer a real item in the pane; the scope rectangle is only a fallback (and is what
+        // `move_scope` uses for geometry).
         let target = self
             .input_nodes()
             .iter()
-            .find(|node| node.enabled && node.id.scope() == scope)
+            .find(|node| {
+                node.enabled && node.id.scope() == scope && !matches!(node.id, FocusId::Scope(_))
+            })
+            .or_else(|| {
+                self.input_nodes()
+                    .iter()
+                    .find(|node| node.enabled && node.id == FocusId::Scope(scope))
+            })
             .map(|node| node.id.clone());
         if let Some(id) = target {
             self.active = Some(id);
@@ -309,7 +318,14 @@ impl FocusRegistry {
             if primary <= 0.5 {
                 continue;
             }
-            let score = primary + secondary * 0.5;
+            // A full-width menu bar above the workspace must not win a "right" move: only
+            // consider panes that are mostly in the requested direction.
+            if primary <= secondary {
+                continue;
+            }
+            // Weight the perpendicular offset strongly so a pane directly to the side wins over
+            // a wide pane that is mostly above/below.
+            let score = primary + secondary * 4.0;
             if best
                 .as_ref()
                 .is_none_or(|(best_score, _)| score < *best_score)
