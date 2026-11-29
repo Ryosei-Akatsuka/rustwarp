@@ -1599,10 +1599,10 @@ mod tests {
                 .filter(|v| v.extrude[0] == AA_FILL_FRINGE)
                 .any(|v| v.extrude[1] == -2.0)
         );
-        // The stroke ring must stay in the stroke role on both sides: `extrude.x` is +-width.
+        // The stroke ring must stay in the stroke role on both sides (`extrude.x` is +-width), so
+        // the fill sentinels must stay clear of any stroke width the shader could see.
         assert!(verts.iter().any(|v| v.extrude[0] < -0.5 && v.extrude[0] > -50.0));
-        assert!(!verts.iter().any(|v| v.extrude[0] == -1.0));
-        assert!(!verts.iter().any(|v| v.extrude[0] == -2.0));
+        assert!(AA_FILL_INSET < -50.0 && AA_FILL_FRINGE < -150.0);
     }
 
     #[test]
