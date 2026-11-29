@@ -204,13 +204,13 @@ Ownership:
 
 | Milestone | Status |
 | --- | --- |
-| M0 core skeleton, settings, HUD, capture, pointer | in progress |
+| M0 core skeleton, settings, HUD, capture, pointer | implemented |
 | M1 Vim engine + block adapter | pending |
 | M2 chrome adapters | implemented (`feat/vim-gui`), app wiring pending |
 | M3 modals/library/settings/backpack | implemented (core surfaces), app wiring pending |
 | M4 costume editor | implemented (`feat/vim-paint`), app wiring pending |
 | M5 sound editor | implemented (`feat/vim-sound`), app wiring pending |
-| M6 stage/monitors/stage input isolation | pending |
+| M6 stage/monitors/stage input isolation | implemented (Web monitors pointer-only) |
 | M7 polish (which-key/help/marks/macros/audit) | pending |
 
 ## Parity ledger
