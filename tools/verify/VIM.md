@@ -119,19 +119,10 @@ pixel gates, not here.
 
 ## Known gaps
 
-- **`setVimCapture` host bridge.** At `675ce96` `rw-app` sends
-  `Command::Raw{method:"setVimCapture"}` but `web/host.js`'s `raw` dispatcher has no such entry, so
-  `window.__rustwarpVimCapture` never becomes true and the stage keeps forwarding keys. The suite
-  reports this as `vim_capture_bridge` (fail) and skips the leak check rather than hiding it.
-
-- **Scope entry for the sprite list / menu bar.** `docs/vim.md` defines spatial/order navigation
-  inside the focus graph but no documented Normal-mode binding that moves focus between scopes.
-  The suite therefore tabs up to 20–28 times looking for a focus ring. When a scope-entry binding
-  is defined, replace the traversal with the explicit key.
-- **`Ctrl+Alt+V` re-enable.** `rw_vim::begin_frame` only consumes the shortcut while Vim is enabled
-  (`crates/rw-vim/src/lib.rs:66-81`), so the shortcut can disable but not re-enable. The suite
-  reloads the page before testing the toggle and does not assert re-enable. `:set vim` (once the
-  command router lands) is the re-enable path.
+- **Scope entry.** `docs/vim.md` defines `Ctrl+w h/j/k/l` and `Ctrl+w w` for pane navigation. The
+  suite currently tabs until it finds the workspace / sprite-list / menu focus ring so it also
+  works before those bindings land; replace the traversal with the explicit keys once the app
+  router implements them.
 - **Numeric pixel thresholds** are tuned for the canonical 1280×720 / DPR 1 viewport used by
   `createConfiguredContext`. Font rasterization differences on CI are absorbed by the loose
   thresholds, but the suite is not intended for other viewports.
