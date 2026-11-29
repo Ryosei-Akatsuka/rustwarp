@@ -128,11 +128,13 @@ pub fn show(ctx: &egui::Context, state: &mut VimState, theme: &Theme) -> Option<
                         } else if ui.input(|input| input.key_pressed(Key::ArrowDown)) {
                             line.next_history();
                         }
-                        let enter = ui.input(|input| input.key_pressed(Key::Enter));
-                        if enter {
-                            event = Some(CommandEvent::Submit(line.text.clone()));
-                            open = false;
-                        }
+                    }
+                    // A single-line command field owns Enter. `has_focus` can be false while the
+                    // platform text agent is composing (IME), so submit from the frame input
+                    // instead of gating on the widget response.
+                    if ui.input(|input| input.key_pressed(Key::Enter)) {
+                        event = Some(CommandEvent::Submit(line.text.clone()));
+                        open = false;
                     }
 
                     if response.lost_focus() && ui.input(|input| input.key_pressed(Key::Escape)) {
