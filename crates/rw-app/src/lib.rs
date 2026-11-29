@@ -402,6 +402,17 @@ impl RustWarpApp {
         if !handled && gui_scope {
             handled |= rw_gui::vim::vim_input(ctx, &mut vim, state, self.rt.as_mut(), theme);
         }
+        if let Some(payload) = vim.command_payload.take() {
+            match payload.as_str() {
+                "gt" => {
+                    handled |= crate::vim::focus::cycle_tab(ctx, &mut vim, state, 1);
+                }
+                "gT" => {
+                    handled |= crate::vim::focus::cycle_tab(ctx, &mut vim, state, -1);
+                }
+                _ => {}
+            }
+        }
         rw_vim::set_state(ctx, vim);
         if handled {
             ctx.request_repaint();
