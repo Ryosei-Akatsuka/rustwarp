@@ -1563,7 +1563,11 @@ impl eframe::App for RustWarpApp {
             let mut vim = rw_vim::take_state(&ctx);
             if vim.enabled {
                 let default_scope = rw_vim::scope_for_tab(self.state.tab);
-                if vim.scope == rw_vim::Scope::Editor
+                if self.state.modals.any_modal_open() {
+                    vim.scope = rw_vim::Scope::Modal;
+                } else if vim.scope == rw_vim::Scope::Modal {
+                    vim.scope = default_scope;
+                } else if vim.scope == rw_vim::Scope::Editor
                     || (matches!(
                         vim.scope,
                         rw_vim::Scope::Workspace | rw_vim::Scope::Paint | rw_vim::Scope::Sound
