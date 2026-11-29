@@ -6,9 +6,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use egui::{
-    Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Rect,
-    Response, RichText, Sense, Shadow, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2,
-    vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Rect, Response, Sense,
+    Shadow, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 use rw_theme::{
     Mode, Theme,
@@ -152,10 +151,6 @@ impl<'a> Colors<'a> {
 
     fn border_color(&self) -> Color32 {
         self.theme.ui_black_transparent
-    }
-
-    fn text(&self, text: impl Into<String>, size: f32) -> RichText {
-        RichText::new(text).size(size).color(self.text)
     }
 }
 
@@ -318,35 +313,15 @@ impl SettingsPage {
             colors.border(),
             StrokeKind::Inside,
         );
-        // settings.css:101-110 (150px input + 15px left padding inside the 1px border)
+        // settings.css:101-110 (150px input, `padding: 10px 0 10px 15px`, 1px container border).
+        // `rw_theme::TextInput` paints through Canvas2D with the page's
+        // `"Helvetica Neue", Helvetica, Arial, sans-serif` stack (settings.css:23), so the field
+        // matches the reference glyphs and the ja CJK fallback instead of egui's bundled face.
         let field = Rect::from_min_size(
-            pos2(search.left() + 1.0, search.top() + 1.0),
-            vec2(165.0, 36.0),
+            pos2(search.left() + 16.0, search.top() + 1.0),
+            vec2(150.0, 36.0),
         );
-        let response = ui.put(
-            field,
-            TextEdit::singleline(&mut self.search)
-                .id(search_id)
-                .frame(Frame::NONE)
-                .margin(Margin {
-                    left: 15,
-                    right: 0,
-                    top: 0,
-                    bottom: 0,
-                })
-                .font(FontId::proportional(14.0))
-                .text_color(colors.text)
-                .vertical_align(Align::Center),
-        );
-        if response.changed() {
-            platform.clear_search();
-        }
-        if response.lost_focus() {
-            self.autofocus_ring = false;
-            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                self.escape_consumed = true;
-            }
-        }
+        // The HTML placeholder sits under the caret, so paint it before the editable run.
         if self.search.is_empty() {
             text::paint_aligned(
                 ui.painter(),
@@ -356,6 +331,24 @@ impl SettingsPage {
                 TextStyle::gui(14.0),
                 colors.placeholder,
             );
+        }
+        let response = ui.add(
+            rw_theme::TextInput::unframed(
+                &mut self.search,
+                field,
+                TextStyle::gui(14.0),
+                colors.text,
+            )
+            .id(search_id),
+        );
+        if response.changed() {
+            platform.clear_search();
+        }
+        if response.lost_focus() {
+            self.autofocus_ring = false;
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.escape_consumed = true;
+            }
         }
         if !response.has_focus()
             && ui.input_mut(|input| {
@@ -509,9 +502,15 @@ impl SettingsPage {
                 .collect();
             matches.sort_by(|a, b| b.1.total_cmp(&a.1));
             if matches.is_empty() {
-                // settings.css:551-554 (`.no-results { text-align: center; font-style: italic; }`)
+                // settings.css:551-554 (`.no-results { text-align: center; font-style: italic; }`).
+                // `rw_theme::text` has no italic face for this stack, so only the centring and the
+                // page font apply; the reference's synthetic oblique is the only difference.
                 ui.with_layout(Layout::top_down(Align::Center), |ui| {
-                    ui.label(colors.text(self.locale.label("noResults"), 16.0).italics());
+                    ui.add(
+                        text::Label::new(self.locale.label("noResults"))
+                            .style(TextStyle::gui(16.0))
+                            .color(colors.text),
+                    );
                 });
             } else {
                 // `.addon { margin: 10px 0 }`; the first card's margin collapses to the section top.
@@ -685,9 +684,9 @@ impl SettingsPage {
                     pos2(header.right() - 10.0 - 16.0, cy - 9.0),
                     vec2(16.0, 18.0),
                 );
-                let reset_response = ui
-                    .interact(reset, ui.scope_id().with("reset"), Sense::click())
-                    .on_hover_text(self.locale.label("reset"));
+                let reset_response =
+                    ui.interact(reset, ui.scope_id().with("reset"), Sense::click());
+                css_tooltip(ui, &reset_response, self.locale.label("reset"), colors);
                 if reset_response.hovered() {
                     ui.painter()
                         .rect_filled(reset, 4, colors.theme.ui_black_transparent);
@@ -1117,9 +1116,9 @@ impl SettingsPage {
                 let id = ui
                     .id()
                     .with(("preset", addon.id.as_str(), preset.id.as_str()));
-                let pressed = css_button(ui, button, id, &label, colors)
-                    .on_hover_text(tip)
-                    .clicked();
+                let response = css_button(ui, button, id, &label, colors);
+                css_tooltip(ui, &response, &tip, colors);
+                let pressed = response.clicked();
                 if pressed {
                     let _ = store.apply_preset(&addon.id, &preset.id);
                     self.drafts.clear();
@@ -1366,28 +1365,32 @@ impl SettingsPage {
                     .drafts
                     .entry(id)
                     .or_insert_with(|| display_value(value).into_owned());
-                let frame = Frame::new()
-                    .fill(colors.input)
-                    .stroke(colors.border())
-                    .inner_margin(Margin {
-                        left: 12,
-                        right: 8,
-                        top: 0,
-                        bottom: 0,
-                    })
-                    .corner_radius(CornerRadius {
+                let input = Rect::from_min_size(pos2(x, cy - 17.5), vec2(75.0, 35.0));
+                ui.painter().rect(
+                    input,
+                    CornerRadius {
                         nw: 20,
                         sw: 20,
                         ..CornerRadius::ZERO
-                    });
-                let response = ui.put(
-                    Rect::from_min_size(pos2(x, cy - 17.5), vec2(75.0, 35.0)),
-                    TextEdit::singleline(draft)
-                        .id(id)
-                        .font(FontId::proportional(14.0))
-                        .text_color(colors.text)
-                        .frame(frame)
-                        .vertical_align(Align::Center),
+                    },
+                    colors.input,
+                    colors.border(),
+                    StrokeKind::Inside,
+                );
+                // `padding: 8px 12px` inside the 1px border; text via Canvas2D so it uses the
+                // page font stack (settings.css:23).
+                let text_rect = Rect::from_min_max(
+                    pos2(input.left() + 12.0, input.top() + 1.0),
+                    pos2(input.right() - 1.0, input.bottom() - 1.0),
+                );
+                let response = ui.add(
+                    rw_theme::TextInput::unframed(
+                        &mut *draft,
+                        text_rect,
+                        TextStyle::gui(14.0),
+                        colors.text,
+                    )
+                    .id(id),
                 );
                 let escape_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if response.lost_focus() {
@@ -1445,9 +1448,8 @@ impl SettingsPage {
         colors: &Colors<'_>,
         right_radius: u8,
     ) -> bool {
-        let response = ui
-            .interact(rect, id, Sense::click())
-            .on_hover_text(self.locale.label("reset"));
+        let response = ui.interact(rect, id, Sense::click());
+        css_tooltip(ui, &response, self.locale.label("reset"), colors);
         ui.painter().rect(
             rect,
             CornerRadius {
@@ -1617,7 +1619,19 @@ impl SettingsPage {
                                     .style(TextStyle::gui(16.0))
                                     .color(colors.text),
                             );
-                            ui.add(button_text(button, colors)).clicked() && !modal_open
+                            let button_rect = Rect::from_min_size(
+                                ui.cursor().min,
+                                vec2(width_of(ui, button, 14.0) + 26.0, 32.0),
+                            );
+                            ui.advance_cursor_after_rect(button_rect);
+                            let response = css_button(
+                                ui,
+                                button_rect,
+                                ui.id().with("reload-now"),
+                                button,
+                                colors,
+                            );
+                            response.clicked() && !modal_open
                         })
                         .inner
                     })
@@ -1645,10 +1659,20 @@ impl SettingsPage {
                 .frame(modal_frame)
                 .show(ui.ctx(), |ui| {
                     ui.set_min_width(300.0);
-                    ui.label(colors.text(error, 14.0));
+                    ui.add(
+                        text::Label::new(error)
+                            .style(TextStyle::gui(14.0))
+                            .wrap()
+                            .color(colors.text),
+                    );
                     ui.add_space(12.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add(button_text(&ok_label, colors)).clicked()
+                        let rect = Rect::from_min_size(
+                            ui.cursor().min,
+                            vec2(width_of(ui, &ok_label, 14.0) + 26.0, 32.0),
+                        );
+                        ui.advance_cursor_after_rect(rect);
+                        css_button(ui, rect, ui.id().with("error-ok"), &ok_label, colors).clicked()
                     })
                     .inner
                 });
@@ -1665,26 +1689,39 @@ impl SettingsPage {
                 ui.set_max_width(460.0);
                 match dialog {
                     Dialog::ResetAll => {
-                        ui.label(colors.text(self.locale.label("confirmResetAll"), 14.0));
+                        ui.add(
+                            text::Label::new(self.locale.label("confirmResetAll"))
+                                .style(TextStyle::gui(14.0))
+                                .wrap()
+                                .color(colors.text),
+                        );
                     }
                     Dialog::Danger(_) => {
-                        ui.label(colors.text(self.locale.label("enableDangerous"), 14.0));
+                        ui.add(
+                            text::Label::new(self.locale.label("enableDangerous"))
+                                .style(TextStyle::gui(14.0))
+                                .wrap()
+                                .color(colors.text),
+                        );
                     }
                     Dialog::Import | Dialog::Export => {
                         let export = matches!(dialog, Dialog::Export);
-                        ui.label(
-                            colors
-                                .text(
-                                    self.locale.label(if export { "export" } else { "import" }),
-                                    16.0,
-                                )
-                                .strong(),
+                        ui.add(
+                            text::Label::new(self.locale.label(if export {
+                                "export"
+                            } else {
+                                "import"
+                            }))
+                            .style(TextStyle::gui(16.0).bold())
+                            .color(colors.text),
                         );
                         ui.add_space(8.0);
+                        // The JSON body is monospace in both TurboWarp and the browser's textarea.
                         ui.add(
                             TextEdit::multiline(&mut self.json)
                                 .desired_rows(10)
                                 .desired_width(420.0)
+                                .font(FontId::monospace(13.0))
                                 .text_color(colors.text),
                         );
                     }
@@ -1699,22 +1736,50 @@ impl SettingsPage {
                         Dialog::Export => rw_i18n::t("tw.addons.copy", "Copy"),
                     };
                     let cancel_label = rw_i18n::t("gui.prompt.cancel", "Cancel");
-                    let accept = ui
-                        .add(
-                            Button::new(
-                                RichText::new(accept_label).size(14.0).color(Color32::WHITE),
-                            )
-                            .fill(colors.theme.looks_secondary)
-                            .stroke(Stroke::NONE)
-                            .corner_radius(4)
-                            .min_size(vec2(0.0, 32.0)),
+                    // `Layout::right_to_left` paints the first widget at the right edge, so the
+                    // accept button goes first to match TurboWarp's Cancel | OK order.
+                    let accept = {
+                        let rect = Rect::from_min_size(
+                            ui.cursor().min,
+                            vec2(width_of(ui, &accept_label, 14.0) + 26.0, 32.0),
+                        );
+                        ui.advance_cursor_after_rect(rect);
+                        let response =
+                            ui.interact(rect, ui.id().with("dialog-accept"), Sense::click());
+                        ui.painter().rect_filled(
+                            rect,
+                            4,
+                            if response.hovered() {
+                                colors.theme.looks_secondary_dark
+                            } else {
+                                colors.theme.looks_secondary
+                            },
+                        );
+                        text::paint_aligned(
+                            ui.painter(),
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            &accept_label,
+                            TextStyle::gui(14.0),
+                            Color32::WHITE,
+                        );
+                        response.clicked()
+                    };
+                    let cancel = {
+                        let rect = Rect::from_min_size(
+                            ui.cursor().min,
+                            vec2(width_of(ui, &cancel_label, 14.0) + 26.0, 32.0),
+                        );
+                        ui.advance_cursor_after_rect(rect);
+                        css_button(
+                            ui,
+                            rect,
+                            ui.id().with("dialog-cancel"),
+                            &cancel_label,
+                            colors,
                         )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked();
-                    let cancel = ui
-                        .add(button_text(&cancel_label, colors))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked();
+                        .clicked()
+                    };
                     (cancel, accept)
                 })
                 .inner
@@ -1765,15 +1830,6 @@ pub(crate) fn color_from_json(value: &Value) -> Option<Color32> {
         }
         _ => None,
     }
-}
-
-fn button_text<'a>(label: &str, colors: &Colors<'_>) -> Button<'a> {
-    // scratch-gui addons/settings/settings.css:70-90 (border 1px, radius 4px, height 32px, 14px)
-    Button::new(colors.text(label, 14.0))
-        .fill(colors.theme.ui_secondary)
-        .stroke(colors.border())
-        .corner_radius(4)
-        .min_size(vec2(0.0, 32.0))
 }
 
 /// Draw a `.button` and return its hover tooltip response.
@@ -1900,6 +1956,59 @@ fn notice(ui: &Ui, x: f32, y: f32, width: f32, message: &str) -> f32 {
         Color32::BLACK,
     );
     height
+}
+
+/// Browser native title tooltips use the document font stack, so paint them with
+/// `rw_theme::text` (Canvas2D) instead of egui's bundled face.
+fn css_tooltip(ui: &Ui, response: &Response, label: &str, colors: &Colors<'_>) {
+    // Browser title tooltips wait ~400ms before appearing (Chromium's `TooltipDelayMs`), the same
+    // delay `rw_theme` installs on `style.interaction.tooltip_delay`.
+    let hover_key = response.id.with("hover-start");
+    let now = ui.input(|input| input.time);
+    let delay = ui.style().interaction.tooltip_delay as f64;
+    if label.is_empty() || !response.hovered() {
+        ui.data_mut(|data| data.remove_temp::<f64>(hover_key));
+        return;
+    }
+    let since = ui
+        .data(|data| data.get_temp::<f64>(hover_key))
+        .unwrap_or_else(|| {
+            ui.data_mut(|data| data.insert_temp(hover_key, now));
+            now
+        });
+    if now - since < delay {
+        return;
+    }
+    let style = TextStyle::gui(12.0);
+    let layout = text::layout(ui.ctx(), label, style, Overflow::Visible);
+    let padding = vec2(8.0, 4.0);
+    let anchor = response.rect.left_bottom() + vec2(0.0, 6.0);
+    let screen = ui.ctx().content_rect();
+    let size = layout.size + padding * 2.0;
+    let mut min = anchor;
+    if min.x + size.x > screen.right() - 4.0 {
+        min.x = (screen.right() - 4.0 - size.x).max(screen.left() + 4.0);
+    }
+    if min.y + size.y > screen.bottom() - 4.0 {
+        min.y = (response.rect.top() - 6.0 - size.y).max(screen.top() + 4.0);
+    }
+    let rect = Rect::from_min_size(min, size);
+    // An `Area` gives the tooltip its own `Order::Tooltip` layer and clip rect.
+    egui::Area::new(ui.scope_id().with("css-tooltip"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(rect.min)
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            let rect = Rect::from_min_size(rect.min, size);
+            ui.painter().rect(
+                rect,
+                4,
+                colors.theme.popover_background,
+                colors.border(),
+                StrokeKind::Inside,
+            );
+            layout.paint(ui.painter(), rect.min + padding, colors.text);
+        });
 }
 
 fn width_of(ui: &Ui, label: &str, size: f32) -> f32 {
