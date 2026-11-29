@@ -144,6 +144,10 @@ mod desktop {
     }
 
     impl eframe::App for NativeDesktopApp {
+        fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+            rw_app::vim::raw_input_hook(ctx, input);
+        }
+
         fn persist_egui_memory(&self) -> bool {
             self.inner.persist_egui_memory()
         }

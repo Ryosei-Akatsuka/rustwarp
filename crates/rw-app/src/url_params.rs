@@ -17,6 +17,9 @@ pub struct UrlConfig {
     pub pixel_test: bool,
     /// `?vim=1` enables the optional Vim layer for this session. Off by default.
     pub vim: bool,
+    /// `Some(enabled)` when the URL carries an explicit `?vim=` value. The session override wins
+    /// over the persisted setting but is not written back to storage.
+    pub vim_override: Option<bool>,
 }
 
 impl UrlConfig {
@@ -139,15 +142,16 @@ impl UrlConfig {
             config.project_title = Some(raw.clone());
         }
 
-        config.vim = params
+        config.vim_override = params
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case("vim"))
-            .is_some_and(|(_, raw)| {
+            .map(|(_, raw)| {
                 !matches!(
                     raw.to_ascii_lowercase().as_str(),
                     "0" | "false" | "no" | "off"
                 )
             });
+        config.vim = config.vim_override.unwrap_or(false);
 
         config
     }
@@ -716,6 +720,34 @@ mod tests {
         assert_eq!(wildcard_route("/10128407/fullscreen"), (true, "fullscreen"));
         // Non-numeric first segments are page types, not project ids.
         assert_eq!(wildcard_route("/addons"), (false, "addons"));
+    }
+
+    #[test]
+    fn vim_parameter_is_an_explicit_session_override() {
+        let cfg = UrlConfig::parse("/editor", "", "");
+        assert_eq!(cfg.vim_override, None);
+        assert!(!cfg.vim);
+
+        for (query, expected) in [
+            ("?vim=1", true),
+            ("?vim=true", true),
+            ("?vim", true),
+            ("?VIM=yes", true),
+            ("?vim=0", false),
+            ("?vim=false", false),
+            ("?vim=off", false),
+        ] {
+            let cfg = UrlConfig::parse("/editor", query, "");
+            assert_eq!(cfg.vim_override, Some(expected), "{query}");
+            assert_eq!(cfg.vim, expected, "{query}");
+        }
+
+        // `?pixeltest=1` returns before any UI parameter is parsed, so pixel screenshots
+        // always run with Vim off even when the URL also asks for it.
+        let cfg = UrlConfig::parse("/editor", "?pixeltest=1&vim=1", "");
+        assert!(cfg.pixel_test);
+        assert_eq!(cfg.vim_override, None);
+        assert!(!cfg.vim);
     }
 
     #[test]

@@ -58,7 +58,7 @@ pub fn restore_store_dir(app_data_dir: &Path) -> PathBuf {
 }
 
 /// Persisted desktop preferences (the native equivalent of TurboWarp's `localStorage` keys).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct NativeSettings {
     /// `tw:username`. A random `player####` name is generated when absent.
@@ -71,6 +71,10 @@ pub struct NativeSettings {
     /// Custom cloud server URL (`?cloud_host=` in the web build). Absent means the TurboWarp
     /// cloud data server is used for projects loaded by id.
     pub cloud_host: Option<String>,
+    /// Vim settings (`rw:vim` in the web build). Absent means the default (disabled) settings,
+    /// so settings files written before the Vim layer keep working unchanged. Stored as the
+    /// serialized [`rw_vim::VimSettings`] object.
+    pub vim: Option<serde_json::Value>,
 }
 
 impl NativeSettings {
@@ -155,6 +159,19 @@ impl NativeSettings {
             Some(interval_ms.min(i64::MAX as u64) as i64)
         };
     }
+
+    /// The persisted Vim settings, or the defaults when the file predates the Vim layer.
+    pub fn vim_settings(&self) -> rw_vim::VimSettings {
+        self.vim
+            .as_ref()
+            .and_then(|value| serde_json::from_value::<rw_vim::VimSettings>(value.clone()).ok())
+            .unwrap_or_default()
+    }
+
+    /// Replace the persisted Vim settings.
+    pub fn set_vim_settings(&mut self, settings: rw_vim::VimSettings) {
+        self.vim = serde_json::to_value(settings).ok();
+    }
 }
 
 #[cfg(test)]
@@ -180,6 +197,7 @@ mod tests {
             cloud_enabled: Some(false),
             restore_interval_ms: None,
             cloud_host: Some("wss://example.test/cloud".into()),
+            vim: None,
         };
         settings.set_restore_interval_ms(60_000);
         settings.save(Some(&dir));
@@ -203,6 +221,29 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(SETTINGS_FILE), b"{broken").unwrap();
         assert_eq!(NativeSettings::load(Some(&dir)), NativeSettings::default());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn vim_settings_round_trip_and_old_files_stay_valid() {
+        let dir = temp_dir("vim");
+        let mut settings = NativeSettings::default();
+        settings.set_vim_settings(rw_vim::VimSettings::default().with_enabled(true));
+        settings.save(Some(&dir));
+
+        let loaded = NativeSettings::load(Some(&dir));
+        assert!(loaded.vim.is_some());
+        assert!(loaded.vim_settings().enabled);
+        assert_eq!(
+            loaded.vim.as_ref().and_then(|value| value.get("hud")),
+            Some(&serde_json::json!(true))
+        );
+
+        // A settings file written before the Vim layer has no `vim` key at all.
+        std::fs::write(dir.join(SETTINGS_FILE), br#"{"username":"player1234"}"#).unwrap();
+        let old = NativeSettings::load(Some(&dir));
+        assert_eq!(old.vim, None);
+        assert!(!old.vim_settings().enabled);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

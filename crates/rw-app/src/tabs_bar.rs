@@ -133,6 +133,18 @@ pub(super) fn show(
         x
     };
 
+    // Vim focus graph: one node per drawn tab, in this list's order (`gt`/`gT`, `1`..`4`).
+    let vim_tabs: Vec<crate::vim::TabTarget> = items
+        .iter()
+        .zip(rects.iter())
+        .map(|((tab, label, _), rect)| crate::vim::TabTarget {
+            tab: *tab,
+            label: label.clone(),
+            rect: *rect,
+        })
+        .collect();
+    crate::vim::register_tabs(ui.ctx(), selected, &vim_tabs);
+
     // z-index: 後ろのタブほど下、選択中は最前面（gui.css:115-133）
     for index in (0..items.len()).rev() {
         if items[index].0 != selected {

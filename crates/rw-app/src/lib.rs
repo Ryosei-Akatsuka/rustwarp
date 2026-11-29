@@ -33,6 +33,7 @@ mod pixel_test;
 mod project_page;
 mod tabs_bar;
 mod url_params;
+pub mod vim;
 #[cfg(target_arch = "wasm32")]
 mod web_assets;
 
@@ -142,8 +143,6 @@ pub struct RustWarpApp {
     last_in_editor: Option<bool>,
     last_route_state: Option<(bool, bool)>,
     last_viewport_size: Option<egui::Vec2>,
-    /// Last published Vim key-capture state (Web host bridge).
-    last_vim_capture: Option<bool>,
     dismiss_popups: bool,
     #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
     pixel_test: Option<pixel_test::Driver>,
@@ -197,6 +196,21 @@ impl RustWarpApp {
         let url_config = url_params::UrlConfig::from_browser();
         #[cfg(not(target_arch = "wasm32"))]
         let url_config = url_params::UrlConfig::default();
+
+        // Vim settings are applied before the first `rw_vim::begin_frame`. The URL/environment
+        // override only changes this session; `init` remembers the effective flag so the
+        // preference is not rewritten unless the user toggles it.
+        #[cfg(target_arch = "wasm32")]
+        let vim_options = vim::BootOptions::for_web(
+            &url_config,
+            url_config.pixel_test,
+            url_config.player_only || url_config.embedded,
+        );
+        #[cfg(not(target_arch = "wasm32"))]
+        let vim_options = vim::BootOptions::for_native(
+            url_config.player_only || url_config.embedded,
+        );
+        vim::init(&cc.egui_ctx, vim_options);
 
         // Embedded players always use the light theme unless explicitly overridden.
         let theme = if url_config.embedded {
@@ -294,21 +308,6 @@ impl RustWarpApp {
             (pending, listener, key)
         };
 
-        #[cfg(target_arch = "wasm32")]
-        let vim_enabled = url_config.vim && !state.player_only && !state.embedded;
-        #[cfg(not(target_arch = "wasm32"))]
-        let vim_enabled = std::env::var_os("RUSTWARP_VIM").is_some_and(|value| {
-            !matches!(
-                value.to_string_lossy().to_ascii_lowercase().as_str(),
-                "0" | "false" | "no" | "off"
-            )
-        }) && !state.player_only
-            && !state.embedded;
-        rw_vim::apply_settings(
-            &cc.egui_ctx,
-            rw_vim::VimSettings::default().with_enabled(vim_enabled),
-        );
-
         Self {
             state,
             rt,
@@ -333,7 +332,6 @@ impl RustWarpApp {
             last_in_editor: None,
             last_route_state: Some((url_config.player_only, url_config.fullscreen)),
             last_viewport_size: None,
-            last_vim_capture: None,
             dismiss_popups: false,
             #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
             pixel_test: pixel_test::Driver::register(&cc.egui_ctx),
@@ -349,41 +347,7 @@ impl RustWarpApp {
     }
 
     fn run_vim_command(&mut self, ctx: &egui::Context, command: &str) {
-        let command = command.trim();
-        let (name, args) = command
-            .split_once(char::is_whitespace)
-            .map_or((command, ""), |(name, args)| (name, args.trim()));
-        match name {
-            "set" => match args {
-                "vim" => {
-                    rw_vim::set_enabled(ctx, true);
-                    rw_vim::with_state(ctx, |state| state.set_message("Vim enabled"));
-                }
-                "novim" | "no-vim" => {
-                    rw_vim::set_enabled(ctx, false);
-                }
-                _ => {
-                    rw_vim::with_state(ctx, |state| {
-                        state.set_message(format!("unknown option: {args}"))
-                    });
-                }
-            },
-            "help" => rw_vim::open_help(ctx),
-            "run" => self.rt.send(rw_core::Command::GreenFlag),
-            "stop" => self.rt.send(rw_core::Command::StopAll),
-            "pause" => self.rt.send(rw_core::Command::Raw {
-                method: "tw.pause".into(),
-                args_json: "[]".into(),
-            }),
-            "resume" => self.rt.send(rw_core::Command::Raw {
-                method: "tw.resume".into(),
-                args_json: "[]".into(),
-            }),
-            "" => {}
-            _ => rw_vim::with_state(ctx, |state| {
-                state.set_message(format!("not a command: {name}"))
-            }),
-        }
+        vim::run_command(ctx, &mut self.state, self.rt.as_mut(), command);
     }
 
     fn apply_theme(&mut self, ctx: &egui::Context, preferences: Preferences) {
@@ -803,6 +767,7 @@ fn fullscreen_stage_dimensions(viewport: Rect, custom: StageSize) -> (f32, f32) 
 impl eframe::App for RustWarpApp {
     #[cfg(target_arch = "wasm32")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        crate::vim::raw_input_hook(ctx, input);
         let (Some(canvas), Some(window)) = (&self.canvas, web_sys::window()) else {
             return;
         };
@@ -849,6 +814,11 @@ impl eframe::App for RustWarpApp {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        crate::vim::raw_input_hook(ctx, input);
+    }
+
     fn persist_egui_memory(&self) -> bool {
         !self.addons.is_settings_page()
     }
@@ -873,15 +843,7 @@ impl eframe::App for RustWarpApp {
             startup_mark("first-egui-begin");
         }
         self.pump_events();
-        rw_vim::begin_frame(&ctx);
-        let vim_capturing = rw_vim::is_capturing(&ctx);
-        if self.last_vim_capture != Some(vim_capturing) {
-            self.last_vim_capture = Some(vim_capturing);
-            self.rt.send(rw_core::Command::Raw {
-                method: "setVimCapture".into(),
-                args_json: format!("[{vim_capturing}]"),
-            });
-        }
+        vim::begin_frame(&ctx);
         rw_theme::text::set_rtl(rw_i18n::is_rtl());
         let viewport_size = ctx.content_rect().size();
         let resized = self
@@ -1245,6 +1207,9 @@ impl eframe::App for RustWarpApp {
                 } else {
                     state.block_drop_targets.clear();
                 }
+                // Vim focus graph: stage canvas, stage selector tile, sprite tiles and the
+                // native monitor rectangles (cached by `show_monitors` on the previous frame).
+                vim::register_stage(&ctx, state, layout.stage_rect);
                 self.backpack.show(ui, strip, &theme, self.addons.active(), state.tab == EditorTab::Code && self.blocks.dragging_script());
 
                 state.stage_rect = (!stage_hidden && layout.stage_rect.intersects(viewport))
@@ -1402,12 +1367,16 @@ impl eframe::App for RustWarpApp {
         if let Some(start) = perf_start {
             perf_measure("first-pass-total", start, perf_now());
         }
+        // Route the keys captured at the top of the frame first, so the HUD (focus ring, mode
+        // badge, command line) reflects the state the user just moved to.
+        vim::dispatch(&ctx, &mut self.state, self.rt.as_mut());
         let vim_events = rw_vim::show(&ctx, &theme);
         for event in vim_events {
             if let rw_vim::CommandEvent::Submit(command) = event {
                 self.run_vim_command(&ctx, &command);
             }
         }
+        vim::after_frame(&ctx);
         #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
         pixel_test::finish_frame(self, &ctx);
     }
