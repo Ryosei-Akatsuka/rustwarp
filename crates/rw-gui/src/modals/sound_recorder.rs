@@ -554,18 +554,22 @@ fn paint_audio_trimmer(
     if let Some(delta) = crate::vim::take_adjust(ui.ctx(), &start_focus) {
         let max_start = (state.trim_end - MIN_TRIM_LENGTH).max(0.0);
         state.trim_start = (state.trim_start + delta * 0.01).clamp(0.0, max_start);
-        commands.push(("soundRecorder.stopPlayback", json!([])));
-        state.playing = false;
-        state.playhead = None;
-        state.playback_started_at = None;
+        if state.playing {
+            commands.push(("soundRecorder.stopPlayback", json!([])));
+            state.playing = false;
+            state.playhead = None;
+            state.playback_started_at = None;
+        }
     }
     if let Some(delta) = crate::vim::take_adjust(ui.ctx(), &end_focus) {
         let min_end = (state.trim_start + MIN_TRIM_LENGTH).min(1.0);
         state.trim_end = (state.trim_end + delta * 0.01).clamp(min_end, 1.0);
-        commands.push(("soundRecorder.stopPlayback", json!([])));
-        state.playing = false;
-        state.playhead = None;
-        state.playback_started_at = None;
+        if state.playing {
+            commands.push(("soundRecorder.stopPlayback", json!([])));
+            state.playing = false;
+            state.playhead = None;
+            state.playback_started_at = None;
+        }
     }
 
     if let Some(pos) = pointer

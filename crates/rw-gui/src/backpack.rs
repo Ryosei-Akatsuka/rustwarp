@@ -885,6 +885,24 @@ impl Backpack {
                         t("tw.backpack.rename", "New name:"),
                         0,
                     );
+                    // While the dialog is open it owns the Vim focus and scope, so `Esc` is routed
+                    // to the GUI adapter (`Menu`/`Backpack` both count) even when it was opened
+                    // from the context menu. If Escape pops the scope before the adapter sees it,
+                    // the scope mismatch below cancels the dialog instead.
+                    let ring_inside = crate::vim::focused_node(ctx)
+                        .filter(|node| node.id.scope() == rw_vim::Scope::Backpack)
+                        .is_some_and(|node| match node.id {
+                            rw_vim::FocusId::Item { key, .. } => key.starts_with("rename:"),
+                            rw_vim::FocusId::Scope(_) => false,
+                        });
+                    if crate::vim::registering(ctx) {
+                        if !ring_inside {
+                            crate::vim::focus_id(ctx, input_focus.clone());
+                            rw_vim::set_scope(ctx, rw_vim::Scope::Backpack);
+                        } else if rw_vim::scope(ctx) != rw_vim::Scope::Backpack {
+                            cancel = true;
+                        }
+                    }
                     let first_frame = !ui
                         .ctx()
                         .data_mut(|data| data.get_temp::<bool>(input_id).unwrap_or(false));

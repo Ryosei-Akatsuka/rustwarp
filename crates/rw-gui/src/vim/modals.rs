@@ -2,14 +2,17 @@
 //!
 //! Every modal draws through `modals/frame.rs`, which registers the close button last so
 //! `FocusRegistry::focus_first` lands on content instead of dismissing the dialog. Individual
-//! modals register their search field, cards, checkboxes and buttons as they paint.
+//! modals register their search field, cards, checkboxes and buttons as they paint; the library
+//! adds tags (`t`/`T`), the favorite star (`f`), sound preview (`p`) and search (`s`) in
+//! [`super::library`].
 //!
 //! | Key | Action |
 //! | --- | --- |
 //! | `Tab` / `Shift+Tab`, `h j k l` | move between controls |
 //! | `Enter` / `Space` | activate (button) or start Insert (text field) |
+//! | `h` / `l` on a range | adjust direction dial, trim handles, restore interval |
 //! | `/` | focus the first text field (library search, prompt input) |
-//! | `Esc` | close the modal |
+//! | `Esc` | close the nested popup, then the modal (with its cleanup) |
 
 use egui::Context;
 use rw_bridge::Runtime;

@@ -5,6 +5,13 @@
 //! Vim semantics: tab/hjkl navigation, `Enter` activation, type-to-search and per-surface
 //! shortcuts (sprite list, asset list, stage header, menu bar, modals, backpack).
 //!
+//! Modals are covered surface by surface: restore points, about, alerts, security manager,
+//! custom extension, sound recorder, connection, fonts, prompts, username, settings and the
+//! library (category tags, favorite star, sound preview, search). `h`/`l` on a
+//! [`rw_vim::FocusKind::Range`] node queue an [`take_adjust`] step instead of moving the ring,
+//! which is how the direction dial, the recorder trim handles and the restore-point interval
+//! select are adjusted.
+//!
 //! The layer is inert while `VimState::enabled` is false: no nodes are registered, no keys are
 //! consumed and no pixels change.
 //!
