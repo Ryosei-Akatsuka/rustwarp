@@ -306,6 +306,22 @@ pub fn modal<R>(
                 if resp.clicked() {
                     close = true;
                 }
+                let back_id = crate::vim::id(rw_vim::Scope::Modal, format!("back:{id}"));
+                if crate::vim::registering(ui.ctx()) {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            back_id.clone(),
+                            button,
+                            rw_vim::FocusKind::Button,
+                            rw_i18n::t("gui.modal.back", "Back"),
+                            1000,
+                        ),
+                    );
+                }
+                if crate::vim::activate(ui.ctx(), &back_id) {
+                    close = true;
+                }
             } else {
                 if spec.help {
                     let help_rect = if rtl {
@@ -322,6 +338,19 @@ pub fn modal<R>(
                     let resp = ui
                         .interact(help_rect, ui.scope_id().with("modal-help"), Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let help_id = crate::vim::id(rw_vim::Scope::Modal, format!("help:{id}"));
+                    if crate::vim::registering(ui.ctx()) {
+                        crate::vim::register(
+                            ui.ctx(),
+                            rw_vim::FocusNode::new(
+                                help_id.clone(),
+                                help_rect,
+                                rw_vim::FocusKind::Button,
+                                rw_i18n::t("gui.modal.help", "Help"),
+                                1001,
+                            ),
+                        );
+                    }
                     if rtl {
                         egui::Image::new(rw_theme::gui_asset!("lib/assets/icon--help.svg"))
                             .paint_at(
@@ -358,6 +387,9 @@ pub fn modal<R>(
                         );
                     }
                     if resp.clicked() {
+                        help_clicked = true;
+                    }
+                    if crate::vim::activate(ui.ctx(), &help_id) {
                         help_clicked = true;
                     }
                 }
@@ -401,6 +433,22 @@ pub fn close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str) -> bool 
     let resp = ui
         .interact(button, ui.scope_id().with(id), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let vim_id = crate::vim::id(rw_vim::Scope::Modal, format!("close:{id}"));
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                vim_id.clone(),
+                button,
+                rw_vim::FocusKind::Button,
+                "Close",
+                1002,
+            ),
+        );
+    }
+    if resp.clicked() {
+        crate::vim::sync_click(ui.ctx(), &vim_id);
+    }
     let hovered = resp.hovered();
     // scratch-gui components/close-button/close-button.css:19-20,36-38
     let size = if hovered {
@@ -430,7 +478,7 @@ pub fn close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str) -> bool 
         .line_segment([center + vec2(-r, -r), center + vec2(r, r)], stroke);
     ui.painter()
         .line_segment([center + vec2(r, -r), center + vec2(-r, r)], stroke);
-    resp.clicked()
+    resp.clicked() || crate::vim::activate(ui.ctx(), &vim_id)
 }
 
 /// 画像を rect にぴったり収める（縦横比は維持せず、CSS の `max-width/height: 100%` 相当）。

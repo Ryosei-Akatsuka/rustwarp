@@ -686,6 +686,40 @@ struct OpenContextMenu {
     items: Vec<ContextMenuItem>,
 }
 
+const ACTIVE_CONTEXT_ID: &str = "rw_active_context_menu";
+const CONTEXT_FOCUS_ID: &str = "rw_context_menu_focus";
+
+fn active_context_key() -> egui::Id {
+    egui::Id::unique(ACTIVE_CONTEXT_ID)
+}
+
+fn context_focus_key() -> egui::Id {
+    egui::Id::unique(CONTEXT_FOCUS_ID)
+}
+
+/// Whether a custom context menu is currently open.
+pub fn has_active_context_menu(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<egui::Id>(active_context_key()))
+        .is_some()
+}
+
+/// Close the open context menu (keyboard `Esc`).
+pub fn close_active_context_menu(ctx: &egui::Context) -> bool {
+    let open = ctx
+        .data(|data| data.get_temp::<egui::Id>(active_context_key()))
+        .is_some();
+    if open {
+        ctx.data_mut(|data| {
+            if let Some(id) = data.get_temp::<egui::Id>(active_context_key()) {
+                data.remove::<OpenContextMenu>(id);
+            }
+            data.remove::<egui::Id>(active_context_key());
+        });
+        ctx.request_repaint();
+    }
+    open
+}
+
 pub fn open_context_menu(ui: &Ui, id: egui::Id, pos: Pos2, items: Vec<ContextMenuItem>) {
     // `data_mut` の中から Context を触るとデッドロックするので先に取る。
     let pass = ui.ctx().cumulative_pass_nr();
@@ -697,7 +731,9 @@ pub fn open_context_menu(ui: &Ui, id: egui::Id, pos: Pos2, items: Vec<ContextMen
                 pass,
                 items,
             },
-        )
+        );
+        d.insert_temp(active_context_key(), id);
+        d.insert_temp(context_focus_key(), true);
     });
 }
 
@@ -798,9 +834,23 @@ fn show_context_menu_inner(
                 })
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing = Vec2::ZERO;
-                    for (item, layout, height) in &items {
+                    for (index, (item, layout, height)) in items.iter().enumerate() {
                         let (rect, response) =
                             ui.allocate_exact_size(Vec2::new(width, *height), Sense::click());
+                        let vim_id =
+                            crate::vim::id(rw_vim::Scope::Menu, format!("context:{index}"));
+                        if crate::vim::registering(ui.ctx()) {
+                            crate::vim::register(
+                                ui.ctx(),
+                                rw_vim::FocusNode::new(
+                                    vim_id.clone(),
+                                    rect,
+                                    rw_vim::FocusKind::MenuItem,
+                                    item.label.clone(),
+                                    index,
+                                ),
+                            );
+                        }
                         if response.hovered() {
                             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                             let bg = if item.dangerous {
@@ -822,14 +872,15 @@ fn show_context_menu_inner(
                         } else {
                             theme.text_primary
                         };
-                        let y = rect.top() + item_padding.y + if item.bordered { border } else { 0.0 };
+                        let y =
+                            rect.top() + item_padding.y + if item.bordered { border } else { 0.0 };
                         let pos = if rtl {
                             Pos2::new(rect.right() - item_padding.x - layout.size.x, y)
                         } else {
                             Pos2::new(rect.left() + item_padding.x, y)
                         };
                         layout.paint(ui.painter(), pos, color);
-                        if response.clicked() {
+                        if response.clicked() || crate::vim::activate(ui.ctx(), &vim_id) {
                             selected = Some(match &item.local_action {
                                 Some(action) => MenuResult::Local(action.clone()),
                                 None => MenuResult::Command(item.command.clone()),
@@ -839,12 +890,27 @@ fn show_context_menu_inner(
                 });
         });
     let menu_rect = area.response.rect;
+    if ctx
+        .data(|data| data.get_temp::<bool>(context_focus_key()))
+        .unwrap_or(false)
+    {
+        if let Some(first) = items
+            .first()
+            .map(|_| crate::vim::id(rw_vim::Scope::Menu, "context:0"))
+        {
+            crate::vim::focus_id(&ctx, first);
+        }
+        ctx.data_mut(|data| data.remove::<bool>(context_focus_key()));
+    }
     let pass = ctx.cumulative_pass_nr();
     if let Some(result) = selected {
         if let (MenuResult::Command(command), Some(rt)) = (&result, rt) {
             rt.send(command.clone());
         }
-        ui.data_mut(|d| d.remove::<OpenContextMenu>(id));
+        ui.data_mut(|d| {
+            d.remove::<OpenContextMenu>(id);
+            d.remove::<egui::Id>(active_context_key());
+        });
         return Some(result);
     }
     // 開いたフレームのクリックでは閉じない。
@@ -857,7 +923,10 @@ fn show_context_menu_inner(
                     .unwrap_or(false)
         });
         if pressed_outside || ctx.input(|i| i.key_pressed(Key::Escape)) {
-            ui.data_mut(|d| d.remove::<OpenContextMenu>(id));
+            ui.data_mut(|d| {
+                d.remove::<OpenContextMenu>(id);
+                d.remove::<egui::Id>(active_context_key());
+            });
         }
     }
     None

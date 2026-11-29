@@ -9,6 +9,7 @@ mod perf;
 pub use perf::scroll_span;
 pub mod stage_header;
 pub mod target_pane;
+pub mod vim;
 
 const PIXEL_STATE: &str = "rw_gui_pixel_state";
 

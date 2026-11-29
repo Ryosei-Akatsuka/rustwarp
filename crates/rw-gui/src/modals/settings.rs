@@ -571,6 +571,25 @@ fn boolean_setting(
         .interact(hit_rect, ui.scope_id().with(("setting", index)), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();
+    let setting_id = crate::vim::id(rw_vim::Scope::Modal, format!("settings:{index}"));
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                setting_id.clone(),
+                row,
+                rw_vim::FocusKind::Toggle,
+                text.label.clone(),
+                index,
+            ),
+        );
+    }
+    if clicked {
+        crate::vim::sync_click(ui.ctx(), &setting_id);
+    }
+    if crate::vim::activate(ui.ctx(), &setting_id) {
+        clicked = true;
+    }
     if frame::checkbox(ui, check, on, pal, &format!("setting-check-{index}")) {
         clicked = true;
     }
@@ -935,6 +954,15 @@ fn send_stage_size(settings: &SettingsState, rt: &mut dyn Runtime) {
 
 /// `components/forms/input.css` の丸い数値入力。Enter / フォーカス喪失で確定する。
 fn stage_size_input(ui: &mut Ui, rect: Rect, text: &mut String, pal: &Palette, id: &str) -> bool {
+    let edit_id = egui::Id::unique(id);
+    crate::vim::register_text(
+        ui.ctx(),
+        crate::vim::id(rw_vim::Scope::Modal, format!("settings:{id}")),
+        edit_id,
+        rect,
+        id,
+        200,
+    );
     ui.painter().rect(
         rect,
         CornerRadius::same(16),
@@ -949,9 +977,15 @@ fn stage_size_input(ui: &mut Ui, rect: Rect, text: &mut String, pal: &Palette, i
             TextStyle::gui(10.0).bold(),
             pal.text_primary,
         )
-        .id(egui::Id::unique(id))
+        .id(edit_id)
         .centered(true),
     );
+    if resp.clicked() {
+        crate::vim::sync_click(
+            ui.ctx(),
+            &crate::vim::id(rw_vim::Scope::Modal, format!("settings:{id}")),
+        );
+    }
     resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) || resp.lost_focus()
 }
 

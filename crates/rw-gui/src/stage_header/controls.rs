@@ -124,6 +124,19 @@ pub(super) fn show_with_addons(
         let rect = next_rect(&mut cursor, btn_size, btn_size, 0.0);
         match item {
             PrimaryControl::GreenFlag => {
+                let vim_id = crate::vim::id(rw_vim::Scope::StageHeader, "green_flag");
+                if crate::vim::registering(ui.ctx()) {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            vim_id.clone(),
+                            rect,
+                            rw_vim::FocusKind::Button,
+                            rw_i18n::t("gui.controls.go", "Go"),
+                            0,
+                        ),
+                    );
+                }
                 let response = ui
                     .interact(rect, ui.scope_id().with("green_flag"), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -150,7 +163,10 @@ pub(super) fn show_with_addons(
                     theme.looks_secondary,
                     rect.shrink(icon_padding),
                 );
-                let left_clicked = response.clicked();
+                let left_clicked = response.clicked() || crate::vim::activate(ui.ctx(), &vim_id);
+                if response.clicked() {
+                    crate::vim::sync_click(ui.ctx(), &vim_id);
+                }
                 let right_clicked = response.secondary_clicked();
                 if (left_clicked || right_clicked)
                     && !addons
@@ -183,6 +199,19 @@ pub(super) fn show_with_addons(
                 }
             }
             PrimaryControl::StopAll => {
+                let vim_id = crate::vim::id(rw_vim::Scope::StageHeader, "stop_all");
+                if crate::vim::registering(ui.ctx()) {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            vim_id.clone(),
+                            rect,
+                            rw_vim::FocusKind::Button,
+                            rw_i18n::t("gui.controls.stop", "Stop"),
+                            1,
+                        ),
+                    );
+                }
                 let response = ui
                     .interact(rect, ui.scope_id().with("stop_all"), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -208,6 +237,9 @@ pub(super) fn show_with_addons(
                     Color32::from_white_alpha(opacity),
                 );
                 if response.clicked() {
+                    crate::vim::sync_click(ui.ctx(), &vim_id);
+                }
+                if response.clicked() || crate::vim::activate(ui.ctx(), &vim_id) {
                     rt.send(Command::StopAll);
                 }
             }

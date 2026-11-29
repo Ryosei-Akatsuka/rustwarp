@@ -119,6 +119,14 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 // scratch-gui components/prompt/prompt.css:27-37 (.variable-name-text-input)
                 let input_rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), INPUT_HEIGHT));
                 let input_id = ui.scope_id().with(("prompt-input", request.id));
+                crate::vim::register_text(
+                    ui.ctx(),
+                    crate::vim::id(rw_vim::Scope::Modal, "prompt:input"),
+                    input_id,
+                    input_rect,
+                    request.label.clone(),
+                    0,
+                );
                 let first_frame = !ui.ctx().data_mut(|data| {
                     data.get_temp::<bool>(input_id).unwrap_or(false)
                 });
@@ -397,6 +405,19 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let cancel_resp = ui
                     .interact(cancel_rect, ui.scope_id().with("prompt-cancel"), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let cancel_id = crate::vim::id(rw_vim::Scope::Modal, "prompt:cancel");
+                if crate::vim::registering(ui.ctx()) {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            cancel_id.clone(),
+                            cancel_rect,
+                            rw_vim::FocusKind::Button,
+                            cancel_label.clone(),
+                            1,
+                        ),
+                    );
+                }
                 ui.painter().rect(
                     cancel_rect,
                     CornerRadius::same(BUTTON_RADIUS),
@@ -418,6 +439,24 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let ok_resp = ui
                     .interact(ok_rect, ui.scope_id().with("prompt-ok"), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let ok_id = crate::vim::id(rw_vim::Scope::Modal, "prompt:ok");
+                if crate::vim::registering(ui.ctx()) {
+                    let node = rw_vim::FocusNode::new(
+                        ok_id.clone(),
+                        ok_rect,
+                        rw_vim::FocusKind::Button,
+                        ok_label.clone(),
+                        2,
+                    );
+                    crate::vim::register(
+                        ui.ctx(),
+                        if request.value.trim().is_empty() {
+                            node.disabled()
+                        } else {
+                            node
+                        },
+                    );
+                }
                 ui.painter().rect_filled(ok_rect, CornerRadius::same(BUTTON_RADIUS), pal.looks_secondary);
                 if ok_resp.has_focus() {
                     ui.painter().rect_stroke(ok_rect, CornerRadius::same(BUTTON_RADIUS), focus_ring, StrokeKind::Outside);
@@ -433,12 +472,16 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
                 let space = ui.input(|i| i.key_pressed(egui::Key::Space));
                 if ok_resp.clicked()
+                    || crate::vim::activate(ui.ctx(), &ok_id)
                     || (ok_resp.has_focus() && (enter || space))
                     || (enter && !cancel_resp.has_focus() && !request.value.trim().is_empty())
                 {
                     ok = true;
                 }
-                if cancel_resp.clicked() || (cancel_resp.has_focus() && (enter || space)) {
+                if cancel_resp.clicked()
+                    || crate::vim::activate(ui.ctx(), &cancel_id)
+                    || (cancel_resp.has_focus() && (enter || space))
+                {
                     cancel = true;
                 }
                 let used_height = (button_y + 41.0 + 24.0 - content.top()).max(0.0);

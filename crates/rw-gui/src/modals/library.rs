@@ -620,6 +620,15 @@ fn filter_bar(
             pos2(filter_rect.right() - 32.0, filter_rect.bottom()),
         )
     };
+    let search_edit = egui::Id::unique("library-search");
+    crate::vim::register_text(
+        ui.ctx(),
+        crate::vim::id(rw_vim::Scope::Modal, "library:search"),
+        search_edit,
+        filter_rect,
+        rw_i18n::t("gui.library.filterPlaceholder", "Search"),
+        0,
+    );
     let response = ui.add(
         TextInput::unframed(
             &mut lib.filter_query,
@@ -627,10 +636,16 @@ fn filter_bar(
             TextStyle::gui(12.0),
             pal.text_primary,
         )
-        .id(egui::Id::unique("library-search"))
+        .id(search_edit)
         .right_aligned(rtl)
         .hint_text(rw_i18n::t("gui.library.filterPlaceholder", "Search")),
     );
+    if response.clicked() {
+        crate::vim::sync_click(
+            ui.ctx(),
+            &crate::vim::id(rw_vim::Scope::Modal, "library:search"),
+        );
+    }
     if response.changed() {
         filter_changed = true;
         lib.scroll_to_top = true;
@@ -661,6 +676,19 @@ fn filter_bar(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
+        let clear_id = crate::vim::id(rw_vim::Scope::Modal, "library:clear");
+        if crate::vim::registering(ui.ctx()) {
+            crate::vim::register(
+                ui.ctx(),
+                rw_vim::FocusNode::new(
+                    clear_id.clone(),
+                    x_rect,
+                    rw_vim::FocusKind::Button,
+                    "Clear search",
+                    1,
+                ),
+            );
+        }
         let c = x_rect.center();
         let r = 3.5;
         let stroke = Stroke::new(2.0, pal.looks_secondary);
@@ -669,6 +697,15 @@ fn filter_bar(
         ui.painter()
             .line_segment([c + vec2(r, -r), c + vec2(-r, r)], stroke);
         if resp.clicked() {
+            crate::vim::sync_click(ui.ctx(), &clear_id);
+            filter_changed = true;
+            lib.filter_query.clear();
+            lib.scroll_to_top = true;
+            if lib.playing.is_some() {
+                lib.playing = None;
+                *action = Some(Action::Stop);
+            }
+        } else if crate::vim::activate(ui.ctx(), &clear_id) {
             filter_changed = true;
             lib.filter_query.clear();
             lib.scroll_to_top = true;
@@ -702,6 +739,19 @@ fn filter_bar(
             Rect::from_min_size(pos2(tag_start_x + offset_x, btn_y), vec2(btn_w, TAG_HEIGHT))
         };
         let active = lib.selected_tag.eq_ignore_ascii_case(tag.tag);
+        let tag_id = crate::vim::id(rw_vim::Scope::Modal, format!("library:tag:{}", tag.tag));
+        if crate::vim::registering(ui.ctx()) {
+            crate::vim::register(
+                ui.ctx(),
+                rw_vim::FocusNode::new(
+                    tag_id.clone(),
+                    button,
+                    rw_vim::FocusKind::Tab,
+                    rw_i18n::t(tag.id, tag.default),
+                    2,
+                ),
+            );
+        }
         let resp = ui
             .interact(
                 button,
@@ -720,7 +770,10 @@ fn filter_bar(
             button.center() - galley.size / 2.0,
             Color32::WHITE,
         );
-        if resp.clicked() {
+        if resp.clicked() || crate::vim::activate(ui.ctx(), &tag_id) {
+            if resp.clicked() {
+                crate::vim::sync_click(ui.ctx(), &tag_id);
+            }
             filter_changed = true;
             lib.selected_tag = tag.tag.to_string();
             lib.filter_query.clear();
@@ -810,6 +863,24 @@ fn grid(
                         favorite_copy,
                     } => {
                         let item = &items[*data_index];
+                        let focus_id = crate::vim::id(
+                            rw_vim::Scope::Modal,
+                            format!("library:item:{data_index}"),
+                        );
+                        if crate::vim::registering(ui.ctx()) {
+                            let node = rw_vim::FocusNode::new(
+                                focus_id.clone(),
+                                rect,
+                                rw_vim::FocusKind::ListItem,
+                                item.name.clone(),
+                                *data_index,
+                            );
+                            crate::vim::register(
+                                ui.ctx(),
+                                if item.disabled { node.disabled() } else { node },
+                            );
+                        }
+                        let activated_here = crate::vim::activate(ui.ctx(), &focus_id);
                         if item.featured {
                             if featured_item(
                                 ui,
@@ -839,6 +910,9 @@ fn grid(
                             action,
                         ) {
                             any_hovered = true;
+                        }
+                        if activated_here && action.is_none() && !item.disabled {
+                            *action = Some(Action::Select(*data_index));
                         }
                     }
                 }

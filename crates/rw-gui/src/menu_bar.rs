@@ -131,13 +131,13 @@ pub(crate) enum Action {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum PendingFileAction {
+pub(crate) enum PendingFileAction {
     NewProject,
     LoadFromComputer,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum TopMenu {
+pub(crate) enum TopMenu {
     Settings,
     File,
     Edit,
@@ -167,19 +167,23 @@ impl BarKind {
 }
 
 #[derive(Clone, Debug)]
-struct MenuBarState {
-    open: Option<TopMenu>,
-    sub: Option<SubMenuId>,
-    sub_pinned: bool,
+pub(crate) struct MenuBarState {
+    pub(crate) open: Option<TopMenu>,
+    pub(crate) sub: Option<SubMenuId>,
+    pub(crate) sub_pinned: bool,
     /// 前フレームのサブメニュー矩形（ホバーを維持するため）。
-    sub_rect: Option<Rect>,
-    last_sub: Option<SubMenuId>,
-    language_scroll: f32,
-    preferences: Preferences,
+    pub(crate) sub_rect: Option<Rect>,
+    pub(crate) last_sub: Option<SubMenuId>,
+    pub(crate) language_scroll: f32,
+    pub(crate) preferences: Preferences,
     /// scratch-l10n のロケールコード。
-    locale: &'static str,
-    fps: u32,
-    pending_file_confirm: Option<(u64, PendingFileAction)>,
+    pub(crate) locale: &'static str,
+    pub(crate) fps: u32,
+    pub(crate) pending_file_confirm: Option<(u64, PendingFileAction)>,
+    /// Keyboard opened the menu and the first dropdown row should take focus.
+    pub(crate) vim_focus_menu: bool,
+    /// Keyboard opened a submenu and its first row should take focus.
+    pub(crate) vim_focus_sub: bool,
 }
 
 impl Default for MenuBarState {
@@ -195,12 +199,14 @@ impl Default for MenuBarState {
             locale: rw_i18n::locale_code(),
             fps: 30,
             pending_file_confirm: None,
+            vim_focus_menu: false,
+            vim_focus_sub: false,
         }
     }
 }
 
 impl MenuBarState {
-    fn close(&mut self) {
+    pub(crate) fn close(&mut self) {
         self.open = None;
         self.sub = None;
         self.sub_pinned = false;
@@ -211,6 +217,17 @@ impl MenuBarState {
 
 fn state_id() -> egui::Id {
     egui::Id::unique(STATE_ID)
+}
+
+/// Read the persisted menu state (used by the Vim adapter between frames).
+pub(crate) fn load_state(ctx: &egui::Context) -> MenuBarState {
+    ctx.data(|data| data.get_temp::<MenuBarState>(state_id()))
+        .unwrap_or_default()
+}
+
+/// Write the menu state back (used by the Vim adapter between frames).
+pub(crate) fn store_state(ctx: &egui::Context, state: MenuBarState) {
+    ctx.data_mut(|data| data.insert_temp(state_id(), state));
 }
 
 fn bar_font() -> TextStyle {
@@ -291,9 +308,9 @@ fn show_mode(
 ) -> Option<Preferences> {
     let ctx = ui.ctx().clone();
     let bar_rect = ui.max_rect();
-    let mut ms = ctx
-        .data(|data| data.get_temp::<MenuBarState>(state_id()))
-        .unwrap_or_default();
+    let mut ms = load_state(&ctx);
+    let vim_enabled = crate::vim::registering(&ctx);
+    let bar_activation = crate::vim::take_activation(&ctx, rw_vim::Scope::MenuBar);
     let preferences = Preferences::from(theme);
     ms.preferences = preferences;
     ms.locale = rw_i18n::locale_code();
@@ -628,7 +645,26 @@ fn show_mode(
     let mut just_opened = false;
 
     let items_start = crate::perf::start();
-    for (kind, rect, label, label_offset, icon, show_caret) in &bar_items {
+    for (order, (kind, rect, label, label_offset, icon, show_caret)) in bar_items.iter().enumerate() {
+        let focus_id = crate::vim::id(
+            rw_vim::Scope::MenuBar,
+            format!("menu_bar:{}", *kind as u8),
+        );
+        if vim_enabled {
+            let focus_label = label
+                .clone()
+                .unwrap_or_else(|| format!("{kind:?}"));
+            crate::vim::register(
+                &ctx,
+                rw_vim::FocusNode::new(
+                    focus_id.clone(),
+                    *rect,
+                    rw_vim::FocusKind::MenuItem,
+                    focus_label,
+                    order,
+                ),
+            );
+        }
         let response = ui.interact(
             *rect,
             ui.scope_id().with(("rw_menu_bar_item", *kind as u8)),
@@ -699,10 +735,14 @@ fn show_mode(
             );
         }
 
+        let activated = bar_activation.as_ref() == Some(&focus_id);
         if response.clicked() {
+            crate::vim::sync_click(&ctx, &focus_id);
+        }
+        if response.clicked() || activated {
             match kind.menu() {
                 Some(menu) => {
-                    if ms.open == Some(menu) {
+                    if ms.open == Some(menu) && !activated {
                         ms.close();
                     } else {
                         ms.open = Some(menu);
@@ -710,6 +750,9 @@ fn show_mode(
                         ms.sub_pinned = false;
                         ms.sub_rect = None;
                         ms.last_sub = None;
+                        if activated {
+                            ms.vim_focus_menu = true;
+                        }
                     }
                     just_opened = true;
                 }
@@ -935,6 +978,8 @@ fn show_mode(
             .unwrap_or(bar_rect);
         let pos = Pos2::new(if rtl { anchor.right() } else { anchor.left() }, bar_rect.bottom());
         let layout = dropdown::layout_aligned(&ctx, pos, &entries, style, max_height, rtl);
+        let top_index = top as u8;
+        let menu_activation = crate::vim::take_activation(&ctx, rw_vim::Scope::Menu);
 
         // サブメニューはホバーでも開く（menu.css の :hover ルール）。
         if style == MenuStyle::Settings {
@@ -953,6 +998,58 @@ fn show_mode(
             }
         } else {
             ms.sub = None;
+        }
+
+        // Register the visible rows before painting so the focus ring lands on the right rect.
+        let mut activated_item = None;
+        let mut first_menu_id = None;
+        if vim_enabled {
+            for (index, entry) in entries.iter().enumerate() {
+                let item = layout.item_rects[index];
+                if !item.intersects(layout.inner) {
+                    continue;
+                }
+                let id = crate::vim::id(
+                    rw_vim::Scope::Menu,
+                    format!("menu:{top_index}:{index}"),
+                );
+                if first_menu_id.is_none() && !entry.disabled {
+                    first_menu_id = Some(id.clone());
+                }
+                let node = rw_vim::FocusNode::new(
+                    id.clone(),
+                    item.intersect(layout.inner),
+                    rw_vim::FocusKind::MenuItem,
+                    entry.label.clone(),
+                    index,
+                );
+                crate::vim::register(
+                    &ctx,
+                    if entry.disabled { node.disabled() } else { node },
+                );
+                if menu_activation.as_ref() == Some(&id) {
+                    activated_item = Some(index);
+                }
+            }
+            if ms.vim_focus_menu {
+                if let Some(id) = first_menu_id {
+                    crate::vim::focus_id(&ctx, id);
+                }
+                ms.vim_focus_menu = false;
+            }
+        }
+
+        if let Some(index) = activated_item.filter(|&index| !entries[index].disabled) {
+            if entries[index].submenu.is_some() {
+                ms.sub = entries[index].sub_id;
+                ms.sub_pinned = true;
+                ms.vim_focus_sub = true;
+            } else {
+                if let Some(action) = entries[index].action {
+                    run_action(action, &ctx, &mut ms, state, rt);
+                }
+                ms.close();
+            }
         }
 
         let sub_index = submenu_index(&entries, ms.sub);
@@ -976,6 +1073,13 @@ fn show_mode(
             ms.sub = entries[index].sub_id;
             ms.sub_pinned = true;
         } else if let Some(index) = outcome.clicked_item {
+            crate::vim::sync_click(
+                &ctx,
+                &crate::vim::id(
+                    rw_vim::Scope::Menu,
+                    format!("menu:{top_index}:{index}"),
+                ),
+            );
             if let Some(action) = entries[index].action {
                 run_action(action, &ctx, &mut ms, state, rt);
             }
@@ -1022,6 +1126,52 @@ fn show_mode(
                 }
             }
             let mut sub_scroll = ms.language_scroll;
+            let mut sub_activated = None;
+            let mut first_sub_id = None;
+            if vim_enabled {
+                for (sub_index, entry) in sub_entries.iter().enumerate() {
+                    let item =
+                        sub_layout.item_rects[sub_index].translate(Vec2::new(0.0, -sub_scroll));
+                    if !item.intersects(sub_layout.inner) {
+                        continue;
+                    }
+                    let id = crate::vim::id(
+                        rw_vim::Scope::Menu,
+                        format!("submenu:{top_index}:{sub_index}"),
+                    );
+                    if first_sub_id.is_none() && !entry.disabled {
+                        first_sub_id = Some(id.clone());
+                    }
+                    let node = rw_vim::FocusNode::new(
+                        id.clone(),
+                        item.intersect(sub_layout.inner),
+                        rw_vim::FocusKind::MenuItem,
+                        entry.label.clone(),
+                        sub_index,
+                    );
+                    crate::vim::register(
+                        &ctx,
+                        if entry.disabled { node.disabled() } else { node },
+                    );
+                    if menu_activation.as_ref() == Some(&id) {
+                        sub_activated = Some(sub_index);
+                    }
+                }
+                if ms.vim_focus_sub {
+                    if let Some(id) = first_sub_id {
+                        crate::vim::focus_id(&ctx, id);
+                    }
+                    ms.vim_focus_sub = false;
+                }
+            }
+            if let Some(sub_index) =
+                sub_activated.filter(|&sub_index| !sub_entries[sub_index].disabled)
+            {
+                if let Some(action) = sub_entries[sub_index].action {
+                    run_action(action, &ctx, &mut ms, state, rt);
+                }
+                ms.close();
+            }
             let sub_outcome = dropdown::show(
                 &ctx,
                 egui::Id::unique(("rw_menu_bar_submenu", ms.open.map(|m| m as u8))),
@@ -1036,8 +1186,15 @@ fn show_mode(
             ms.language_scroll = sub_scroll;
             ms.sub_rect = Some(sub_layout.rect);
 
-            if let Some(index) = sub_outcome.clicked_item {
-                if let Some(action) = sub_entries[index].action {
+            if let Some(sub_index) = sub_outcome.clicked_item {
+                crate::vim::sync_click(
+                    &ctx,
+                    &crate::vim::id(
+                        rw_vim::Scope::Menu,
+                        format!("submenu:{top_index}:{sub_index}"),
+                    ),
+                );
+                if let Some(action) = sub_entries[sub_index].action {
                     run_action(action, &ctx, &mut ms, state, rt);
                 }
                 ms.close();
@@ -1062,7 +1219,7 @@ fn show_mode(
     }
 
     let changed = (preferences != ms.preferences).then_some(ms.preferences);
-    ctx.data_mut(|data| data.insert_temp(state_id(), ms));
+    store_state(&ctx, ms);
     changed
 }
 
@@ -2434,6 +2591,70 @@ mod tests {
             "Expected tw.setInEditor([true]), got {:?}",
             rt.commands
         );
+    }
+
+    #[test]
+    fn vim_registers_menu_bar_items_and_enter_opens_the_file_menu() {
+        let _locale = crate::target_pane::locale_test_guard();
+        let ctx = egui::Context::default();
+        rw_vim::apply_settings(
+            &ctx,
+            rw_vim::VimSettings::default().with_enabled(true),
+        );
+        rw_vim::begin_frame(&ctx);
+        let mut state = AppState::default();
+        let mut rt = RecordingRuntime::default();
+        let theme = Theme::default();
+        let mut output = run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
+        output.textures_delta.clear();
+        let vim = rw_vim::take_state(&ctx);
+        let bar_items: Vec<&str> = vim
+            .focus
+            .nodes()
+            .iter()
+            .filter(|node| node.id.scope() == rw_vim::Scope::MenuBar)
+            .map(|node| node.label.as_str())
+            .collect();
+        assert!(bar_items.contains(&"File"));
+        assert!(bar_items.contains(&"Edit"));
+        rw_vim::set_state(&ctx, vim);
+
+        let file_id = rw_vim::FocusId::item(
+            rw_vim::Scope::MenuBar,
+            format!("menu_bar:{}", BarKind::File as u8),
+        );
+        crate::vim::focus_id(&ctx, file_id);
+        let mut vim = rw_vim::take_state(&ctx);
+        vim.keys = vec![rw_vim::VimKey::from_key(
+            egui::Key::Enter,
+            egui::Modifiers::NONE,
+            false,
+        )];
+        assert!(crate::vim::vim_input(
+            &ctx,
+            &mut vim,
+            &mut state,
+            &mut rt,
+            &theme
+        ));
+        rw_vim::set_state(&ctx, vim);
+        let mut output = run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
+        output.textures_delta.clear();
+        assert_eq!(load_state(&ctx).open, Some(TopMenu::File));
     }
 
     #[test]

@@ -24,6 +24,21 @@ pub fn show(
     theme: &Theme,
 ) {
     let id = ui.make_persistent_id("stage_selector");
+    let vim_focus = crate::vim::id(rw_vim::Scope::StageSelector, "stage");
+    let activation = crate::vim::take_activation(ui.ctx(), rw_vim::Scope::StageSelector);
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                vim_focus.clone(),
+                rect,
+                rw_vim::FocusKind::ListItem,
+                rw_i18n::t("gui.stageSelector.stage", "Stage"),
+                0,
+            ),
+        );
+    }
+    let activated = activation.as_ref() == Some(&vim_focus);
     let response = ui.interact(rect, id, Sense::click());
     let hovered = response.hovered() || ui.rect_contains_pointer(rect);
     if hovered {
@@ -338,7 +353,17 @@ pub fn show(
     };
     super::action_menu::apply_hd_upload(ui.ctx(), "backdrop", &mut spec);
     super::action_menu::apply_default(ui.ctx(), "backdrop", &mut spec);
-    action_menu::show(ui, id.with("add"), main_rect, &spec, state, rt, theme);
+    action_menu::show(
+        ui,
+        id.with("add"),
+        main_rect,
+        &spec,
+        state,
+        rt,
+        theme,
+        rw_vim::Scope::StageSelector,
+        "add_backdrop",
+    );
 
     if let Some(id) = stage_id.as_ref() {
         state.block_drop_targets.push((
@@ -407,9 +432,10 @@ pub fn show(
         }
     }
 
-    if response.clicked()
+    if (response.clicked() || activated)
         && let Some(id) = stage_id
     {
+        crate::vim::sync_click(ui.ctx(), &vim_focus);
         rt.send(Command::SetEditingTarget { id });
     }
 }

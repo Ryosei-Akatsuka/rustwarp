@@ -198,6 +198,7 @@ fn lerp_color(from: Color32, to: Color32, t: f32) -> Color32 {
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn show(
     ui: &mut Ui,
     id: egui::Id,
@@ -206,11 +207,26 @@ pub fn show(
     app: &mut AppState,
     rt: &mut dyn Runtime,
     theme: &Theme,
+    vim_scope: rw_vim::Scope,
+    vim_key: &str,
 ) {
     let now = ui.input(|i| i.time);
     let mut state = ui
         .data_mut(|d| d.get_temp::<MenuState>(id))
         .unwrap_or_default();
+    let main_focus = crate::vim::id(vim_scope, format!("{vim_key}:main"));
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                main_focus.clone(),
+                main_rect,
+                rw_vim::FocusKind::Button,
+                spec.title.clone(),
+                usize::MAX / 2,
+            ),
+        );
+    }
 
     let main_size = main_rect.width().min(main_rect.height()).max(20.0);
     let more_size = (main_size * (MORE_BUTTON / MAIN_BUTTON)).round().max(18.0);
@@ -327,6 +343,19 @@ pub fn show(
                     Sense::hover()
                 },
             );
+            let more_focus = crate::vim::id(vim_scope, format!("{vim_key}:more:{i}"));
+            if crate::vim::registering(ui.ctx()) && hit_rect.height() >= more_size * 0.5 {
+                crate::vim::register(
+                    ui.ctx(),
+                    rw_vim::FocusNode::new(
+                        more_focus.clone(),
+                        hit_rect,
+                        rw_vim::FocusKind::Button,
+                        button.title.clone(),
+                        usize::MAX / 2 + 1 + i,
+                    ),
+                );
+            }
             let is_hovered = response.hovered();
             let hover_t = ui.ctx().animate_bool_with_time_and_easing(
                 button_id.with("hover"),
@@ -342,7 +371,12 @@ pub fn show(
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                 widgets::draw_tooltip(ui, rect, &button.title, spec.tooltip_place, theme);
             }
-            if response.clicked() && !state.force_hidden {
+            if (response.clicked() || crate::vim::activate(ui.ctx(), &more_focus))
+                && !state.force_hidden
+            {
+                if response.clicked() {
+                    crate::vim::sync_click(ui.ctx(), &more_focus);
+                }
                 dispatch(app, rt, &button.action);
                 snap_close(ui.ctx(), id, &mut state);
             }
@@ -401,7 +435,10 @@ pub fn show(
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         widgets::draw_tooltip(ui, main_rect, &spec.title, spec.tooltip_place, theme);
     }
-    if main_response.clicked() {
+    if main_response.clicked() || crate::vim::activate(ui.ctx(), &main_focus) {
+        if main_response.clicked() {
+            crate::vim::sync_click(ui.ctx(), &main_focus);
+        }
         dispatch(app, rt, &spec.main_action);
         // `clickDelayer` blurs the button so it does not keep focus after being clicked
         // (`action-menu.jsx:104-114`).

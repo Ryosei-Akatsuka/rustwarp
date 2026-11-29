@@ -55,6 +55,8 @@ pub fn show(
         return;
     }
     let settings = rw_addons::Addons::settings_for(ui.ctx());
+    let vim_enabled = crate::vim::registering(ui.ctx());
+    let activated = crate::vim::take_activation(ui.ctx(), rw_vim::Scope::SpriteList);
     let folders_enabled = settings
         .as_deref()
         .is_some_and(|settings| settings.enabled("folders"));
@@ -359,6 +361,23 @@ pub fn show(
                 members,
             } => {
                 let item_id = ui.make_persistent_id(("sprite_folder", name, occurrence));
+                let focus_id = crate::vim::id(
+                    rw_vim::Scope::SpriteList,
+                    format!("folder:{name}:{occurrence}"),
+                );
+                if vim_enabled {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            focus_id.clone(),
+                            rect,
+                            rw_vim::FocusKind::ListItem,
+                            name.clone(),
+                            disp_idx,
+                        ),
+                    );
+                }
+                let activated_here = activated.as_ref() == Some(&focus_id);
                 let details = folders_ui::folder_details(*open);
                 let (thumbnail, collage) = if *open {
                     (Some(folders::folder_icon()), None)
@@ -442,6 +461,15 @@ pub fn show(
                     }
                     ui.ctx().request_repaint();
                 }
+                if item.response.clicked() || item.response.secondary_clicked() {
+                    crate::vim::sync_click(ui.ctx(), &focus_id);
+                }
+                if activated_here {
+                    if !pane.open_folders.remove(name) {
+                        pane.open_folders.insert(name.clone());
+                    }
+                    ui.ctx().request_repaint();
+                }
 
                 // Folder tiles keep the pre-sortable preview: the folder itself is not moved by
                 // `reorderTarget`, only handed to `folders::plan_reorder` on drop.
@@ -470,6 +498,23 @@ pub fn show(
                     continue;
                 };
                 let item_id = ui.make_persistent_id(("sprite_tile", &sprite.id));
+                let focus_id = crate::vim::id(
+                    rw_vim::Scope::SpriteList,
+                    format!("sprite:{}", sprite.id),
+                );
+                if vim_enabled {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            focus_id.clone(),
+                            rect,
+                            rw_vim::FocusKind::ListItem,
+                            label.clone(),
+                            disp_idx,
+                        ),
+                    );
+                }
+                let activated_here = activated.as_ref() == Some(&focus_id);
                 // `sprite-list.jsx:86-95` / `sprite-selector.css:124-127`: the dragged tile is
                 // replaced by a flat 15% black box at its target slot, so the gap shows where the
                 // sprite will land. Everything inside (thumbnail, name, footer, border) turns
@@ -642,51 +687,31 @@ pub fn show(
                     ));
                     continue;
                 }
+                let vim_context = crate::vim::take_context_menu(
+                    ui.ctx(),
+                    rw_vim::Scope::SpriteList,
+                    &sprite.id,
+                );
                 let menu_position =
                     if *real_index == 0 && crate::take_pixel_action(ui.ctx(), "context-sprite") {
                         Some(rect.center())
                     } else if item.response.secondary_clicked() {
                         ui.ctx().pointer_interact_pos()
+                    } else if vim_context {
+                        Some(rect.center())
                     } else {
                         None
                     };
                 if let Some(pos) = menu_position {
-                    let id = sprite.id.clone();
-                    let mut items = vec![
-                        ContextMenuItem {
-                            label: rw_i18n::t(
-                                "gui.spriteSelectorItem.contextMenuDuplicate",
-                                "duplicate",
-                            ),
-                            dangerous: false,
-                            bordered: false,
-                            command: raw("duplicateSprite", format!("[{}]", json_string(&id))),
-                            local_action: None,
-                        },
-                        ContextMenuItem {
-                            label: rw_i18n::t("gui.spriteSelectorItem.contextMenuExport", "export"),
-                            dangerous: false,
-                            bordered: false,
-                            command: raw("exportSprite", format!("[{}]", json_string(&id))),
-                            local_action: None,
-                        },
-                        ContextMenuItem {
-                            label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDelete", "delete"),
-                            dangerous: true,
-                            bordered: true,
-                            command: raw("deleteSprite", format!("[{}]", json_string(&id))),
-                            local_action: None,
-                        },
-                    ];
-                    if folders_enabled {
-                        folders_ui::append_asset_folder_menu_items(
-                            &mut items,
-                            in_folder.as_deref(),
-                            &all_folders,
-                            &id,
-                        );
-                    }
-                    super::widgets::open_context_menu(ui, menu_id, pos, items);
+                    open_sprite_menu(
+                        ui,
+                        menu_id,
+                        pos,
+                        &sprite.id,
+                        &all_folders,
+                        in_folder.as_deref(),
+                        folders_enabled,
+                    );
                 }
                 if item.response.drag_started() {
                     crate::backpack::drag_sprite(ui.ctx(), &sprite.id);
@@ -703,8 +728,13 @@ pub fn show(
                     drag.active = true;
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
-                if !info_badge_clicked && item.response.clicked() && !item.response.dragged() {
-                    if ui.input(|input| input.modifiers.shift) {
+                if item.response.clicked() || item.response.secondary_clicked() {
+                    crate::vim::sync_click(ui.ctx(), &focus_id);
+                }
+                if !info_badge_clicked
+                    && ((item.response.clicked() && !item.response.dragged()) || activated_here)
+                {
+                    if item.response.clicked() && ui.input(|input| input.modifiers.shift) {
                         rw_addons::Addons::move_sprite_to_front(ui.ctx(), &sprite.id);
                     }
                     rt.send(Command::SetEditingTarget {
@@ -877,6 +907,45 @@ pub fn show(
         folders_enabled,
     );
     folders_ui::save_pane_state(ui, pane_id, pane);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn open_sprite_menu(
+    ui: &Ui,
+    menu_id: egui::Id,
+    pos: Pos2,
+    id: &str,
+    all_folders: &[String],
+    in_folder: Option<&str>,
+    folders_enabled: bool,
+) {
+    let mut items = vec![
+        ContextMenuItem {
+            label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDuplicate", "duplicate"),
+            dangerous: false,
+            bordered: false,
+            command: raw("duplicateSprite", format!("[{}]", json_string(id))),
+            local_action: None,
+        },
+        ContextMenuItem {
+            label: rw_i18n::t("gui.spriteSelectorItem.contextMenuExport", "export"),
+            dangerous: false,
+            bordered: false,
+            command: raw("exportSprite", format!("[{}]", json_string(id))),
+            local_action: None,
+        },
+        ContextMenuItem {
+            label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDelete", "delete"),
+            dangerous: true,
+            bordered: true,
+            command: raw("deleteSprite", format!("[{}]", json_string(id))),
+            local_action: None,
+        },
+    ];
+    if folders_enabled {
+        folders_ui::append_asset_folder_menu_items(&mut items, in_folder, all_folders, id);
+    }
+    super::widgets::open_context_menu(ui, menu_id, pos, items);
 }
 
 fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, String) {
