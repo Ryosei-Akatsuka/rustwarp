@@ -412,6 +412,14 @@ pub fn dispatch(ctx: &Context, state: &mut AppState, rt: &mut dyn Runtime) -> bo
     handled
 }
 
+/// Re-publish the capture flag after a domain adapter changed the mode (for example entering
+/// Insert or StageInput). `dispatch` already does this for app-level bindings.
+pub fn publish_capture(ctx: &Context, rt: &mut dyn Runtime) {
+    let mut vim = rw_vim::take_state(ctx);
+    sync_capture_flag(ctx, &mut vim, rt);
+    rw_vim::set_state(ctx, vim);
+}
+
 fn dispatch_state(
     ctx: &Context,
     vim: &mut VimState,
@@ -425,6 +433,32 @@ fn dispatch_state(
     ) || state.modals.any_modal_open()
     {
         return false;
+    }
+
+    // `Ctrl+w` pane navigation is shared by every surface and runs before the surface bindings.
+    if let Some(command) = rw_vim::parse_pane_command(vim) {
+        match command {
+            rw_vim::PaneCommand::Focus(scope) => {
+                vim.focus.focus_scope(scope);
+                vim.scope = scope;
+            }
+            rw_vim::PaneCommand::Move(direction) => {
+                if vim.focus.move_scope(direction) {
+                    if let Some(node) = vim.focus.active() {
+                        vim.scope = node.id.scope();
+                    }
+                }
+            }
+            rw_vim::PaneCommand::Cycle => {
+                if vim.focus.cycle_scope(1) {
+                    if let Some(node) = vim.focus.active() {
+                        vim.scope = node.id.scope();
+                    }
+                }
+            }
+        }
+        vim.clear_pending();
+        return true;
     }
 
     let mut handled = false;
