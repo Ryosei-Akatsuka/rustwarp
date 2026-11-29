@@ -356,18 +356,25 @@ impl RustWarpApp {
         let mut help_rows = Vec::new();
         for (keys, description) in rw_gui::vim::vim_help()
             .iter()
+            .chain(rw_blocks::Editor::vim_help())
             .chain(rw_paint::vim_help())
             .chain(rw_sound::vim_help())
         {
             help_rows.push(((*keys).to_owned(), (*description).to_owned()));
         }
         vim.set_extra_help(help_rows);
+        self.blocks.vim_focus(ctx, &mut vim);
         self.paint.vim_focus(ctx, &mut vim);
         self.sound.vim_focus(ctx, &mut vim);
 
         let state = &mut self.state;
         let mut handled = false;
         match vim.scope {
+            rw_vim::Scope::Workspace | rw_vim::Scope::Flyout => {
+                handled |= self
+                    .blocks
+                    .vim_input(ctx, &mut vim, state, self.rt.as_mut());
+            }
             rw_vim::Scope::Paint => {
                 handled |= self
                     .paint
