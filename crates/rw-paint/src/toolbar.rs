@@ -84,6 +84,58 @@ pub(crate) fn name_id() -> Id {
     Id::unique("paint-costume-name")
 }
 
+// --- Vim keyboard targets for the colour picker ---------------------------------------------
+// The picker owns its HSV and gradient-stop state in locals, so the Vim adapter queues a
+// `PickerCommand` that `picker` applies while it draws. These keys are shared with
+// `vim.rs` through constants so registration and dispatch cannot drift.
+pub(crate) const PICKER_GRADIENT_KEYS: [&str; 4] = [
+    "picker:gradient:solid",
+    "picker:gradient:horizontal",
+    "picker:gradient:vertical",
+    "picker:gradient:radial",
+];
+pub(crate) const PICKER_STOP_KEYS: [&str; 2] = ["picker:stop:0", "picker:stop:1"];
+pub(crate) const PICKER_SLIDER_KEYS: [&str; 4] = [
+    "picker:hue",
+    "picker:saturation",
+    "picker:brightness",
+    "picker:alpha",
+];
+pub(crate) const PICKER_READOUT_KEYS: [&str; 4] = [
+    "picker:readout:0",
+    "picker:readout:1",
+    "picker:readout:2",
+    "picker:readout:3",
+];
+pub(crate) const PICKER_SWATCH_KEYS: [&str; 2] = ["picker:transparent", "picker:eyedropper"];
+pub(crate) const PICKER_SWAP_KEY: &str = "picker:swap";
+pub(crate) const PICKER_SHADE_KEY: &str = "picker:shade";
+pub(crate) const PICKER_HEX_KEY: &str = "picker:hex";
+pub(crate) const PICKER_CHIP_KEY: &str = "picker:chip";
+
+/// A discrete keyboard edit for the open colour picker.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum PickerCommand {
+    Gradient(Gradient),
+    SelectStop(usize),
+    Swap,
+    /// `channel` is the picker slider index: 0 hue, 1 saturation, 2 brightness, 3 alpha.
+    Adjust { channel: usize, delta: i32 },
+    /// 2D `2d-color-picker` shade handle: `dx` moves saturation, `dy` moves brightness.
+    Shade { dx: i32, dy: i32 },
+    Clear,
+    Eyedropper,
+}
+
+/// Egui ids captured while the picker is drawn, so Vim can focus its text fields next frame.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PickerFocus {
+    pub field: ColorField,
+    pub popup_id: Id,
+    pub hex_id: Id,
+    pub readout_ids: [Id; 4],
+}
+
 #[derive(Clone, Copy)]
 struct Icon {
     name: &'static str,
@@ -262,6 +314,10 @@ fn show_inner(
     mut addons: Option<(&rw_addons::SettingsStore, &mut rw_addons::paint::PaintAddons)>,
     rtl: bool,
 ) {
+    // Rebuilt every frame by the controls that can be keyboard-driven; empty when their popup is
+    // closed or the row collapses.
+    editor.picker_focus = None;
+    editor.more_popup = None;
     let wide_modes = ui.ctx().content_rect().width() > FULL_SIZE_PAINT;
     let wide_fixed = ui.ctx().content_rect().width() >= FULL_SIZE_EDITOR_MIN_WIDTH;
     // scratch-paint components/paint-editor/paint-editor.css:10,195 (padding: calc(3 * $grid-unit), narrow horizontal $grid-unit)
@@ -367,28 +423,81 @@ fn show_inner(
             // controls than `order` 2 (paint-snap).
             if onion_on {
                 let x = if rtl { addon_edge } else { addon_edge - slot_w };
-                tools.show_onion_controls(
-                    &mut body,
-                    Rect::from_min_size(pos2(x, controls.top()), vec2(slot_w, slot_h)),
-                    settings,
-                    theme,
+                let slot = Rect::from_min_size(pos2(x, controls.top()), vec2(slot_w, slot_h));
+                tools.show_onion_controls(&mut body, slot, settings, theme, rtl);
+                note_addon_focus(
+                    body.ctx(),
+                    slot,
+                    "onion",
+                    rw_i18n::addon_msg_or("onion-skinning/toggle", "Toggle Onion Skinning"),
+                    rw_i18n::addon_msg_or(
+                        "onion-skinning/settings",
+                        "Onion Skinning Settings",
+                    ),
                     rtl,
                 );
                 addon_edge = if rtl { x + slot_w } else { x };
             }
             if snap_on {
                 let x = if rtl { addon_edge } else { addon_edge - slot_w };
-                tools.show_snap_controls(
-                    &mut body,
-                    Rect::from_min_size(pos2(x, controls.top()), vec2(slot_w, slot_h)),
-                    settings,
-                    theme,
+                let slot = Rect::from_min_size(pos2(x, controls.top()), vec2(slot_w, slot_h));
+                tools.show_snap_controls(&mut body, slot, settings, theme, rtl);
+                note_addon_focus(
+                    body.ctx(),
+                    slot,
+                    "snap",
+                    rw_i18n::addon_msg_or("paint-snap/toggle", "Toggle Snapping"),
+                    rw_i18n::addon_msg_or("paint-snap/settings", "Snap Settings"),
                     rtl,
                 );
             }
         }
         canvas::show(editor, &mut body, canvas_rect, theme);
     }
+}
+
+/// Register the two buttons of a bottom-row addon group. `paint-snap` and `onion-skinning` draw
+/// their own `.button-group`, so the rects are reconstructed from the same public layout constants
+/// (`ADDON_GROUP_WIDTH` = first + rest, `ADDON_GROUP_HEIGHT` = first button).
+fn note_addon_focus(
+    ctx: &egui::Context,
+    slot: Rect,
+    name: &str,
+    toggle_label: impl Into<String>,
+    settings_label: impl Into<String>,
+    rtl: bool,
+) {
+    // rw-addons/paint.rs:32-33,264-265: the group hugs the slot's right edge and the trailing
+    // 8px is the `.button-group` margin.
+    let first_w = rw_addons::paint::ADDON_GROUP_HEIGHT;
+    let height = rw_addons::paint::ADDON_GROUP_HEIGHT;
+    let group = Rect::from_min_max(
+        pos2(slot.right() - rw_addons::paint::ADDON_GROUP_WIDTH, slot.top()),
+        slot.max,
+    );
+    let first = Rect::from_min_size(group.min, vec2(first_w, height));
+    let rest = Rect::from_min_size(
+        pos2(group.left() + first_w, group.top()),
+        vec2(rw_addons::paint::ADDON_GROUP_WIDTH - first_w, height),
+    );
+    // rw-addons/paint.rs:235-261,361-365: RTL swaps the visual order of toggle and settings.
+    let (toggle, settings) = if rtl { (rest, first) } else { (first, rest) };
+    crate::vim::note_focus(
+        ctx,
+        format!("addon:{name}-toggle"),
+        toggle,
+        rw_vim::FocusKind::Toggle,
+        toggle_label,
+        true,
+    );
+    crate::vim::note_focus(
+        ctx,
+        format!("addon:{name}-settings"),
+        settings,
+        rw_vim::FocusKind::Button,
+        settings_label,
+        true,
+    );
 }
 
 struct ButtonSpec {
@@ -827,21 +936,26 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
         }
         let btn_w = more_w.min(cur.remaining(row).max(40.0));
         let more_x = cur.take(btn_w);
-        let response = dropdown(
-            ui,
-            Rect::from_min_size(pos2(more_x, row.center().y - 16.0), vec2(btn_w, 32.0)),
-            "paint-more",
-            &more_label,
-            theme,
-            rtl,
+        let more_rect =
+            Rect::from_min_size(pos2(more_x, row.center().y - 16.0), vec2(btn_w, 32.0));
+        let response = dropdown(ui, more_rect, "paint-more", &more_label, theme, rtl);
+        let popup_id = response.id.with("popup");
+        editor.more_popup = Some(popup_id);
+        crate::vim::note_focus(
+            ui.ctx(),
+            "action:more",
+            more_rect,
+            rw_vim::FocusKind::Button,
+            more_label.clone(),
+            true,
         );
         let popup_w = overflow
             .iter()
             .map(|(_, title, _, _)| text::measure(ui.ctx(), title, TextStyle::gui(12.8)).x + 48.0)
             .fold(136.0_f32, f32::max);
         let shown = popup(&response, theme, false).show(|ui| {
-            for (icon, title, action, _) in &overflow {
-                if menu_row_sized(
+            for (icon, title, action, key) in &overflow {
+                let (rect, clicked) = menu_row_sized(
                     ui,
                     title,
                     Some(*icon),
@@ -850,7 +964,16 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
                     TextStyle::gui(12.8),
                     popup_w,
                     rtl,
-                ) {
+                );
+                crate::vim::note_focus(
+                    ui.ctx(),
+                    format!("more:{}", key.strip_prefix("action:").unwrap_or(key)),
+                    rect,
+                    rw_vim::FocusKind::MenuItem,
+                    title.clone(),
+                    editor.can(*action),
+                );
+                if clicked {
                     editor.action(*action);
                 }
             }
@@ -1801,13 +1924,16 @@ fn color_indicator(
         let keyboard_open = editor.open_picker_once == Some(field);
         if keyboard_open {
             editor.open_picker_once = None;
+            // Open the popup through egui's memory instead of a one-frame `.open(true)`, so the
+            // picker stays up for the keyboard commands queued after this frame.
+            egui::Popup::open_id(ui.ctx(), popup_id);
         }
-        if editor.capture_picker == Some(field) || keyboard_open {
+        if editor.capture_picker == Some(field) {
             pop = pop.open(true);
         }
         let mut nested_open = false;
         let shown = pop.show(|ui| {
-            nested_open = picker(editor, ui, field, theme);
+            nested_open = picker(editor, ui, field, theme, popup_id);
         });
         if let Some(inner) = shown {
             editor.popover_open = true;
@@ -1882,7 +2008,13 @@ fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 }
 
 /// Returns `true` if the nested native color-picker popup is open.
-fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) -> bool {
+fn picker(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    field: ColorField,
+    theme: &Theme,
+    popup_id: Id,
+) -> bool {
     let mut paint = if field == ColorField::Fill {
         editor.fill
     } else {
@@ -1920,6 +2052,45 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
 
     let mut continuous_active = false;
     let mut discrete_commit = false;
+
+    // Keyboard commands queued by the Vim adapter. Layout-changing commands run before the picker
+    // lays out its stops; slider/shade adjustments run after the HSV local is initialised below.
+    let mut pending_adjust: Option<(usize, i32)> = None;
+    let mut pending_shade: Option<(i32, i32)> = None;
+    if let Some(command) = editor.picker_command.take() {
+        match command {
+            PickerCommand::Gradient(kind) => {
+                if paint.gradient == Gradient::Solid
+                    && kind != Gradient::Solid
+                    && paint.colors[1].is_none()
+                {
+                    paint.colors[1] = Some(secondary_color(paint.colors[0]));
+                }
+                paint.gradient = kind;
+                if kind == Gradient::Solid {
+                    stop = 0;
+                }
+                discrete_commit = true;
+            }
+            PickerCommand::SelectStop(index) => stop = index.min(1),
+            PickerCommand::Swap => {
+                paint.colors.swap(0, 1);
+                discrete_commit = true;
+            }
+            PickerCommand::Adjust { channel, delta } => {
+                pending_adjust = Some((channel, delta));
+            }
+            PickerCommand::Shade { dx, dy } => pending_shade = Some((dx, dy)),
+            PickerCommand::Clear => {
+                paint.colors[stop] = None;
+                discrete_commit = true;
+            }
+            PickerCommand::Eyedropper => {
+                editor.eyedropper = Some((field, stop));
+                egui::Popup::close_id(ui.ctx(), popup_id);
+            }
+        }
+    }
 
     let mut y = top;
     let inactive_gradient = desaturate(theme.looks_secondary);
@@ -1963,6 +2134,14 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                     inactive_gradient
                 }),
                 255,
+            );
+            crate::vim::note_focus(
+                ui.ctx(),
+                PICKER_GRADIENT_KEYS[i],
+                rect,
+                rw_vim::FocusKind::Toggle,
+                title,
+                true,
             );
             if button(ui, rect, &ButtonSpec::new(icon, title), theme)
                 .on_hover_text(title)
@@ -2029,11 +2208,27 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                 {
                     stop = i;
                 }
+                crate::vim::note_focus(
+                    ui.ctx(),
+                    PICKER_STOP_KEYS[i],
+                    rect,
+                    rw_vim::FocusKind::Toggle,
+                    format!("Gradient stop {}", i + 1),
+                    true,
+                );
             }
             let swap = asset!("color-picker/icons/swap.svg");
             let swap_label = t("paint.colorPicker.swap", "Swap");
             let rect = Rect::from_min_size(pos2(left + 62.0, y + 4.0), Vec2::splat(24.0));
             swap.paint(ui, rect, Some(theme.looks_secondary), 255);
+            crate::vim::note_focus(
+                ui.ctx(),
+                PICKER_SWAP_KEY,
+                rect,
+                rw_vim::FocusKind::Button,
+                swap_label.clone(),
+                true,
+            );
             if button(ui, rect, &ButtonSpec::new(swap, &swap_label), theme)
                 .on_hover_text(&swap_label)
                 .clicked()
@@ -2055,6 +2250,27 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         .filter(|(stored, _)| *stored == paint.colors[stop])
         .map(|(_, hsv)| hsv)
         .unwrap_or_else(|| initial_picker_hsv(paint.colors[stop]));
+    if let Some((channel, delta)) = pending_adjust {
+        let values = [hsv.h, hsv.s, hsv.v, hsv.a];
+        let value = values[channel.min(3)] + delta as f32 / 100.0;
+        apply_slider_value(
+            &mut hsv,
+            channel,
+            value.clamp(0.0, 1.0),
+            &mut paint.colors[stop],
+        );
+        discrete_commit = true;
+    }
+    if let Some((dx, dy)) = pending_shade {
+        hsv.s = (hsv.s + dx as f32 / 100.0).clamp(0.0, 1.0);
+        hsv.v = (hsv.v - dy as f32 / 100.0).clamp(0.0, 1.0);
+        if hsv.a == 0.0 {
+            hsv.a = 1.0;
+        }
+        paint.colors[stop] = Some(picker_color(hsv));
+        discrete_commit = true;
+    }
+    let mut readout_ids = [Id::NULL; 4];
     for (i, title) in [
         t("paint.paintEditor.hue", "Color"),
         t("paint.paintEditor.saturation", "Saturation"),
@@ -2077,6 +2293,14 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                 );
                 let rect = Rect::from_min_size(pos2(left, y + 14.0), Vec2::splat(150.0));
                 let (changed, dragging, stopped) = shade_picker(ui, rect, id.with("shade"), &mut hsv);
+                crate::vim::note_focus(
+                    ui.ctx(),
+                    PICKER_SHADE_KEY,
+                    rect,
+                    rw_vim::FocusKind::Custom,
+                    title,
+                    true,
+                );
                 if changed {
                     if hsv.a == 0.0 {
                         hsv.a = 1.0;
@@ -2100,6 +2324,15 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
             vec2(COLOR_READOUT_WIDTH, COLOR_READOUT_HEIGHT),
         );
         let readout_id = id.with(("readout", i));
+        readout_ids[i] = readout_id;
+        crate::vim::note_focus(
+            ui.ctx(),
+            PICKER_READOUT_KEYS[i],
+            readout,
+            rw_vim::FocusKind::Text,
+            format!("{title} %"),
+            true,
+        );
         let formatted = format!("{:.1}", value * 100.0);
         let formatted = formatted.trim_end_matches(".0");
         let mut draft = ui
@@ -2142,6 +2375,14 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
             }
         }
         let rect = Rect::from_min_size(pos2(left, y + 26.0), vec2(SLIDER_WIDTH, SLIDER_HEIGHT));
+        crate::vim::note_focus(
+            ui.ctx(),
+            PICKER_SLIDER_KEYS[i],
+            rect,
+            rw_vim::FocusKind::Range,
+            title.clone(),
+            true,
+        );
         let response = ui
             .interact(rect, id.with(("slider", i)), Sense::click_and_drag())
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -2233,6 +2474,14 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         } else {
             icon.paint_themed(ui, rect.shrink(1.0), None, 255, theme);
         }
+        crate::vim::note_focus(
+            ui.ctx(),
+            PICKER_SWATCH_KEYS[i],
+            rect,
+            rw_vim::FocusKind::Button,
+            title,
+            true,
+        );
         if button(ui, rect, &ButtonSpec::new(icon, title), theme)
             .on_hover_text(title)
             .clicked()
@@ -2262,6 +2511,14 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         Color32::from_rgb(r, g, b)
     });
     let chip_outer = Rect::from_min_size(pos2(left, hex_y), vec2(34.61, 32.0));
+    crate::vim::note_focus(
+        ui.ctx(),
+        PICKER_CHIP_KEY,
+        chip_outer,
+        rw_vim::FocusKind::Button,
+        "Colour chip",
+        true,
+    );
     let chip_swatch = Rect::from_min_size(pos2(left + 2.17, hex_y + 4.0), vec2(30.0, 24.0));
     ui.painter().rect(
         chip_swatch,
@@ -2290,6 +2547,14 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         discrete_commit = true;
     }
     let rect = Rect::from_min_size(pos2(chip_outer.right(), hex_y), vec2(115.39, 32.0));
+    crate::vim::note_focus(
+        ui.ctx(),
+        PICKER_HEX_KEY,
+        rect,
+        rw_vim::FocusKind::Text,
+        "Hex colour",
+        true,
+    );
     input_frame(
         ui,
         rect,
@@ -2338,6 +2603,12 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
     } else if discrete_commit && editor.color_preview.is_some() {
         editor.commit_style();
     }
+    editor.picker_focus = Some(PickerFocus {
+        field,
+        popup_id,
+        hex_id,
+        readout_ids,
+    });
     nested_open
 }
 
@@ -3023,7 +3294,7 @@ fn menu_row_sized(
     style: TextStyle,
     width: f32,
     rtl: bool,
-) -> bool {
+) -> (Rect, bool) {
     // scratch-paint components/fixed-tools/fixed-tools.css:102-135 (padding: calc(3 * $grid-unit) = 12px, icon 20x20 + 8px gap)
     let (rect, mut response) = ui.allocate_exact_size(
         vec2(width, 36.0),
@@ -3089,5 +3360,5 @@ fn menu_row_sized(
             color,
         );
     }
-    response.clicked() && enabled
+    (rect, response.clicked() && enabled)
 }

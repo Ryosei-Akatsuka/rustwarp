@@ -32,8 +32,10 @@ use rw_theme::Theme;
 use rw_vim::{Direction, FocusId, FocusKind, FocusNode, Mode, Scope, VimKey, VimState};
 
 use crate::{
-    editor::{Action, ColorField, Document, Editor, GestureKind, Mode as Tool, Selection, View},
-    fonts, workspace,
+    editor::{
+        Action, AnchorRef, ColorField, Document, Editor, GestureKind, Mode as Tool, Selection, View,
+    },
+    fonts, geometry, workspace,
 };
 
 const STATE_ID: &str = "rw-paint-vim-state";
@@ -84,7 +86,7 @@ const PALETTE: [Color32; 12] = [
 /// toolbar code can register controls without threading the Vim state through every helper.
 #[derive(Clone, Debug)]
 struct PaintFocusNode {
-    key: &'static str,
+    key: String,
     rect: Rect,
     kind: FocusKind,
     label: String,
@@ -110,6 +112,11 @@ struct PaintVimState {
     /// The text tool was opened from the keyboard; used to recover when `rw_vim` consumes the Esc
     /// that leaves Insert mode before the canvas TextEdit sees it.
     text_session: bool,
+    /// `g` was pressed; the next key may be `gp` (enter the shared keyboard pointer).
+    g_pending: bool,
+    /// Last paint node paint focus was on. The app-level Tab handler moves the global focus
+    /// order before this adapter runs, so Tab inside paint advances from this key instead.
+    focus_key: Option<String>,
     /// Theme mode observed this frame, for keyboard activation of the theme button.
     theme_dark: bool,
 }
@@ -165,7 +172,7 @@ pub(crate) fn begin_paint_frame(ctx: &Context) {
 /// graph only happens in [`Editor::vim_focus`] while Vim is enabled.
 pub(crate) fn note_focus(
     ctx: &Context,
-    key: &'static str,
+    key: impl Into<String>,
     rect: Rect,
     kind: FocusKind,
     label: impl Into<String>,
@@ -174,8 +181,9 @@ pub(crate) fn note_focus(
     if !frame_enabled(ctx) {
         return;
     }
+    let key = key.into();
     let node = PaintFocusNode {
-        key,
+        key: key.clone(),
         rect,
         kind,
         label: label.into(),
@@ -227,6 +235,35 @@ fn take_text_edit_id(ctx: &Context) -> Option<egui::Id> {
 fn take_focus_nodes(ctx: &Context) -> Vec<PaintFocusNode> {
     ctx.data_mut(|data| data.remove_temp::<Vec<PaintFocusNode>>(focus_id()))
         .unwrap_or_default()
+}
+
+/// Stable human label for a vector node path (`0`, `0.2`, ...).
+pub(crate) fn path_label(path: &crate::vector::NodePath) -> String {
+    path.0
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(".")
+}
+
+/// Focus key for one reshape anchor. Parsed back by [`Editor::activate_focus`] and the
+/// `Ctrl+n`/`Ctrl+p` anchor walk; the path digits are joined with `.` and the anchor index follows
+/// the last `:`.
+pub(crate) fn anchor_focus_key(path: &crate::vector::NodePath, index: usize) -> String {
+    format!("anchor:{}:{}", path_label(path), index)
+}
+
+fn parse_anchor_key(key: &str) -> Option<(crate::vector::NodePath, usize)> {
+    let (path, index) = key.strip_prefix("anchor:")?.rsplit_once(':')?;
+    let segments = path
+        .split('.')
+        .map(str::parse::<usize>)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if segments.is_empty() {
+        return None;
+    }
+    Some((crate::vector::NodePath(segments), index.parse().ok()?))
 }
 
 fn screen_of(canvas: Rect, view: View, point: Point) -> Pos2 {
@@ -411,7 +448,7 @@ impl Editor {
                 continue;
             }
             handled |= self.handle_key(ctx, vim, &mut state, canvas, &key);
-            if vim.mode == Mode::Insert {
+            if matches!(vim.mode, Mode::Insert | Mode::Pointer) {
                 break;
             }
         }
@@ -426,6 +463,11 @@ impl Editor {
         self.update_status(vim, &state);
         if !state.focus_engaged {
             self.ensure_cursor_visible(&state, canvas);
+        }
+        if state.focus_engaged {
+            state.focus_key = active_focus_key(vim).map(str::to_owned);
+        } else {
+            state.focus_key = None;
         }
         self.paint_cursor(ctx, vim, &state, theme);
         put_state(ctx, state);
@@ -475,14 +517,30 @@ impl Editor {
                 "Selection",
                 "v marquee  V select all  m move mode  </> scale  ,/. rotate  X/Y flip  d delete  D duplicate  y/p copy/paste",
             ),
+            (
+                "Reshape",
+                "A reshape  Enter pick path  Ctrl+n/Ctrl+p next/prev anchor (Shift add)  Enter toggle anchor in focus  m move  x delete  Ctrl+Shift+C/P curve/pointed",
+            ),
             ("History", "u undo  Ctrl+r redo  Esc cancel"),
             (
                 "Layers",
                 "[ / ] backward/forward  { / } back/front  Ctrl+g group  Ctrl+Shift+g ungroup  C bitmap/vector",
             ),
             (
+                "Colour",
+                "Tab to Fill/Outline, Enter opens the picker  in the picker: Tab/hjkl move  Enter select  h/l adjust sliders  j/k shade  x clear  i eyedropper  Esc closes  gp pointer for the colour chip",
+            ),
+            (
+                "Addons",
+                "Ctrl+Shift+S toggle snapping  Ctrl+Shift+O toggle onion skin  Tab to the addon buttons  Enter toggles or opens settings  gp pointer inside the settings popup",
+            ),
+            (
+                "Overflow",
+                "Ctrl+Shift+M opens the More menu  Tab to More then Enter  j/k rows  Enter runs the action  Esc closes",
+            ),
+            (
                 "View",
-                "zz center  zt top  zb bottom  zf fit artwork  zi/zo zoom  z0 reset  +/- zoom  Ctrl+u/d page pan  Alt+hjkl pan",
+                "zz center  zt top  zb bottom  zf fit artwork  zi/zo zoom  z0 reset  +/- zoom  Ctrl+u/d page pan  Alt+hjkl pan  gp keyboard pointer",
             ),
             (
                 "Focus",
@@ -532,6 +590,22 @@ impl Editor {
             self.end_gesture();
         }
 
+        // `gp` enters the shared keyboard pointer, matching the app-level pointer prefix. `g` still
+        // jumps to the artwork corner first; only the following `p` is intercepted so no existing
+        // `g` binding changes.
+        if state.g_pending {
+            state.g_pending = false;
+            if key.lower() == Some('p')
+                && !key.modifiers.ctrl
+                && !key.modifiers.alt
+                && !key.modifiers.shift
+                && !key.modifiers.command
+            {
+                self.enter_pointer(ctx, vim, state, canvas);
+                return true;
+            }
+        }
+
         // Focus navigation takes precedence; keys that are not focus commands drop back to the
         // canvas so a tool key works without an extra Escape.
         if state.focus_engaged && self.handle_focus_key(ctx, vim, state, key) {
@@ -547,7 +621,7 @@ impl Editor {
         }
 
         if key.is_escape() {
-            return self.escape(vim, state);
+            return self.escape(ctx, vim, state);
         }
 
         // Visual marquee: movement/corners extend it; every other command commits it first.
@@ -561,7 +635,7 @@ impl Editor {
             }
         }
 
-        if key.modifiers.ctrl && self.handle_ctrl(key, state, canvas) {
+        if key.modifiers.ctrl && self.handle_ctrl(ctx, vim, key, state, canvas) {
             return true;
         }
         if key.modifiers.ctrl && movement(key).is_none() {
@@ -602,6 +676,7 @@ impl Editor {
 
         if key.is(Key::G) {
             self.jump_corner(state, key.modifiers.shift, canvas);
+            state.g_pending = !key.modifiers.shift;
             return true;
         }
 
@@ -728,6 +803,8 @@ impl Editor {
 
     fn handle_ctrl(
         &mut self,
+        ctx: &Context,
+        vim: &mut VimState,
         key: &VimKey,
         state: &mut PaintVimState,
         canvas: Option<Rect>,
@@ -754,6 +831,41 @@ impl Editor {
                 });
                 true
             }
+            // Addon and overflow shortcuts: focus the control and run the same activation path the
+            // focus ring uses, so Enter and the shortcut cannot diverge.
+            Some(Key::S) if shift => self.activate_named_focus(
+                ctx,
+                vim,
+                state,
+                "addon:snap-toggle",
+                "enable the paint-snap addon first",
+            ),
+            Some(Key::O) if shift => self.activate_named_focus(
+                ctx,
+                vim,
+                state,
+                "addon:onion-toggle",
+                "enable the onion-skinning addon first",
+            ),
+            Some(Key::M) if shift => self.activate_named_focus(
+                ctx,
+                vim,
+                state,
+                "action:more",
+                "nothing in the More menu",
+            ),
+            // Reshape anchors: `Ctrl+Shift+C`/`Ctrl+Shift+P` curve or point the selected anchors;
+            // plain `Ctrl+n`/`Ctrl+p` walk the anchors of the current path.
+            Some(Key::C) if shift => self.can(Action::Curve(true)) && {
+                self.action(Action::Curve(true));
+                true
+            },
+            Some(Key::P) if shift => self.can(Action::Curve(false)) && {
+                self.action(Action::Curve(false));
+                true
+            },
+            Some(Key::N) => self.anchor_step(vim, state, 1, shift),
+            Some(Key::P) => self.anchor_step(vim, state, -1, shift),
             Some(Key::D) => {
                 self.pan_by(state, canvas, Vec2::new(0.0, -0.25));
                 true
@@ -833,7 +945,18 @@ impl Editor {
         }
     }
 
-    fn escape(&mut self, vim: &mut VimState, state: &mut PaintVimState) -> bool {
+    fn escape(&mut self, ctx: &Context, vim: &mut VimState, state: &mut PaintVimState) -> bool {
+        // Escape closes the open picker or overflow menu before it cancels a canvas interaction.
+        if self.close_picker(ctx) {
+            return true;
+        }
+        if let Some(id) = self.more_popup
+            && egui::Popup::is_id_open(ctx, id)
+        {
+            egui::Popup::close_id(ctx, id);
+            self.popover_open = false;
+            return true;
+        }
         if state.visual {
             self.cancel_visual(vim, state);
             return true;
@@ -848,19 +971,40 @@ impl Editor {
         true
     }
 
+    /// Close the open colour picker from the keyboard. Returns whether one was open.
+    fn close_picker(&mut self, ctx: &Context) -> bool {
+        let Some(focus) = self.picker_focus.take() else {
+            return false;
+        };
+        egui::Popup::close_id(ctx, focus.popup_id);
+        self.picker_command = None;
+        self.commit_style();
+        true
+    }
+
     fn engage_focus(&mut self, vim: &mut VimState, state: &mut PaintVimState, backwards: bool) {
-        if state.focus_engaged && move_focus_order(vim, backwards) {
-            return;
+        if state.focus_engaged {
+            let current = state.focus_key.clone();
+            if move_focus_order(vim, backwards, current.as_deref()) {
+                return;
+            }
         }
         state.move_mode = false;
         state.focus_engaged = true;
-        // Start with the first paint node instead of whatever other surface registered first.
-        let first = vim
+        // Start with the first (or last, for Shift+Tab) paint node instead of whatever other
+        // surface the app-level Tab handler moved to.
+        let ids: Vec<FocusId> = vim
             .focus
             .nodes()
             .iter()
-            .find(|node| node.enabled && node.id.scope() == Scope::Paint)
-            .map(|node| node.id.clone());
+            .filter(|node| node.enabled && node.id.scope() == Scope::Paint)
+            .map(|node| node.id.clone())
+            .collect();
+        let first = if backwards {
+            ids.last().cloned()
+        } else {
+            ids.first().cloned()
+        };
         if let Some(id) = first {
             vim.focus.focus(id);
         } else {
@@ -880,7 +1024,8 @@ impl Editor {
             return true;
         }
         if key.is(Key::Tab) {
-            if move_focus_order(vim, key.modifiers.shift) {
+            let current = state.focus_key.clone();
+            if move_focus_order(vim, key.modifiers.shift, current.as_deref()) {
                 return true;
             }
             return false;
@@ -900,6 +1045,23 @@ impl Editor {
             _ => None,
         };
         if let Some(direction) = direction {
+            // The 2D `2d-color-picker` shade handle is two-axis: `h/l` saturation, `j/k`
+            // brightness. The numeric sliders keep `h/l` only, so `j/k` stays spatial navigation.
+            if active_focus_key(vim) == Some(crate::toolbar::PICKER_SHADE_KEY) {
+                let (dx, dy) = match direction {
+                    Direction::Left => (-1, 0),
+                    Direction::Right => (1, 0),
+                    Direction::Up => (0, -1),
+                    Direction::Down => (0, 1),
+                };
+                let step = if key.modifiers.shift { 5 } else { 1 };
+                self.picker_command = Some(crate::toolbar::PickerCommand::Shade {
+                    dx: dx * step,
+                    dy: dy * step,
+                });
+                ctx.request_repaint();
+                return true;
+            }
             let adjustable = matches!(direction, Direction::Left | Direction::Right)
                 && active_focus_key(vim).is_some_and(adjustable_property);
             if adjustable {
@@ -909,6 +1071,7 @@ impl Editor {
                     -1
                 };
                 self.adjust_focus(vim, delta, key.modifiers.shift);
+                ctx.request_repaint();
             } else {
                 vim.focus.move_spatial(direction);
             }
@@ -918,15 +1081,22 @@ impl Editor {
     }
 
     fn activate_focus(&mut self, ctx: &Context, vim: &mut VimState, state: &mut PaintVimState) {
-        let Some(key) = active_focus_key(vim) else {
+        let Some(node) = vim.focus.active().map(|node| (node.id.clone(), node.rect)) else {
             return;
         };
-        let key = key.to_owned();
+        let Some(key) = (match &node.0 {
+            FocusId::Item { key, .. } => Some(key.clone()),
+            FocusId::Scope(_) => None,
+        }) else {
+            return;
+        };
+        let rect = node.1;
         if key == "canvas" {
             state.focus_engaged = false;
             return;
         }
         if let Some(tool) = key.strip_prefix("tool:") {
+            cancel_frame_pointer(vim);
             if tool == "reshape" && self.document.is_bitmap() {
                 vim.set_message("Reshape needs a vector costume");
                 return;
@@ -949,7 +1119,16 @@ impl Editor {
             }
             return;
         }
+        if key == "action:more" {
+            cancel_frame_pointer(vim);
+            if let Some(id) = self.more_popup {
+                egui::Popup::open_id(ctx, id);
+                self.popover_open = true;
+            }
+            return;
+        }
         if key.starts_with("action:") {
+            cancel_frame_pointer(vim);
             self.perform_focus_action(vim, state, &key);
             return;
         }
@@ -962,16 +1141,80 @@ impl Editor {
             return;
         }
         if key == "prop:fill" || key == "prop:stroke" {
-            self.open_picker_once = Some(if key == "prop:fill" {
+            cancel_frame_pointer(vim);
+            let field = if key == "prop:fill" {
                 ColorField::Fill
             } else {
                 ColorField::Stroke
-            });
+            };
+            // Toggle: Enter on the already-open picker closes it instead of re-opening.
+            if self
+                .picker_focus
+                .as_ref()
+                .is_some_and(|focus| focus.field == field && egui::Popup::is_id_open(ctx, focus.popup_id))
+            {
+                self.close_picker(ctx);
+            } else {
+                self.open_picker_once = Some(field);
+            }
+            return;
+        }
+        if key.starts_with("anchor:") {
+            cancel_frame_pointer(vim);
+            if let Some((path, index)) = parse_anchor_key(&key) {
+                self.toggle_anchor(state, path, index);
+            }
+            return;
+        }
+        if key.starts_with("picker:") {
+            self.activate_picker(ctx, vim, state, &key, rect);
+            return;
+        }
+        if key.starts_with("addon:") {
+            // The addon buttons live in `rw-addons`; drive the real widget through the shared
+            // keyboard pointer so the click path (and its state updates) is identical to a mouse.
+            queue_frame_click(vim, rect.center());
+            return;
+        }
+        if let Some(suffix) = key.strip_prefix("more:") {
+            cancel_frame_pointer(vim);
+            let action = format!("action:{suffix}");
+            if self.perform_focus_action(vim, state, &action)
+                && let Some(id) = self.more_popup
+            {
+                egui::Popup::close_id(ctx, id);
+            }
             return;
         }
         if key.starts_with("prop:") {
+            cancel_frame_pointer(vim);
             self.adjust_focus(vim, 1, false);
         }
+    }
+
+    /// Focus a known paint control by key and activate it. Used by the Normal-mode shortcuts for
+    /// addon toggles and the overflow menu; reports a HUD message when the control is absent.
+    fn activate_named_focus(
+        &mut self,
+        ctx: &Context,
+        vim: &mut VimState,
+        state: &mut PaintVimState,
+        key: &str,
+        missing: &str,
+    ) -> bool {
+        let id = FocusId::item(Scope::Paint, key);
+        if vim
+            .focus
+            .nodes()
+            .iter()
+            .any(|node| node.enabled && node.id == id)
+        {
+            vim.focus.focus(id);
+            self.activate_focus(ctx, vim, state);
+        } else {
+            vim.set_message(format!("Paint: {missing}"));
+        }
+        true
     }
 
     fn perform_focus_action(
@@ -1130,8 +1373,44 @@ impl Editor {
                 self.cycle_font(step);
                 true
             }
+            _ if key.starts_with("picker:") => self.queue_picker_adjust(key, step),
             _ => false,
         }
+    }
+
+    /// Map a focused picker node to the command the picker applies on its next draw.
+    fn queue_picker_adjust(&mut self, key: &str, step: i32) -> bool {
+        use crate::toolbar::{
+            PICKER_GRADIENT_KEYS, PICKER_SLIDER_KEYS, PICKER_SWAP_KEY, PickerCommand,
+        };
+        let command = match key {
+            PICKER_SWAP_KEY => Some(PickerCommand::Swap),
+            _ if PICKER_SLIDER_KEYS.contains(&key) => PICKER_SLIDER_KEYS
+                .iter()
+                .position(|candidate| *candidate == key)
+                .map(|channel| PickerCommand::Adjust {
+                    channel,
+                    delta: step,
+                }),
+            _ if PICKER_GRADIENT_KEYS.contains(&key) => {
+                let current = PICKER_GRADIENT_KEYS
+                    .iter()
+                    .position(|candidate| *candidate == key)
+                    .unwrap_or(0) as i32;
+                let next = (current + step).rem_euclid(PICKER_GRADIENT_KEYS.len() as i32) as usize;
+                Some(PickerCommand::Gradient(match next {
+                    1 => crate::vector::Gradient::Horizontal,
+                    2 => crate::vector::Gradient::Vertical,
+                    3 => crate::vector::Gradient::Radial,
+                    _ => crate::vector::Gradient::Solid,
+                }))
+            }
+            _ => None,
+        };
+        if command.is_some() {
+            self.picker_command = command;
+        }
+        command.is_some()
     }
 
     fn cycle_color(&mut self, field: ColorField, delta: i32) {
@@ -1190,6 +1469,219 @@ impl Editor {
             .map_or(0, |index| index as i32);
         let next = (index + delta).rem_euclid(options.len() as i32) as usize;
         self.commit_font(&options[next]);
+    }
+
+    // --- reshape anchors ---------------------------------------------------------------------
+
+    /// `Ctrl+n` / `Ctrl+p`: walk the unique anchors of the current reshape paths.
+    ///
+    /// Without `Shift` the walk replaces the anchor selection; with `Shift` it extends it. The
+    /// keyboard cursor follows the anchor so the status line and a following `m`/`x` agree with
+    /// what the user sees. Selection changes record no undo step.
+    fn anchor_step(
+        &mut self,
+        vim: &mut VimState,
+        state: &mut PaintVimState,
+        delta: isize,
+        extend: bool,
+    ) -> bool {
+        if self.mode != Tool::Reshape {
+            return false;
+        }
+        let Document::Vector(vector) = &self.document else {
+            return false;
+        };
+        let paths = crate::canvas::reshape_paths(self, vector);
+        let mut anchors = Vec::new();
+        for path in paths {
+            let Some((bez, transform)) = vector.anchors_at(&path) else {
+                continue;
+            };
+            for (index, point) in geometry::unique_anchors(&bez) {
+                anchors.push((AnchorRef {
+                    path: path.clone(),
+                    index,
+                }, transform * point));
+            }
+        }
+        if anchors.is_empty() {
+            vim.set_message("Paint: no anchors on this path");
+            return true;
+        }
+        let nearest = state.cursor.map_or(0, |cursor| {
+            anchors
+                .iter()
+                .enumerate()
+                .min_by(|(_, (_, a)), (_, (_, b))| a.distance(cursor).total_cmp(&b.distance(cursor)))
+                .map_or(0, |(index, _)| index)
+        });
+        let current = self
+            .anchors
+            .iter()
+            .find_map(|anchor| anchors.iter().position(|(candidate, _)| candidate == anchor))
+            .unwrap_or(nearest);
+        let next = (current as isize + delta).rem_euclid(anchors.len() as isize) as usize;
+        let (anchor, point) = &anchors[next];
+        if extend {
+            if !self.anchors.contains(anchor) {
+                self.anchors.push(anchor.clone());
+            }
+        } else {
+            self.anchors = vec![anchor.clone()];
+        }
+        if let Some(top) = anchor.path.top() {
+            self.selection = Selection::Vector(vec![top]);
+        }
+        state.cursor = Some(*point);
+        true
+    }
+
+    /// Toggle one anchor in `Editor::anchors` from a focus node. The owning item stays selected so
+    /// `m` (move), `x` (delete) and the Curved/Pointed toolbar buttons keep acting on it.
+    fn toggle_anchor(
+        &mut self,
+        state: &mut PaintVimState,
+        path: crate::vector::NodePath,
+        index: usize,
+    ) -> bool {
+        let point = match &self.document {
+            Document::Vector(vector) => vector
+                .anchors_at(&path)
+                .and_then(|(bez, transform)| {
+                    let element = bez.elements().get(index).copied()?;
+                    let point = geometry::endpoint(element)?;
+                    Some(transform * point)
+                }),
+            Document::Bitmap(_) => None,
+        };
+        let Some(point) = point else {
+            return false;
+        };
+        let anchor = AnchorRef {
+            path: path.clone(),
+            index,
+        };
+        if let Some(position) = self.anchors.iter().position(|candidate| *candidate == anchor) {
+            self.anchors.remove(position);
+        } else {
+            self.anchors.push(anchor);
+        }
+        if let Some(top) = path.top() {
+            self.selection = Selection::Vector(vec![top]);
+        }
+        state.cursor = Some(point);
+        true
+    }
+
+    // --- colour picker -----------------------------------------------------------------------
+
+    /// Activate one picker focus node. Discrete edits are queued for `toolbar::picker`; text
+    /// fields take real egui focus so IME/clipboard keep working.
+    fn activate_picker(
+        &mut self,
+        ctx: &Context,
+        vim: &mut VimState,
+        state: &mut PaintVimState,
+        key: &str,
+        rect: Rect,
+    ) {
+        use crate::toolbar::{
+            PICKER_CHIP_KEY, PICKER_GRADIENT_KEYS, PICKER_HEX_KEY, PICKER_READOUT_KEYS,
+            PICKER_SHADE_KEY, PICKER_SLIDER_KEYS, PICKER_STOP_KEYS, PICKER_SWAP_KEY,
+            PICKER_SWATCH_KEYS, PickerCommand,
+        };
+        // Any semantic activation replaces the app-level synthetic click for this node.
+        cancel_frame_pointer(vim);
+        if let Some(index) = PICKER_GRADIENT_KEYS.iter().position(|candidate| *candidate == key) {
+            self.picker_command = Some(PickerCommand::Gradient(match index {
+                1 => crate::vector::Gradient::Horizontal,
+                2 => crate::vector::Gradient::Vertical,
+                3 => crate::vector::Gradient::Radial,
+                _ => crate::vector::Gradient::Solid,
+            }));
+            ctx.request_repaint();
+            return;
+        }
+        if let Some(index) = PICKER_STOP_KEYS.iter().position(|candidate| *candidate == key) {
+            self.picker_command = Some(PickerCommand::SelectStop(index));
+            ctx.request_repaint();
+            return;
+        }
+        if key == PICKER_SWAP_KEY {
+            self.picker_command = Some(PickerCommand::Swap);
+        } else if key == PICKER_SWATCH_KEYS[0] {
+            self.picker_command = Some(PickerCommand::Clear);
+        } else if key == PICKER_SWATCH_KEYS[1] {
+            self.picker_command = Some(PickerCommand::Eyedropper);
+        } else if key == PICKER_SHADE_KEY {
+            // Enter on the shade handle nudges saturation one step; h/l and j/k do the rest.
+            self.picker_command = Some(PickerCommand::Shade { dx: 1, dy: 0 });
+        } else if let Some(channel) =
+            PICKER_SLIDER_KEYS.iter().position(|candidate| *candidate == key)
+        {
+            self.picker_command = Some(PickerCommand::Adjust { channel, delta: 1 });
+        } else if key == PICKER_CHIP_KEY {
+            // The native egui colour chip popup has no focus graph of its own; open it with
+            // the shared keyboard pointer (the universal fallback).
+            queue_frame_click(vim, rect.center());
+            return;
+        } else if key == PICKER_HEX_KEY {
+            if let Some(focus) = self.picker_focus {
+                self.focus_picker_text(ctx, vim, state, focus.hex_id);
+            }
+            return;
+        } else if let Some(index) =
+            PICKER_READOUT_KEYS.iter().position(|candidate| *candidate == key)
+        {
+            if let Some(focus) = self.picker_focus {
+                self.focus_picker_text(ctx, vim, state, focus.readout_ids[index]);
+            }
+            return;
+        } else {
+            return;
+        }
+        ctx.request_repaint();
+    }
+
+    fn focus_picker_text(
+        &mut self,
+        ctx: &Context,
+        vim: &mut VimState,
+        state: &mut PaintVimState,
+        id: egui::Id,
+    ) {
+        vim.mode = Mode::Insert;
+        vim.insert_focus = Some(id);
+        ctx.memory_mut(|memory| memory.request_focus(id));
+        state.focus_engaged = false;
+    }
+
+    // --- keyboard pointer --------------------------------------------------------------------
+
+    /// `gp`: enter the shared keyboard pointer at the focused control or the canvas cursor.
+    fn enter_pointer(
+        &mut self,
+        ctx: &Context,
+        vim: &mut VimState,
+        state: &mut PaintVimState,
+        canvas: Option<Rect>,
+    ) {
+        let pos = vim
+            .focus
+            .active()
+            .map(|node| node.rect.center())
+            .or_else(|| {
+                let canvas = canvas.or_else(|| canvas_rect(ctx))?;
+                let cursor = state.cursor?;
+                Some(screen_of(canvas, self.view, cursor))
+            })
+            .or(vim.last_pointer_pos)
+            .unwrap_or_else(|| ctx.content_rect().center());
+        vim.pointer.enter(pos);
+        vim.mode = Mode::Pointer;
+        state.focus_engaged = false;
+        vim.set_message("Pointer - hjkl move, Enter click, Space drag");
+        ctx.request_repaint();
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1338,7 +1830,7 @@ impl Editor {
             state.move_mode = false;
             return;
         }
-        if self.selection_bounds().is_none() {
+        if self.selection_bounds().is_none() && self.anchors.is_empty() {
             vim.set_message("Paint: select something first");
             return;
         }
@@ -1688,8 +2180,39 @@ fn active_focus_key(vim: &VimState) -> Option<&str> {
     }
 }
 
+/// Drop the synthetic pointer click the app-level Enter/Space handler queued for the active node.
+///
+/// `vim::dispatch` runs before the paint adapter and falls back to `pointer::click_at` for every
+/// non-chrome focus node. When paint handles the key itself (tool, action, property, anchor,
+/// picker, menu row) that click would run the command twice, so remove it first.
+fn cancel_frame_pointer(vim: &mut VimState) {
+    if vim.mode == Mode::Pointer {
+        return;
+    }
+    vim.pointer.pending.clear();
+    if vim.pointer.down {
+        vim.pointer.down = false;
+    }
+    vim.pointer.visible = false;
+}
+
+/// Click a rect through the shared keyboard pointer. Used only where the widget lives outside this
+/// crate (`rw-addons`) or owns a pointer-only egui popup (the native colour chip).
+fn queue_frame_click(vim: &mut VimState, pos: Pos2) {
+    vim.pointer.enter(pos);
+    vim.pointer.click();
+    // The host injects the queued events before the next pass; hide the crosshair again so a
+    // one-shot activation does not leave the pointer parked on screen.
+    if vim.mode != Mode::Pointer {
+        vim.pointer.visible = false;
+    }
+}
+
 /// Tab order restricted to paint nodes, so focus never wanders into another surface's controls.
-fn move_focus_order(vim: &mut VimState, backwards: bool) -> bool {
+///
+/// `current` is the paint node focus was on before the app-level Tab handler moved the global
+/// order; falling back to the active id keeps the function usable from tests and one-shot calls.
+fn move_focus_order(vim: &mut VimState, backwards: bool, current: Option<&str>) -> bool {
     let ids: Vec<FocusId> = vim
         .focus
         .nodes()
@@ -1700,10 +2223,17 @@ fn move_focus_order(vim: &mut VimState, backwards: bool) -> bool {
     if ids.is_empty() {
         return false;
     }
-    let current = vim
-        .focus
-        .active_id()
-        .and_then(|active| ids.iter().position(|id| id == active));
+    let current = current
+        .and_then(|key| {
+            ids.iter().position(|id| {
+                matches!(id, FocusId::Item { key: id_key, .. } if id_key == key)
+            })
+        })
+        .or_else(|| {
+            vim.focus
+                .active_id()
+                .and_then(|active| ids.iter().position(|id| id == active))
+        });
     let next = match current {
         Some(index) => {
             let len = ids.len() as isize;
@@ -1728,7 +2258,9 @@ fn adjustable_property(key: &str) -> bool {
             | "prop:filled"
             | "prop:outlined"
             | "prop:font"
-    )
+    ) || crate::toolbar::PICKER_SLIDER_KEYS.contains(&key)
+        || crate::toolbar::PICKER_GRADIENT_KEYS.contains(&key)
+        || key == crate::toolbar::PICKER_SWAP_KEY
 }
 
 #[cfg(test)]
@@ -1949,5 +2481,545 @@ mod tests {
         );
         assert_eq!(editor.mode, Tool::Brush);
         assert!(!take_state(&ctx).focus_engaged);
+    }
+
+    // --- reshape anchor / picker / addon / overflow coverage --------------------------------
+
+    use crate::{
+        editor::AnchorRef,
+        toolbar::{PickerCommand, PickerFocus},
+        vector::{Gradient, NodePath, Vector},
+    };
+    use rw_vim::PointerEvent;
+
+    fn vector_editor() -> Editor {
+        let mut editor = editor();
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><path d="M10 10 L50 10 L50 50 Z" fill="#ff0000"/><path d="M60 60 L90 60 L90 90 Z" fill="#00ff00"/></svg>"##;
+        let vector =
+            Vector::import(svg, Point::new(50.0, 50.0), editor.board).expect("vector import");
+        editor.document = Document::Vector(vector);
+        editor.invalidate();
+        editor.mode = Tool::Reshape;
+        editor.selection = Selection::Vector(vec![0]);
+        editor.reshape_target = Some(NodePath(vec![0]));
+        editor
+    }
+
+    fn engage(vim: &mut VimState, ctx: &Context, key: &str, rect: Rect, kind: FocusKind) {
+        vim.focus.register(FocusNode::new(
+            FocusId::item(Scope::Paint, key),
+            rect,
+            kind,
+            key,
+            0,
+        ));
+        vim.focus.focus(FocusId::item(Scope::Paint, key));
+        let mut state = take_state(ctx);
+        state.focus_engaged = true;
+        put_state(ctx, state);
+    }
+
+    fn run(editor: &mut Editor, ctx: &Context, vim: &mut VimState, keys: Vec<VimKey>) -> bool {
+        vim.keys = keys;
+        editor.vim_input(
+            ctx,
+            vim,
+            &AppState::default(),
+            &mut rw_bridge::NullRuntime::default(),
+            &Theme::default(),
+        )
+    }
+
+    #[test]
+    fn enter_on_an_anchor_focus_node_toggles_it_without_an_undo_step() {
+        let ctx = Context::default();
+        let mut editor = vector_editor();
+        let mut vim = enabled_vim();
+        let path = NodePath(vec![0]);
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(20.0, 20.0));
+        engage(
+            &mut vim,
+            &ctx,
+            &anchor_focus_key(&path, 1),
+            rect,
+            FocusKind::Custom,
+        );
+        let undo = editor.undo_depth();
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::Enter, Modifiers::NONE)]
+        ));
+        assert_eq!(
+            editor.anchors,
+            vec![AnchorRef {
+                path: path.clone(),
+                index: 1
+            }]
+        );
+        assert_eq!(editor.undo_depth(), undo, "selection must not record undo");
+        // Enter again on the same node deselects it again.
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::Enter, Modifiers::NONE)]
+        ));
+        assert!(editor.anchors.is_empty());
+    }
+
+    #[test]
+    fn ctrl_n_walks_anchors_and_move_mode_records_one_step_per_nudge() {
+        let ctx = Context::default();
+        let mut editor = vector_editor();
+        let mut vim = enabled_vim();
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::N, Modifiers::CTRL)]
+        ));
+        assert_eq!(editor.anchors.len(), 1, "Ctrl+n selects one anchor");
+        let start = editor.anchors.clone();
+        // `m` enters move mode, `l` nudges the selected anchor by one image pixel.
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![
+                key(Key::M, Modifiers::NONE),
+                key(Key::L, Modifiers::NONE)
+            ]
+        ));
+        assert_eq!(editor.anchors, start);
+        assert!(take_state(&ctx).move_mode);
+        assert_eq!(editor.undo_depth(), 1, "one nudge, one undo step");
+        // Ctrl+n again moves to the next anchor.
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::N, Modifiers::CTRL)]
+        ));
+        assert_ne!(editor.anchors, start);
+    }
+
+    #[test]
+    fn ctrl_shift_c_and_p_curve_the_selected_anchors() {
+        let ctx = Context::default();
+        let mut editor = vector_editor();
+        let mut vim = enabled_vim();
+        run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::N, Modifiers::CTRL)],
+        );
+        let undo = editor.undo_depth();
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::C, Modifiers::CTRL | Modifiers::SHIFT)]
+        ));
+        assert_eq!(editor.undo_depth(), undo + 1);
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::P, Modifiers::CTRL | Modifiers::SHIFT)]
+        ));
+        assert_eq!(editor.undo_depth(), undo + 2);
+    }
+
+    #[test]
+    fn picker_focus_nodes_queue_commands_for_the_picker() {
+        let ctx = Context::default();
+        let mut editor = editor();
+        let mut vim = enabled_vim();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(40.0, 20.0));
+        engage(
+            &mut vim,
+            &ctx,
+            crate::toolbar::PICKER_GRADIENT_KEYS[1],
+            rect,
+            FocusKind::Toggle,
+        );
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::Enter, Modifiers::NONE)]
+        ));
+        assert_eq!(
+            editor.picker_command,
+            Some(PickerCommand::Gradient(Gradient::Horizontal))
+        );
+        editor.picker_command = None;
+        // `h`/`l` adjust the focused numeric slider.
+        let mut vim = enabled_vim();
+        engage(
+            &mut vim,
+            &ctx,
+            crate::toolbar::PICKER_SLIDER_KEYS[0],
+            rect,
+            FocusKind::Range,
+        );
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::L, Modifiers::SHIFT)]
+        ));
+        assert_eq!(
+            editor.picker_command,
+            Some(PickerCommand::Adjust {
+                channel: 0,
+                delta: 5
+            })
+        );
+        // Enter on a slider steps it by one percent.
+        editor.picker_command = None;
+        let mut vim = enabled_vim();
+        engage(
+            &mut vim,
+            &ctx,
+            crate::toolbar::PICKER_SLIDER_KEYS[1],
+            rect,
+            FocusKind::Range,
+        );
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::Enter, Modifiers::NONE)]
+        ));
+        assert_eq!(
+            editor.picker_command,
+            Some(PickerCommand::Adjust {
+                channel: 1,
+                delta: 1
+            })
+        );
+    }
+
+    #[test]
+    fn escape_closes_the_open_picker_before_clearing_the_selection() {
+        let ctx = Context::default();
+        let mut editor = editor();
+        let mut vim = enabled_vim();
+        let popup_id = egui::Id::unique("test-picker-popup");
+        egui::Popup::open_id(&ctx, popup_id);
+        editor.picker_focus = Some(PickerFocus {
+            field: ColorField::Fill,
+            popup_id,
+            hex_id: egui::Id::NULL,
+            readout_ids: [egui::Id::NULL; 4],
+        });
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::Escape, Modifiers::NONE)]
+        ));
+        assert!(!egui::Popup::is_id_open(&ctx, popup_id));
+        assert!(editor.picker_focus.is_none());
+    }
+
+    #[test]
+    fn addon_focus_activation_clicks_the_real_widget_once() {
+        let ctx = Context::default();
+        let mut editor = editor();
+        let mut vim = enabled_vim();
+        let rect = Rect::from_min_size(pos2(100.0, 50.0), egui::vec2(33.0, 33.0));
+        engage(
+            &mut vim,
+            &ctx,
+            "addon:snap-toggle",
+            rect,
+            FocusKind::Toggle,
+        );
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::Enter, Modifiers::NONE)]
+        ));
+        let clicks: Vec<_> = vim
+            .pointer
+            .pending
+            .iter()
+            .filter(|event| matches!(event, PointerEvent::Button { .. }))
+            .collect();
+        assert_eq!(clicks.len(), 2, "one press and one release");
+        assert!(matches!(
+            clicks[0],
+            PointerEvent::Button {
+                pos,
+                pressed: true,
+                ..
+            } if *pos == rect.center()
+        ));
+        assert!(!vim.pointer.visible);
+    }
+
+    #[test]
+    fn more_menu_opens_and_runs_the_focused_row() {
+        let ctx = Context::default();
+        let mut editor = vector_editor();
+        let mut vim = enabled_vim();
+        let popup_id = egui::Id::unique("test-more-popup");
+        editor.more_popup = Some(popup_id);
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(65.0, 32.0));
+        engage(&mut vim, &ctx, "action:more", rect, FocusKind::Button);
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::Enter, Modifiers::NONE)]
+        ));
+        assert!(egui::Popup::is_id_open(&ctx, popup_id));
+        let undo = editor.undo_depth();
+        let mut vim = enabled_vim();
+        engage(&mut vim, &ctx, "more:front", rect, FocusKind::MenuItem);
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::Enter, Modifiers::NONE)]
+        ));
+        assert_eq!(editor.undo_depth(), undo + 1);
+        assert!(!egui::Popup::is_id_open(&ctx, popup_id));
+    }
+
+    #[test]
+    fn gp_enters_the_shared_keyboard_pointer() {
+        let ctx = Context::default();
+        let mut editor = editor();
+        let mut vim = enabled_vim();
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![
+                key(Key::G, Modifiers::NONE),
+                key(Key::P, Modifiers::NONE)
+            ]
+        ));
+        assert_eq!(vim.mode, Mode::Pointer);
+        assert!(vim.pointer.visible);
+    }
+
+    /// Draw the paint toolbar + canvas into a headless context. Used to verify that focus
+    /// registration happens in the real draw code (picker popup and reshape anchors).
+    fn draw_paint(editor: &mut Editor, ctx: &Context, width: f32) {
+        crate::vim::begin_paint_frame(ctx);
+        let input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, egui::vec2(width, 720.0))),
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| {
+            crate::toolbar::show(editor, ui, &Theme::default(), None);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn reshape_canvas_registers_anchor_focus_nodes() {
+        let ctx = Context::default();
+        let mut editor = vector_editor();
+        draw_paint(&mut editor, &ctx, 1280.0);
+        let mut vim = enabled_vim();
+        editor.vim_focus(&ctx, &mut vim);
+        let path = NodePath(vec![0]);
+        assert!(
+            vim.focus
+                .nodes()
+                .iter()
+                .any(|node| node.id == FocusId::item(Scope::Paint, anchor_focus_key(&path, 1))),
+            "anchor focus node missing: {:?}",
+            vim.focus
+                .nodes()
+                .iter()
+                .map(|node| node.id.clone())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn drawing_the_picker_registers_its_controls_and_applies_a_command() {
+        let ctx = Context::default();
+        let mut editor = editor();
+        editor.open_picker_once = Some(ColorField::Fill);
+        editor.picker_command = Some(PickerCommand::Gradient(Gradient::Horizontal));
+        draw_paint(&mut editor, &ctx, 1280.0);
+        assert!(editor.picker_focus.is_some(), "keyboard picker did not stay open");
+        assert_eq!(editor.fill.gradient, Gradient::Horizontal);
+        // A second frame: the popup must still be open and apply the queued slider command.
+        let before = editor.fill.colors[0];
+        editor.picker_command = Some(PickerCommand::Adjust {
+            channel: 0,
+            delta: 10,
+        });
+        draw_paint(&mut editor, &ctx, 1280.0);
+        assert!(
+            editor.picker_focus.is_some(),
+            "picker closed between frames"
+        );
+        assert_ne!(editor.fill.colors[0], before, "hue command was not applied");
+
+        let mut vim = enabled_vim();
+        editor.vim_focus(&ctx, &mut vim);
+        for key in [
+            crate::toolbar::PICKER_GRADIENT_KEYS[0],
+            crate::toolbar::PICKER_SLIDER_KEYS[0],
+            crate::toolbar::PICKER_HEX_KEY,
+            crate::toolbar::PICKER_SWATCH_KEYS[1],
+        ] {
+            assert!(
+                vim.focus
+                    .nodes()
+                    .iter()
+                    .any(|node| node.id == FocusId::item(Scope::Paint, key)),
+                "picker focus node missing: {key}"
+            );
+        }
+    }
+
+    #[test]
+    fn tab_advances_from_the_previous_paint_node_despite_the_app_handler() {
+        let ctx = Context::default();
+        let mut editor = editor();
+        let mut vim = enabled_vim();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(20.0, 20.0));
+        for (order, key) in ["tool:select", "tool:brush", "tool:eraser"]
+            .into_iter()
+            .enumerate()
+        {
+            vim.focus.register(FocusNode::new(
+                FocusId::item(Scope::Paint, key),
+                rect,
+                FocusKind::Tab,
+                key,
+                order,
+            ));
+        }
+        vim.focus.register(FocusNode::new(
+            FocusId::item(Scope::SpriteList, "sprite:s"),
+            rect,
+            FocusKind::ListItem,
+            "sprite",
+            3,
+        ));
+        let mut state = take_state(&ctx);
+        state.focus_engaged = true;
+        state.focus_key = Some("tool:select".into());
+        put_state(&ctx, state);
+        // The app-level Tab handler moved the global focus order to another surface first.
+        vim.focus.focus(FocusId::item(Scope::SpriteList, "sprite:s"));
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::Tab, Modifiers::NONE)]
+        ));
+        assert_eq!(
+            vim.focus.active_id().cloned(),
+            Some(FocusId::item(Scope::Paint, "tool:brush")),
+            "Tab must continue in paint order, not restart"
+        );
+    }
+
+    #[test]
+    fn narrow_toolbar_registers_and_opens_the_more_menu() {
+        let ctx = Context::default();
+        let mut editor = vector_editor();
+        draw_paint(&mut editor, &ctx, 700.0);
+        let mut vim = enabled_vim();
+        editor.vim_focus(&ctx, &mut vim);
+        let more_id = FocusId::item(Scope::Paint, "action:more");
+        assert!(
+            vim.focus.nodes().iter().any(|node| node.id == more_id),
+            "More button missing: {:?}",
+            vim.focus
+                .nodes()
+                .iter()
+                .map(|node| node.id.clone())
+                .collect::<Vec<_>>()
+        );
+        vim.focus.focus(more_id);
+        let mut state = take_state(&ctx);
+        state.focus_engaged = true;
+        put_state(&ctx, state);
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::Enter, Modifiers::NONE)]
+        ));
+        // Next frame the popup is open and registers one node per overflow row.
+        draw_paint(&mut editor, &ctx, 700.0);
+        editor.vim_focus(&ctx, &mut vim);
+        assert!(
+            vim.focus.nodes().iter().any(|node| {
+                matches!(&node.id, FocusId::Item { key, .. } if key.starts_with("more:"))
+            }),
+            "overflow rows missing"
+        );
+    }
+
+    #[test]
+    fn ctrl_shift_addon_and_more_shortcuts_use_the_focus_path() {
+        let ctx = Context::default();
+        let mut editor = editor();
+        let mut vim = enabled_vim();
+        let rect = Rect::from_min_size(Pos2::ZERO, egui::vec2(33.0, 33.0));
+        vim.focus.register(FocusNode::new(
+            FocusId::item(Scope::Paint, "addon:snap-toggle"),
+            rect,
+            FocusKind::Toggle,
+            "Snap",
+            0,
+        ));
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::S, Modifiers::CTRL | Modifiers::SHIFT)]
+        ));
+        assert!(vim
+            .pointer
+            .pending
+            .iter()
+            .any(|event| matches!(event, PointerEvent::Button { pressed: true, .. })));
+
+        let popup_id = egui::Id::unique("test-more-shortcut");
+        editor.more_popup = Some(popup_id);
+        vim.focus.register(FocusNode::new(
+            FocusId::item(Scope::Paint, "action:more"),
+            rect,
+            FocusKind::Button,
+            "More",
+            1,
+        ));
+        assert!(run(
+            &mut editor,
+            &ctx,
+            &mut vim,
+            vec![key(Key::M, Modifiers::CTRL | Modifiers::SHIFT)]
+        ));
+        assert!(egui::Popup::is_id_open(&ctx, popup_id));
+    }
+
+    #[test]
+    fn vim_help_documents_the_new_surfaces() {
+        let help = Editor::vim_help();
+        for needle in ["anchor", "picker", "More", "onion", "gp"] {
+            assert!(
+                help.iter().any(|(_, body)| body.contains(needle)),
+                "missing {needle}"
+            );
+        }
     }
 }
