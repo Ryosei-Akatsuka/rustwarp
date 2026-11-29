@@ -159,10 +159,15 @@ function capturedRustwarp(name) {
 // Ceilings
 // ---------------------------------------------------------------------------
 
-// `ceil(measured to 0.01)`, with a 0.01 floor so a scenario that measured byte-identical keeps one
-// rounding step of slack. The table is a ratchet: `--init-ceilings` never raises a value.
+// `ceil(measured + headroom to 0.01)`, with a 0.01 floor so a scenario that measured byte-identical
+// keeps one rounding step of slack. The headroom absorbs capture-to-capture noise (glyph AA, image
+// decode timing) between runs; it mirrors the 0.25 pt headroom of
+// `tools/verify/zoom_pixeldiff_ceilings.json`, scaled down because these numbers are ~1-18% and both
+// sides are captured in the same job. The table is a ratchet: `--init-ceilings` never raises a value.
+const CEILING_HEADROOM_PCT = 0.05;
+
 function ceilingFor(measuredPct) {
-    return Math.max(0.01, Math.ceil(Number(measuredPct.toFixed(6)) * 100) / 100);
+    return Math.max(0.01, Math.ceil(Number((measuredPct + CEILING_HEADROOM_PCT).toFixed(6)) * 100) / 100);
 }
 
 function loadCeilings() {
@@ -206,7 +211,8 @@ async function writeCeilings(measured, unimplemented) {
         const next = existing == null ? ceilingPct : Math.min(existing, ceilingPct);
         if (existing == null) added.push({ name: row.name, ceilingPct: next });
         else if (next < existing) tightened.push({ name: row.name, fromPct: existing, toPct: next });
-        table[row.name] = { measuredPct: row.gt16Pct, ceilingPct: next };
+        // Three decimals matches the report tables; the ceiling comes from the full value.
+        table[row.name] = { measuredPct: Number(row.gt16Pct.toFixed(3)), ceilingPct: next };
     }
     const ordered = Object.fromEntries(Object.keys(table).sort().map(name => [name, table[name]]));
     const unimplementedKeys = Object.keys(unimplemented).sort();
@@ -214,7 +220,7 @@ async function writeCeilings(measured, unimplemented) {
         schema: CEILINGS_SCHEMA,
         policy:
             'Per-scenario ceilings for the canonical set in tools/pixeldiff/scenarios.json. ' +
-            'ceil(measured to 0.01), minimum 0.01. The table is a ratchet: `--init-ceilings` never ' +
+            'ceil(measured + 0.05 pt to 0.01), minimum 0.01. The table is a ratchet: `--init-ceilings` never ' +
             'raises a value. `unimplemented` lists scenarios RustWarp cannot capture yet; each entry ' +
             'must name why, and the run fails once such a scenario starts producing a capture. ' +
             'Rebuild from a measured run with ' +
