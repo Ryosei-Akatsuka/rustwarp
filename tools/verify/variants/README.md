@@ -103,8 +103,23 @@ Environment: `RUSTWARP_BUILD_DIR`, `TURBOWARP_BUILD_DIR`, `VERIFY_OUT_DIR`,
 3. Run the group in CI (dispatch `verify-variants` with `group=<group>`), then copy the
    suggested ceilings into the case metadata. Ceilings are the worst observed value plus
    0.25 points: run-to-run font rasterization moves individual cases by up to ~0.2 points.
+   Pin to `max(run1, run2) + 0.25` from two runs before calling it done, so a case that
+   drifts upward between the first and second measurement still has headroom. Case groups
+   without a `build-cases.mjs` generator keep their ceilings in `<case>.meta.json` directly.
 
 A project that scratch-blocks rejects (for example a text shadow in a boolean socket) makes
 TurboWarp log `Workspace Update Error` and leave the workspace half loaded; the runner
 records any such message as a case failure, because a missing block would otherwise look
 like a parity difference.
+
+## Flyout palettes
+
+The `palette` group runs one SB3 per category in English and Japanese, with light and dark
+block colors. It scrolls each flyout, captures the rendered blocks at 0.675×, then aligns
+crops by opcode and occurrence. Each result includes the per-block pixel difference and
+any mismatches in shape, shadow status, field kind, text, arrows, fill, or stroke.
+The flyout camera stays fixed through the screenshot, including at the end of a category.
+
+Update the measured ceilings in `cases/palette/build-cases.mjs`, then run that script to
+regenerate the fixtures. The capture report and its suggested ceilings are available
+in the `verify-variants` CI artifact.
