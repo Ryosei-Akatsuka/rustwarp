@@ -21,6 +21,10 @@ pub(crate) fn close_top(ctx: &Context, app: &mut AppState, rt: &mut dyn Runtime)
     let Some(kind) = app.modals.top() else {
         return;
     };
+    // The restore point interval dropdown is a nested popup on top of the modal.
+    if kind == ModalKind::RestorePoints && crate::modals::close_restore_interval_popup(ctx) {
+        return;
+    }
     if let ModalKind::Library(library_kind) = kind
         && (app.modals.library.playing.is_some()
             || (library_kind == LibraryKind::Sound
@@ -38,6 +42,30 @@ pub(crate) fn close_top(ctx: &Context, app: &mut AppState, rt: &mut dyn Runtime)
             id: request.id,
             confirmed: false,
         });
+    }
+    match kind {
+        ModalKind::SoundRecorder => {
+            crate::modals::cancel_sound_recorder(ctx, app, rt);
+            return;
+        }
+        ModalKind::SecurityManager => {
+            crate::modals::deny_security_prompt(app, rt);
+            return;
+        }
+        ModalKind::UnknownPlatform => {
+            crate::modals::acknowledge_unknown_platform(app, rt);
+            return;
+        }
+        ModalKind::Connection => {
+            let ext_id = app.modals.connection.extension_id.clone();
+            if !ext_id.is_empty() && !app.connected_peripherals.contains(&ext_id) {
+                rt.send(Command::Raw {
+                    method: "peripheral.disconnect".into(),
+                    args_json: serde_json::json!([ext_id]).to_string(),
+                });
+            }
+        }
+        _ => {}
     }
     app.modals.close();
     ctx.request_repaint();
@@ -84,7 +112,11 @@ pub(crate) fn default_focus(ctx: &Context, vim: &mut VimState) {
     }
 }
 
-pub(crate) fn handle_key(_ctx: &Context, _vim: &mut VimState, _key: &VimKey) -> bool {
+pub(crate) fn handle_key(ctx: &Context, vim: &mut VimState, key: &VimKey) -> bool {
+    // Library-only shortcuts first: they are meaningful only when the library modal is open.
+    if crate::modals::library_is_open(ctx) && super::library::handle_key(ctx, vim, key) {
+        return true;
+    }
     // Navigation, activation and Escape are handled generically by `vim_input`; per-modal
     // shortcuts (search, tabs) use the shared text-field focus above.
     false

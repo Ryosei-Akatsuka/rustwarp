@@ -110,6 +110,20 @@ struct CachedWaveform {
     bytes: Bytes,
 }
 
+/// Close the recorder the same way the frame's Escape/back button does (Vim `Esc`).
+pub(crate) fn cancel(ctx: &egui::Context, app: &mut AppState, rt: &mut dyn Runtime) {
+    clear_cached_waveform(ctx);
+    app.modals.close();
+    send(rt, "soundRecorder.cancel", json!([]));
+}
+
+/// Apply the recorder's Escape cleanup without double-closing a modal that is already gone.
+pub(crate) fn cancel_if_open(ctx: &egui::Context, app: &mut AppState, rt: &mut dyn Runtime) {
+    if app.modals.top() == Some(rw_core::ModalKind::SoundRecorder) {
+        cancel(ctx, app, rt);
+    }
+}
+
 pub fn show(ctx: &egui::Context, app: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
     let state = &mut app.modals.recorder;
     let now = ctx.input(|i| i.time);
@@ -325,6 +339,19 @@ fn paint_waveform_box(
         let resp = ui
             .interact(btn_rect, Id::unique("rw_recorder_retry"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
+        let retry_focus = crate::vim::id(rw_vim::Scope::Modal, "recorder:retry");
+        if crate::vim::registering(ui.ctx()) {
+            crate::vim::register(
+                ui.ctx(),
+                rw_vim::FocusNode::new(
+                    retry_focus.clone(),
+                    btn_rect,
+                    rw_vim::FocusKind::Button,
+                    btn_label.clone(),
+                    0,
+                ),
+            );
+        }
         painter.rect_filled(btn_rect, 4.0, theme.looks_secondary);
         text::paint_aligned(
             &painter,
@@ -334,7 +361,7 @@ fn paint_waveform_box(
             btn_style,
             Color32::WHITE,
         );
-        if resp.clicked() {
+        if resp.clicked() || crate::vim::activate(ui.ctx(), &retry_focus) {
             state.error = None;
             state.ready = false;
             commands.push(("soundRecorder.listen", json!([])));
@@ -499,6 +526,48 @@ fn paint_audio_trimmer(
         drag.side = None;
     }
 
+    // Keyboard trim: the two handles are range nodes, `h`/`l` move them by 1 % (Shift 5 %).
+    let start_focus = crate::vim::id(rw_vim::Scope::Modal, "recorder:trim_start");
+    let end_focus = crate::vim::id(rw_vim::Scope::Modal, "recorder:trim_end");
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                start_focus.clone(),
+                left_top_handle.union(left_bottom_handle),
+                rw_vim::FocusKind::Range,
+                rw_i18n::t("gui.audioTrimmer.start", "Trim start"),
+                3,
+            ),
+        );
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                end_focus.clone(),
+                right_top_handle.union(right_bottom_handle),
+                rw_vim::FocusKind::Range,
+                rw_i18n::t("gui.audioTrimmer.end", "Trim end"),
+                4,
+            ),
+        );
+    }
+    if let Some(delta) = crate::vim::take_adjust(ui.ctx(), &start_focus) {
+        let max_start = (state.trim_end - MIN_TRIM_LENGTH).max(0.0);
+        state.trim_start = (state.trim_start + delta * 0.01).clamp(0.0, max_start);
+        commands.push(("soundRecorder.stopPlayback", json!([])));
+        state.playing = false;
+        state.playhead = None;
+        state.playback_started_at = None;
+    }
+    if let Some(delta) = crate::vim::take_adjust(ui.ctx(), &end_focus) {
+        let min_end = (state.trim_start + MIN_TRIM_LENGTH).min(1.0);
+        state.trim_end = (state.trim_end + delta * 0.01).clamp(min_end, 1.0);
+        commands.push(("soundRecorder.stopPlayback", json!([])));
+        state.playing = false;
+        state.playhead = None;
+        state.playback_started_at = None;
+    }
+
     if let Some(pos) = pointer
         && (drag.side.is_some() || hit_side(pos).is_some())
     {
@@ -659,6 +728,17 @@ fn paint_record_main_button(
     if enabled {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     }
+    let record_focus = crate::vim::id(rw_vim::Scope::Modal, "recorder:record");
+    if crate::vim::registering(ui.ctx()) {
+        let node = rw_vim::FocusNode::new(
+            record_focus.clone(),
+            hit_rect,
+            rw_vim::FocusKind::Button,
+            label.clone(),
+            0,
+        );
+        crate::vim::register(ui.ctx(), if enabled { node } else { node.disabled() });
+    }
 
     let circle_center = pos2(row.center().x, row.top() + 8.0 + MAIN_BTN_SIZE / 2.0);
     let opacity = if enabled { 1.0 } else { 0.25 };
@@ -699,7 +779,7 @@ fn paint_record_main_button(
         text_color,
     );
 
-    if enabled && resp.clicked() {
+    if enabled && (resp.clicked() || crate::vim::activate(ui.ctx(), &record_focus)) {
         if state.recording {
             state.recording = false;
             commands.push(("soundRecorder.stop", json!([])));
@@ -731,6 +811,19 @@ fn paint_playback_main_button(
     let resp = ui
         .interact(hit_rect, Id::unique("rw_recorder_play_btn"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    let play_focus = crate::vim::id(rw_vim::Scope::Modal, "recorder:play");
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                play_focus.clone(),
+                hit_rect,
+                rw_vim::FocusKind::Button,
+                label.clone(),
+                0,
+            ),
+        );
+    }
 
     let icon_center = pos2(row.center().x, row.top() + 8.0 + MAIN_BTN_SIZE / 2.0);
     let icon_rect = Rect::from_center_size(icon_center, Vec2::splat(MAIN_BTN_SIZE));
@@ -766,7 +859,7 @@ fn paint_playback_main_button(
         theme.looks_secondary,
     );
 
-    if resp.clicked() {
+    if resp.clicked() || crate::vim::activate(ui.ctx(), &play_focus) {
         if state.playing {
             state.playing = false;
             state.playhead = None;
@@ -825,6 +918,19 @@ fn paint_playback_footer(
     let rerecord_resp = ui
         .interact(rerecord_rect, Id::unique("rw_recorder_rerecord"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    let rerecord_focus = crate::vim::id(rw_vim::Scope::Modal, "recorder:rerecord");
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                rerecord_focus.clone(),
+                rerecord_rect,
+                rw_vim::FocusKind::Button,
+                rerecord_label.clone(),
+                1,
+            ),
+        );
+    }
     let painter = ui.painter().clone();
     painter.rect(
         rerecord_rect,
@@ -872,7 +978,7 @@ fn paint_playback_footer(
         style,
         theme.looks_secondary,
     );
-    if rerecord_resp.clicked() {
+    if rerecord_resp.clicked() || crate::vim::activate(ui.ctx(), &rerecord_focus) {
         state.has_samples = false;
         state.levels.clear();
         state.live_levels.clear();
@@ -896,6 +1002,17 @@ fn paint_playback_footer(
     if can_save {
         save_resp = save_resp.on_hover_cursor(CursorIcon::PointingHand);
     }
+    let save_focus = crate::vim::id(rw_vim::Scope::Modal, "recorder:save");
+    if crate::vim::registering(ui.ctx()) {
+        let node = rw_vim::FocusNode::new(
+            save_focus.clone(),
+            save_rect,
+            rw_vim::FocusKind::Button,
+            save_label.clone(),
+            2,
+        );
+        crate::vim::register(ui.ctx(), if can_save { node } else { node.disabled() });
+    }
     let save_alpha = if can_save { 1.0 } else { 0.5 };
     painter.rect_filled(
         save_rect,
@@ -910,7 +1027,7 @@ fn paint_playback_footer(
         style,
         Color32::WHITE.gamma_multiply(save_alpha),
     );
-    if can_save && save_resp.clicked() {
+    if can_save && (save_resp.clicked() || crate::vim::activate(ui.ctx(), &save_focus)) {
         state.encoding = true;
         state.playing = false;
         state.playhead = None;

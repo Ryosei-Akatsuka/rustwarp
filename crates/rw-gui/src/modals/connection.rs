@@ -269,6 +269,19 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             let help_resp = ui
                 .interact(help_rect, ui.scope_id().with("conn-help"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
+            let help_focus = crate::vim::id(rw_vim::Scope::Modal, "conn:help");
+            if crate::vim::registering(ui.ctx()) {
+                crate::vim::register(
+                    ui.ctx(),
+                    rw_vim::FocusNode::new(
+                        help_focus.clone(),
+                        help_rect,
+                        rw_vim::FocusKind::Button,
+                        rw_i18n::t("gui.modal.help", "Help"),
+                        1,
+                    ),
+                );
+            }
             if rtl {
                 frame::image_fit(
                     ui,
@@ -304,7 +317,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     Color32::WHITE,
                 );
             }
-            if help_resp.clicked() {
+            if help_resp.clicked() || crate::vim::activate(ui.ctx(), &help_focus) {
                 action = Some(ModalAction::Help);
             }
 
@@ -1232,10 +1245,22 @@ fn paint_action_button(
     on_click: impl FnOnce(),
 ) {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let mut resp = ui.interact(rect, ui.scope_id().with(id_salt), sense);
+    let mut resp = ui.interact(rect, ui.scope_id().with(&id_salt), sense);
     if enabled {
         resp = resp.on_hover_cursor(CursorIcon::PointingHand);
     }
+    let focus = crate::vim::id(rw_vim::Scope::Modal, format!("conn:{id_salt:?}"));
+    if crate::vim::registering(ui.ctx()) {
+        let node = rw_vim::FocusNode::new(
+            focus.clone(),
+            rect,
+            rw_vim::FocusKind::Button,
+            label.to_owned(),
+            10,
+        );
+        crate::vim::register(ui.ctx(), if enabled { node } else { node.disabled() });
+    }
+    let activated = crate::vim::activate(ui.ctx(), &focus);
     ui.painter()
         .rect_filled(rect, CornerRadius::same(radius), fill);
     text::paint_aligned(
@@ -1246,7 +1271,7 @@ fn paint_action_button(
         TextStyle::gui(BTN_FONT_SIZE).weight(text::Weight::SemiBold),
         Color32::WHITE,
     );
-    if enabled && resp.clicked() {
+    if enabled && (resp.clicked() || activated) {
         on_click();
     }
 }
@@ -1265,6 +1290,19 @@ fn paint_icon_button(
     let resp = ui
         .interact(rect, ui.scope_id().with(id_salt), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    let focus = crate::vim::id(rw_vim::Scope::Modal, format!("conn:{id_salt}"));
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                focus.clone(),
+                rect,
+                rw_vim::FocusKind::Button,
+                label.to_owned(),
+                11,
+            ),
+        );
+    }
     ui.painter()
         .rect_filled(rect, CornerRadius::same(CONNECTION_BTN_RADIUS), fill);
     // scratch-gui components/connection-modal/connection-modal.css:307-308 (font-weight: 600; font-size: 0.85rem)
@@ -1369,6 +1407,19 @@ fn paint_segmented_abort_button(
     let resp = ui
         .interact(abort_rect, ui.scope_id().with(id_salt), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    let focus = crate::vim::id(rw_vim::Scope::Modal, format!("conn:{id_salt}"));
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                focus.clone(),
+                abort_rect,
+                rw_vim::FocusKind::Button,
+                label,
+                12,
+            ),
+        );
+    }
     ui.painter()
         .rect_filled(abort_rect, abort_radius, pal.looks_secondary);
     let c = abort_rect.center();
@@ -1378,7 +1429,7 @@ fn paint_segmented_abort_button(
         .line_segment([c + vec2(-r, -r), c + vec2(r, r)], stroke);
     ui.painter()
         .line_segment([c + vec2(r, -r), c + vec2(-r, r)], stroke);
-    resp.clicked()
+    resp.clicked() || crate::vim::activate(ui.ctx(), &focus)
 }
 
 #[cfg(test)]

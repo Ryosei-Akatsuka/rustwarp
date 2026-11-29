@@ -94,6 +94,7 @@ fn show_main(
     if action_card(
         ui,
         width,
+        "system",
         &t("tw.fonts.system1", "Add a system font"),
         &t(
             "tw.fonts.system2",
@@ -109,6 +110,7 @@ fn show_main(
     if action_card(
         ui,
         width,
+        "file",
         &t("tw.fonts.custom1", "Add font from a file"),
         &t(
             "tw.fonts.custom2",
@@ -170,6 +172,24 @@ fn show_main(
                 let del_resp = ui
                     .interact(del_rect, ui.scope_id().with(("font-del", index)), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
+                let del_focus =
+                    crate::vim::id(rw_vim::Scope::Modal, format!("fonts:delete:{index}"));
+                if crate::vim::registering(ui.ctx()) {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            del_focus.clone(),
+                            del_rect,
+                            rw_vim::FocusKind::Button,
+                            format!(
+                                "{} {}",
+                                t("paint.modeTools.delete", "Delete"),
+                                font.name
+                            ),
+                            1 + index,
+                        ),
+                    );
+                }
                 ui.painter().rect(
                     del_rect,
                     4.0,
@@ -189,7 +209,7 @@ fn show_main(
                     TextStyle::gui(11.0).bold(),
                     pal.error_primary,
                 );
-                if del_resp.clicked() {
+                if del_resp.clicked() || crate::vim::activate(ui.ctx(), &del_focus) {
                     delete_index = Some(index);
                 }
             }
@@ -236,6 +256,14 @@ fn show_system(
         )
         .id(ui.scope_id().with("tw-fonts-system-name")),
     );
+    crate::vim::register_text(
+        ui.ctx(),
+        crate::vim::id(rw_vim::Scope::Modal, "fonts:name"),
+        ui.scope_id().with("tw-fonts-system-name"),
+        input_rect,
+        t("tw.fonts.systemName", "Font name"),
+        9,
+    );
 
     if !state.modals.fonts.name.trim().is_empty() {
         let preview_family = format!(
@@ -278,6 +306,20 @@ fn show_system(
         let resp = ui
             .interact(rect, ui.scope_id().with(("fb", fallback)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
+        let fallback_focus =
+            crate::vim::id(rw_vim::Scope::Modal, format!("fonts:fallback:{fallback}"));
+        if crate::vim::registering(ui.ctx()) {
+            crate::vim::register(
+                ui.ctx(),
+                rw_vim::FocusNode::new(
+                    fallback_focus.clone(),
+                    rect,
+                    rw_vim::FocusKind::Toggle,
+                    (*fallback).to_owned(),
+                    10,
+                ),
+            );
+        }
         ui.painter().rect(
             rect,
             FALLBACK_RADIUS,
@@ -301,7 +343,7 @@ fn show_system(
                 theme.text_primary
             },
         );
-        if resp.clicked() {
+        if resp.clicked() || crate::vim::activate(ui.ctx(), &fallback_focus) {
             state.modals.fonts.fallback = fallback.into();
         }
         x += w + FALLBACK_GAP;
@@ -316,6 +358,19 @@ fn show_system(
     let back_resp = ui
         .interact(back_rect, ui.scope_id().with("tw-fonts-back"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    let back_focus = crate::vim::id(rw_vim::Scope::Modal, "fonts:back");
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                back_focus.clone(),
+                back_rect,
+                rw_vim::FocusKind::Button,
+                t("gui.prompt.cancel", "Cancel"),
+                20,
+            ),
+        );
+    }
     ui.painter().rect(
         back_rect,
         BTN_RADIUS,
@@ -331,7 +386,7 @@ fn show_system(
         TextStyle::gui(12.0).bold(),
         theme.text_primary,
     );
-    if back_resp.clicked() {
+    if back_resp.clicked() || crate::vim::activate(ui.ctx(), &back_focus) {
         state.modals.fonts.screen = FontsModalScreen::Main;
     }
 
@@ -345,6 +400,17 @@ fn show_system(
     } else {
         add_resp
     };
+    let add_focus = crate::vim::id(rw_vim::Scope::Modal, "fonts:add");
+    if crate::vim::registering(ui.ctx()) {
+        let node = rw_vim::FocusNode::new(
+            add_focus.clone(),
+            add_rect,
+            rw_vim::FocusKind::Button,
+            t("tw.fonts.add", "Add"),
+            21,
+        );
+        crate::vim::register(ui.ctx(), if can_add { node } else { node.disabled() });
+    }
     // scratch-gui components/tw-fonts-modal/fonts-modal.css:123-129 (.button border: 1px solid $ui-black-transparent; :disabled opacity: 0.8)
     ui.painter().rect(
         add_rect,
@@ -362,7 +428,7 @@ fn show_system(
         TextStyle::gui(12.0).bold(),
         Color32::WHITE,
     );
-    if can_add && add_resp.clicked() {
+    if can_add && (add_resp.clicked() || crate::vim::activate(ui.ctx(), &add_focus)) {
         rt.send(Command::Raw {
             method: "addSystemFont".into(),
             args_json: json!([state.modals.fonts.name.trim(), state.modals.fonts.fallback]).to_string(),
@@ -375,12 +441,26 @@ fn show_system(
 fn action_card(
     ui: &mut Ui,
     width: f32,
+    key: &str,
     title: &str,
     subtitle: &str,
     pal: &frame::Palette,
 ) -> bool {
     let (rect, response) = ui.allocate_exact_size(vec2(width, 64.0), Sense::click());
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    let focus = crate::vim::id(rw_vim::Scope::Modal, format!("fonts:{key}"));
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                focus.clone(),
+                rect,
+                rw_vim::FocusKind::Button,
+                title.to_owned(),
+                0,
+            ),
+        );
+    }
     let hovered = response.hovered();
     // scratch-gui components/tw-fonts-modal/fonts-modal.css:30-39 (.open-button background: none; border: 2px solid; :hover color/border-color: $looks-secondary)
     let text_color = if hovered {
@@ -421,7 +501,7 @@ fn action_card(
         pos2(rect.left() + 14.0, rect.top() + 36.0),
         text_color.gamma_multiply(0.75),
     );
-    response.clicked()
+    response.clicked() || crate::vim::activate(ui.ctx(), &focus)
 }
 
 fn format_bytes(bytes: usize) -> String {

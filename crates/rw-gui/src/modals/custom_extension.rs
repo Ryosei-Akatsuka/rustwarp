@@ -158,6 +158,20 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             Sense::click(),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let tab_focus =
+                        crate::vim::id(rw_vim::Scope::Modal, format!("ext:tab:{label}"));
+                    if crate::vim::registering(ui.ctx()) {
+                        crate::vim::register(
+                            ui.ctx(),
+                            rw_vim::FocusNode::new(
+                                tab_focus.clone(),
+                                rect,
+                                rw_vim::FocusKind::Tab,
+                                label.clone(),
+                                0,
+                            ),
+                        );
+                    }
                     let active = ext.tab == tab;
                     let border = if active { pal.looks_secondary } else { pal.ui_tertiary };
                     ui.painter().rect_filled(rect, 0, pal.ui_white);
@@ -169,7 +183,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                         Stroke::new(TAB_BORDER_BOTTOM, border),
                     );
                     frame::text_center(ui, rect, &label, 16.0, pal.text_primary);
-                    if resp.clicked() {
+                    if resp.clicked() || crate::vim::activate(ui.ctx(), &tab_focus) {
                         switch = Some(tab);
                     }
                     if rtl {
@@ -213,6 +227,20 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             .id(egui::Id::unique("custom-extension-url"))
                             .hint_text("https://extensions.turbowarp.org/..."),
                         );
+                        crate::vim::register_text(
+                            ui.ctx(),
+                            crate::vim::id(rw_vim::Scope::Modal, "ext:url"),
+                            egui::Id::unique("custom-extension-url"),
+                            input,
+                            rw_i18n::t("tw.customExtensionModal.url", "URL"),
+                            1,
+                        );
+                        if url_resp.clicked() {
+                            crate::vim::sync_click(
+                                ui.ctx(),
+                                &crate::vim::id(rw_vim::Scope::Modal, "ext:url"),
+                            );
+                        }
                         if (url_resp.has_focus() || url_resp.lost_focus())
                             && ui.input(|i| i.key_pressed(egui::Key::Enter))
                             && has_valid_input(ext)
@@ -251,6 +279,19 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                         let drop_resp = ui
                             .interact(drop, ui.scope_id().with("ext-file-drop"), Sense::click())
                             .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let drop_focus = crate::vim::id(rw_vim::Scope::Modal, "ext:file_drop");
+                        if crate::vim::registering(ui.ctx()) {
+                            crate::vim::register(
+                                ui.ctx(),
+                                rw_vim::FocusNode::new(
+                                    drop_focus.clone(),
+                                    drop,
+                                    rw_vim::FocusKind::Button,
+                                    rw_i18n::t("tw.customExtensionModal.file", "Files"),
+                                    1,
+                                ),
+                            );
+                        }
                         let drop_border = if drop_resp.hovered() {
                             pal.looks_secondary
                         } else {
@@ -275,7 +316,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             )
                         };
                         frame::text_center(ui, drop.shrink(FILE_DROP_PAD), &label, 16.0, pal.text_primary);
-                        if drop_resp.clicked() {
+                        if drop_resp.clicked() || crate::vim::activate(ui.ctx(), &drop_focus) {
                             pick_extension_files(ui.ctx());
                         }
                         y += 90.0 + SECTION_GAP;
@@ -320,6 +361,14 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                         );
                         ui.add(TextInput::unframed(&mut ext.text, area.shrink(INPUT_PAD), TextStyle::new(text::Font::Monospace, 16.0), pal.text_primary)
             .id(egui::Id::unique("custom-extension-text")).multiline_rows(5).hint_text("class Extension {\n  // ...\n}\nScratch.extensions.register(new Extension());"));
+                        crate::vim::register_text(
+                            ui.ctx(),
+                            crate::vim::id(rw_vim::Scope::Modal, "ext:text"),
+                            egui::Id::unique("custom-extension-text"),
+                            area,
+                            rw_i18n::t("tw.customExtensionModal.text", "Text"),
+                            1,
+                        );
                         y += TEXT_CODE_HEIGHT + SECTION_GAP;
                         y += unsandboxed(ui, content, y, ext, &pal, rtl);
                         if ext.unsandboxed {
@@ -363,6 +412,17 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 if valid {
                     resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                 }
+                let load_focus = crate::vim::id(rw_vim::Scope::Modal, "ext:load");
+                if crate::vim::registering(ui.ctx()) {
+                    let node = rw_vim::FocusNode::new(
+                        load_focus.clone(),
+                        button,
+                        rw_vim::FocusKind::Button,
+                        load_label.clone(),
+                        3,
+                    );
+                    crate::vim::register(ui.ctx(), if valid { node } else { node.disabled() });
+                }
                 let fill = if valid {
                     pal.looks_secondary
                 } else {
@@ -387,7 +447,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     load_style,
                     Color32::WHITE,
                 );
-                if resp.clicked() && valid {
+                if (resp.clicked() || crate::vim::activate(ui.ctx(), &load_focus)) && valid {
                     load = true;
                 }
                 let used_height = (button.bottom() + 24.0 - content.top()).max(0.0);
@@ -496,8 +556,21 @@ fn unsandboxed(
     let row_resp = ui
         .interact(row_hit, ui.scope_id().with("ext-unsandboxed-row"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let unsandboxed_focus = crate::vim::id(rw_vim::Scope::Modal, "ext:unsandboxed");
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                unsandboxed_focus.clone(),
+                row_hit,
+                rw_vim::FocusKind::Toggle,
+                label.clone(),
+                2,
+            ),
+        );
+    }
     let chk = frame::checkbox(ui, check, ext.unsandboxed, pal, "ext-unsandboxed");
-    if row_resp.clicked() || chk {
+    if row_resp.clicked() || chk || crate::vim::activate(ui.ctx(), &unsandboxed_focus) {
         ext.unsandboxed = !ext.unsandboxed;
     }
     galley.paint(ui.painter(), pos2(text_x, y), pal.text_primary);

@@ -31,6 +31,18 @@ fn platform_to_string(name: Option<&str>, url: Option<&str>) -> String {
     }
 }
 
+/// Acknowledge the prompt (Vim `Esc`/`Enter`), matching the Continue button.
+pub(crate) fn acknowledge(state: &mut AppState, rt: &mut dyn Runtime) {
+    let Some(prompt_id) = state.modals.unknown_platform.as_ref().map(|s| s.id) else {
+        return;
+    };
+    rt.send(Command::Raw {
+        method: "tw.unknownPlatformResponse".into(),
+        args_json: format!("[{prompt_id}]"),
+    });
+    state.modals.close_unknown_platform(prompt_id);
+}
+
 pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
     let Some(prompt_id) = state.modals.unknown_platform.as_ref().map(|s| s.id) else {
         state.modals.close();

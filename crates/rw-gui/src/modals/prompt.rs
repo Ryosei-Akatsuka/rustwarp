@@ -231,20 +231,58 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                         Sense::click(),
                                     )
                                     .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let global_focus =
+                                    crate::vim::id(rw_vim::Scope::Modal, "prompt:global");
+                                if crate::vim::registering(ui.ctx()) {
+                                    crate::vim::register(
+                                        ui.ctx(),
+                                        rw_vim::FocusNode::new(
+                                            global_focus.clone(),
+                                            global_col,
+                                            rw_vim::FocusKind::Toggle,
+                                            global_label.clone(),
+                                            1,
+                                        ),
+                                    );
+                                }
                                 let mut local_resp = ui.interact(
                                     local_col.expand2(vec2(0.0, 4.0)),
                                     ui.scope_id().with("prompt-local-hit"),
                                     Sense::click(),
                                 );
+                                let local_focus =
+                                    crate::vim::id(rw_vim::Scope::Modal, "prompt:local");
+                                if crate::vim::registering(ui.ctx()) {
+                                    let node = rw_vim::FocusNode::new(
+                                        local_focus.clone(),
+                                        local_col,
+                                        rw_vim::FocusKind::Toggle,
+                                        local_label.clone(),
+                                        2,
+                                    );
+                                    crate::vim::register(
+                                        ui.ctx(),
+                                        if request.cloud_selected {
+                                            node.disabled()
+                                        } else {
+                                            node
+                                        },
+                                    );
+                                }
                                 if !request.cloud_selected {
                                     local_resp =
                                         local_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                                 }
                                 let space_pressed = ui.input(|i| i.key_pressed(egui::Key::Space));
-                                if global_resp.clicked() || (global_resp.has_focus() && space_pressed) {
+                                if global_resp.clicked()
+                                    || (global_resp.has_focus() && space_pressed)
+                                    || crate::vim::activate(ui.ctx(), &global_focus)
+                                {
                                     request.global_selected = true;
                                 }
-                                if (local_resp.clicked() || (local_resp.has_focus() && space_pressed))
+                                if ((local_resp.clicked()
+                                    || (local_resp.has_focus() && space_pressed))
+                                    || crate::vim::activate(ui.ctx(), &local_focus))
                                     && !request.cloud_selected
                                 {
                                     request.global_selected = false;
@@ -330,7 +368,27 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 cloud_resp =
                                     cloud_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                             }
-                            if (cloud_resp.clicked() || (cloud_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Space)))) && can {
+                            let cloud_focus =
+                                crate::vim::id(rw_vim::Scope::Modal, "prompt:cloud");
+                            if crate::vim::registering(ui.ctx()) {
+                                let node = rw_vim::FocusNode::new(
+                                    cloud_focus.clone(),
+                                    target,
+                                    rw_vim::FocusKind::Toggle,
+                                    label.clone(),
+                                    3,
+                                );
+                                crate::vim::register(
+                                    ui.ctx(),
+                                    if can { node } else { node.disabled() },
+                                );
+                            }
+                            if ((cloud_resp.clicked()
+                                || (cloud_resp.has_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Space)))
+                                || crate::vim::activate(ui.ctx(), &cloud_focus))
+                                && can)
+                            {
                                 request.cloud_selected = !request.cloud_selected;
                                 if request.cloud_selected {
                                     request.global_selected = true;

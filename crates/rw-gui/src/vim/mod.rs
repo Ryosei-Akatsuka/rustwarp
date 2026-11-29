@@ -29,6 +29,7 @@
 
 pub mod assets;
 pub mod backpack;
+pub mod library;
 pub mod menu;
 pub mod modals;
 pub mod stage;
@@ -41,6 +42,7 @@ use rw_theme::Theme;
 use rw_vim::{Direction, FocusId, FocusKind, FocusNode, Mode, Scope, VimKey, VimState};
 
 const ACTIVATION_ID: &str = "rw-gui-vim-activation";
+const ADJUST_ID: &str = "rw-gui-vim-adjust";
 const TEXT_FIELD_ID: &str = "rw-gui-vim-text-fields";
 const PENDING_ID: &str = "rw-gui-vim-pending";
 const SEARCH_ID: &str = "rw-gui-vim-search";
@@ -60,6 +62,15 @@ struct Activation {
 #[derive(Clone, Copy, Debug)]
 struct TextField {
     edit: Id,
+    frame: u64,
+}
+
+/// A one-shot `h`/`l` step for a [`rw_vim::FocusKind::Range`] node. Range values live in the
+/// owning draw code, so the adapter only queues the delta; the widget applies it and repaints.
+#[derive(Clone, Debug)]
+struct Adjust {
+    id: FocusId,
+    delta: f64,
     frame: u64,
 }
 
@@ -101,6 +112,10 @@ struct ContextRequest {
 
 fn activation_id() -> Id {
     Id::unique(ACTIVATION_ID)
+}
+
+fn adjust_id() -> Id {
+    Id::unique(ADJUST_ID)
 }
 
 fn text_field_id() -> Id {
@@ -203,6 +218,11 @@ pub fn focused_node(ctx: &Context) -> Option<FocusNode> {
     rw_vim::with_state(ctx, |state| state.focus.active().cloned())
 }
 
+/// Whether the focus ring is on `id` this frame.
+pub fn is_focused(ctx: &Context, id: &FocusId) -> bool {
+    rw_vim::with_state(ctx, |state| state.focus.active_id() == Some(id))
+}
+
 /// Take a queued activation for `id`. Returns true at most once per key press.
 pub fn activate(ctx: &Context, id: &FocusId) -> bool {
     let now = ctx.cumulative_frame_nr();
@@ -244,6 +264,32 @@ pub fn take_activation(ctx: &Context, scope: Scope) -> Option<FocusId> {
         }
         data.remove::<Activation>(activation_id());
         Some(activation.id)
+    })
+}
+
+/// Queue an `h`/`l` step for a range node. The owning draw code calls [`take_adjust`] and applies
+/// the delta to its value.
+pub fn request_adjust(ctx: &Context, id: FocusId, delta: f64) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| data.insert_temp(adjust_id(), Adjust { id, delta, frame }));
+    ctx.request_repaint();
+}
+
+/// Take a queued step for `id`. Valid for the frame it was queued in plus the next two, so the
+/// order of `vim_input` and the draw pass does not matter.
+pub fn take_adjust(ctx: &Context, id: &FocusId) -> Option<f64> {
+    let now = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| {
+        let adjust = data.get_temp::<Adjust>(adjust_id())?;
+        if now > adjust.frame + 2 {
+            data.remove::<Adjust>(adjust_id());
+            return None;
+        }
+        if &adjust.id != id {
+            return None;
+        }
+        data.remove::<Adjust>(adjust_id());
+        Some(adjust.delta)
     })
 }
 
@@ -758,6 +804,21 @@ pub fn vim_input(
                 consumed_any = true;
                 continue;
             }
+            // Drawing-code owned dialogs that are not `ModalKind`s still need a safe Escape.
+            if crate::backpack::rename_open(ctx) {
+                crate::backpack::request_rename_cancel(ctx);
+                consumed_any = true;
+                continue;
+            }
+            if crate::target_pane::direction_popover_open(ctx) {
+                crate::target_pane::request_direction_popover_close(ctx);
+                consumed_any = true;
+                continue;
+            }
+            if crate::modals::close_focused_alert(ctx) {
+                consumed_any = true;
+                continue;
+            }
             if matches!(vim.scope, Scope::MenuBar | Scope::Menu) {
                 vim.scope = Scope::Editor;
                 vim.status.clear();
@@ -913,6 +974,24 @@ pub fn vim_input(
             pending.prefix = "g".to_owned();
             pending.frame = ctx.cumulative_frame_nr();
             store_pending(ctx, pending.clone());
+            consumed_any = true;
+            continue;
+        }
+
+        // `h`/`l` on a range node steps the value instead of moving the ring. Shift multiplies
+        // the step by 10 (dial degrees, trim percent, list intervals).
+        let range_step = match key.key {
+            Some(Key::H) | Some(Key::ArrowLeft) => Some(-1.0_f64),
+            Some(Key::L) | Some(Key::ArrowRight) => Some(1.0_f64),
+            _ => None,
+        };
+        if let Some(step) = range_step
+            && let Some(node) = vim.focus.active().cloned()
+            && node.kind.is_range()
+        {
+            let multiplier = if key.is_shift() { 10.0 } else { 1.0 };
+            request_adjust(ctx, node.id, step * multiplier);
+            vim.status = format!("{} {}{}", node.label, if step > 0.0 { "+" } else { "" }, step);
             consumed_any = true;
             continue;
         }

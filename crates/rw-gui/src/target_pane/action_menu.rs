@@ -108,6 +108,8 @@ struct MenuState {
     /// CSS の `max-height` の現在値（px）と、それを動かしている transition。
     max_height: f32,
     anim: Option<DrawerAnim>,
+    /// The drawer was opened by the Vim focus ring, not by the pointer.
+    vim_open: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -274,7 +276,33 @@ pub fn show(
         state.closed_by_click = false;
         state.force_hidden = false;
     }
-    if !hovered && state.open {
+
+    // Vim: keeping the focus ring on this menu (or on one of its revealed buttons) keeps the
+    // drawer expanded, so `k` can reach the "more" actions without a pointer. When the ring
+    // leaves, the drawer collapses again with the CSS transition.
+    let vim_focus = crate::vim::registering(ui.ctx())
+        && vim_focus_in_menu(ui.ctx(), vim_scope, vim_key);
+    if vim_focus && !state.force_hidden {
+        state.close_at = None;
+        state.vim_open = true;
+        if !state.open {
+            state.open = true;
+            start_transition(&mut state, now, MAX_HEIGHT);
+            ui.ctx().request_repaint();
+        } else if state.anim.is_none() && state.max_height < MAX_HEIGHT - 0.5 {
+            start_transition(&mut state, now, MAX_HEIGHT);
+            ui.ctx().request_repaint();
+        }
+    } else if state.vim_open {
+        state.vim_open = false;
+        state.close_at = None;
+        if state.open {
+            state.open = false;
+            start_transition(&mut state, now, 0.0);
+            ui.ctx().request_repaint();
+        }
+    }
+    if !hovered && state.open && !state.vim_open {
         if let Some(deadline) = state.close_at {
             let remaining = (deadline - now).max(0.0);
             if remaining <= 0.0 {
@@ -454,10 +482,27 @@ fn snap_close(ctx: &egui::Context, id: egui::Id, state: &mut MenuState) {
     state.close_at = None;
     state.force_hidden = true;
     state.closed_by_click = true;
+    state.vim_open = false;
     // `.force-hidden .more-buttons { display: none }` (`action-menu.css:94-96`): no animation.
     state.max_height = 0.0;
     state.anim = None;
     ctx.request_repaint();
+}
+
+/// Whether the Vim focus ring is on this menu's main button or one of its revealed buttons.
+fn vim_focus_in_menu(ctx: &egui::Context, scope: rw_vim::Scope, key: &str) -> bool {
+    let Some(node) = crate::vim::focused_node(ctx) else {
+        return false;
+    };
+    if node.id.scope() != scope {
+        return false;
+    }
+    let rw_vim::FocusId::Item { key: focused, .. } = &node.id else {
+        return false;
+    };
+    focused == key
+        || focused == &format!("{key}:main")
+        || focused.starts_with(&format!("{key}:more:"))
 }
 
 fn paint_icon_flipped(ui: &Ui, rect: Rect, source: ImageSource<'static>) {
