@@ -2,5 +2,10 @@
   "title": "Sound",
   "target": "Sprite1",
   "palette": "sound",
-  "ceiling": 100
+  "ceilings": {
+    "en-light": 3.74,
+    "en-dark": 4.57,
+    "ja-light": 3.91,
+    "ja-dark": 4.93
+  }
 }

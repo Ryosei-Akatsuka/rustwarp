@@ -228,10 +228,16 @@ function tile(png, image, y, width, height, background) {
 }
 
 export async function capturePalette(refPage, rwPage, category, helpers) {
-    const [reference, rust] = await Promise.all([
+    const [reference, rust] = await Promise.allSettled([
         captureSide(refPage, category, referencePalette, helpers),
         captureSide(rwPage, category, rustPalette, helpers),
-    ]);
+    ]).then(async results => {
+        await rwPage.evaluate(() => { window.__rwPaletteProbe.request = null; });
+        return results.map(result => {
+            if (result.status === 'rejected') throw result.reason;
+            return result.value;
+        });
+    });
     const keys = [...new Set([...reference.keys(), ...rust.keys()])];
     if (!keys.length) throw new Error(`No rendered blocks in the ${category} palette`);
 

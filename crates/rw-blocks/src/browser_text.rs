@@ -67,10 +67,13 @@ pub(crate) fn capture_palette(editor: &mut crate::Editor, clip: Rect) -> Option<
         .get(index + 1)
         .map_or(f32::INFINITY, |cat| cat.y);
     if let Some(scroll) = request["scroll"].as_f64() {
-        // The audit centers even the last block. The normal UI stops scrolling
-        // at the content edge, where the viewport can clip the capture margin.
+        // Input clamps the ordinary scroll on every frame. Keep the requested
+        // audit camera in place until the screenshot has been taken.
         editor.flyout_scroll = (scroll as f32).max(0.0);
         editor.flyout_scroll_target = None;
+    }
+    if !property(&probe, "result")?.is_null() {
+        return Some(());
     }
     let view = editor.flyout_view(clip);
     let rect = |rect: Rect| [rect.left(), rect.top(), rect.width(), rect.height()];
@@ -120,7 +123,6 @@ pub(crate) fn capture_palette(editor: &mut crate::Editor, clip: Rect) -> Option<
         "scroll": editor.flyout_scroll,
         "blocks": blocks,
     });
-    set(&probe, "request", JsValue::NULL)?;
     set(&probe, "result", result.to_string())
 }
 

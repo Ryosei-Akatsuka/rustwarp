@@ -242,6 +242,9 @@ export function validateCases(cases) {
         if (item.variant && (typeof meta.palette !== 'string' || !meta.palette)) {
             fail('meta.palette must name the flyout category id');
         }
+        if (item.variant && (!Number.isFinite(meta.ceiling) || meta.ceiling >= 100)) {
+            fail('palette variants require a measured ceiling below 100%');
+        }
         if (meta.ceiling !== undefined &&
             (typeof meta.ceiling !== 'number' || !Number.isFinite(meta.ceiling) || meta.ceiling < 0 || meta.ceiling > 100)) {
             fail(`meta.ceiling must be a number in [0, 100], got ${JSON.stringify(meta.ceiling)}`);

@@ -2,5 +2,10 @@
   "title": "Sensing",
   "target": "Sprite1",
   "palette": "sensing",
-  "ceiling": 100
+  "ceilings": {
+    "en-light": 5.03,
+    "en-dark": 4.82,
+    "ja-light": 4.58,
+    "ja-dark": 4.22
+  }
 }

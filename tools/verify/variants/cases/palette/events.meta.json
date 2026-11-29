@@ -2,5 +2,10 @@
   "title": "Events",
   "target": "Sprite1",
   "palette": "events",
-  "ceiling": 100
+  "ceilings": {
+    "en-light": 3.9,
+    "en-dark": 5.04,
+    "ja-light": 4.77,
+    "ja-dark": 6.08
+  }
 }
