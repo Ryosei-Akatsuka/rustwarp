@@ -379,14 +379,15 @@ mod tests {
     }
 
     #[test]
-    fn unknown_commands_report_instead_of_panicking() {
+    fn unknown_commands_fall_through_without_a_message() {
         let ctx = enabled_ctx();
         let mut state = AppState::default();
         let mut rt = rw_bridge::NullRuntime::default();
-        run(&ctx, &mut state, &mut rt, "frobnicate");
+        assert!(!run(&ctx, &mut state, &mut rt, "frobnicate"));
         let message = rw_vim::with_state(&ctx, |vim| {
             vim.message.as_ref().map(|message| message.text.clone())
         });
-        assert_eq!(message.as_deref(), Some("not a command: frobnicate"));
+        assert_eq!(message, None);
+        // The host's domain fallback is responsible for reporting an unknown command.
     }
 }
