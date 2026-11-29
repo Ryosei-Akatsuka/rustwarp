@@ -25,8 +25,11 @@ export function pageInit() {
         loadEnds: 0,
         loadErrors: [],
         projectLoaded: 0,
-        longTasks: [],
-        frames: [],
+        longTasks: 0,
+        longestTaskMs: 0,
+        frameCount: 0,
+        lastFrame: null,
+        longestFrameGapMs: 0,
         uncaught: [],
         rejections: [],
         crashOverlayAt: null,
@@ -44,8 +47,11 @@ export function pageInit() {
         state.loadEnds = 0;
         state.loadErrors = [];
         state.projectLoaded = 0;
-        state.longTasks = [];
-        state.frames = [];
+        state.longTasks = 0;
+        state.longestTaskMs = 0;
+        state.frameCount = 0;
+        state.lastFrame = null;
+        state.longestFrameGapMs = 0;
         state.uncaught = [];
         state.rejections = [];
         state.crashOverlayAt = null;
@@ -54,8 +60,11 @@ export function pageInit() {
 
     try {
         const observer = new PerformanceObserver(list => {
+            // Keep a running maximum instead of every entry: a 120 s freeze must not grow the
+            // heap the harness is measuring.
             for (const entry of list.getEntries()) {
-                state.longTasks.push({start: entry.startTime, duration: entry.duration});
+                state.longTasks += 1;
+                if (entry.duration > state.longestTaskMs) state.longestTaskMs = entry.duration;
             }
         });
         observer.observe({type: 'longtask', buffered: true});
@@ -63,10 +72,15 @@ export function pageInit() {
         // longtask is Chromium-only; the rAF gap still measures a blocked main thread.
     }
 
-    // Frame cadence: a rAF loop that only records timestamps. Scheduled with a timeout so a
-    // throttled background tab cannot stop it outright.
-    const frame = () => {
-        state.frames.push(performance.now());
+    // Frame cadence: a rAF loop that only records the gap, so a blocked main thread shows up as
+    // one enormous gap and the sample count itself stays O(1).
+    const frame = now => {
+        if (state.lastFrame !== null) {
+            const gap = now - state.lastFrame;
+            if (gap > state.longestFrameGapMs) state.longestFrameGapMs = gap;
+        }
+        state.lastFrame = now;
+        state.frameCount += 1;
         requestAnimationFrame(frame);
     };
     requestAnimationFrame(frame);
@@ -146,22 +160,15 @@ export const probeState = () => {
     const targets = runtime?.targets ?? [];
     const canvas = document.getElementById('rustwarp-canvas');
     const now = performance.now();
-    const frames = state.frames ?? [];
-    const lastFrame = frames.length ? frames[frames.length - 1] : null;
     const windowStart = state.windowStart ?? 0;
-    const gap = lastFrame === null ? now - windowStart : now - lastFrame;
-    let longest = 0;
-    for (let i = 1; i < frames.length; i++) {
-        const delta = frames[i] - frames[i - 1];
-        if (delta > longest) longest = delta;
-    }
-    let longestTask = 0;
-    for (const task of state.longTasks ?? []) if (task.duration > longestTask) longestTask = task.duration;
+    // A frozen main thread never runs the rAF callback, so the gap since the last frame (or since
+    // the window started) is what makes a block visible even before it yields.
+    const pendingGap = state.lastFrame === null ? now - windowStart : now - state.lastFrame;
     const crashOverlay = document.querySelector('.rw-crash-wrapper');
     if (crashOverlay && state.crashOverlayAt === null) state.crashOverlayAt = now;
     return {
         now,
-        windowStart: state.windowStart ?? 0,
+        windowStart,
         targets: targets.length,
         targetNames: targets.slice(0, 3).map(item => item.getName?.() ?? item.name),
         projectLoaded: state.projectLoaded ?? 0,
@@ -170,10 +177,11 @@ export const probeState = () => {
         loadErrors: (state.loadErrors ?? []).slice(-3),
         hasVm: Boolean(vm),
         canvas: canvas ? {width: canvas.width, height: canvas.height} : null,
-        frames: frames.length,
-        currentGapMs: gap,
-        longestFrameGapMs: Math.max(longest, gap),
-        longestTaskMs: longestTask,
+        frames: state.frameCount ?? 0,
+        currentGapMs: pendingGap,
+        longestFrameGapMs: Math.max(state.longestFrameGapMs ?? 0, pendingGap),
+        longestTaskMs: state.longestTaskMs ?? 0,
+        longTaskCount: state.longTasks ?? 0,
         uncaught: (state.uncaught ?? []).slice(-3),
         rejections: (state.rejections ?? []).slice(-3),
         crashOverlay: Boolean(crashOverlay),
