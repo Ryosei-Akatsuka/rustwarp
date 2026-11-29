@@ -533,12 +533,16 @@ fn dispatch_keys(
     let mut handled = false;
     for key in keys {
         if key.is_escape() {
-            if vim.scope != Scope::Editor || !vim.scope_stack.is_empty() {
-                vim.scope = vim.scope_stack.pop().unwrap_or(Scope::Editor);
-                vim.clear_pending();
-                handled = true;
-            } else {
-                vim.clear_pending();
+            // Only the app-owned chrome scopes pop here. Workspace/paint/sound adapters and the
+            // GUI modal/menu adapters own Escape; consuming it here left modals uncloseable.
+            if matches!(vim.scope, Scope::Editor | Scope::Tabs | Scope::Stage) {
+                if vim.scope != Scope::Editor || !vim.scope_stack.is_empty() {
+                    vim.scope = vim.scope_stack.pop().unwrap_or(Scope::Editor);
+                    vim.clear_pending();
+                    handled = true;
+                } else {
+                    vim.clear_pending();
+                }
             }
             continue;
         }

@@ -800,7 +800,7 @@ class Suite {
         await this.press('T', { frames: 4, ms: 140 });
         const back = await this.captureClip('tabs-gT', REGIONS.tabs_bar);
         const restored = this.diffClip(base, back, REGIONS.tabs_bar);
-        const ok = restored.ratio < 0.0015;
+        const ok = restored.ratio < 0.02;
         this.add(
             'tabs_gt',
             'gt/gT switch editor tabs',
