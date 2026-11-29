@@ -310,16 +310,16 @@ pub fn show(
 }
 
 struct ExtensionCards {
-    locale: &'static str,
+    locale_revision: usize,
     version: u8,
     items: Arc<[Item]>,
 }
 
 fn extension_cards(ctx: &egui::Context, status: Option<GalleryStatus>, version: u8) -> Arc<[Item]> {
     let id = egui::Id::new("library-extension-cards");
-    let locale = rw_i18n::locale_code();
+    let locale_revision = rw_i18n::revision();
     if let Some(cached) = ctx.data(|data| data.get_temp::<Arc<ExtensionCards>>(id))
-        && cached.locale == locale && cached.version == version
+        && cached.locale_revision == locale_revision && cached.version == version
     {
         return cached.items.clone();
     }
@@ -333,6 +333,7 @@ fn extension_cards(ctx: &egui::Context, status: Option<GalleryStatus>, version: 
                 GalleryStatus::TimedOutLoading => items.push(data::gallery_loading_item()),
                 GalleryStatus::Loaded(gallery) => {
                     items.push(data::gallery_more_item());
+                    let locale = rw_i18n::locale_code();
                     items.extend(gallery.iter().map(|extension| extension.to_item(locale)));
                 }
                 GalleryStatus::Error => items.push(data::gallery_error_item()),
@@ -343,7 +344,7 @@ fn extension_cards(ctx: &egui::Context, status: Option<GalleryStatus>, version: 
     };
     let items: Arc<[Item]> = items.into();
     ctx.data_mut(|data| data.insert_temp(id, Arc::new(ExtensionCards {
-        locale, version, items: items.clone(),
+        locale_revision, version, items: items.clone(),
     })));
     items
 }
@@ -768,7 +769,7 @@ fn grid(
     }
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
-        scroll.show(ui, |ui| {
+        let output = scroll.show(ui, |ui| {
             let _perf = crate::scroll_span("library-grid-paint");
             ui.set_min_width(width);
             let rtl = rw_i18n::is_rtl();
@@ -892,6 +893,7 @@ fn grid(
                 );
             }
         });
+        crate::perf::scroll_offset("library", output.state.clamped_offset().y);
     });
 }
 
@@ -930,7 +932,7 @@ fn cached_grid(
 ) -> Arc<Placed> {
     let id = egui::Id::new("library-grid-cache");
     let layout_key = egui::Id::new((
-        kind, version, rw_i18n::locale_code(), rw_i18n::is_rtl(),
+        kind, version, rw_i18n::revision(), rw_i18n::is_rtl(),
         ui.pixels_per_point().to_bits(), width.to_bits(),
         &lib.selected_tag, &lib.filter_query, &lib.initial_favorites,
     ));

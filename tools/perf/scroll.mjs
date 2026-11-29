@@ -3,7 +3,6 @@ import {appendFile, mkdir, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {setTimeout as delay} from 'node:timers/promises';
 import {chromium} from '../pixeldiff/node_modules/playwright/index.mjs';
-import {PNG} from '../pixeldiff/node_modules/pngjs/lib/png.js';
 import {makeZip} from '../e2e/fixtures.mjs';
 import {serveDist} from './startup-server.mjs';
 
@@ -87,6 +86,9 @@ function installProbe() {
         return context;
     };
     const seen = new Set();
+    const offsets = new Map();
+    window.__rustwarpScrollOffsets = offsets;
+    window.__rustwarpScrollOffset = (name, offset) => offsets.set(name, offset);
     window.__rustwarpScrollSeen = seen;
     window.__rustwarpScrollPerf = (name, start, end) => {
         seen.add(name);
@@ -197,16 +199,6 @@ async function openView(page, target, view, fixture) {
     return {x: rect.x + 5, y: rect.y + rect.height / 2, scroller};
 }
 
-function changedPixels(before, after) {
-    const a = PNG.sync.read(before).data;
-    const b = PNG.sync.read(after).data;
-    let changed = 0;
-    for (let i = 0; i < a.length; i += 4) {
-        if (Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]) > 36) ++changed;
-    }
-    return changed / (a.length / 4);
-}
-
 async function sampleScroll(page, direction) {
     await page.evaluate(() => window.__startScrollSample());
     const start = performance.now();
@@ -229,14 +221,13 @@ async function measure(browser, target, view, fixture, output) {
         const {x, y, scroller} = await openView(page, target, view, fixture);
         await page.mouse.move(x, y);
         await delay(100);
-        const clip = view.library ? {x: 20, y: 145, width: 920, height: 420}
-            : {x: 34, y: 135, width: 86, height: 420};
-        const before = scroller ? await scroller.evaluate(element => element.scrollTop)
-            : await page.screenshot({clip});
+        const offset = () => scroller ? scroller.evaluate(element => element.scrollTop)
+            : page.evaluate(area => window.__rustwarpScrollOffsets.get(area),
+                view.library ? 'library' : 'asset-list');
+        const before = await offset();
         const first = await sampleScroll(page, 1);
-        const moved = scroller ? (await scroller.evaluate(element => element.scrollTop)) - before
-            : changedPixels(before, await page.screenshot({clip}));
-        if (moved < (scroller ? 100 : 0.025)) throw new Error(`Wheel input did not move the view (change: ${moved})`);
+        const moved = (await offset()) - before;
+        if (!(moved >= 100)) throw new Error(`Wheel input did not move the view (change: ${moved}px)`);
         const repeats = [];
         for (const direction of [-1, 1, -1, 1]) repeats.push(await sampleScroll(page, direction));
         const backend = await page.evaluate(() => window.__rustwarpScrollBackend ?? null);

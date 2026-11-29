@@ -129,3 +129,27 @@ impl Drop for ScrollSpan {
         }
     }
 }
+
+/// Report the viewport's real position so the benchmark can verify that input scrolled it.
+pub(crate) fn scroll_offset(view: &'static str, offset: f32) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use wasm_bindgen::{JsCast as _, JsValue};
+        thread_local! {
+            static REPORT: Option<js_sys::Function> = js_sys::Reflect::get(
+                &js_sys::global(), &JsValue::from_str("__rustwarpScrollOffset")
+            ).ok().and_then(|value| value.dyn_into().ok());
+        }
+        REPORT.with(|report| {
+            if let Some(report) = report {
+                let _ = report.call2(
+                    &JsValue::UNDEFINED,
+                    &JsValue::from_str(view),
+                    &JsValue::from_f64(f64::from(offset)),
+                );
+            }
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = (view, offset);
+}

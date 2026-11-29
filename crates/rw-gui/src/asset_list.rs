@@ -246,7 +246,7 @@ pub fn show_kind(
         return Some(selected);
     };
     let layout = display_layout(
-        ui, pane_id.with("display-items"), target, kind, settings.as_deref(), &pane.open_folders,
+        ui, target, kind, settings.as_deref(), &pane.open_folders,
     );
     let display_items = &layout.items;
     let display_count = display_items.len();
@@ -761,6 +761,7 @@ pub fn show_kind(
         painter.rect_filled(thumb, 3.0, thumb_color);
     }
 
+    crate::perf::scroll_offset("asset-list", scroll.offset);
     let target_id = target.id.clone();
 
     // 追加ボタン（`.new-buttons { bottom: 0; padding: 0.75rem 0; }`）
@@ -874,12 +875,12 @@ struct DisplayLayout {
 
 fn display_layout(
     ui: &Ui,
-    id: egui::Id,
     target: &Target,
     kind: AssetKind,
     settings: Option<&rw_addons::SettingsStore>,
     open_folders: &HashSet<String>,
 ) -> Arc<DisplayLayout> {
+    let id = egui::Id::new(("asset-display-layout", kind == AssetKind::Sounds));
     let folders_enabled = settings.is_some_and(|settings| settings.enabled("folders"));
     let names = || {
         let costumes = (kind == AssetKind::Costumes).then_some(target.costumes.as_slice()).unwrap_or(&[]);
