@@ -136,6 +136,15 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
     if rect.width() <= 2.0 || rect.height() <= 2.0 {
         return;
     }
+    crate::vim::note_canvas_rect(ui.ctx(), rect);
+    crate::vim::note_focus(
+        ui.ctx(),
+        "canvas",
+        rect,
+        rw_vim::FocusKind::Canvas,
+        "Canvas",
+        true,
+    );
     let is_bitmap = editor.document.is_bitmap();
     let size_id = ui.scope_id().with("paint-canvas-size");
     let prior_size = ui.ctx().data_mut(|data| {
@@ -1989,6 +1998,7 @@ fn paint_crisp_bar(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
 
 fn text(editor: &mut Editor, ui: &mut Ui, map: Mapping) {
     let Some(entry) = &mut editor.text else {
+        crate::vim::clear_text_edit_id(ui.ctx());
         return;
     };
     let edit_layout = match (&editor.document, editor.scene.as_deref(), entry.item) {
@@ -2047,6 +2057,7 @@ fn text(editor: &mut Editor, ui: &mut Ui, map: Mapping) {
             .text_color(color)
             .frame(egui::Frame::NONE),
     );
+    crate::vim::note_text_edit_id(ui.ctx(), ui.scope_id().with("paint-text"));
     let mut opening = false;
     if entry.focus {
         opening = true;

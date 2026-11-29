@@ -9,9 +9,11 @@ mod onion;
 mod text_raster;
 mod toolbar;
 mod vector;
+mod vim;
 
 pub use editor::Editor;
 pub use fonts::{install_paint_font, paint_font_bytes};
+pub use vim::vim_help;
 
 use kurbo::Rect;
 

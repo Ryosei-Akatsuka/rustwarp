@@ -449,6 +449,8 @@ pub struct Editor {
     fit_conversion_bounds: Option<Rect>,
     capture_state: Option<(bool, Mode)>,
     pub(crate) capture_picker: Option<ColorField>,
+    /// One-shot keyboard request to open the colour picker (consumed by `color_indicator`).
+    pub(crate) open_picker_once: Option<ColorField>,
     pub(crate) font_preview: Option<FontPreview>,
     pub(crate) color_preview: Option<Document>,
     pub(crate) popover_open: bool,
@@ -513,6 +515,7 @@ impl Default for Editor {
             fit_conversion_bounds: None,
             capture_state: None,
             capture_picker: None,
+            open_picker_once: None,
             font_preview: None,
             color_preview: None,
             popover_open: false,
@@ -553,6 +556,7 @@ impl Editor {
         self.snap_guides.clear();
         self.popover_open = false;
         self.font_dropdown_active = false;
+        self.open_picker_once = None;
         self.flush(runtime);
     }
 
@@ -620,6 +624,7 @@ impl Editor {
         selected_index: Option<usize>,
         mut addons: Option<&mut rw_addons::Addons>,
     ) {
+        crate::vim::begin_paint_frame(ui.ctx());
         self.addon_settings = rw_addons::Addons::settings_for(ui.ctx());
         self.input_blocked = state.modals.blocks_input() || state.fullscreen;
         self.stage_rect = state
@@ -1940,7 +1945,7 @@ impl Editor {
             .collect()
     }
 
-    fn select_all(&mut self) {
+    pub(crate) fn select_all(&mut self) {
         self.cancel_font_preview();
         self.commit_floating();
         if self.mode == Mode::Reshape
@@ -3317,6 +3322,105 @@ impl Editor {
             Document::Vector(vector) => Selection::Vector((0..vector.items.len()).collect()),
             Document::Bitmap(_) => Selection::Bitmap(self.board),
         };
+    }
+
+    /// Keyboard/Vim nudge: move the selected items/anchors by `delta` in image space, clamped to the
+    /// visible action bounds. Records one undo step. (Shares the model with the arrow-key nudge in
+    /// `keys()`.)
+    pub(crate) fn vim_nudge(&mut self, delta: Vec2, visible: Rect) {
+        if delta == Vec2::ZERO {
+            return;
+        }
+        if self.mode == Mode::Reshape
+            && !self.anchors.is_empty()
+            && let Document::Vector(vector) = &mut self.document
+        {
+            let before = Document::Vector(vector.clone());
+            let mut by_path: BTreeMap<NodePath, Vec<usize>> = BTreeMap::new();
+            for anchor in &self.anchors {
+                by_path.entry(anchor.path.clone()).or_default().push(anchor.index);
+            }
+            let mut moved_any = false;
+            for (path, indices) in by_path {
+                if let Some((bez, transform)) = vector.anchors_at(&path)
+                    && transform.determinant().abs() > 1e-9
+                {
+                    let inv = transform.inverse();
+                    let local_delta = inv * (Point::ORIGIN + delta) - inv * Point::ORIGIN;
+                    let moved = geometry::move_points(&bez, &indices, local_delta);
+                    vector.replace_path_at(&path, &moved);
+                    moved_any = true;
+                }
+            }
+            if moved_any {
+                self.invalidate();
+                self.record(before);
+            }
+            return;
+        }
+        let Some(selection) = self.selection_bounds() else {
+            return;
+        };
+        let bounds = self.action_bounds(visible);
+        let limit = |movement: f64, low: f64, high: f64| {
+            if movement == 0.0 {
+                0.0
+            } else {
+                movement.clamp(low.min(high), high.max(low))
+            }
+        };
+        let delta = Vec2::new(
+            limit(
+                delta.x,
+                bounds.x0 - selection.x1 + 1.0,
+                bounds.x1 - selection.x0 - 1.0,
+            ),
+            limit(
+                delta.y,
+                bounds.y0 - selection.y1 + 1.0,
+                bounds.y1 - selection.y0 - 1.0,
+            ),
+        );
+        let before = self.document.clone();
+        self.transform(Affine::translate(delta));
+        self.invalidate();
+        self.record(before);
+    }
+
+    /// Apply an affine to the selection as one keyboard/Vim transform step.
+    pub(crate) fn vim_transform(&mut self, affine: Affine) -> bool {
+        let before = self.document.clone();
+        self.transform(affine);
+        if before == self.document {
+            return false;
+        }
+        self.invalidate();
+        self.record(before);
+        true
+    }
+
+    /// Scale the selection around its bounds center.
+    pub(crate) fn vim_scale(&mut self, factor: f64) -> bool {
+        let Some(bounds) = self.selection_bounds() else {
+            return false;
+        };
+        let center = bounds.center();
+        let affine = Affine::translate((center.x, center.y))
+            * Affine::scale(factor.clamp(0.05, 20.0))
+            * Affine::translate((-center.x, -center.y));
+        self.vim_transform(affine)
+    }
+
+    /// Rotate the selection around its bounds center.
+    pub(crate) fn vim_rotate(&mut self, radians: f64) -> bool {
+        let Some(bounds) = self.selection_bounds() else {
+            return false;
+        };
+        let center = bounds.center();
+        let affine = Affine::translate((center.x, center.y))
+            * Affine::rotate(radians)
+            * Affine::translate((-center.x, -center.y));
+        self.vim_transform(affine)
     }
 }
 

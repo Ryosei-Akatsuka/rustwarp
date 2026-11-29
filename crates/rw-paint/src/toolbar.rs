@@ -397,6 +397,7 @@ struct ButtonSpec {
     enabled: bool,
     selected: bool,
     flip_x: bool,
+    focus: Option<&'static str>,
 }
 
 impl ButtonSpec {
@@ -407,6 +408,7 @@ impl ButtonSpec {
             enabled: true,
             selected: false,
             flip_x: false,
+            focus: None,
         }
     }
 
@@ -424,6 +426,11 @@ impl ButtonSpec {
         self.flip_x = flip;
         self
     }
+
+    fn focus(mut self, key: &'static str) -> Self {
+        self.focus = Some(key);
+        self
+    }
 }
 
 fn button(ui: &Ui, rect: Rect, spec: &ButtonSpec, theme: &Theme) -> Response {
@@ -436,6 +443,16 @@ fn button(ui: &Ui, rect: Rect, spec: &ButtonSpec, theme: &Theme) -> Response {
             Sense::hover()
         },
     );
+    if let Some(key) = spec.focus {
+        crate::vim::note_focus(
+            ui.ctx(),
+            key,
+            rect,
+            rw_vim::FocusKind::Button,
+            spec.label.clone(),
+            spec.enabled,
+        );
+    }
     if spec.selected || (spec.enabled && response.is_pointer_button_down_on()) {
         ui.painter()
             .rect_filled(rect, BORDER_RADIUS, theme.looks_transparent);
@@ -654,14 +671,24 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
     );
     if editor.ready() {
         input(ui, name, name_id(), &mut editor.name, theme, false);
+        crate::vim::note_focus(
+            ui.ctx(),
+            "prop:name",
+            name,
+            rw_vim::FocusKind::Text,
+            "Costume name",
+            true,
+        );
     }
     // scratch-paint components/input-group/input-group.css:10 (8px) + components/button-group/button-group.css:6 ($space = 8px) = 16px
     cur.skip(16.0);
     let undo = ButtonSpec::new(UNDO, t("paint.paintEditor.undo", "Undo"))
         .enabled(editor.can(Action::Undo))
+        .focus("action:undo")
         .flip_x(rtl);
     let redo = ButtonSpec::new(REDO, t("paint.paintEditor.redo", "Redo"))
         .enabled(editor.can(Action::Redo))
+        .focus("action:redo")
         .flip_x(rtl);
     let group_w = SMALL_BUTTON * 2.0 + 1.0;
     let group_x = cur.take(group_w);
@@ -681,18 +708,20 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
         return;
     }
 
-    let items: [(u8, Icon, String, Action); 6] = [
+    let items: [(u8, Icon, String, Action, &'static str); 6] = [
         (
             0,
             asset!("fixed-tools/icons/group.svg"),
             t("paint.paintEditor.group", "Group"),
             Action::Group,
+            "action:group",
         ),
         (
             0,
             asset!("fixed-tools/icons/ungroup.svg"),
             t("paint.paintEditor.ungroup", "Ungroup"),
             Action::Ungroup,
+            "action:ungroup",
         ),
         (
             1,
@@ -702,6 +731,7 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
                 forward: true,
                 end: false,
             },
+            "action:forward",
         ),
         (
             1,
@@ -711,6 +741,7 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
                 forward: false,
                 end: false,
             },
+            "action:backward",
         ),
         (
             2,
@@ -720,6 +751,7 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
                 forward: true,
                 end: true,
             },
+            "action:front",
         ),
         (
             2,
@@ -729,19 +761,22 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
                 forward: false,
                 end: true,
             },
+            "action:back",
         ),
     ];
 
-    let widths: Vec<f32> = items.iter().map(|(_, _, title, _)| labeled_width(ui, title)).collect();
+    let widths: Vec<f32> = items.iter().map(|(_, _, title, _, _)| labeled_width(ui, title)).collect();
     let total_all_w: f32 = widths.iter().sum::<f32>() + 17.0 * 2.0;
 
     if wide && total_all_w <= cur.remaining(row) {
         let mut prev_grp = None;
-        for ((grp, icon, title, action), &w) in items.iter().zip(&widths) {
+        for ((grp, icon, title, action, key), &w) in items.iter().zip(&widths) {
             if prev_grp.is_some_and(|pg| pg != *grp) {
                 divider_cur(ui, row, &mut cur, theme);
             }
-            let spec = ButtonSpec::new(*icon, title.clone()).enabled(editor.can(*action));
+            let spec = ButtonSpec::new(*icon, title.clone())
+                .enabled(editor.can(*action))
+                .focus(key);
             let x = cur.take(w);
             let (_, chosen) = labeled(ui, pos2(x, row.top()), &spec, theme, true);
             if chosen {
@@ -754,13 +789,13 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
 
     let more_label = t("paint.paintEditor.more", "More");
     let more_w = more_button_width(ui, &more_label);
-    let mut overflow: Vec<(Icon, String, Action)> = Vec::new();
+    let mut overflow: Vec<(Icon, String, Action, &'static str)> = Vec::new();
     let mut prev_grp: Option<u8> = None;
     let mut folding = false;
 
-    for ((grp, icon, title, action), &w) in items.iter().zip(&widths) {
+    for ((grp, icon, title, action, key), &w) in items.iter().zip(&widths) {
         if folding || (!wide && *grp == 2) {
-            overflow.push((*icon, title.clone(), *action));
+            overflow.push((*icon, title.clone(), *action, key));
             folding = true;
             continue;
         }
@@ -771,7 +806,9 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
             if need_div {
                 divider_cur(ui, row, &mut cur, theme);
             }
-            let spec = ButtonSpec::new(*icon, title.clone()).enabled(editor.can(*action));
+            let spec = ButtonSpec::new(*icon, title.clone())
+                .enabled(editor.can(*action))
+                .focus(key);
             let x = cur.take(w);
             let (_, chosen) = labeled(ui, pos2(x, row.top()), &spec, theme, true);
             if chosen {
@@ -779,7 +816,7 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
             }
             prev_grp = Some(*grp);
         } else {
-            overflow.push((*icon, title.clone(), *action));
+            overflow.push((*icon, title.clone(), *action, key));
             folding = true;
         }
     }
@@ -800,10 +837,10 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
         );
         let popup_w = overflow
             .iter()
-            .map(|(_, title, _)| text::measure(ui.ctx(), title, TextStyle::gui(12.8)).x + 48.0)
+            .map(|(_, title, _, _)| text::measure(ui.ctx(), title, TextStyle::gui(12.8)).x + 48.0)
             .fold(136.0_f32, f32::max);
         let shown = popup(&response, theme, false).show(|ui| {
-            for (icon, title, action) in &overflow {
+            for (icon, title, action, _) in &overflow {
                 if menu_row_sized(
                     ui,
                     title,
@@ -909,6 +946,14 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
         ) {
             editor.outline_width(width);
         }
+        crate::vim::note_focus(
+            ui.ctx(),
+            "prop:outline-width",
+            rect,
+            rw_vim::FocusKind::Range,
+            t("paint.paintEditor.stroke", "Outline"),
+            color_enabled(editor, ColorField::Stroke),
+        );
     } else {
         // Bitmap fill still has mod-margin-after (8px) inside the dashed InputGroup.
         cur.skip(8.0);
@@ -923,29 +968,34 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                     asset!("mode-tools/icons/copy.svg"),
                     t("paint.modeTools.copy", "Copy"),
                     Action::Copy,
+                    "action:copy",
                 ),
                 (
                     asset!("mode-tools/icons/paste.svg"),
                     t("paint.modeTools.paste", "Paste"),
                     Action::Paste,
+                    "action:paste",
                 ),
                 (
                     asset!("mode-tools/icons/delete.svg"),
                     t("paint.modeTools.delete", "Delete"),
                     Action::Delete,
+                    "action:delete",
                 ),
                 (
                     asset!("mode-tools/icons/flip-horizontal.svg"),
                     t("paint.modeTools.flipHorizontal", "Flip Horizontal"),
                     Action::Flip(true),
+                    "action:flip-horizontal",
                 ),
                 (
                     asset!("mode-tools/icons/flip-vertical.svg"),
                     t("paint.modeTools.flipVertical", "Flip Vertical"),
                     Action::Flip(false),
+                    "action:flip-vertical",
                 ),
             ];
-            let natural_widths: Vec<f32> = specs.iter().map(|(_, l, _)| labeled_width(ui, l)).collect();
+            let natural_widths: Vec<f32> = specs.iter().map(|(_, l, _, _)| labeled_width(ui, l)).collect();
             let sum_natural: f32 = natural_widths.iter().sum();
             let remaining = cur.remaining(row);
             let compact = sum_natural + 21.0 * 2.0 > remaining;
@@ -956,7 +1006,7 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
             } else {
                 1.0
             };
-            for (index, ((icon, label, action), &nat_w)) in specs.into_iter().zip(&natural_widths).enumerate() {
+            for (index, ((icon, label, action, focus_key), &nat_w)) in specs.into_iter().zip(&natural_widths).enumerate() {
                 if index == 2 || index == 3 {
                     if compact {
                         compact_divider_cur(ui, row, &mut cur, theme);
@@ -969,7 +1019,7 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                 } else {
                     editor.can(action)
                 };
-                let spec = ButtonSpec::new(icon, label).enabled(enabled);
+                let spec = ButtonSpec::new(icon, label).enabled(enabled).focus(focus_key);
                 let limit = if compact {
                     Some((nat_w * scale).floor().max(40.0).min(cur.remaining(row)))
                 } else {
@@ -989,19 +1039,22 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                     asset!("mode-tools/icons/curved-point.svg"),
                     t("paint.modeTools.curved", "Curved"),
                     Action::Curve(true),
+                    "action:curve",
                 ),
                 (
                     asset!("mode-tools/icons/straight-point.svg"),
                     t("paint.modeTools.pointed", "Pointed"),
                     Action::Curve(false),
+                    "action:pointed",
                 ),
                 (
                     asset!("mode-tools/icons/delete.svg"),
                     t("paint.modeTools.delete", "Delete"),
                     Action::Delete,
+                    "action:delete",
                 ),
             ];
-            let natural_widths: Vec<f32> = specs.iter().map(|(_, l, _)| labeled_width(ui, l)).collect();
+            let natural_widths: Vec<f32> = specs.iter().map(|(_, l, _, _)| labeled_width(ui, l)).collect();
             let sum_natural: f32 = natural_widths.iter().sum();
             let remaining = cur.remaining(row);
             let compact = sum_natural + 21.0 > remaining;
@@ -1012,7 +1065,7 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
             } else {
                 1.0
             };
-            for ((icon, label, action), &nat_w) in specs.into_iter().zip(&natural_widths) {
+            for ((icon, label, action, focus_key), &nat_w) in specs.into_iter().zip(&natural_widths) {
                 if matches!(action, Action::Delete) {
                     if compact {
                         compact_divider_cur(ui, row, &mut cur, theme);
@@ -1025,7 +1078,7 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                 } else {
                     editor.can(action)
                 };
-                let spec = ButtonSpec::new(icon, label).enabled(enabled);
+                let spec = ButtonSpec::new(icon, label).enabled(enabled).focus(focus_key);
                 let limit = if compact {
                     Some((nat_w * scale).floor().max(40.0).min(cur.remaining(row)))
                 } else {
@@ -1059,9 +1112,13 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                 (true, false) => &mut editor.bitmap_brush,
                 (true, true) => &mut editor.bitmap_eraser,
             };
+            let num_rect = Rect::from_min_size(
+                pos2(num_x, center),
+                vec2(INPUT_SMALL_RANGE_WIDTH, INPUT_HEIGHT),
+            );
             if let Some(next) = number(
                 ui,
-                Rect::from_min_size(pos2(num_x, center), vec2(INPUT_SMALL_RANGE_WIDTH, INPUT_HEIGHT)),
+                num_rect,
                 "paint-brush-width",
                 *value,
                 1.0,
@@ -1070,6 +1127,14 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
             ) {
                 *value = next;
             }
+            crate::vim::note_focus(
+                ui.ctx(),
+                "prop:brush-size",
+                num_rect,
+                rw_vim::FocusKind::Range,
+                t("paint.brushMode.brush", "Brush"),
+                true,
+            );
         }
         Mode::Rectangle | Mode::Oval if bitmap => {
             let outline = if editor.mode == Mode::Oval {
@@ -1085,7 +1150,13 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                 ),
                 (outline, t("paint.modeTools.outlined", "Outlined"), false),
             ] {
-                let spec = ButtonSpec::new(icon, text).selected(filled == editor.filled);
+                let spec = ButtonSpec::new(icon, text)
+                    .selected(filled == editor.filled)
+                    .focus(if filled {
+                        "prop:filled"
+                    } else {
+                        "prop:outlined"
+                    });
                 let w = labeled_width(ui, &spec.label);
                 let x = cur.take(w);
                 let (_, chosen) = labeled(ui, pos2(x, labeled_top), &spec, theme, false);
@@ -1101,9 +1172,11 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                 chrome_label(ui, pos2(lx, row.center().y), &title, 10.0);
                 cur.skip(8.0);
                 let nx = cur.take(64.0);
+                let thickness_rect =
+                    Rect::from_min_size(pos2(nx, center), vec2(64.0, 32.0));
                 if let Some(next) = number(
                     ui,
-                    Rect::from_min_size(pos2(nx, center), vec2(64.0, 32.0)),
+                    thickness_rect,
                     "paint-bitmap-outline",
                     editor.bitmap_brush,
                     1.0,
@@ -1112,6 +1185,14 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                 ) {
                     editor.set_bitmap_brush_width(next);
                 }
+                crate::vim::note_focus(
+                    ui.ctx(),
+                    "prop:brush-size",
+                    thickness_rect,
+                    rw_vim::FocusKind::Range,
+                    t("paint.modeTools.thickness", "Thickness"),
+                    true,
+                );
             }
         }
         Mode::Text => {
@@ -1121,6 +1202,14 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
             let dd_rect = Rect::from_min_size(
                 pos2(dd_x, center),
                 vec2(FONT_DROPDOWN_WIDTH, INPUT_HEIGHT),
+            );
+            crate::vim::note_focus(
+                ui.ctx(),
+                "prop:font",
+                dd_rect,
+                rw_vim::FocusKind::Toggle,
+                t("paint.textMode.text", "Text"),
+                true,
             );
             let response = dropdown_styled(
                 ui,
@@ -1308,6 +1397,25 @@ fn modes(editor: &mut Editor, ui: &Ui, start: Pos2, theme: &Theme, wide: bool, r
             Mode::Oval => t("paint.ovalMode.oval", "Circle"),
             Mode::Rectangle => t("paint.rectMode.rect", "Rectangle"),
         };
+        let focus_key = match mode {
+            Mode::Select => "tool:select",
+            Mode::Reshape => "tool:reshape",
+            Mode::Brush => "tool:brush",
+            Mode::Eraser => "tool:eraser",
+            Mode::Fill => "tool:fill",
+            Mode::Text => "tool:text",
+            Mode::Line => "tool:line",
+            Mode::Oval => "tool:oval",
+            Mode::Rectangle => "tool:rectangle",
+        };
+        crate::vim::note_focus(
+            ui.ctx(),
+            focus_key,
+            rect,
+            rw_vim::FocusKind::Tab,
+            text.clone(),
+            true,
+        );
         let response = ui
             .interact(
                 rect,
@@ -1346,15 +1454,18 @@ fn canvas_controls(
         ButtonSpec::new(
             asset!("paint-editor/icons/zoom-out.svg"),
             t("paint.paintEditor.zoomOut", "Zoom Out"),
-        ),
+        )
+        .focus("action:zoom-out"),
         ButtonSpec::new(
             asset!("paint-editor/icons/zoom-reset.svg"),
             t("paint.paintEditor.zoomReset", "Zoom Reset"),
-        ),
+        )
+        .focus("action:zoom-reset"),
         ButtonSpec::new(
             asset!("paint-editor/icons/zoom-in.svg"),
             t("paint.paintEditor.zoomIn", "Zoom In"),
-        ),
+        )
+        .focus("action:zoom-in"),
     ];
     let zoom_w = 3.0 * SMALL_BUTTON + 1.0;
     let zoom_x = if rtl {
@@ -1369,7 +1480,8 @@ fn canvas_controls(
     let theme_button = ButtonSpec::new(
         asset!("paint-editor/icons/theme.svg"),
         t("paint.paintEditor.changeTheme", "Change theme"),
-    );
+    )
+    .focus("action:theme");
     // scratch-paint components/button-group/button-group.css:6 (margin-left: $space = 8px)
     let theme_x = if rtl {
         zoom_x + zoom_w + 2.0 * GRID_UNIT
@@ -1409,7 +1521,9 @@ fn canvas_controls(
     let response = button(
         ui,
         convert,
-        &ButtonSpec::new(icon, &text).enabled(editor.ready()),
+        &ButtonSpec::new(icon, &text)
+            .enabled(editor.ready())
+            .focus("action:convert"),
         theme,
     )
     .on_hover_text(&text);
@@ -1539,6 +1653,29 @@ fn color_indicator(
     };
     let group_center_x = (group_start + cur.x) / 2.0;
 
+    let color_key = if outline { "prop:stroke" } else { "prop:fill" };
+    let opacity_key = if outline {
+        "prop:stroke-opacity"
+    } else {
+        "prop:fill-opacity"
+    };
+    crate::vim::note_focus(
+        ui.ctx(),
+        color_key,
+        rect,
+        rw_vim::FocusKind::Range,
+        title.clone(),
+        enabled,
+    );
+    crate::vim::note_focus(
+        ui.ctx(),
+        opacity_key,
+        rect.shrink(4.0),
+        rw_vim::FocusKind::Range,
+        format!("{title} opacity"),
+        enabled,
+    );
+
     let swatch = if rtl {
         Rect::from_min_size(
             pos2(rect.right() - COLOR_SWATCH_WIDTH, rect.top()),
@@ -1661,7 +1798,11 @@ fn color_indicator(
             .align(egui::RectAlign::BOTTOM)
             .gap(11.0)
             .width(POPOVER_INNER_WIDTH);
-        if editor.capture_picker == Some(field) {
+        let keyboard_open = editor.open_picker_once == Some(field);
+        if keyboard_open {
+            editor.open_picker_once = None;
+        }
+        if editor.capture_picker == Some(field) || keyboard_open {
             pop = pop.open(true);
         }
         let mut nested_open = false;
