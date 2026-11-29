@@ -842,7 +842,6 @@ class Suite {
             }
 
             const centerBefore = await this.captureClip(`sprite-center-before-${i}`, CENTER_REGION);
-            await this.press('j', { frames: 2, ms: 40 });
             await this.press('Enter', { frames: 4, ms: 140 });
             const state = await this.captureState();
             if (
