@@ -196,6 +196,15 @@ pub fn show_help(ctx: &egui::Context, state: &mut VimState, theme: &Theme) {
                                 ui.label(row.description);
                             });
                         }
+                        for (keys, description) in &state.extra_help {
+                            ui.horizontal(|ui| {
+                                ui.add_sized(
+                                    [220.0, 18.0],
+                                    egui::Label::new(egui::RichText::new(keys).monospace()),
+                                );
+                                ui.label(description);
+                            });
+                        }
                     });
                 });
         });
