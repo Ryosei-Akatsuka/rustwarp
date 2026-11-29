@@ -206,8 +206,8 @@ Ownership:
 | --- | --- |
 | M0 core skeleton, settings, HUD, capture, pointer | in progress |
 | M1 Vim engine + block adapter | pending |
-| M2 chrome adapters | pending |
-| M3 modals/library/settings/backpack | pending |
+| M2 chrome adapters | implemented (`feat/vim-gui`), app wiring pending |
+| M3 modals/library/settings/backpack | implemented (core surfaces), app wiring pending |
 | M4 costume editor | implemented (`feat/vim-paint`), app wiring pending |
 | M5 sound editor | implemented (`feat/vim-sound`), app wiring pending |
 | M6 stage/monitors/stage input isolation | pending |
@@ -221,16 +221,16 @@ keyboard pointer reaches it.
 | Surface | Semantic | Pointer | Test |
 | --- | --- | --- | --- |
 | Block workspace | pending | pending | pending |
-| Menu bar | pending | pending | pending |
+| Menu bar | implemented | pending | `cargo test -p rw-gui` |
 | Tabs | pending | pending | pending |
 | Stage header | pending | pending | pending |
-| Sprite pane | pending | pending | pending |
-| Asset lists | pending | pending | pending |
+| Sprite pane | implemented | pending | `cargo test -p rw-gui` |
+| Asset lists | implemented | pending | `cargo test -p rw-gui` |
 | Stage / monitors | pending | pending | pending |
-| Modals / library / settings | pending | pending | pending |
+| Modals / library / settings | partial (close/nav/search) | pending | `cargo test -p rw-gui` |
 | Costume editor | implemented | pending | `cargo test -p rw-paint` |
 | Sound editor | implemented | pending | `cargo test -p rw-sound` |
-| Backpack | pending | pending | pending |
+| Backpack | implemented | pending | `cargo test -p rw-gui` |
 
 ## Verification
 
