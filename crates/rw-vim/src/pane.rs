@@ -27,10 +27,16 @@ pub fn parse(state: &mut VimState) -> Option<PaneCommand> {
     }
 
     if state.pending.is_empty() {
-        let is_prefix = state
-            .keys
-            .first()
-            .is_some_and(|key| key.modifiers.ctrl && key.is(Key::W));
+        let is_prefix = state.keys.first().is_some_and(|key| {
+            // `Ctrl+W` is the Vim binding, but browsers reserve it for closing a tab. A bare
+            // backslash is the browser-safe leader and works in every surface.
+            (key.modifiers.ctrl && key.is(Key::W))
+                || (!key.modifiers.ctrl
+                    && !key.modifiers.alt
+                    && !key.modifiers.shift
+                    && !key.modifiers.command
+                    && key.is(Key::Backslash))
+        });
         if !is_prefix {
             return None;
         }
@@ -111,6 +117,20 @@ mod tests {
         assert_eq!(parse(&mut state), Some(PaneCommand::Move(Direction::Left)));
         assert!(state.pending.is_empty());
         assert!(state.keys.is_empty());
+    }
+
+    #[test]
+    fn parses_the_backslash_leader() {
+        let mut state = VimState::default();
+        state.keys = vec![
+            VimKey::from_key(Key::Backslash, egui::Modifiers::NONE, false),
+            key('s'),
+        ];
+        assert_eq!(parse(&mut state), None);
+        assert_eq!(
+            parse(&mut state),
+            Some(PaneCommand::Focus(Scope::SpriteList))
+        );
     }
 
     #[test]

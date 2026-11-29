@@ -155,11 +155,11 @@ Default (`Navigation::PreOrder`):
 
 ## Pane navigation
 
-Every surface registers a `FocusId::Scope(scope)` rectangle. `Ctrl+w` is the pane prefix:
+Every surface registers a `FocusId::Scope(scope)` rectangle. `Ctrl+w` (or the browser-safe `\`) is the pane prefix:
 
 | Key | Pane |
 | --- | --- |
-| `Ctrl+w h/j/k/l` | nearest pane to the left / below / above / right |
+| `Ctrl+w h/j/k/l` or `\ h/j/k/l` | nearest pane to the left / below / above / right |
 | `Ctrl+w w` | cycle panes |
 | `Ctrl+w m` | menu bar |
 | `Ctrl+w t` | tabs |

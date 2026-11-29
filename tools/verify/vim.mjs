@@ -356,7 +356,7 @@ class Suite {
     }
 
     async focusPane(letter) {
-        await this.press('Control+w', { frames: 2, ms: 60 });
+        await this.press('\\', { frames: 2, ms: 60 });
         await this.press(letter, { frames: 3, ms: 80 });
     }
 
