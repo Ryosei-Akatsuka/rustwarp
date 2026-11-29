@@ -246,6 +246,13 @@ keyboard pointer reaches it.
 - Player/embedded/fullscreen player pages keep Vim disabled so the project owns the keyboard.
 - The block adapter's `H`/`M`/`L`, `{`/`}`, `(`/`)` are structural approximations over the buffer.
 
+## Verification status
+
+`tools/verify/vim.mjs` (editor.html, 1280x720, `?vim=1`, keyboard only) passes all 25 checks:
+boot, enable, HUD, capture bridge, leak isolation, command line/help, block focus and
+edit/undo/redo, tabs, sprite selection, menu activation, modal Esc, `:set novim`, the global
+toggle, pointer guard, navigation and page errors.
+
 ## Verification
 
 - `cargo check -p rw-vim` / `cargo test -p rw-vim`
