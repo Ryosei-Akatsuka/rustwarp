@@ -11,6 +11,8 @@
 
 pub mod command;
 pub mod focus;
+pub mod hud;
+pub mod keys;
 pub mod pointer;
 pub mod stage;
 
@@ -25,8 +27,9 @@ use std::path::Path;
 pub use command::run as run_command;
 pub use focus::{
     TabTarget, activate_tab_index, activate_tab_key, focus_scope, focus_scope_in, register_stage,
-    register_tabs, tab_targets,
+    register_tabs, resolve_pending_focus, tab_targets,
 };
+pub use hud::show as show_hud;
 pub use pointer::raw_input_hook;
 pub use stage::cache_monitors;
 
@@ -399,6 +402,24 @@ fn sync_capture_flag(ctx: &Context, vim: &mut VimState, rt: &mut dyn Runtime) {
 /// adapters only inside the scopes the app owns. Domain adapters receive everything else.
 pub fn dispatch(ctx: &Context, state: &mut AppState, rt: &mut dyn Runtime) -> bool {
     let mut vim = rw_vim::take_state(ctx);
+    if vim.enabled {
+        // `egui-winit` reports every printable key twice (key + text). Collapse the twin before
+        // any parser sees it; otherwise `\` is cancelled by its own `"\\"` payload and `g`
+        // resolves as `gg` in the same batch.
+        vim.keys = keys::normalize(std::mem::take(&mut vim.keys));
+        hud::clear_stale_status(ctx, &mut vim);
+        focus::resolve_pending_focus(ctx, &mut vim);
+        // A leader cannot survive a modal or a text-entry mode: the next captured key belongs to
+        // that surface, not to the pane prefix.
+        if state.modals.any_modal_open()
+            || (!matches!(vim.mode, Mode::Normal) && !vim.mode.is_visual())
+            || ctx.input(|input| input.pointer.primary_clicked())
+        {
+            set_pane_prefix_pending(ctx, false);
+        }
+    } else {
+        set_pane_prefix_pending(ctx, false);
+    }
     let handled = if vim.enabled {
         dispatch_state(ctx, &mut vim, state, rt)
     } else {
@@ -418,6 +439,107 @@ pub fn publish_capture(ctx: &Context, rt: &mut dyn Runtime) {
     let mut vim = rw_vim::take_state(ctx);
     sync_capture_flag(ctx, &mut vim, rt);
     rw_vim::set_state(ctx, vim);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pane prefix (app-owned)
+// ---------------------------------------------------------------------------------------------
+
+const PANE_PREFIX_ID: &str = "rw-app-vim-pane-prefix";
+
+/// Whether a pane leader (`Ctrl+w` or `\`) is waiting for its continuation key.
+///
+/// This deliberately does not use `VimState::pending`: the block/paint/sound parsers own that
+/// field and `BlockVim::sync` rewrites it from their own state after app dispatch, which used to
+/// erase the pane prefix before the next key arrived.
+pub(crate) fn pane_prefix_pending(ctx: &Context) -> bool {
+    ctx.data(|data| {
+        data.get_temp::<bool>(Id::unique(PANE_PREFIX_ID))
+            .unwrap_or(false)
+    })
+}
+
+fn set_pane_prefix_pending(ctx: &Context, pending: bool) {
+    ctx.data_mut(|data| data.insert_temp(Id::unique(PANE_PREFIX_ID), pending));
+}
+
+/// Drive the pane prefix from the captured keys. Returns whether a leader or command consumed a
+/// key. Remaining keys (after an unknown continuation, or after a command) fall through to the
+/// normal dispatcher.
+fn dispatch_pane(ctx: &Context, vim: &mut VimState) -> bool {
+    if !matches!(vim.mode, Mode::Normal) && !vim.mode.is_visual() {
+        set_pane_prefix_pending(ctx, false);
+        return false;
+    }
+
+    let mut pending = pane_prefix_pending(ctx);
+    let mut handled = false;
+    while let Some(key) = vim.keys.first().cloned() {
+        if pending {
+            if let Some(command) = pane_command_for(&key) {
+                vim.keys.remove(0);
+                pending = false;
+                handled = true;
+                vim.clear_pending();
+                apply_pane_command(vim, command);
+                continue;
+            }
+            // An unknown continuation cancels the prefix and is left for the surface.
+            pending = false;
+            break;
+        }
+        if pane_leader(&key) {
+            vim.keys.remove(0);
+            pending = true;
+            handled = true;
+            // A surface operator must not leak across the leader.
+            vim.clear_pending();
+            continue;
+        }
+        break;
+    }
+    set_pane_prefix_pending(ctx, pending);
+    handled
+}
+
+fn apply_pane_command(vim: &mut VimState, command: rw_vim::PaneCommand) {
+    match command {
+        rw_vim::PaneCommand::Focus(scope) => {
+            // Clears the previous pane's status and focuses the first real item, not the pane
+            // rectangle.
+            focus::focus_scope_in(vim, scope);
+        }
+        rw_vim::PaneCommand::Move(direction) => {
+            if vim.focus.move_scope(direction) {
+                sync_scope_to_active(vim);
+            }
+        }
+        rw_vim::PaneCommand::Cycle => {
+            if vim.focus.cycle_scope(1) {
+                sync_scope_to_active(vim);
+            }
+        }
+    }
+}
+
+/// Use `rw-vim`'s own parser for a key, but in a scratch state so the live `pending` stays owned
+/// by the active surface.
+fn pane_command_for(key: &rw_vim::VimKey) -> Option<rw_vim::PaneCommand> {
+    let mut scratch = VimState {
+        pending: "Ctrl+w".into(),
+        keys: vec![key.clone()],
+        ..Default::default()
+    };
+    rw_vim::parse_pane_command(&mut scratch)
+}
+
+fn pane_leader(key: &rw_vim::VimKey) -> bool {
+    let mut scratch = VimState {
+        keys: vec![key.clone()],
+        ..Default::default()
+    };
+    let _ = rw_vim::parse_pane_command(&mut scratch);
+    scratch.pending == "Ctrl+w"
 }
 
 fn dispatch_state(
@@ -449,38 +571,10 @@ fn dispatch_state(
         return true;
     }
 
-    // `Ctrl+w` pane navigation is shared by every surface and runs before the surface bindings.
-    // Loop because a fast `Ctrl+w h` can arrive in one captured batch.
-    let mut pane_handled = false;
-    while let Some(command) = rw_vim::parse_pane_command(vim) {
-        match command {
-            rw_vim::PaneCommand::Focus(scope) => {
-                vim.focus.focus_scope(scope);
-                vim.scope = scope;
-            }
-            rw_vim::PaneCommand::Move(direction) => {
-                if vim.focus.move_scope(direction) {
-                    if let Some(node) = vim.focus.active() {
-                        vim.scope = node.id.scope();
-                    }
-                }
-            }
-            rw_vim::PaneCommand::Cycle => {
-                if vim.focus.cycle_scope(1) {
-                    if let Some(node) = vim.focus.active() {
-                        vim.scope = node.id.scope();
-                    }
-                }
-            }
-        }
-        vim.clear_pending();
-        pane_handled = true;
-    }
-    if pane_handled {
-        return true;
-    }
-
-    let mut handled = false;
+    // `Ctrl+w` / `\` pane navigation is shared by every surface and runs before the surface
+    // bindings. The prefix lives in app-owned state: `vim.pending` belongs to the surface
+    // parsers and `BlockVim::sync` overwrites it every frame.
+    let mut handled = dispatch_pane(ctx, vim);
 
     // Pointer mode is a modal surface of its own.
     if vim.mode == Mode::Pointer {
@@ -518,7 +612,12 @@ fn sync_focus_from_pointer(ctx: &Context, vim: &mut VimState) {
         let id = node.id.clone();
         let scope = id.scope();
         vim.focus.focus(id);
-        vim.scope = scope;
+        if vim.scope != scope {
+            vim.scope = scope;
+            vim.status.clear();
+            vim.message = None;
+            vim.clear_pending();
+        }
     }
     vim.last_pointer_pos = Some(pos);
 }
@@ -538,6 +637,8 @@ fn dispatch_keys(
             if matches!(vim.scope, Scope::Editor | Scope::Tabs | Scope::Stage) {
                 if vim.scope != Scope::Editor || !vim.scope_stack.is_empty() {
                     vim.scope = vim.scope_stack.pop().unwrap_or(Scope::Editor);
+                    vim.status.clear();
+                    vim.message = None;
                     vim.clear_pending();
                     handled = true;
                 } else {
@@ -717,6 +818,9 @@ fn sync_scope_to_active(vim: &mut VimState) {
     {
         // Focus navigation moves through scopes; it must not grow the Esc stack every Tab.
         vim.scope = scope;
+        vim.status.clear();
+        vim.message = None;
+        vim.clear_pending();
     }
 }
 
@@ -830,6 +934,30 @@ mod tests {
         }
     }
 
+    fn modified_key_event(key: egui::Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers,
+        }
+    }
+
+    fn text_event(text: &str) -> egui::Event {
+        egui::Event::Text(text.into())
+    }
+
+    fn enabled_ctx() -> Context {
+        let ctx = Context::default();
+        rw_vim::apply_settings(&ctx, VimSettings::default().with_enabled(true));
+        // Never touch the real settings file from a unit test.
+        ctx.data_mut(|data| {
+            data.insert_temp(Id::unique(PERSIST_OFF_ID), true);
+        });
+        ctx
+    }
+
     fn run_frame(ctx: &Context, events: Vec<egui::Event>, state: &mut AppState) {
         let raw = egui::RawInput {
             events,
@@ -844,12 +972,152 @@ mod tests {
     }
 
     #[test]
+    fn backslash_leader_with_its_text_twin_focuses_the_menu() {
+        let ctx = enabled_ctx();
+        let mut state = AppState::default();
+        // Real egui input: a printable key arrives as a Key event followed by its Text twin.
+        run_frame(
+            &ctx,
+            vec![
+                key_event(egui::Key::Backslash),
+                text_event("\\"),
+                key_event(egui::Key::M),
+            ],
+            &mut state,
+        );
+        assert_eq!(rw_vim::with_state(&ctx, |vim| vim.scope), Scope::MenuBar);
+        assert!(rw_vim::with_state(&ctx, |vim| vim.pending.is_empty()));
+    }
+
+    #[test]
+    fn backslash_leader_survives_a_domain_sync_and_two_frames() {
+        let ctx = enabled_ctx();
+        let mut state = AppState::default();
+        run_frame(
+            &ctx,
+            vec![key_event(egui::Key::Backslash), text_event("\\")],
+            &mut state,
+        );
+        assert!(pane_prefix_pending(&ctx));
+        // `BlockVim::sync` owns `vim.pending`; it must not matter to the pane prefix.
+        rw_vim::with_state(&ctx, |vim| vim.pending = "m".into());
+
+        run_frame(&ctx, vec![key_event(egui::Key::M)], &mut state);
+        assert_eq!(rw_vim::with_state(&ctx, |vim| vim.scope), Scope::MenuBar);
+        assert!(!pane_prefix_pending(&ctx));
+    }
+
+    #[test]
+    fn backslash_s_reaches_the_sprite_list() {
+        let ctx = enabled_ctx();
+        let mut state = AppState::default();
+        run_frame(
+            &ctx,
+            vec![key_event(egui::Key::Backslash), text_event("\\")],
+            &mut state,
+        );
+        run_frame(&ctx, vec![key_event(egui::Key::S)], &mut state);
+        assert_eq!(rw_vim::with_state(&ctx, |vim| vim.scope), Scope::SpriteList);
+    }
+
+    #[test]
+    fn an_unknown_pane_continuation_cancels_and_acts_normally() {
+        let ctx = enabled_ctx();
+        let mut state = AppState::default();
+        run_frame(&ctx, vec![key_event(egui::Key::Backslash)], &mut state);
+        assert!(pane_prefix_pending(&ctx));
+        run_frame(&ctx, vec![key_event(egui::Key::Colon)], &mut state);
+        assert!(!pane_prefix_pending(&ctx));
+        assert_eq!(rw_vim::with_state(&ctx, |vim| vim.mode), Mode::Command);
+    }
+
+    #[test]
+    fn text_only_and_shifted_backslashes_are_accepted() {
+        for events in [
+            vec![text_event("\\"), key_event(egui::Key::M)],
+            vec![
+                modified_key_event(egui::Key::Backslash, egui::Modifiers::SHIFT),
+                text_event("\\"),
+                key_event(egui::Key::M),
+            ],
+        ] {
+            let ctx = enabled_ctx();
+            let mut state = AppState::default();
+            run_frame(&ctx, events, &mut state);
+            assert_eq!(rw_vim::with_state(&ctx, |vim| vim.scope), Scope::MenuBar);
+        }
+    }
+
+    #[test]
+    fn ctrl_w_still_focuses_panes() {
+        let ctx = enabled_ctx();
+        let mut state = AppState::default();
+        run_frame(
+            &ctx,
+            vec![
+                modified_key_event(egui::Key::W, egui::Modifiers::CTRL),
+                key_event(egui::Key::M),
+            ],
+            &mut state,
+        );
+        assert_eq!(rw_vim::with_state(&ctx, |vim| vim.scope), Scope::MenuBar);
+    }
+
+    #[test]
+    fn a_shifted_backslash_pipe_is_not_a_leader() {
+        let ctx = enabled_ctx();
+        let mut state = AppState::default();
+        run_frame(
+            &ctx,
+            vec![
+                modified_key_event(egui::Key::Backslash, egui::Modifiers::SHIFT),
+                text_event("|"),
+                key_event(egui::Key::M),
+            ],
+            &mut state,
+        );
+        assert_ne!(rw_vim::with_state(&ctx, |vim| vim.scope), Scope::MenuBar);
+    }
+
+    #[test]
+    fn a_g_text_twin_does_not_fire_gg_and_gt_moves_into_the_pane() {
+        let ctx = enabled_ctx();
+        let tabs = vec![
+            focus::TabTarget {
+                tab: rw_core::EditorTab::Code,
+                label: "Code".into(),
+                rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(80.0, 40.0)),
+            },
+            focus::TabTarget {
+                tab: rw_core::EditorTab::Costumes,
+                label: "Costumes".into(),
+                rect: egui::Rect::from_min_size(egui::pos2(80.0, 0.0), egui::vec2(80.0, 40.0)),
+            },
+        ];
+        focus::register_tabs(&ctx, rw_core::EditorTab::Code, &tabs);
+        rw_vim::with_state(&ctx, |vim| vim.scope = Scope::Tabs);
+        let mut state = AppState {
+            tab: rw_core::EditorTab::Code,
+            ..Default::default()
+        };
+
+        // A bare `g` must stay pending, not resolve as `gg` (which selects the first tab).
+        run_frame(
+            &ctx,
+            vec![key_event(egui::Key::G), text_event("g")],
+            &mut state,
+        );
+        assert_eq!(state.tab, rw_core::EditorTab::Code);
+        assert_eq!(rw_vim::with_state(&ctx, |vim| vim.pending.clone()), "g");
+
+        run_frame(&ctx, vec![key_event(egui::Key::T)], &mut state);
+        assert_eq!(state.tab, rw_core::EditorTab::Costumes);
+        assert_eq!(rw_vim::with_state(&ctx, |vim| vim.scope), Scope::Paint);
+    }
+
+    #[test]
     fn colon_opens_the_command_line_from_normal_mode() {
-        let ctx = Context::default();
-        rw_vim::apply_settings(&ctx, VimSettings::default().with_enabled(true));
-        ctx.data_mut(|data| {
-            data.insert_temp(Id::unique(PERSIST_OFF_ID), true);
-        });
+        let ctx = enabled_ctx();
         let mut state = AppState::default();
         run_frame(&ctx, vec![key_event(egui::Key::Colon)], &mut state);
         assert_eq!(rw_vim::with_state(&ctx, |vim| vim.mode), Mode::Command);
@@ -858,12 +1126,7 @@ mod tests {
 
     #[test]
     fn i_on_the_stage_enters_stage_input_and_esc_leaves_it() {
-        let ctx = Context::default();
-        rw_vim::apply_settings(&ctx, VimSettings::default().with_enabled(true));
-        ctx.data_mut(|data| {
-            data.insert_temp(Id::unique(PERSIST_OFF_ID), true);
-            data.insert_temp(Id::unique(FORCE_OFF_ID), false);
-        });
+        let ctx = enabled_ctx();
         rw_vim::with_state(&ctx, |vim| vim.scope = Scope::Stage);
         let mut state = AppState::default();
         run_frame(&ctx, vec![key_event(egui::Key::I)], &mut state);

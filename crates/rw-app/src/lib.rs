@@ -413,6 +413,9 @@ impl RustWarpApp {
                 _ => {}
             }
         }
+        // An adapter may have moved the scope (menu close, modal close, ...). Drop a status text
+        // that still belongs to the previous pane before the HUD is painted.
+        crate::vim::hud::clear_stale_status(ctx, &mut vim);
         rw_vim::set_state(ctx, vim);
         if handled {
             ctx.request_repaint();
@@ -1151,6 +1154,37 @@ impl eframe::App for RustWarpApp {
                         self.addons.show_backpack(),
                     );
                     let tab_panel = tab_panel_above_backpack(layout.tab_panel, strip);
+                    // With Vim on, reserve a thin non-interactive strip at the top of the editor
+                    // pane for the mode badge. It never covers the Backpack bar, the tab bar or
+                    // an editor toolbar. With Vim off the layout is untouched.
+                    let vim_strip = if rw_vim::is_enabled(&ctx)
+                        && rw_vim::with_state(&ctx, |vim| {
+                            vim.settings.hud && vim.settings.status_line
+                        }) {
+                        let strip = Rect::from_min_max(
+                            tab_panel.min,
+                            pos2(
+                                tab_panel.max.x,
+                                (tab_panel.min.y + 30.0).min(tab_panel.max.y),
+                            ),
+                        );
+                        strip.is_positive().then_some(strip)
+                    } else {
+                        None
+                    };
+                    let editor_panel = match vim_strip {
+                        Some(strip) => {
+                            ui.painter().rect_filled(strip, 0.0, theme.ui_primary);
+                            Rect::from_min_max(
+                                pos2(tab_panel.left(), strip.bottom()),
+                                tab_panel.max,
+                            )
+                        }
+                        None => tab_panel,
+                    };
+                    if let Some(strip) = vim_strip {
+                        crate::vim::hud::set_anchor(&ctx, strip);
+                    }
                     if rw_vim::is_enabled(&ctx) {
                         use rw_vim::Scope;
                         rw_vim::register_scope(&ctx, Scope::MenuBar, layout.menu_bar);
@@ -1159,9 +1193,13 @@ impl eframe::App for RustWarpApp {
                         rw_vim::register_scope(&ctx, Scope::Stage, layout.stage_rect);
                         rw_vim::register_scope(&ctx, Scope::SpriteList, layout.target_wrapper);
                         rw_vim::register_scope(&ctx, Scope::Backpack, strip);
-                        rw_vim::register_scope(&ctx, rw_vim::scope_for_tab(state.tab), tab_panel);
+                        rw_vim::register_scope(
+                            &ctx,
+                            rw_vim::scope_for_tab(state.tab),
+                            editor_panel,
+                        );
                     }
-                    component_ui(ui, tab_panel, |ui| match state.tab {
+                    component_ui(ui, editor_panel, |ui| match state.tab {
                         EditorTab::Code => {
                             let blocks_start = perf_start.map(|_| perf_now());
                             self.blocks
@@ -1574,6 +1612,7 @@ impl eframe::App for RustWarpApp {
         {
             let mut vim = rw_vim::take_state(&ctx);
             if vim.enabled {
+                let previous_scope = vim.scope;
                 let default_scope = rw_vim::scope_for_tab(self.state.tab);
                 if self.state.modals.any_modal_open() {
                     vim.scope = rw_vim::Scope::Modal;
@@ -1586,13 +1625,18 @@ impl eframe::App for RustWarpApp {
                 {
                     vim.scope = default_scope;
                 }
+                if vim.scope != previous_scope {
+                    vim.status.clear();
+                    vim.message = None;
+                    vim.clear_pending();
+                }
             }
             rw_vim::set_state(&ctx, vim);
         }
         vim::dispatch(&ctx, &mut self.state, self.rt.as_mut());
         self.vim_dispatch_domains(&ctx, &theme);
         vim::publish_capture(&ctx, self.rt.as_mut());
-        let vim_events = rw_vim::show(&ctx, &theme);
+        let vim_events = vim::show_hud(&ctx, &theme);
         for event in vim_events {
             if let rw_vim::CommandEvent::Submit(command) = event {
                 self.run_vim_command(&ctx, &command);

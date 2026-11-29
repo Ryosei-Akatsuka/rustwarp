@@ -69,29 +69,43 @@ pub fn run(ctx: &Context, state: &mut AppState, rt: &mut dyn Runtime, line: &str
         }
         "sprites" => {
             focus::focus_scope(ctx, Scope::SpriteList);
-            message(ctx, "sprites");
             true
         }
         "tabs" => {
+            // The one explicit way to ask for the tab bar; digits still move into the pane.
             focus::focus_scope(ctx, Scope::Tabs);
-            message(ctx, "tabs");
             true
         }
         "menu" => {
             focus::focus_scope(ctx, Scope::MenuBar);
-            message(ctx, "menu");
             true
         }
         "paint" | "costumes" => {
             state.tab = EditorTab::Costumes;
-            focus::focus_scope(ctx, Scope::Paint);
-            message(ctx, "costumes");
+            if state
+                .editing()
+                .is_some_and(|target| !target.costumes.is_empty())
+            {
+                focus::focus_scope(ctx, Scope::Paint);
+            } else {
+                // An empty costume pane would be a blank editor; land on the asset list that can
+                // add the first costume instead.
+                focus::focus_scope(ctx, Scope::AssetList);
+                message(ctx, "no costumes");
+            }
             true
         }
         "sound" | "sounds" => {
             state.tab = EditorTab::Sounds;
-            focus::focus_scope(ctx, Scope::Sound);
-            message(ctx, "sounds");
+            if state
+                .editing()
+                .is_some_and(|target| !target.sounds.is_empty())
+            {
+                focus::focus_scope(ctx, Scope::Sound);
+            } else {
+                focus::focus_scope(ctx, Scope::AssetList);
+                message(ctx, "no sounds");
+            }
             true
         }
         "assets" => {
@@ -99,18 +113,15 @@ pub fn run(ctx: &Context, state: &mut AppState, rt: &mut dyn Runtime, line: &str
                 state.tab = EditorTab::Costumes;
             }
             focus::focus_scope(ctx, Scope::AssetList);
-            message(ctx, "assets");
             true
         }
         "blocks" => {
             state.tab = EditorTab::Code;
             focus::focus_scope(ctx, Scope::Workspace);
-            message(ctx, "blocks");
             true
         }
         "stage" => {
             focus::focus_scope(ctx, Scope::Stage);
-            message(ctx, "stage");
             true
         }
         "settings" => {
@@ -376,6 +387,87 @@ mod tests {
             state.addon_settings,
             Some(rw_core::AddonSettingsRequest::All)
         ));
+    }
+
+    fn project_with(costumes: usize, sounds: usize) -> AppState {
+        let mut state = AppState::default();
+        let mut target = rw_core::Target {
+            id: "sprite1".into(),
+            ..Default::default()
+        };
+        target
+            .costumes
+            .extend((0..costumes).map(|_| rw_core::Costume::default()));
+        target
+            .sounds
+            .extend((0..sounds).map(|_| rw_core::Sound::default()));
+        state.targets.push(target);
+        state.editing_target = Some("sprite1".into());
+        state
+    }
+
+    #[test]
+    fn paint_and_sound_clear_the_previous_pane_status() {
+        let ctx = enabled_ctx();
+        let mut state = project_with(1, 1);
+        let mut rt = rw_bridge::NullRuntime::default();
+        rw_vim::with_state(&ctx, |vim| {
+            vim.scope = Scope::Paint;
+            vim.status = "paint: Brush 481,361".into();
+        });
+
+        run(&ctx, &mut state, &mut rt, "sound");
+        assert_eq!(state.tab, EditorTab::Sounds);
+        assert_eq!(rw_vim::with_state(&ctx, |vim| vim.scope), Scope::Sound);
+        assert!(rw_vim::with_state(&ctx, |vim| vim.status.is_empty()));
+        assert!(rw_vim::with_state(&ctx, |vim| vim.message.is_none()));
+    }
+
+    #[test]
+    fn sound_without_assets_lands_on_the_asset_list_with_an_empty_state() {
+        let ctx = enabled_ctx();
+        let mut state = project_with(1, 0);
+        let mut rt = rw_bridge::NullRuntime::default();
+        run(&ctx, &mut state, &mut rt, "sound");
+        assert_eq!(state.tab, EditorTab::Sounds);
+        assert_eq!(rw_vim::with_state(&ctx, |vim| vim.scope), Scope::AssetList);
+        assert_eq!(
+            rw_vim::with_state(&ctx, |vim| vim
+                .message
+                .as_ref()
+                .map(|message| message.text.clone())),
+            Some("no sounds".into())
+        );
+    }
+
+    #[test]
+    fn paint_without_costumes_lands_on_the_asset_list_with_an_empty_state() {
+        let ctx = enabled_ctx();
+        let mut state = project_with(0, 0);
+        let mut rt = rw_bridge::NullRuntime::default();
+        run(&ctx, &mut state, &mut rt, "paint");
+        assert_eq!(state.tab, EditorTab::Costumes);
+        assert_eq!(rw_vim::with_state(&ctx, |vim| vim.scope), Scope::AssetList);
+        assert_eq!(
+            rw_vim::with_state(&ctx, |vim| vim
+                .message
+                .as_ref()
+                .map(|message| message.text.clone())),
+            Some("no costumes".into())
+        );
+    }
+
+    #[test]
+    fn pane_messages_do_not_follow_the_user_into_another_scope() {
+        let ctx = enabled_ctx();
+        let mut state = project_with(1, 0);
+        let mut rt = rw_bridge::NullRuntime::default();
+        run(&ctx, &mut state, &mut rt, "sound");
+        assert!(rw_vim::with_state(&ctx, |vim| vim.message.is_some()));
+
+        run(&ctx, &mut state, &mut rt, "blocks");
+        assert_eq!(rw_vim::with_state(&ctx, |vim| vim.scope), Scope::Workspace);
+        assert!(rw_vim::with_state(&ctx, |vim| vim.message.is_none()));
     }
 
     #[test]

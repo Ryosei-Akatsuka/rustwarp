@@ -13,6 +13,7 @@ use super::stage;
 
 const TAB_CACHE_ID: &str = "rw-vim-tabs";
 const STAGE_RECT_ID: &str = "rw-vim-stage-rect";
+const PENDING_FOCUS_ID: &str = "rw-vim-autofocus";
 
 /// One rendered editor tab, cached for keyboard activation after the tab bar draws.
 #[derive(Clone, Debug)]
@@ -135,34 +136,88 @@ pub fn register_stage(ctx: &Context, state: &AppState, stage_rect: Rect) {
 /// This wrapper is for callers outside [`super::dispatch`] (the `:` commands). Inside the frame
 /// router the state is already taken out of egui, so use [`focus_scope_in`] instead.
 pub fn focus_scope(ctx: &Context, scope: Scope) {
-    rw_vim::with_state(ctx, |vim| focus_scope_in(vim, scope));
+    let found = rw_vim::with_state(ctx, |vim| focus_scope_in(vim, scope));
+    if found {
+        let _ = take_pending_focus(ctx);
+    } else {
+        // The pane has not drawn its items yet (a tab change runs after the frame). Keep the
+        // request so the first frame that shows the pane also moves the focus ring into it.
+        remember_pending_focus(ctx, scope);
+    }
 }
 
 /// [`focus_scope`] for a state the caller already owns (the frame router).
-pub fn focus_scope_in(vim: &mut VimState, scope: Scope) {
+///
+/// Returns whether a focus target was found. Changing scope clears the previous pane's status and
+/// any half-finished key sequence: a block operator or a paint prefix must not leak into the pane
+/// the user just moved to.
+pub fn focus_scope_in(vim: &mut VimState, scope: Scope) -> bool {
+    set_scope_in(vim, scope);
+    if let Some(id) = first_item_in(vim, scope).or_else(|| {
+        vim.focus
+            .nodes()
+            .iter()
+            .find(|node| node.enabled && node.id == FocusId::Scope(scope))
+            .map(|node| node.id.clone())
+    }) {
+        vim.focus.focus(id);
+        true
+    } else {
+        false
+    }
+}
+
+/// Change the active scope without growing the stack for a no-op move.
+fn set_scope_in(vim: &mut VimState, scope: Scope) {
     if vim.scope != scope {
         if vim.scope_stack.len() < 32 {
             vim.scope_stack.push(vim.scope);
         }
         vim.scope = scope;
+        vim.status.clear();
+        vim.message = None;
+        vim.clear_pending();
     }
-    if let Some(id) = vim
-        .focus
+}
+
+fn first_item_in(vim: &VimState, scope: Scope) -> Option<FocusId> {
+    vim.focus
         .nodes()
         .iter()
         .find(|node| {
-            node.enabled
-                && node.id.scope() == scope
-                && !matches!(node.id, rw_vim::FocusId::Scope(_))
-        })
-        .or_else(|| {
-            vim.focus.nodes().iter().find(|node| {
-                node.enabled && node.id == rw_vim::FocusId::Scope(scope)
-            })
+            node.enabled && node.id.scope() == scope && !matches!(node.id, FocusId::Scope(_))
         })
         .map(|node| node.id.clone())
-    {
+}
+
+fn focus_first_item_in(vim: &mut VimState, scope: Scope) -> bool {
+    if let Some(id) = first_item_in(vim, scope) {
         vim.focus.focus(id);
+        true
+    } else {
+        false
+    }
+}
+
+fn remember_pending_focus(ctx: &Context, scope: Scope) {
+    ctx.data_mut(|data| data.insert_temp(Id::unique(PENDING_FOCUS_ID), scope));
+}
+
+fn take_pending_focus(ctx: &Context) -> Option<Scope> {
+    ctx.data_mut(|data| data.remove_temp::<Scope>(Id::unique(PENDING_FOCUS_ID)))
+}
+
+/// Focus the tab's main pane once its adapter has registered a focusable item.
+///
+/// A tab switch changes `AppState::tab` after the frame has already drawn the old tab, so the new
+/// pane's nodes only exist on the next frame. Until then the request is kept; if the user moved to
+/// another scope in the meantime it is dropped rather than stealing focus.
+pub fn resolve_pending_focus(ctx: &Context, vim: &mut VimState) {
+    let Some(scope) = take_pending_focus(ctx) else {
+        return;
+    };
+    if vim.scope == scope && !focus_first_item_in(vim, scope) {
+        remember_pending_focus(ctx, scope);
     }
 }
 
@@ -181,7 +236,9 @@ pub fn cycle_tab(ctx: &Context, vim: &mut VimState, state: &mut AppState, delta:
     activate_tab_index(ctx, vim, state, next)
 }
 
-/// `1`..`4` / `gg`: select a tab by its position in the tab list.
+/// `1`..`4` / `gg` / `gt`: select a tab by its position in the tab list and move focus into its
+/// main pane (Code → workspace, Costumes → paint, Sounds → sound). The tab bar itself is only the
+/// destination of an explicit `:tabs` or `Ctrl+w t`.
 pub fn activate_tab_index(
     ctx: &Context,
     vim: &mut VimState,
@@ -192,13 +249,14 @@ pub fn activate_tab_index(
         return false;
     };
     state.tab = tab.tab;
-    if vim.scope != Scope::Tabs {
-        if vim.scope_stack.len() < 32 {
-            vim.scope_stack.push(vim.scope);
-        }
-        vim.scope = Scope::Tabs;
+    let target = rw_vim::scope_for_tab(tab.tab);
+    set_scope_in(vim, target);
+    if focus_first_item_in(vim, target) {
+        // The pane was already drawn once; no need to wait for the next frame.
+        let _ = take_pending_focus(ctx);
+    } else {
+        remember_pending_focus(ctx, target);
     }
-    vim.focus.focus(tab.focus_id(index));
     ctx.request_repaint();
     true
 }
@@ -433,20 +491,110 @@ mod tests {
 
         let mut state = AppState::default();
         let mut vim = rw_vim::take_state(&ctx);
+        // No pane items are registered in this test, so the scope still changes but the active
+        // ring stays wherever it was until the pane draws its items on the next frame.
         assert!(cycle_tab(&ctx, &mut vim, &mut state, 1));
         assert_eq!(state.tab, EditorTab::Costumes);
-        assert_eq!(vim.scope, Scope::Tabs);
+        assert_eq!(vim.scope, Scope::Paint);
         assert!(cycle_tab(&ctx, &mut vim, &mut state, 1));
         assert_eq!(state.tab, EditorTab::Sounds);
+        assert_eq!(vim.scope, Scope::Sound);
         assert!(cycle_tab(&ctx, &mut vim, &mut state, 1));
         assert_eq!(state.tab, EditorTab::Code);
+        assert_eq!(vim.scope, Scope::Workspace);
         assert!(cycle_tab(&ctx, &mut vim, &mut state, -1));
         assert_eq!(state.tab, EditorTab::Sounds);
+        assert_eq!(vim.scope, Scope::Sound);
 
         assert!(activate_tab_index(&ctx, &mut vim, &mut state, 0));
         assert_eq!(state.tab, EditorTab::Code);
+        assert_eq!(vim.scope, Scope::Workspace);
         assert!(activate_tab_key(&ctx, &mut vim, &mut state, "tab:2"));
         assert_eq!(state.tab, EditorTab::Sounds);
+        assert_eq!(vim.scope, Scope::Sound);
         assert!(!activate_tab_key(&ctx, &mut vim, &mut state, "nope"));
+    }
+
+    #[test]
+    fn tab_activation_focuses_the_new_pane_and_defers_until_it_draws() {
+        let ctx = Context::default();
+        rw_vim::apply_settings(&ctx, VimSettings::default().with_enabled(true));
+        let tabs = vec![
+            TabTarget {
+                tab: EditorTab::Code,
+                label: "Code".into(),
+                rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(80.0, 40.0)),
+            },
+            TabTarget {
+                tab: EditorTab::Costumes,
+                label: "Costumes".into(),
+                rect: Rect::from_min_size(egui::pos2(80.0, 0.0), egui::vec2(80.0, 40.0)),
+            },
+            TabTarget {
+                tab: EditorTab::Sounds,
+                label: "Sounds".into(),
+                rect: Rect::from_min_size(egui::pos2(160.0, 0.0), egui::vec2(80.0, 40.0)),
+            },
+        ];
+        register_tabs(&ctx, EditorTab::Code, &tabs);
+        let mut state = AppState::default();
+        let mut vim = rw_vim::take_state(&ctx);
+
+        // The paint adapter has not registered anything yet: remember where focus should go.
+        assert!(activate_tab_index(&ctx, &mut vim, &mut state, 1));
+        assert_eq!(vim.scope, Scope::Paint);
+        assert!(vim.focus.active_id().is_none());
+
+        vim.focus.register(FocusNode::new(
+            FocusId::item(Scope::Paint, "brush"),
+            Rect::from_min_size(Pos2::ZERO, egui::vec2(20.0, 20.0)),
+            FocusKind::Button,
+            "brush",
+            0,
+        ));
+        resolve_pending_focus(&ctx, &mut vim);
+        assert_eq!(
+            vim.focus.active_id(),
+            Some(&FocusId::item(Scope::Paint, "brush"))
+        );
+
+        // The sound pane has registered an item: focus it immediately.
+        vim.focus.register(FocusNode::new(
+            FocusId::item(Scope::Sound, "waveform"),
+            Rect::from_min_size(Pos2::ZERO, egui::vec2(200.0, 80.0)),
+            FocusKind::Canvas,
+            "waveform",
+            0,
+        ));
+        assert!(activate_tab_index(&ctx, &mut vim, &mut state, 2));
+        assert_eq!(vim.scope, Scope::Sound);
+        assert_eq!(
+            vim.focus.active_id(),
+            Some(&FocusId::item(Scope::Sound, "waveform"))
+        );
+
+        // Switching scopes clears the previous pane's tool status.
+        vim.status = "paint: Brush 481,361".into();
+        assert!(activate_tab_index(&ctx, &mut vim, &mut state, 0));
+        assert_eq!(vim.scope, Scope::Workspace);
+        assert!(vim.status.is_empty());
+    }
+
+    #[test]
+    fn explicit_focus_leaves_focus_on_the_tab_bar() {
+        let ctx = Context::default();
+        rw_vim::apply_settings(&ctx, VimSettings::default().with_enabled(true));
+        let tabs = vec![TabTarget {
+            tab: EditorTab::Code,
+            label: "Code".into(),
+            rect: Rect::from_min_size(Pos2::ZERO, egui::vec2(80.0, 40.0)),
+        }];
+        register_tabs(&ctx, EditorTab::Code, &tabs);
+        focus_scope(&ctx, Scope::Tabs);
+        assert_eq!(rw_vim::with_state(&ctx, |vim| vim.scope), Scope::Tabs);
+        assert_eq!(
+            rw_vim::with_state(&ctx, |vim| vim.focus.active_id().cloned()),
+            Some(FocusId::item(Scope::Tabs, "tab:0"))
+        );
     }
 }
