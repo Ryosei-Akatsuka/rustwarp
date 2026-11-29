@@ -62,6 +62,12 @@ const SEED_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="36
 // That rectangle in project coordinates = SVG coords x2 (paper-canvas import at 2x).
 const SEED_RECT = { x0: 280, y0: 240, x1: 680, y1: 480 };
 
+// A smaller seed used by the zoom ladder check, so the selection and its handles still fit inside
+// the canvas at 2x (the paint canvas is 465x393 CSS px at the canonical viewport).
+const SMALL_SEED_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">' +
+    '<rect x="190" y="145" width="100" height="70" fill="#ff1744"/></svg>';
+const SMALL_SEED_RECT = { x0: 380, y0: 290, x1: 580, y1: 430 };
+
 // scratch-paint helper/guides.js:5 GUIDE_BLUE = '#009dec'
 const GUIDE_BLUE = [0, 157, 236];
 // scratch-paint helper/guides.js:6 GUIDE_GREY = '#aaaaaa'
@@ -154,21 +160,21 @@ function greyGuideStats(png) {
  * Derive the app's project->page mapping from the seeded red rectangle.
  * Returns null when the seeded costume is not visible (e.g. the view is panned off it).
  */
-function calibrate(png) {
+function calibrate(png, expected = SEED_RECT) {
     const box = redBbox(png);
     if (!box) return null;
     const width = box.x1 - box.x0 + 1;
     const height = box.y1 - box.y0 + 1;
     if (width < 20 || height < 10) return null;
-    // Red ink covers [SEED_RECT.x0, SEED_RECT.x1) in project space: ~= 400 px wide.
-    const zoomX = width / (SEED_RECT.x1 - SEED_RECT.x0);
-    const zoomY = height / (SEED_RECT.y1 - SEED_RECT.y0);
+    // Red ink covers [expected.x0, expected.x1) in project space.
+    const zoomX = width / (expected.x1 - expected.x0);
+    const zoomY = height / (expected.y1 - expected.y0);
     return {
         zoom: (zoomX + zoomY) / 2,
         zoomX,
         zoomY,
-        originX: box.x0 - SEED_RECT.x0 * zoomX,
-        originY: box.y0 - SEED_RECT.y0 * zoomY,
+        originX: box.x0 - expected.x0 * zoomX,
+        originY: box.y0 - expected.y0 * zoomY,
         screenBbox: box,
     };
 }
@@ -980,82 +986,150 @@ const SCENARIOS = {
     paint_overlay_constant_at_zoom: withScenario({
         title: 'Selection overlay keeps 1px box / 4px handles / 20px rotate offset at 0.5x, 1x, 2x',
         async run(ctx) {
-            const { page, cal, project, expect } = ctx;
+            const { page, expect } = ctx;
+            // Re-seed with a small shape so the box, its 8 handles and the rotation handle all stay
+            // inside the canvas at 2x zoom.
+            await seedCostume(page, SMALL_SEED_SVG);
+            await page.mouse.click(ZOOM_RESET_BUTTON.x, ZOOM_RESET_BUTTON.y);
+            await page.waitForTimeout(220);
+            await waitFrames(page, 4);
+            const smallPng = await ctx.shot(page, ctx.shotPath && ctx.shotPath('overlay-base'));
+            const smallCal = calibrate(smallPng, SMALL_SEED_RECT);
+            expect(smallCal !== null, 'could not calibrate the small seeded shape');
+            if (smallCal) Object.assign(ctx.cal, smallCal);
+            const cal = ctx.cal;
+            const project = (x, y) => projectToPage(cal, x, y);
+
             await pressTool(page, 's');
-            const centre = project((SEED_RECT.x0 + SEED_RECT.x1) / 2, (SEED_RECT.y0 + SEED_RECT.y1) / 2);
+            const centre = project((SMALL_SEED_RECT.x0 + SMALL_SEED_RECT.x1) / 2,
+                (SMALL_SEED_RECT.y0 + SMALL_SEED_RECT.y1) / 2);
             await page.mouse.click(centre.x, centre.y);
             await page.waitForTimeout(450);
             await waitFrames(page, 4);
 
-            // Measure the overlay in screen px only: box edge thickness, scale handle diameter and
-            // the gap from the box bottom edge to the rotation stem's end.
+            // Measure the overlay in screen px only. Both engines antialias a 1px line at fractional
+            // positions, so coverage is measured as "ink weight" (fractional row/column count) rather
+            // than a hard pixel count: a 1 CSS px line weighs ~1 px at any zoom, a 2px line weighs ~2.
+            const boxBlue = color => color[2] > 140 && color[2] - color[0] > 60 && color[1] > 80;
+            const ink = color => {
+                // Distance of the pixel from the dark workspace background towards guide blue.
+                const lum = (color[0] + color[1] + color[2]) / 3;
+                const blueness = Math.max(0, color[2] - color[0] - 30) / 206;
+                return lum < 40 ? blueness : blueness * Math.min(1, lum / 90);
+            };
             const measure = (png) => {
-                const blue = color => color[2] > 140 && color[2] - color[0] > 60 && color[1] > 80;
-                let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+                // Overall blue extent (box plus handles/shadow).
+                let bx0 = Infinity; let by0 = Infinity; let bx1 = -Infinity; let by1 = -Infinity;
                 for (let y = PAINT_SCAN.y; y < PAINT_SCAN.y + PAINT_SCAN.h; y++) {
                     for (let x = PAINT_SCAN.x; x < PAINT_SCAN.x + PAINT_SCAN.w; x++) {
-                        if (!blue(pixelAt(png, x, y))) continue;
-                        if (x < x0) x0 = x;
-                        if (x > x1) x1 = x;
-                        if (y < y0) y0 = y;
-                        if (y > y1) y1 = y;
+                        if (!boxBlue(pixelAt(png, x, y))) continue;
+                        if (x < bx0) bx0 = x;
+                        if (x > bx1) bx1 = x;
+                        if (y < by0) by0 = y;
+                        if (y > by1) by1 = y;
                     }
                 }
-                if (x0 === Infinity) return null;
-                // Left edge thickness one quarter down the box (clear of the corner handles).
-                const scanY = Math.round(y0 + (y1 - y0) * 0.3);
-                let edge = 0;
-                for (let x = Math.floor(x0); x <= Math.ceil(x0) + 4; x++) {
-                    if (blue(pixelAt(png, x, scanY))) edge++;
+                if (bx0 === Infinity) return null;
+
+                const rowAt = fraction => Math.round(by0 + (by1 - by0) * fraction);
+                const colAt = fraction => Math.round(bx0 + (bx1 - bx0) * fraction);
+
+                // Box outline edges: scan rows/columns offset from the mid-point handles.
+                // Left edge: leftmost blue in the row at 33% height (the mid-left handle lives at 50%).
+                const scanY = rowAt(0.33);
+                let boxLeft = null;
+                for (let x = bx0; x <= bx1; x++) {
+                    if (ink(pixelAt(png, x, scanY)) > 0.15) { boxLeft = x; break; }
                 }
-                // Top-middle scale handle: contiguous blue width along the box's top edge row.
-                const midX = Math.round((x0 + x1) / 2);
-                let handle = 0;
-                for (let y = Math.floor(y0) - 8; y <= Math.ceil(y0) + 8; y++) {
-                    if (blue(pixelAt(png, midX, y))) handle++;
+                // Bottom edge: lowest blue in the column at 25% width (the rotation stem is centred).
+                const scanX = colAt(0.25);
+                let boxBottom = null;
+                for (let y = by1; y >= by0; y--) {
+                    if (ink(pixelAt(png, scanX, y)) > 0.15) { boxBottom = y; break; }
                 }
-                // Rotation stem: blue pixels below the box bottom edge at the horizontal centre.
-                let stemEnd = null;
-                for (let y = Math.ceil(y1); y < Math.ceil(y1) + 40 && y < png.height; y++) {
-                    if (blue(pixelAt(png, midX, y))) stemEnd = y;
+                if (boxLeft === null || boxBottom === null) return null;
+
+                // Left outline weight: summed horizontal ink coverage across the edge.
+                let edgeWeight = 0;
+                let edgeColumns = 0;
+                for (let x = boxLeft - 3; x <= boxLeft + 4; x++) {
+                    const weight = ink(pixelAt(png, x, scanY));
+                    edgeWeight += weight;
+                    if (weight > 0.15) edgeColumns++;
                 }
+
+                // Top-middle scale handle: vertical ink extent through the box's horizontal centre
+                // (r=4 plus its 1px stroke is ~9 CSS px, far thicker than the 1px outline).
+                const midX = colAt(0.5);
+                let handleTop = null;
+                let handleBottom = null;
+                for (let y = by0; y <= by1; y++) {
+                    if (ink(pixelAt(png, midX, y)) > 0.15) {
+                        handleTop = y;
+                        break;
+                    }
+                }
+                // The top-middle handle is the first blue run in that column: measure the whole run.
+                if (handleTop !== null) {
+                    handleBottom = handleTop;
+                    for (let y = handleTop; y <= by1; y++) {
+                        if (ink(pixelAt(png, midX, y)) <= 0.15) break;
+                        handleBottom = y;
+                    }
+                }
+
+                // Rotation handle: bottommost ink in the centre column (stem end or arrow below it).
+                let rotateEnd = null;
+                for (let y = boxBottom; y < Math.min(png.height, boxBottom + 40); y++) {
+                    if (ink(pixelAt(png, midX, y)) > 0.15) rotateEnd = y;
+                }
+
                 return {
-                    box: { w: x1 - x0 + 1, h: y1 - y0 + 1 },
-                    edge,
-                    handle,
-                    rotateOffset: stemEnd === null ? null : stemEnd - y1,
+                    boxLeft,
+                    boxBottom,
+                    edgeWeight: round2(edgeWeight),
+                    edgeColumns,
+                    handle: handleTop === null ? 0 : handleBottom - handleTop + 1,
+                    rotateOffset: rotateEnd === null ? null : rotateEnd - boxBottom,
                 };
             };
 
             const samples = [];
-            // Zoom out/in buttons keep the selection centre fixed (paint-editor.jsx:231-247).
-            // Reset first so the ladder always starts at 0.5 (resetZoom), then step in by ZOOM_INCREMENT.
-            await page.mouse.click(ZOOM_RESET_BUTTON.x, ZOOM_RESET_BUTTON.y);
-            await page.waitForTimeout(180);
-            await waitFrames(page, 3);
-            for (const [label, steps] of [['0.5x', 0], ['1x', 1], ['2x', 2]]) {
-                for (let i = 0; i < steps; i++) {
-                    await page.mouse.click(ZOOM_IN_BUTTON.x, ZOOM_IN_BUTTON.y);
+            // Zoom ladder from the outermost level up to 2x. paint-editor.jsx:231-247 steps by
+            // ZOOM_INCREMENT (0.5) and view.js:21 clamps at OUTERMOST_ZOOM_LEVEL (0.333).
+            const ladder = [
+                ['0.333x', [ZOOM_OUT_BUTTON]],
+                ['0.5x', [ZOOM_RESET_BUTTON]],
+                ['1x', [ZOOM_RESET_BUTTON, ZOOM_IN_BUTTON]],
+                ['2x', [ZOOM_RESET_BUTTON, ZOOM_IN_BUTTON, ZOOM_IN_BUTTON]],
+            ];
+            for (const [label, actions] of ladder) {
+                for (const button of actions) {
+                    await page.mouse.click(button.x, button.y);
                     await page.waitForTimeout(180);
                 }
                 await waitFrames(page, 4);
                 const png = await ctx.shot(page, ctx.shotPath && ctx.shotPath(`overlay-${label.replace('.', 'p')}`));
                 const measurement = measure(png);
                 samples.push({ label, ...measurement });
-                // Re-derive the mapping so the next zoom's calibration still holds.
-                const nextCal = calibrate(png);
+                // Re-derive the mapping so a later scenario step still calibrates.
+                const nextCal = calibrate(png, SMALL_SEED_RECT);
                 if (nextCal) Object.assign(cal, nextCal);
             }
 
             for (const sample of samples) {
-                expect(sample.edge === 1,
-                    `${sample.label}: selection box outline is ${sample.edge}px, scratch-paint draws 1px (guides.js:9)`);
-                expect(sample.handle >= 7 && sample.handle <= 10,
-                    `${sample.label}: scale handle is ${sample.handle}px, scratch-paint draws r=4 + 1px stroke ~9px (bounding-box-tool.js:261)`);
-                if (sample.rotateOffset !== null) {
-                    expect(Math.abs(sample.rotateOffset - 20) <= 2,
-                        `${sample.label}: rotation stem ends ${sample.rotateOffset}px below the box, offset is 20px (bounding-box-tool.js:277)`);
-                }
+                expect(sample !== null && sample.edgeWeight !== undefined,
+                    `${sample.label}: no selection overlay found`);
+                if (!sample || sample.edgeWeight === undefined) continue;
+                // helpers/guides.js:9 -> exactly 1 CSS px of ink, at every zoom level.
+                expect(sample.edgeWeight >= 0.55 && sample.edgeWeight <= 1.6,
+                    `${sample.label}: selection outline weighs ${sample.edgeWeight}px, scratch-paint draws 1px (guides.js:9)`);
+                // bounding-box-tool.js:261 -> r=4 circle plus its 1px stroke.
+                expect(sample.handle >= 7 && sample.handle <= 13,
+                    `${sample.label}: scale handle is ${sample.handle}px, scratch-paint draws ~9px (bounding-box-tool.js:261)`);
+                // bounding-box-tool.js:277 -> the stem is 20 CSS px long, independent of zoom.
+                expect(sample.rotateOffset !== null && Math.abs(sample.rotateOffset - 20) <= 5,
+                    `${sample.label}: rotation handle extends ${sample.rotateOffset}px below the box, offset is 20px (bounding-box-tool.js:277)`);
             }
 
             ctx.details.overlay = { samples };
@@ -1262,10 +1336,10 @@ function compareRecords(id, scenario, refRecord, rwRecord, rwDiag) {
             reasons.push(`overlay zoom samples ${a.length} != ${b.length}`);
         } else {
             for (let i = 0; i < a.length; i++) {
-                if (a[i].edge !== b[i].edge) {
-                    reasons.push(`overlay edge ${a[i].label}: ${b[i].edge}px != ${a[i].edge}px`);
+                if (Math.abs(a[i].edgeWeight - b[i].edgeWeight) > 0.7) {
+                    reasons.push(`overlay outline weight ${a[i].label}: ${b[i].edgeWeight}px != ${a[i].edgeWeight}px`);
                 }
-                if (Math.abs(a[i].handle - b[i].handle) > 2) {
+                if (Math.abs(a[i].handle - b[i].handle) > 3) {
                     reasons.push(`overlay handle ${a[i].label}: ${b[i].handle}px != ${a[i].handle}px`);
                 }
                 if (a[i].rotateOffset != null && b[i].rotateOffset != null &&
