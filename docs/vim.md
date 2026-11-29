@@ -212,7 +212,7 @@ Ownership:
 | M4 costume editor | implemented (incl. reshape/colour/addons) |
 | M5 sound editor | implemented |
 | M6 stage/monitors/stage input isolation | implemented (Web monitors pointer-only) |
-| M7 polish (which-key/help/marks/macros/audit) | pending |
+| M7 polish (which-key/help/marks/macros/audit) | implemented (user keymap overrides pending) |
 
 ## Parity ledger
 
