@@ -1905,11 +1905,13 @@ mod tests {
                 <value name="STEPS"><shadow id="num" type="math_number"><field name="NUM">10</field></shadow></value>
             </block>
         </xml>"#;
+        // `ProjectLoaded` resets the workspace (`lib.rs` `Event::ProjectLoaded`), so the block has
+        // to arrive after it — same ordering as the other editor tests.
+        editor.on_event(&Event::ProjectLoaded);
         editor.on_event(&Event::WorkspaceUpdate {
             target: "sprite".into(),
             xml: sprite_xml.into(),
         });
-        editor.on_event(&Event::ProjectLoaded);
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
         let mut origin = Pos2::ZERO;
         let mut frame = |editor: &mut Editor, runtime: &mut RecordingRuntime, events| {
@@ -1984,22 +1986,23 @@ mod tests {
             runtime.0
         );
 
-        // Same for the category rail.
+        // Same for the category rail. Use a fresh id so the editor's target sync cannot treat the
+        // restored tree as the already-synced one.
         editor.on_event(&Event::WorkspaceUpdate {
             target: "sprite".into(),
-            xml: sprite_xml.into(),
+            xml: sprite_xml.replace("\"mv\"", "\"mv2\"").into(),
         });
         frame(&mut editor, &mut runtime, vec![]);
         assert_eq!(editor.block_count(), 1);
-        let block_screen = editor
-            .view(workspace)
-            .point(editor.layout.block("mv").unwrap().at + vec2(24.0, 12.0));
+        let rail_block = editor.layout.block("mv2").expect("restored block is laid out").at;
+        let block_screen = editor.view(workspace).point(rail_block + vec2(24.0, 12.0));
         frame(
             &mut editor,
             &mut runtime,
             vec![egui::Event::PointerMoved(block_screen), button(block_screen, true)],
         );
         frame(&mut editor, &mut runtime, vec![egui::Event::PointerMoved(rail_pt)]);
+        assert!(editor.drag.is_some(), "the drag must be in progress over the rail");
         frame(&mut editor, &mut runtime, vec![button(rail_pt, false)]);
         assert_eq!(
             editor.block_count(),
