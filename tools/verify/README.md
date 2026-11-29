@@ -36,8 +36,30 @@ node tools/verify/extras/verify_w4_extras.mjs --no-shots --out tools/verify/out/
 
 ## GitHub Actions
 
-`.github/workflows/verify.yml` runs on pushes to `integration` and manual `workflow_dispatch`:
+`.github/workflows/verify.yml` runs on pushes to `integration` (full suite) and on manual
+`workflow_dispatch`:
 
-1. **`build-web`** builds `web/dist` and uploads the `web-dist` artifact.
+1. **`build-web`** builds `web/dist` and uploads the `verify-web-dist` artifact.
 2. **`build-reference`** restores or builds the pinned Reference TurboWarp `scratch-gui` bundle (`28132778f766e97d1cc7553bc5e4f269c6737bb8`) with `actions/cache`.
 3. **`verify-batches`** and **`verify-extras`** run the Playwright verification harnesses on headless Ubuntu with SwiftShader WebGPU flags (`continue-on-error: true` where software GPU / font rasterization diverges from hardware baselines) and upload all JSON reports as workflow artifacts.
+4. **`verify-zoom-pixeldiff`** runs `tools/verify/verify_zoom_pixeldiff.mjs` against the reference build and uploads `report.json`, `summary.md` and the shot PNGs.
+
+### Reading zoom-pixeldiff region numbers (reduced dispatch)
+
+A full run costs ~17 runners. When you only need the multi-zoom pixeldiff region numbers, dispatch
+the reduced job set — `build-web`, `build-reference` and `Verify Multi-Zoom Pixeldiff`, with
+`verify-batches` / `verify-extras` skipped:
+
+```sh
+gh workflow run verify.yml --ref <your-branch> -f only=zoom-pixeldiff
+
+# then read the numbers
+gh run download -n verify-zoom-pixeldiff -D tools/verify/out/zoom-pixeldiff
+cat tools/verify/out/zoom-pixeldiff/summary.md
+```
+
+`only` is a `choice` input (`all` | `zoom-pixeldiff`) and defaults to `all`, so a dispatch without
+it keeps the full suite. `build-reference` is always built for `only=zoom-pixeldiff` because the
+pixeldiff compares against the reference bundle. Pushes to `integration` are unchanged and always
+run the full suite.
+
