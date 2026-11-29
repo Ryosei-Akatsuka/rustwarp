@@ -67,6 +67,19 @@ pub fn register_focus(ctx: &Context, node: FocusNode) {
     with_focus(ctx, |focus| focus.register(node));
 }
 
+/// Register a pane rectangle. `Ctrl+w h/j/k/l` and `Ctrl+w w` use these to move between panes.
+pub fn register_scope(ctx: &Context, scope: Scope, rect: egui::Rect) {
+    with_focus(ctx, |focus| {
+        focus.register(FocusNode::new(
+            FocusId::Scope(scope),
+            rect,
+            FocusKind::Custom,
+            scope.label(),
+            usize::MAX,
+        ));
+    });
+}
+
 /// Focus the first item in a pane.
 pub fn focus_scope(ctx: &Context, scope: Scope) -> bool {
     with_focus(ctx, |focus| focus.focus_scope(scope))
