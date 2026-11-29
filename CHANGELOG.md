@@ -6,6 +6,10 @@ All notable changes to RustWarp are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Optional Vim-style modal input (`?vim=1`, `RUSTWARP_VIM=1`, `:set vim`, `Ctrl+Alt+V`). It is off by default and covers the block workspace, GUI chrome and modals, the costume and sound editors, the addon settings page, tabs, stage/monitors and a keyboard pointer fallback. See [docs/vim.md](docs/vim.md).
+
 ## [0.1.0] - 2026-11-29
 
 First release: the RustWarp Web editor, the native desktop app for macOS arm64,
