@@ -33,6 +33,7 @@ web-sys = { workspace = true, features = [
     "ContextAttributes2d",
     "HtmlCanvasElement",
     "ImageData",
+    "ImageBitmap",
     "HtmlElement",
     "HtmlInputElement",
     "Element",

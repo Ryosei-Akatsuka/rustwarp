@@ -15,7 +15,8 @@ const timeout = 45_000;
 const assetCount = 80;
 const gridSelector = '[class*="library_library-scroll-grid_"]';
 const listSelector = '[class*="selector_list-area_"]';
-const tabs = {costume: {index: 1, x: 125}, sound: {index: 2, x: 205}};
+// The slanted Sounds tab overlaps Costumes near x=205. Use the interior.
+const tabs = {costume: {index: 1, x: 149}, sound: {index: 2, x: 256}};
 const libraryButtons = {
     extension: {selector: '[class*="gui_extension-button_"]', x: 30, y: 658},
     costume: {selector: '[class*="selector_wrapper_"] [class*="action-menu_main-button_"]', x: 75, y: 650},
@@ -77,6 +78,14 @@ function projectFixture() {
 
 function installProbe() {
     let sample = null;
+    const originalGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (type, ...args) {
+        const context = originalGetContext.call(this, type, ...args);
+        if (this.id === 'rustwarp-canvas' && context && /^(webgpu|webgl2?)$/.test(type)) {
+            window.__rustwarpScrollBackend = type;
+        }
+        return context;
+    };
     const seen = new Set();
     window.__rustwarpScrollSeen = seen;
     window.__rustwarpScrollPerf = (name, start, end) => {
@@ -114,6 +123,20 @@ function installProbe() {
     };
 }
 
+async function waitForRustSpan(page, name) {
+    try {
+        await page.waitForFunction(name => window.__rustwarpScrollSeen.has(name), name, {timeout});
+    } catch (error) {
+        const state = await page.evaluate(() => ({
+            spans: Array.from(window.__rustwarpScrollSeen),
+            target: window.vm?.editingTarget?.getName(),
+            stage: window.vm?.editingTarget?.isStage,
+            backend: window.__rustwarpScrollBackend,
+        }));
+        throw new Error(`Expected RustWarp phase ${name}. Observed ${JSON.stringify(state)}`, {cause: error});
+    }
+}
+
 async function openView(page, target, view, fixture) {
     const response = await page.goto(target.url, {waitUntil: 'domcontentloaded', timeout});
     if (!response?.ok()) throw new Error(`Navigation failed with HTTP ${response?.status()}`);
@@ -140,8 +163,17 @@ async function openView(page, target, view, fixture) {
     }
     const tab = tabs[view.kind];
     if (tab) {
-        if (target.rustwarp) await page.mouse.click(tab.x, 69);
-        else await page.getByRole('tab').nth(tab.index).click();
+        if (target.rustwarp) {
+            // The current costume library button opens Backdrops if the stage is selected.
+            if (await page.evaluate(() => window.vm.editingTarget?.isStage)) {
+                await page.mouse.click(835, 598);
+                await page.waitForFunction(() => window.vm.editingTarget?.isStage === false, null, {timeout});
+            }
+            await page.mouse.click(tab.x, 73);
+            await waitForRustSpan(page, `asset-list:${view.kind}`);
+        } else {
+            await page.getByRole('tab').nth(tab.index).click();
+        }
     }
     if (view.library) {
         const button = libraryButtons[view.kind];
@@ -150,7 +182,7 @@ async function openView(page, target, view, fixture) {
     }
     if (target.rustwarp) {
         const ready = view.kind === 'extension' ? 'library-gallery-ready' : view.id;
-        await page.waitForFunction(name => window.__rustwarpScrollSeen.has(name), ready, {timeout});
+        await waitForRustSpan(page, ready);
         await page.waitForTimeout(750); // Allow the initially visible thumbnails to settle.
         return view.library ? {x: 5, y: 330} : {x: 16, y: 330};
     }
@@ -207,7 +239,8 @@ async function measure(browser, target, view, fixture, output) {
         if (moved < (scroller ? 100 : 0.025)) throw new Error(`Wheel input did not move the view (change: ${moved})`);
         const repeats = [];
         for (const direction of [-1, 1, -1, 1]) repeats.push(await sampleScroll(page, direction));
-        return {target: target.name, view: view.id, moved, first, repeats};
+        const backend = await page.evaluate(() => window.__rustwarpScrollBackend ?? null);
+        return {target: target.name, view: view.id, backend, moved, first, repeats};
     } catch (error) {
         const path = join(output, `${target.name}-${view.id.replace(':', '-')}-failure.png`);
         await page.screenshot({path, timeout: 4_000}).catch(() => {});
@@ -247,6 +280,7 @@ function report(results, errors, version) {
     lines.push('', '### RustWarp CPU time per UI pass', '',
         'Spans within the same app pass are summed by name. Parent spans include child spans.',
         'The app span ends before eframe tessellation and GPU submission.',
+        `RustWarp canvas backend: ${[...new Set(results.map(row => row.backend).filter(Boolean))].join(', ') || 'unavailable'}.`,
         '', '| View | UI phase | First p50 / p95 (ms) | Repeat p50 / p95 (ms) |', '| --- | --- | ---: | ---: |');
     for (const row of results.filter(row => row.target === 'RustWarp')) {
         const aggregate = samples => {
@@ -254,6 +288,11 @@ function report(results, errors, version) {
             for (const {spans} of samples) {
                 const inPass = new Map();
                 for (const {name, start, end} of spans) {
+                    if (name === 'thumbnail-decode-upload') {
+                        if (!phases.has(name)) phases.set(name, []);
+                        phases.get(name).push(end - start);
+                        continue;
+                    }
                     inPass.set(name, (inPass.get(name) ?? 0) + end - start);
                     if (name !== 'app-ui') continue;
                     for (const [phase, time] of inPass) {

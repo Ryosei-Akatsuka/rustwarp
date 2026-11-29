@@ -956,7 +956,15 @@ impl eframe::App for RustWarpApp {
 
             let compact = self.addons.active().compact();
             let variable_manager = self.addons.variable_manager_enabled();
+            // Library dialogs fill the viewport with an opaque background. Skip the
+            // covered editor and its stage canvas until the dialog closes.
+            let library_covers_editor = state.modals.library_kind.is_some()
+                && state.modals.pending_library_select.is_none();
             let mut render_editor = |ui: &mut egui::Ui, page_rect: Rect, location: &mut Option<Location>| {
+                if library_covers_editor {
+                    state.stage_rect = None;
+                    return;
+                }
                 let mut layout = Layout::new_with_compact(
                     page_rect,
                     state.custom_stage_size,
