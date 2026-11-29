@@ -435,6 +435,20 @@ fn dispatch_state(
         return false;
     }
 
+    // `gt` / `gT` are global tab motions. The block/paint/sound parsers own the `g` prefix, so
+    // by the time the next key arrives `vim.pending` is `"g"`; consume the `t` here before the
+    // surface adapter sees it.
+    if vim.pending == "g"
+        && let Some(key) = vim.keys.first()
+        && key.lower() == Some('t')
+    {
+        let delta = if key.is_shift() { -1 } else { 1 };
+        vim.keys.remove(0);
+        vim.pending.clear();
+        focus::cycle_tab(ctx, vim, state, delta);
+        return true;
+    }
+
     // `Ctrl+w` pane navigation is shared by every surface and runs before the surface bindings.
     // Loop because a fast `Ctrl+w h` can arrive in one captured batch.
     let mut pane_handled = false;
