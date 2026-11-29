@@ -51,6 +51,7 @@ Factual details live in the docs:
 - [docs/pixel-parity.md](docs/pixel-parity.md) — current parity measurements per region and the remaining gaps.
 - [docs/perf.md](docs/perf.md) — load benchmarks and production verification against turbowarp.org.
 - [docs/addons.md](docs/addons.md), [docs/bridge.md](docs/bridge.md) — addon coverage and the JS ↔ Rust bridge.
+- [docs/vim.md](docs/vim.md) — the optional Vim-style keyboard layer, its surfaces and verification.
 
 ## Project layout
 
