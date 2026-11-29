@@ -1,7 +1,7 @@
 //! `:` command line and `/` search line. Both use a real egui `TextEdit` so IME composition,
 //! clipboard, selection and undo behave exactly like every other text field in the editor.
 
-use egui::{Align2, FontId, Key, Order, TextEdit, Ui, vec2};
+use egui::{FontId, Key, Order, TextEdit, Ui, vec2};
 use rw_theme::Theme;
 
 use crate::state::Mode;

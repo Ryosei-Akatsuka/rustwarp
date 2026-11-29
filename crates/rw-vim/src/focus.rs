@@ -101,13 +101,32 @@ impl FocusNode {
 /// Registered focusables for the current frame.
 #[derive(Clone, Debug, Default)]
 pub struct FocusRegistry {
+    /// Nodes registered during the current draw pass.
     nodes: Vec<FocusNode>,
+    /// Nodes from the previous draw pass. Key dispatch runs before drawing, so it navigates this
+    /// snapshot; the current pass then rebuilds `nodes` with the new active id.
+    previous: Vec<FocusNode>,
     active: Option<FocusId>,
 }
 
 impl FocusRegistry {
+    /// Move the last frame's registrations into the input snapshot and start a new draw pass.
+    pub fn begin_frame(&mut self) {
+        self.previous.clear();
+        self.previous.append(&mut self.nodes);
+    }
+
     pub fn clear(&mut self) {
         self.nodes.clear();
+        self.previous.clear();
+    }
+
+    fn input_nodes(&self) -> &[FocusNode] {
+        if self.previous.is_empty() {
+            &self.nodes
+        } else {
+            &self.previous
+        }
     }
 
     pub fn register(&mut self, node: FocusNode) {
@@ -130,7 +149,12 @@ impl FocusRegistry {
     }
 
     pub fn focus(&mut self, id: FocusId) {
-        if self.nodes.iter().any(|node| node.id == id && node.enabled) {
+        if self
+            .nodes
+            .iter()
+            .chain(self.previous.iter())
+            .any(|node| node.id == id && node.enabled)
+        {
             self.active = Some(id);
         }
     }
@@ -139,6 +163,7 @@ impl FocusRegistry {
         self.active = self
             .nodes
             .iter()
+            .chain(self.previous.iter())
             .find(|node| node.enabled)
             .map(|node| node.id.clone());
     }
@@ -159,11 +184,11 @@ impl FocusRegistry {
 
     /// Move focus in registration order. Wraps around, skipping disabled nodes.
     pub fn move_order(&mut self, delta: isize) -> bool {
-        if self.nodes.is_empty() {
+        let nodes = self.input_nodes();
+        if nodes.is_empty() {
             return false;
         }
-        let enabled: Vec<usize> = self
-            .nodes
+        let enabled: Vec<usize> = nodes
             .iter()
             .enumerate()
             .filter(|(_, node)| node.enabled)
@@ -175,7 +200,7 @@ impl FocusRegistry {
         let current = self
             .active
             .as_ref()
-            .and_then(|id| enabled.iter().position(|&i| &self.nodes[i].id == id));
+            .and_then(|id| enabled.iter().position(|&i| &nodes[i].id == id));
         let next = match current {
             Some(index) => {
                 let len = enabled.len() as isize;
@@ -184,7 +209,7 @@ impl FocusRegistry {
             None if delta < 0 => enabled.len() - 1,
             None => 0,
         };
-        self.active = Some(self.nodes[enabled[next]].id.clone());
+        self.active = Some(nodes[enabled[next]].id.clone());
         true
     }
 
@@ -196,7 +221,7 @@ impl FocusRegistry {
         };
         let origin = current.rect.center();
         let mut best: Option<(f32, FocusId)> = None;
-        for node in &self.nodes {
+        for node in self.input_nodes() {
             if !node.enabled || node.id == current.id {
                 continue;
             }

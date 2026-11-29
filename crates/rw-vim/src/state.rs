@@ -209,6 +209,44 @@ impl VimState {
         self.count = None;
     }
 
+    /// Take the keys captured for this frame. Surface adapters call this exactly once.
+    pub fn take_keys(&mut self) -> Vec<crate::key::VimKey> {
+        std::mem::take(&mut self.keys)
+    }
+
+    /// Peek at the next captured key without consuming it.
+    pub fn peek_key(&self) -> Option<&crate::key::VimKey> {
+        self.keys.first()
+    }
+
+    /// Remove and return the next captured key.
+    pub fn next_key(&mut self) -> Option<crate::key::VimKey> {
+        if self.keys.is_empty() {
+            None
+        } else {
+            Some(self.keys.remove(0))
+        }
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.mode = mode;
+        if !mode.is_visual() {
+            self.pending.clear();
+        }
+    }
+
+    pub fn enter_insert(&mut self, focus: Option<Id>) {
+        self.mode = Mode::Insert;
+        self.insert_focus = focus;
+        self.clear_pending();
+    }
+
+    pub fn leave_insert(&mut self) {
+        self.mode = Mode::Normal;
+        self.insert_focus = None;
+        self.clear_pending();
+    }
+
     pub fn set_message(&mut self, text: impl Into<String>) {
         self.message = Some(Message::new(text));
     }

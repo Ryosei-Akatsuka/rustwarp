@@ -47,6 +47,31 @@ pub fn with_state<R>(ctx: &Context, f: impl FnOnce(&mut VimState) -> R) -> R {
     result
 }
 
+/// Access the focus registry without moving the whole state out of egui storage. Use this from
+/// draw code when registering many nodes; `with_state` moves the state and is intended for
+/// infrequent mutations.
+pub fn with_focus<R>(ctx: &Context, f: impl FnOnce(&mut FocusRegistry) -> R) -> R {
+    ctx.data_mut(|data| {
+        let state = data.get_temp_mut_or_default::<VimState>(egui::Id::unique(STATE_ID));
+        f(&mut state.focus)
+    })
+}
+
+/// Register one focusable rectangle. Domains that register many nodes should use [`with_focus`]
+/// once instead of calling this per node.
+pub fn register_focus(ctx: &Context, node: FocusNode) {
+    with_focus(ctx, |focus| focus.register(node));
+}
+
+/// Read a clone of the current focus snapshot. Intended for tests and host special cases.
+pub fn focus_snapshot(ctx: &Context) -> FocusRegistry {
+    ctx.data(|data| {
+        data.get_temp::<VimState>(egui::Id::unique(STATE_ID))
+            .map(|state| state.focus)
+            .unwrap_or_default()
+    })
+}
+
 /// Whether Vim currently owns keyboard events. Native and Web hosts use this to stop forwarding
 /// keys to `scratch-vm` while the editor is in Normal/Visual/Command mode.
 pub fn is_capturing(ctx: &Context) -> bool {
@@ -81,7 +106,7 @@ pub fn begin_frame(ctx: &Context) {
     }
 
     state.keys.clear();
-    state.focus.clear();
+    state.focus.begin_frame();
 
     if !state.enabled || state.mode == Mode::StageInput {
         state.capturing = false;
@@ -186,6 +211,32 @@ pub fn pop_scope(ctx: &Context) -> Scope {
     with_state(ctx, |state| {
         state.scope = state.scope_stack.pop().unwrap_or(Scope::Editor);
         state.scope
+    })
+}
+
+/// The active mode, if the state exists.
+pub fn mode(ctx: &Context) -> Mode {
+    ctx.data(|data| {
+        data.get_temp::<VimState>(egui::Id::unique(STATE_ID))
+            .map(|state| state.mode)
+            .unwrap_or_default()
+    })
+}
+
+/// The active scope, if the state exists.
+pub fn scope(ctx: &Context) -> Scope {
+    ctx.data(|data| {
+        data.get_temp::<VimState>(egui::Id::unique(STATE_ID))
+            .map(|state| state.scope)
+            .unwrap_or_default()
+    })
+}
+
+/// Whether the given scope is active and Vim is enabled.
+pub fn is_scope(ctx: &Context, wanted: Scope) -> bool {
+    ctx.data(|data| {
+        data.get_temp::<VimState>(egui::Id::unique(STATE_ID))
+            .is_some_and(|state| state.enabled && state.scope == wanted)
     })
 }
 
