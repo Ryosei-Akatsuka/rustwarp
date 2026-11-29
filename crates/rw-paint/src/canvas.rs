@@ -748,7 +748,7 @@ fn press(
     }
 }
 
-fn reshape_paths(editor: &Editor, vector: &vector::Vector) -> Vec<vector::NodePath> {
+pub(crate) fn reshape_paths(editor: &Editor, vector: &vector::Vector) -> Vec<vector::NodePath> {
     if let Some(target) = &editor.reshape_target {
         return vec![target.clone()];
     }
@@ -1902,12 +1902,32 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                         .iter()
                         .any(|a| a.path == path_id && a.index == anchor_idx);
                     let color = if selected { GUIDE } else { Color32::WHITE };
+                    let screen = map.to_screen(transform * point);
                     // scratch-paint helper/selection-tools/reshape-tool.js:48,92 (handleSize = 5.25*2 - 2.5 = 8 -> radius 4)
-                    painter.circle(
-                        map.to_screen(transform * point),
-                        SCALE_HANDLE_RADIUS,
-                        color,
-                        stroke,
+                    painter.circle(screen, SCALE_HANDLE_RADIUS, color, stroke);
+                    // Keyboard target for anchor-level editing: `Tab`/`hjkl` reach each handle and
+                    // `Enter` toggles it into `Editor::anchors`. Registration only collects a rect;
+                    // it paints nothing and is dropped before `Editor::vim_focus` when Vim is off.
+                    let label = if selected {
+                        format!(
+                            "Anchor {} ({}), selected",
+                            anchor_idx + 1,
+                            crate::vim::path_label(&path_id)
+                        )
+                    } else {
+                        format!(
+                            "Anchor {} ({})",
+                            anchor_idx + 1,
+                            crate::vim::path_label(&path_id)
+                        )
+                    };
+                    crate::vim::note_focus(
+                        painter.ctx(),
+                        crate::vim::anchor_focus_key(&path_id, anchor_idx),
+                        egui::Rect::from_center_size(screen, vec2(12.0, 12.0)),
+                        rw_vim::FocusKind::Custom,
+                        label,
+                        true,
                     );
                 }
             }

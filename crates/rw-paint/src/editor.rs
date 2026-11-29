@@ -281,7 +281,7 @@ impl Default for View {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ColorField {
     Fill,
     Stroke,
@@ -451,6 +451,13 @@ pub struct Editor {
     pub(crate) capture_picker: Option<ColorField>,
     /// One-shot keyboard request to open the colour picker (consumed by `color_indicator`).
     pub(crate) open_picker_once: Option<ColorField>,
+    /// Keyboard intent for the open colour picker, applied by `toolbar::picker` where the local
+    /// HSV/stop state lives.
+    pub(crate) picker_command: Option<toolbar::PickerCommand>,
+    /// Egui ids captured while the picker is drawn, used to focus its text fields from Vim.
+    pub(crate) picker_focus: Option<toolbar::PickerFocus>,
+    /// Popup id of the fixed-tools "More" overflow menu, so Vim can open and close it.
+    pub(crate) more_popup: Option<egui::Id>,
     pub(crate) font_preview: Option<FontPreview>,
     pub(crate) color_preview: Option<Document>,
     pub(crate) popover_open: bool,
@@ -516,6 +523,9 @@ impl Default for Editor {
             capture_state: None,
             capture_picker: None,
             open_picker_once: None,
+            picker_command: None,
+            picker_focus: None,
+            more_popup: None,
             font_preview: None,
             color_preview: None,
             popover_open: false,
@@ -557,6 +567,9 @@ impl Editor {
         self.popover_open = false;
         self.font_dropdown_active = false;
         self.open_picker_once = None;
+        self.picker_command = None;
+        self.picker_focus = None;
+        self.more_popup = None;
         self.flush(runtime);
     }
 
@@ -638,6 +651,8 @@ impl Editor {
         self.popover_open = false;
         self.font_dropdown_active = false;
         self.font_dropdown_rect = None;
+        self.picker_focus = None;
+        self.more_popup = None;
         let costume = state.editing().and_then(|target| {
             let index = selected_index
                 .unwrap_or(target.current_costume)
@@ -744,6 +759,11 @@ impl Editor {
         };
         self.onions.update(state.editing(), layers, runtime);
         toolbar::show(self, ui, theme, paint_addons);
+        // A picker command is applied while the picker is drawn; drop it if the popup closed
+        // before it could be consumed so a stale key never edits a reopened picker.
+        if self.picker_focus.is_none() {
+            self.picker_command = None;
+        }
         let folders_enabled = self
             .addon_settings
             .as_deref()
@@ -1165,6 +1185,13 @@ impl Editor {
         self.undo.push(before);
         self.redo.clear();
         self.dirty = true;
+    }
+
+    /// Number of recorded undo steps. Test-only introspection for the Vim adapter, which must
+    /// record exactly one step per command.
+    #[cfg(test)]
+    pub(crate) fn undo_depth(&self) -> usize {
+        self.undo.len()
     }
 
     fn sync_floating_style(&mut self) {
