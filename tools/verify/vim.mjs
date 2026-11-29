@@ -807,6 +807,7 @@ class Suite {
     async spriteScenario() {
         await this.loadFixture();
         const initial = await this.captureState();
+        await this.focusPane('s');
         let previous = await this.captureClip('sprite-base', REGIONS.sprite_list);
         let ringSeen = false;
         let selected = null;
@@ -882,7 +883,8 @@ class Suite {
         await this.loadFixture();
         const menuBase = await this.captureClip('menu-base', REGIONS.menu_bar);
         const popupBase = await this.captureClip('menu-popup-base', POPUP_REGION);
-        let previous = menuBase;
+        await this.focusPane('m');
+        let previous = await this.captureClip('menu-base-focused', REGIONS.menu_bar);
         let ringSeen = false;
 
         for (let i = 0; i < 20; i++) {
