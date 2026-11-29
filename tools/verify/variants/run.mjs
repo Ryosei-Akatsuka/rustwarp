@@ -878,7 +878,8 @@ export function renderMarkdown(report) {
         '| --- | ---: | --- | --- | ---: | ---: | ---: | --- |',
     ];
     for (const item of report.cases) {
-        const status = item.status === 'pass' ? 'within ceiling' : '**over ceiling**';
+        const status = item.comparedPx === 0 ? '**capture failed**'
+            : item.status === 'pass' ? 'within ceiling' : '**failed**';
         lines.push(
             `| \`${item.id}\` | ${item.zoom.toFixed(3)} | \`${item.locale}\` | ${item.theme} | ` +
             `${item.diffPx} | ${formatPct(item.diffPct)} | ${item.ceiling.toFixed(2)} | ${status} |`
@@ -1155,7 +1156,7 @@ async function runSuite(cli) {
     const passed = results.filter(item => item.status === 'pass').length;
     const failed = results.length - passed;
     const suggestedCeilings = Object.fromEntries(
-        results.map(item => [item.id, item.suggestedCeiling === null ? 100 : item.suggestedCeiling])
+        results.map(item => [item.id, item.suggestedCeiling])
     );
 
     const report = {

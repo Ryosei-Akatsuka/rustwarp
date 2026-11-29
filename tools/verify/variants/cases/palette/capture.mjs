@@ -37,9 +37,12 @@ async function referencePalette(page, category, scroll, waitForFrames) {
     if (scroll !== null) {
         await page.evaluate(scrollTop => {
             const flyout = ScratchBlocks.getMainWorkspace().getFlyout();
-            const {contentHeight, viewHeight} = flyout.getWorkspace().getMetrics();
+            const {contentHeight} = flyout.getWorkspace().getMetrics();
             flyout.scrollTarget = null;
-            flyout.scrollbar_.set(Math.max(0, Math.min(scrollTop, contentHeight - viewHeight)));
+            // Move the flyout camera as setMetrics_ normally does. The last
+            // block needs its full crop even at the end of scrollbar travel.
+            // scratch-blocks/core/flyout_vertical.js:285-308
+            flyout.setMetrics_({y: Math.max(0, scrollTop) / contentHeight});
         }, scroll);
         await waitForFrames(page, 3);
     }
@@ -170,7 +173,10 @@ async function captureSide(page, category, readPalette, helpers) {
         const previous = view.scroll;
         view = await readPalette(page, category, scroll, helpers.waitForFrames);
         if (!visible.length && Math.abs(view.scroll - previous) < 1) {
-            throw new Error(`Could not bring ${category}/${next.key} into the flyout viewport`);
+            throw new Error(
+                `Could not bring ${category}/${next.key} into the ${readPalette.name} viewport ` +
+                `(block ${next.rect.join(', ')}, clip ${view.clip.join(', ')}, scroll ${view.scroll})`
+            );
         }
     }
 }

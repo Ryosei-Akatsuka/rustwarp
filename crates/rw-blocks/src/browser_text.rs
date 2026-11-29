@@ -67,7 +67,9 @@ pub(crate) fn capture_palette(editor: &mut crate::Editor, clip: Rect) -> Option<
         .get(index + 1)
         .map_or(f32::INFINITY, |cat| cat.y);
     if let Some(scroll) = request["scroll"].as_f64() {
-        editor.flyout_scroll = (scroll as f32).clamp(0.0, editor.flyout_limit(clip));
+        // The audit centers even the last block. The normal UI stops scrolling
+        // at the content edge, where the viewport can clip the capture margin.
+        editor.flyout_scroll = (scroll as f32).max(0.0);
         editor.flyout_scroll_target = None;
     }
     let view = editor.flyout_view(clip);
