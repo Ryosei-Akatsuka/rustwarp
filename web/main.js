@@ -761,6 +761,17 @@ function installKeyboardGuards(canvas, isAddonsPage) {
             }
         };
 
+        // Vim control chords (pane prefix, redo, jump list, scrolling) must reach the canvas
+        // instead of triggering browser tab/reload/find shortcuts.
+        const vimCtrlKey = window.__rustwarpVimCapture
+            && event.ctrlKey && !event.metaKey && !event.altKey
+            && ['w','r','o','i','d','u','f','b','e','y','v','[','a'].includes(key);
+        if (vimCtrlKey && !isRealDomInput(active) && !isEframeTextAgent(active)) {
+            event.preventDefault();
+            forwardToCanvas();
+            return;
+        }
+
         // Vim Normal/Visual/Command owns plain keys. eframe listens on the canvas, so forward
         // them even when another non-text element (a monitor button, the stage) has focus, and
         // stop the browser's default action. Never steal keys from a real DOM input or from
