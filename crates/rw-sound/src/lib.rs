@@ -43,3 +43,4 @@ pub mod waveform;
 mod editor;
 
 pub use editor::Editor;
+pub use editor::vim::vim_help;
