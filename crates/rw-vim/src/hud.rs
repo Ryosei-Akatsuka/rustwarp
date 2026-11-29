@@ -291,6 +291,11 @@ fn draw_which_key(ctx: &egui::Context, state: &VimState, theme: &Theme) {
             "t  next tab",
             "T  previous tab",
         ][..],
+        "Ctrl+w" => &[
+            "h/j/k/l  pane left/below/above/right",
+            "w  cycle panes",
+            "m/t/s/a/c/p/o/b  pane by name",
+        ][..],
         "z" => &["z  center", "t  top", "b  bottom"][..],
         "m" => &["a-z  set mark"][..],
         "'" => &["a-z  jump to mark"][..],
