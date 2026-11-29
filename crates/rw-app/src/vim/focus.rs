@@ -150,7 +150,16 @@ pub fn focus_scope_in(vim: &mut VimState, scope: Scope) {
         .focus
         .nodes()
         .iter()
-        .find(|node| node.enabled && node.id.scope() == scope)
+        .find(|node| {
+            node.enabled
+                && node.id.scope() == scope
+                && !matches!(node.id, rw_vim::FocusId::Scope(_))
+        })
+        .or_else(|| {
+            vim.focus.nodes().iter().find(|node| {
+                node.enabled && node.id == rw_vim::FocusId::Scope(scope)
+            })
+        })
         .map(|node| node.id.clone())
     {
         vim.focus.focus(id);
