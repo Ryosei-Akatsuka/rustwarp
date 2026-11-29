@@ -380,7 +380,19 @@ impl RustWarpApp {
             }
             _ => {}
         }
-        if !handled {
+        let gui_scope = matches!(
+            vim.scope,
+            rw_vim::Scope::MenuBar
+                | rw_vim::Scope::Menu
+                | rw_vim::Scope::SpriteList
+                | rw_vim::Scope::SpriteInfo
+                | rw_vim::Scope::StageSelector
+                | rw_vim::Scope::AssetList
+                | rw_vim::Scope::StageHeader
+                | rw_vim::Scope::Modal
+                | rw_vim::Scope::Backpack
+        );
+        if !handled && gui_scope {
             handled |= rw_gui::vim::vim_input(ctx, &mut vim, state, self.rt.as_mut(), theme);
         }
         rw_vim::set_state(ctx, vim);

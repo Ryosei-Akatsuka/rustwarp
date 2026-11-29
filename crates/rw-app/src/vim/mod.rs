@@ -436,7 +436,9 @@ fn dispatch_state(
     }
 
     // `Ctrl+w` pane navigation is shared by every surface and runs before the surface bindings.
-    if let Some(command) = rw_vim::parse_pane_command(vim) {
+    // Loop because a fast `Ctrl+w h` can arrive in one captured batch.
+    let mut pane_handled = false;
+    while let Some(command) = rw_vim::parse_pane_command(vim) {
         match command {
             rw_vim::PaneCommand::Focus(scope) => {
                 vim.focus.focus_scope(scope);
@@ -458,6 +460,9 @@ fn dispatch_state(
             }
         }
         vim.clear_pending();
+        pane_handled = true;
+    }
+    if pane_handled {
         return true;
     }
 
