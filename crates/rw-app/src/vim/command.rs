@@ -379,6 +379,17 @@ mod tests {
     }
 
     #[test]
+    fn settings_and_restore_commands_open_their_modals() {
+        let ctx = enabled_ctx();
+        let mut state = AppState::default();
+        let mut rt = rw_bridge::NullRuntime::default();
+        assert!(run(&ctx, &mut state, &mut rt, "settings"));
+        assert!(state.modals.is_open(rw_core::ModalKind::Settings));
+        assert!(run(&ctx, &mut state, &mut rt, "restore-points"));
+        assert!(state.modals.is_open(rw_core::ModalKind::RestorePoints));
+    }
+
+    #[test]
     fn unknown_commands_fall_through_without_a_message() {
         let ctx = enabled_ctx();
         let mut state = AppState::default();
