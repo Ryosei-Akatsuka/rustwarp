@@ -641,8 +641,9 @@ mod tests {
         // translations. The only allowed mention is "TurboWarp Packager", which
         // is a separate product (host names such as `extensions.turbowarp.org`
         // are lowercase and stay as real links).
-        for code in ["en", "ja"] {
-            let index = Locale::from_code(code).expect(code).0 as usize;
+        for locale in available_locales() {
+            let code = locale.code();
+            let index = locale.0 as usize;
             for (namespace, messages) in [
                 ("gui", GUI.all_messages(index)),
                 ("blocks", BLOCKS.all_messages(index)),
