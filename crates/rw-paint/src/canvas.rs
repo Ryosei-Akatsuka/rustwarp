@@ -42,7 +42,8 @@ const ROTATE_HANDLE_OFFSET: f32 = 20.0; // scratch-paint helper/selection-tools/
 /// SVG path of the rotation arrow (scratch-paint helper/selection-tools/bounding-box-tool.js:17-31, ARROW_PATH).
 const ROTATE_ARROW_D: &str = "M19.28,1.09C19.28.28,19,0,18.2,0c-1.67,0-3.34,0-5,0-.34,0-.88.24-1,.47a1.4,1.4,0,0,0,.36,1.08,15.27,15.27,0,0,0,1.46,1.36A6.4,6.4,0,0,1,6.52,4,5.85,5.85,0,0,1,5.24,3,15.27,15.27,0,0,0,6.7,1.61,1.4,1.4,0,0,0,7.06.54C7,.3,6.44.07,6.1.06c-1.67,0-3.34,0-5,0C.28,0,0,.31,0,1.12c0,1.67,0,3.34,0,5a1.23,1.23,0,0,0,.49,1,1.22,1.22,0,0,0,1-.31A14.38,14.38,0,0,0,2.84,5.26l.73.62a9.45,9.45,0,0,0,7.34,2,9.45,9.45,0,0,0,4.82-2.05l.73-.62a14.38,14.38,0,0,0,1.29,1.51,1.22,1.22,0,0,0,1,.31,1.23,1.23,0,0,0,.49-1C19.31,4.43,19.29,2.76,19.28,1.09Z";
 /// ARROW_PATH ink extents, used as the icon's viewBox (bounding-box-tool.js:17-31).
-const ROTATE_ARROW_SIZE: ScreenVec = ScreenVec { x: 19.31, y: 6.13 };
+/// Measured from the path data (flattened Beziers + arc endpoints): x 0..19.29, y 0..7.98.
+const ROTATE_ARROW_SIZE: ScreenVec = ScreenVec { x: 19.29, y: 7.98 };
 /// scratch-paint bounding-box-tool.js:280 (arrows.translate(point + offset + (-10.5, -5))).
 const ROTATE_ARROW_SHIFT: ScreenVec = ScreenVec { x: -10.5, y: -5.0 };
 /// scratch-paint helper/style-path.js:608 (`strokeColor = 'cornflowerblue'`).
@@ -1560,11 +1561,13 @@ fn paint_dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke, 
 /// scratch-paint bounding-box-tool.js:270-292: the handle is a 1x20 stem from the bottom-center
 /// plus the ARROW_PATH icon, both scaled 1/zoom so they keep this screen size.
 fn paint_rotate_handle(painter: &egui::Painter, bounds: egui::Rect) {
+    // `new paper.Path.Rectangle(segment.point + offset - (1, 0), segment.point)` scaled by 1/zoom:
+    // a 1 CSS px wide, 20 CSS px tall stem from the bottom-center (bounding-box-tool.js:282-286).
     let stem = egui::Rect::from_min_max(
-        pos2(bounds.center().x - 1.0, bounds.bottom()),
-        pos2(bounds.center().x, bounds.bottom() + ROTATE_HANDLE_OFFSET),
+        pos2(bounds.center().x - 0.5, bounds.bottom()),
+        pos2(bounds.center().x + 0.5, bounds.bottom() + ROTATE_HANDLE_OFFSET),
     );
-    painter.rect_filled(stem, 0.0, GUIDE);
+    paint_crisp_bar(painter, stem, GUIDE);
     let arrow = rotate_arrow_rect(bounds);
     if let Some(texture) = rotate_arrow_texture(painter.ctx()) {
         painter.image(
@@ -1790,7 +1793,7 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                     .as_deref()
                     .and_then(|tree| vector::geometry_bounds(tree, item))
                 {
-                    painter.rect_stroke(map.rect(bounds), 0.0, stroke, StrokeKind::Middle);
+                    paint_crisp_rect(painter, map.rect(bounds), GUIDE);
                 }
             }
         }
@@ -1890,14 +1893,15 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
         let rotating = matches!(transform, Some(Handle::Rotate));
         if !rotating {
             let rect = map.rect(bounds);
-            painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Middle);
+            // helper/guides.js:9 (strokeWidth = 1 / paper.view.zoom) -> a constant 1 CSS px outline.
+            paint_crisp_rect(painter, rect, GUIDE);
             let anchor = rect.center();
             // scratch-paint helper/selection-tools/bounding-box-tool.js:13,216-227 (12x2 and 2x12, radius 1)
             for size in [
                 vec2(SELECTION_ANCHOR_SIZE, 2.0),
                 vec2(2.0, SELECTION_ANCHOR_SIZE),
             ] {
-                painter.rect_filled(egui::Rect::from_center_size(anchor, size), 1.0, GUIDE);
+                paint_crisp_bar(painter, egui::Rect::from_center_size(anchor, size), GUIDE);
             }
             if transform.is_none() {
                 for (handle, point) in handles(rect) {
@@ -1915,6 +1919,44 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
             }
         }
     }
+}
+
+/// Snap a rect to the device pixel grid, keeping its size in whole device pixels.
+fn snap_rect_to_device_grid(ctx: &egui::Context, rect: egui::Rect) -> egui::Rect {
+    let ppp = ctx.pixels_per_point().max(1.0);
+    let snap = |value: f32| (value * ppp).round() / ppp;
+    let min = pos2(snap(rect.min.x), snap(rect.min.y));
+    let width = ((snap(rect.max.x) - min.x) * ppp).round().max(1.0) / ppp;
+    let height = ((snap(rect.max.y) - min.y) * ppp).round().max(1.0) / ppp;
+    egui::Rect::from_min_size(min, vec2(width, height))
+}
+
+/// Stroke a rect outline with four 1-CSS-px lines snapped to the device grid.
+///
+/// scratch-paint draws every guide with `strokeWidth = 1 / paper.view.zoom` (helper/guides.js:9), so
+/// the line is exactly 1 CSS px on screen at any zoom. Paper rasterises that on the canvas device
+/// grid; drawing it through egui's antialiasing instead smears a fractional edge across two rows and
+/// reads as a 2px box. Snapping each edge to the device grid keeps it 1 CSS px at every zoom and DPR.
+fn paint_crisp_rect(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    let rect = snap_rect_to_device_grid(painter.ctx(), rect);
+    let line = 1.0_f32;
+    for edge in [
+        // top, bottom, left, right
+        egui::Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + line)),
+        egui::Rect::from_min_max(pos2(rect.left(), rect.bottom() - line), rect.right_bottom()),
+        egui::Rect::from_min_max(rect.left_top(), pos2(rect.left() + line, rect.bottom())),
+        egui::Rect::from_min_max(pos2(rect.right() - line, rect.top()), rect.right_bottom()),
+    ] {
+        if edge.width() > 0.0 && edge.height() > 0.0 {
+            painter.rect_filled(edge, 0.0, color);
+        }
+    }
+}
+
+/// Fill an axis-aligned guide bar snapped to the device grid (the 12x2 / 2x12 selection anchor and
+/// the rotation stem are solid fills, so only their edges need snapping).
+fn paint_crisp_bar(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    painter.rect_filled(snap_rect_to_device_grid(painter.ctx(), rect), 0.0, color);
 }
 
 fn text(editor: &mut Editor, ui: &mut Ui, map: Mapping) {
