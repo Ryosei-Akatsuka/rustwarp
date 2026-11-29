@@ -104,6 +104,13 @@ pub fn show(
     theme: &Theme,
     kind: LibraryKind,
 ) {
+    let _perf = crate::scroll_span(match kind {
+        LibraryKind::Sprite => "library:sprite",
+        LibraryKind::Costume => "library:costume",
+        LibraryKind::Backdrop => "library:backdrop",
+        LibraryKind::Sound => "library:sound",
+        LibraryKind::Extension => "library:extension",
+    });
     // 初回フレームで localStorage からお気に入りを読み込む（pixeltest 時は空のまま）。
     if state.modals.library.frames_waited == 0
         && !crate::is_pixel_state(ctx, "library-sprite")
@@ -122,6 +129,7 @@ pub fn show(
     }
 
     // 拡張機能ライブラリはギャラリーメタデータをフェッチしつつ組み立てる。
+    let data_perf = crate::scroll_span("library-data");
     let mut extension_items: Vec<Item> = Vec::new();
     let mut gallery_waiting = false;
     let items: &[Item] = if kind == LibraryKind::Extension {
@@ -138,6 +146,7 @@ pub fn show(
                     extension_items.push(data::gallery_loading_item());
                 }
                 GalleryStatus::Loaded(gallery) => {
+                    let _ready = crate::scroll_span("library-gallery-ready");
                     let locale = rw_i18n::locale_code();
                     extension_items = data::builtin_extensions();
                     extension_items.push(Item::separator_item());
@@ -161,6 +170,8 @@ pub fn show(
             LibraryKind::Extension => &[],
         }
     };
+
+    drop(data_perf);
 
     // 互換性の確認ダイアログの結果を先に処理する。
     if let Some(outcome) = state.modals.take_confirm_result() {
@@ -198,7 +209,10 @@ pub fn show(
         }
 
         frame::modal(ctx, theme, "library-modal", &spec, |ui, body| {
-            let (filter_changed, bar_height) = filter_bar(ui, body, tags, lib, &pal, &mut action);
+            let (filter_changed, bar_height) = {
+                let _perf = crate::scroll_span("library-filter-bar");
+                filter_bar(ui, body, tags, lib, &pal, &mut action)
+            };
             if lib.can_display && !gallery_waiting {
                 grid(
                     ui,
@@ -712,9 +726,11 @@ fn grid(
         Rect::from_min_max(pos2(body.left(), body.top() + filter_bar_height), body.max);
     let width = grid_rect.width();
 
+    let layout_perf = crate::scroll_span("library-grid-layout");
     let cells = cells(items, lib);
     // まず高さを測ってから ScrollArea に流し込む。
     let placed = place_cells(ui, &cells, items, width);
+    drop(layout_perf);
 
     let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
     if lib.scroll_to_top {
@@ -724,6 +740,7 @@ fn grid(
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
         scroll.show(ui, |ui| {
+            let _perf = crate::scroll_span("library-grid-paint");
             ui.set_min_width(width);
             let rtl = rw_i18n::is_rtl();
             let has_note = matches!(kind, LibraryKind::Sprite | LibraryKind::Costume);

@@ -806,6 +806,7 @@ impl eframe::App for RustWarpApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let _scroll_perf = rw_gui::scroll_span("app-ui");
         let ctx = ui.ctx().clone();
         #[cfg(target_arch = "wasm32")]
         let perf_start = web_assets::take_startup_first_pass().then(perf_now);

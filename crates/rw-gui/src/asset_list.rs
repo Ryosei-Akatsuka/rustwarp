@@ -150,6 +150,11 @@ pub fn show_kind(
     kind: AssetKind,
     selected: Option<usize>,
 ) -> Option<usize> {
+    let _perf = crate::scroll_span(match kind {
+        AssetKind::Costumes => "asset-list:costume",
+        AssetKind::Sounds => "asset-list:sound",
+    });
+    let prepare_perf = crate::scroll_span("asset-list-layout");
     let full = ui.available_rect_before_wrap();
     let width = selector_width(ui.ctx()).min(full.width());
     let rect = if rw_i18n::is_rtl() {
@@ -327,6 +332,8 @@ pub fn show_kind(
     let last_visible =
         (((scroll.offset + rect.height()) / stride).ceil().max(0.0) as usize + 1).min(display_count);
 
+    drop(prepare_perf);
+    let prefetch_perf = crate::scroll_span("asset-list-prefetch");
     // Request thumbnails only for visible rows + collapsed folder 2x2 collage members.
     if kind == AssetKind::Costumes && display_count > 0 {
         let prefetch_start = first_visible.saturating_sub(2);
@@ -350,6 +357,8 @@ pub fn show_kind(
         }
     }
 
+    drop(prefetch_perf);
+    let paint_perf = crate::scroll_span("asset-list-paint");
     let sound_icon = if rw_i18n::is_rtl() {
         rw_theme::gui_asset!("components/asset-panel/icon--sound-rtl.svg")
     } else {
@@ -674,6 +683,8 @@ pub fn show_kind(
             }
         }
     }
+
+    drop(paint_perf);
 
     // トップレベル DragLayer へドラッグ中プレビューを共有（一覧クリップ外でも表示）
     if drag.active {

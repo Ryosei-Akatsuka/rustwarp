@@ -60,6 +60,7 @@ fn uri_still_referenced(uri: &str) -> bool {
 /// プロジェクト切替・コスチューム編集／削除で不要になったサムネイルの
 /// リクエスト状態と GPU テクスチャを解放する。毎フレーム先頭で呼ぶ。
 pub fn sync_cache(ctx: &egui::Context, state: &AppState) {
+    let _perf = crate::scroll_span("thumbnail-sync");
     let project_changed = PROJECT_GEN.with(|generation| {
         if generation.get() != state.thumbnail_project_gen {
             generation.set(state.thumbnail_project_gen);
