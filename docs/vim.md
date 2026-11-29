@@ -205,11 +205,11 @@ Ownership:
 | Milestone | Status |
 | --- | --- |
 | M0 core skeleton, settings, HUD, capture, pointer | implemented |
-| M1 Vim engine + block adapter | pending |
-| M2 chrome adapters | implemented (`feat/vim-gui`), app wiring pending |
-| M3 modals/library/settings/backpack | implemented (core surfaces), app wiring pending |
-| M4 costume editor | implemented (`feat/vim-paint`), app wiring pending |
-| M5 sound editor | implemented (`feat/vim-sound`), app wiring pending |
+| M1 Vim engine + block adapter | implemented (`feat/vim-blocks`), command bridge pending |
+| M2 chrome adapters | implemented |
+| M3 modals/library/settings/backpack | implemented (incl. restore points, recorder, security) |
+| M4 costume editor | implemented (incl. reshape/colour/addons) |
+| M5 sound editor | implemented |
 | M6 stage/monitors/stage input isolation | implemented (Web monitors pointer-only) |
 | M7 polish (which-key/help/marks/macros/audit) | pending |
 
@@ -220,17 +220,18 @@ keyboard pointer reaches it.
 
 | Surface | Semantic | Pointer | Test |
 | --- | --- | --- | --- |
-| Block workspace | pending | pending | pending |
+| Block workspace | implemented | pending | `cargo test -p rw-blocks` |
 | Menu bar | implemented | pending | `cargo test -p rw-gui` |
 | Tabs | pending | pending | pending |
 | Stage header | pending | pending | pending |
 | Sprite pane | implemented | pending | `cargo test -p rw-gui` |
 | Asset lists | implemented | pending | `cargo test -p rw-gui` |
 | Stage / monitors | pending | pending | pending |
-| Modals / library / settings | partial (close/nav/search) | pending | `cargo test -p rw-gui` |
+| Modals / library / settings | implemented | pending | `cargo test -p rw-gui` |
 | Costume editor | implemented (incl. reshape/colour/addons) | pointer fallback | `cargo test -p rw-paint` |
 | Sound editor | implemented | pending | `cargo test -p rw-sound` |
 | Backpack | implemented | pending | `cargo test -p rw-gui` |
+| Addon settings | implemented | pending | `cargo test -p rw-addons` |
 
 ## Verification
 
