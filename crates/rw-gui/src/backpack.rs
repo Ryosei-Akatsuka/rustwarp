@@ -1105,6 +1105,24 @@ fn styled_more_button(ui: &mut Ui, theme: &Theme) -> bool {
     let response = ui
         .interact(btn_rect, Id::unique("rw-backpack-more"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let more_focus = crate::vim::id(rw_vim::Scope::Backpack, "more");
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                more_focus.clone(),
+                btn_rect,
+                rw_vim::FocusKind::Button,
+                label.clone(),
+                9_000,
+            ),
+        );
+        if crate::vim::is_focused(ui.ctx(), &more_focus)
+            && !ui.clip_rect().intersects(btn_rect)
+        {
+            ui.scroll_to_rect(btn_rect, Some(egui::Align::Center));
+        }
+    }
     ui.painter()
         .rect_filled(btn_rect, CornerRadius::same(MORE_RADIUS), theme.looks_secondary); // backpack.css:91,96
     text::paint_aligned(
@@ -1115,7 +1133,7 @@ fn styled_more_button(ui: &mut Ui, theme: &Theme) -> bool {
         style,
         theme.ui_white, // scratch-gui components/backpack/backpack.css:92 (color: $ui-white)
     );
-    response.clicked()
+    response.clicked() || crate::vim::activate(ui.ctx(), &more_focus)
 }
 
 fn draw_status(ui: &Ui, rect: Rect, label: &str, color: Color32) {
