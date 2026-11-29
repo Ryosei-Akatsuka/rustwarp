@@ -249,6 +249,17 @@ pub fn pop_scope(ctx: &Context) -> Scope {
     })
 }
 
+/// The default pane for an editor tab. The host uses this when the current scope is `Editor`
+/// or belongs to a different tab.
+pub fn scope_for_tab(tab: rw_core::EditorTab) -> Scope {
+    match tab {
+        rw_core::EditorTab::Code => Scope::Workspace,
+        rw_core::EditorTab::Costumes => Scope::Paint,
+        rw_core::EditorTab::Sounds => Scope::Sound,
+        rw_core::EditorTab::Variables => Scope::Editor,
+    }
+}
+
 /// The active mode, if the state exists.
 pub fn mode(ctx: &Context) -> Mode {
     ctx.data(|data| {
