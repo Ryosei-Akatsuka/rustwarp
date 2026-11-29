@@ -15,6 +15,11 @@ use crate::{
     model::{Block, Id, ProcPart, Socket, Workspace, parse_proccode},
 };
 
+/// Font/text measurement uses process-wide caches in the test harness. Parallel layout tests can
+/// observe a partially populated cache, so serialize layout construction in tests only.
+#[cfg(test)]
+static TEST_LAYOUT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Clone, Debug)]
 pub(crate) enum Visual {
     Text {
@@ -248,6 +253,10 @@ impl Layout {
         choices: impl Fn(&Block, &Arg) -> Vec<(String, String)>,
         marker: Option<(&str, f32)>,
     ) -> Self {
+        #[cfg(test)]
+        let _test_guard = TEST_LAYOUT_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let block_count = workspace.blocks.len();
         let settings = rw_addons::Addons::settings_for(ctx);
         let text_style = block_text_style(settings.as_deref(), FIELD_TEXT_FONT_SIZE);
