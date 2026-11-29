@@ -14,6 +14,7 @@ mod render;
 mod special_fields;
 mod stack_glow;
 mod toolbox;
+pub mod vim;
 mod widgets;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -351,6 +352,8 @@ pub struct Editor {
     pending_alerts: Vec<String>,
     /// Per-device-pixel coverage of the category bubble disc (see `widgets::BubbleRaster`).
     bubble_raster: widgets::BubbleRaster,
+    /// Modal (Vim) state for the block workspace.
+    vim: vim::BlockVim,
 }
 
 impl Default for Editor {
@@ -457,6 +460,7 @@ impl Editor {
             last_motion_xy: None,
             pending_alerts: Vec::new(),
             bubble_raster: widgets::BubbleRaster::default(),
+            vim: vim::BlockVim::default(),
         }
     }
 
