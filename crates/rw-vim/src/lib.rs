@@ -65,6 +65,21 @@ pub fn register_focus(ctx: &Context, node: FocusNode) {
     with_focus(ctx, |focus| focus.register(node));
 }
 
+/// Focus the first item in a pane.
+pub fn focus_scope(ctx: &Context, scope: Scope) -> bool {
+    with_focus(ctx, |focus| focus.focus_scope(scope))
+}
+
+/// Move focus to the nearest pane.
+pub fn move_scope(ctx: &Context, direction: Direction) -> bool {
+    with_focus(ctx, |focus| focus.move_scope(direction))
+}
+
+/// Cycle panes.
+pub fn cycle_scope(ctx: &Context, delta: isize) -> bool {
+    with_focus(ctx, |focus| focus.cycle_scope(delta))
+}
+
 /// Read a clone of the current focus snapshot. Intended for tests and host special cases.
 pub fn focus_snapshot(ctx: &Context) -> FocusRegistry {
     ctx.data(|data| {

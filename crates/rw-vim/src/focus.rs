@@ -254,6 +254,94 @@ impl FocusRegistry {
         }
     }
 
+    /// Focus the first enabled node belonging to `scope`, falling back to its scope rectangle.
+    pub fn focus_scope(&mut self, scope: Scope) -> bool {
+        let target = self
+            .input_nodes()
+            .iter()
+            .find(|node| node.enabled && node.id.scope() == scope)
+            .map(|node| node.id.clone());
+        if let Some(id) = target {
+            self.active = Some(id);
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Move to the nearest pane in `direction` using the registered `FocusId::Scope` rectangles.
+    pub fn move_scope(&mut self, direction: Direction) -> bool {
+        let current_scope = self.active().map(|node| node.id.scope());
+        let Some(current_scope) = current_scope else {
+            return self.focus_scope(Scope::Workspace);
+        };
+        let rect_of = |scope: Scope| {
+            self.input_nodes()
+                .iter()
+                .find(|node| node.id == FocusId::Scope(scope))
+                .map(|node| node.rect)
+                .or_else(|| {
+                    self.input_nodes()
+                        .iter()
+                        .filter(|node| node.id.scope() == scope)
+                        .map(|node| node.rect)
+                        .reduce(|a, b| a.union(b))
+                })
+        };
+        let Some(origin) = rect_of(current_scope).map(|rect| rect.center()) else {
+            return false;
+        };
+        let mut best: Option<(f32, Scope)> = None;
+        for &scope in Scope::PANES {
+            if scope == current_scope {
+                continue;
+            }
+            let Some(rect) = rect_of(scope) else {
+                continue;
+            };
+            let delta = rect.center() - origin;
+            let (primary, secondary) = match direction {
+                Direction::Up => (-delta.y, delta.x.abs()),
+                Direction::Down => (delta.y, delta.x.abs()),
+                Direction::Left => (-delta.x, delta.y.abs()),
+                Direction::Right => (delta.x, delta.y.abs()),
+            };
+            if primary <= 0.5 {
+                continue;
+            }
+            let score = primary + secondary * 0.5;
+            if best
+                .as_ref()
+                .is_none_or(|(best_score, _)| score < *best_score)
+            {
+                best = Some((score, scope));
+            }
+        }
+        if let Some((_, scope)) = best {
+            self.focus_scope(scope)
+        } else {
+            false
+        }
+    }
+
+    /// Cycle editor panes in `Scope::PANES` order.
+    pub fn cycle_scope(&mut self, delta: isize) -> bool {
+        let Some(current) = self.active().map(|node| node.id.scope()) else {
+            return self.focus_scope(Scope::Workspace);
+        };
+        let Some(index) = Scope::PANES.iter().position(|scope| *scope == current) else {
+            return self.focus_scope(Scope::Workspace);
+        };
+        let count = Scope::PANES.len() as isize;
+        for step in 1..=count {
+            let next = (index as isize + delta * step).rem_euclid(count) as usize;
+            if self.focus_scope(Scope::PANES[next]) {
+                return true;
+            }
+        }
+        false
+    }
+
     /// Nearest registered node to a pointer position, used to sync mouse clicks into Vim focus.
     pub fn nearest(&self, pos: Pos2, max_distance: f32) -> Option<&FocusNode> {
         self.nodes

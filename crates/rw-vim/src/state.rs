@@ -74,6 +74,22 @@ pub enum Scope {
 }
 
 impl Scope {
+    /// Editor panes in `Ctrl+w w` cycle order. Modals and overlays are excluded.
+    pub const PANES: &'static [Scope] = &[
+        Scope::MenuBar,
+        Scope::Tabs,
+        Scope::StageHeader,
+        Scope::Stage,
+        Scope::SpriteList,
+        Scope::SpriteInfo,
+        Scope::StageSelector,
+        Scope::AssetList,
+        Scope::Workspace,
+        Scope::Paint,
+        Scope::Sound,
+        Scope::Backpack,
+    ];
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Editor => "editor",
