@@ -166,6 +166,10 @@ pub struct VimState {
     pub insert_focus: Option<Id>,
     /// Set by surface adapters when they want the HUD to show a target description.
     pub status: String,
+    /// Surface-specific `:help` rows appended after the shared table.
+    pub extra_help: Vec<(String, String)>,
+    /// Surface-specific which-key rows for the current pending prefix.
+    pub which_key_rows: Vec<String>,
     /// Cursor position used by the virtual pointer before it has been placed.
     pub last_pointer_pos: Option<Pos2>,
     /// Scratch extension commands (intercepted by `:` handlers) can put a one-shot payload here.
@@ -193,6 +197,8 @@ impl Default for VimState {
             message: None,
             insert_focus: None,
             status: String::new(),
+            extra_help: Vec::new(),
+            which_key_rows: Vec::new(),
             last_pointer_pos: None,
             command_payload: None,
         }
@@ -261,6 +267,14 @@ impl VimState {
         self.mode = Mode::Normal;
         self.insert_focus = None;
         self.clear_pending();
+    }
+
+    pub fn set_extra_help(&mut self, rows: impl IntoIterator<Item = (String, String)>) {
+        self.extra_help = rows.into_iter().collect();
+    }
+
+    pub fn set_which_key(&mut self, rows: impl IntoIterator<Item = String>) {
+        self.which_key_rows = rows.into_iter().collect();
     }
 
     pub fn set_message(&mut self, text: impl Into<String>) {

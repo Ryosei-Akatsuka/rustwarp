@@ -263,45 +263,54 @@ fn draw_mode_badge(ctx: &egui::Context, state: &VimState, theme: &Theme) {
 }
 
 fn draw_which_key(ctx: &egui::Context, state: &VimState, theme: &Theme) {
-    let rows = match state.pending.as_str() {
-        "d" => &[
-            "w  word",
-            "b  stack",
-            "d  line",
-            "i  inner object",
-            "a  around object",
-        ][..],
-        "y" => &[
-            "w  word",
-            "b  stack",
-            "y  line",
-            "i  inner object",
-            "a  around object",
-        ][..],
-        "c" => &[
-            "w  word",
-            "b  stack",
-            "c  line",
-            "i  inner object",
-            "a  around object",
-        ][..],
-        "g" => &[
-            "g  first stack",
-            "d  definition",
-            "t  next tab",
-            "T  previous tab",
-        ][..],
-        "Ctrl+w" => &[
-            "h/j/k/l  pane left/below/above/right",
-            "w  cycle panes",
-            "m/t/s/a/c/p/o/b  pane by name",
-        ][..],
-        "z" => &["z  center", "t  top", "b  bottom"][..],
-        "m" => &["a-z  set mark"][..],
-        "'" => &["a-z  jump to mark"][..],
-        "q" => &["a-z  record macro"][..],
-        "@" => &["a-z  replay macro", "@  repeat macro"][..],
-        _ => &[][..],
+    let dynamic = state
+        .which_key_rows
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let rows = if !dynamic.is_empty() {
+        &dynamic[..]
+    } else {
+        match state.pending.as_str() {
+            "d" => &[
+                "w  word",
+                "b  stack",
+                "d  line",
+                "i  inner object",
+                "a  around object",
+            ][..],
+            "y" => &[
+                "w  word",
+                "b  stack",
+                "y  line",
+                "i  inner object",
+                "a  around object",
+            ][..],
+            "c" => &[
+                "w  word",
+                "b  stack",
+                "c  line",
+                "i  inner object",
+                "a  around object",
+            ][..],
+            "g" => &[
+                "g  first stack",
+                "d  definition",
+                "t  next tab",
+                "T  previous tab",
+            ][..],
+            "Ctrl+w" => &[
+                "h/j/k/l  pane left/below/above/right",
+                "w  cycle panes",
+                "m/t/s/a/c/p/o/b  pane by name",
+            ][..],
+            "z" => &["z  center", "t  top", "b  bottom"][..],
+            "m" => &["a-z  set mark"][..],
+            "'" => &["a-z  jump to mark"][..],
+            "q" => &["a-z  record macro"][..],
+            "@" => &["a-z  replay macro", "@  repeat macro"][..],
+            _ => &[][..],
+        }
     };
     if rows.is_empty() {
         return;
