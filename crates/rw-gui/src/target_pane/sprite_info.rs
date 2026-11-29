@@ -1235,12 +1235,20 @@ fn popover(
         close = true;
     }
     // Escape pops the sprite-info scope in the app router before the GUI adapter runs; the dial
-    // keeps the ring, so a scope mismatch while it owns the focus means "close the popover".
+    // (or the direction field that opened the popover) keeps the ring, so a scope mismatch while
+    // it owns the focus means "close the popover".
     if crate::vim::registering(&ctx)
-        && crate::vim::is_focused(
-            &ctx,
-            &crate::vim::id(rw_vim::Scope::SpriteInfo, "direction_dial"),
-        )
+        && crate::vim::focused_node(&ctx).is_some_and(|node| match &node.id {
+            rw_vim::FocusId::Item {
+                scope: rw_vim::Scope::SpriteInfo,
+                key,
+            } => {
+                key == "direction"
+                    || key == "direction_dial"
+                    || key.starts_with("rotation:")
+            }
+            _ => false,
+        })
         && rw_vim::scope(&ctx) != rw_vim::Scope::SpriteInfo
     {
         close = true;

@@ -46,7 +46,10 @@ use egui::{Context, Id, Key, Rect};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, ModalKind, PromptRequest, TargetId};
 use rw_theme::Theme;
-use rw_vim::{Direction, FocusId, FocusKind, FocusNode, Mode, Scope, VimKey, VimState};
+use rw_vim::{
+    CommandKind, CommandLineState, Direction, FocusId, FocusKind, FocusNode, Mode, Scope, VimKey,
+    VimState,
+};
 
 const ACTIVATION_ID: &str = "rw-gui-vim-activation";
 const ADJUST_ID: &str = "rw-gui-vim-adjust";
@@ -822,7 +825,7 @@ pub fn vim_input(
                 consumed_any = true;
                 continue;
             }
-            if crate::modals::close_focused_alert(ctx) {
+            if crate::modals::close_focused_alert(ctx, vim) {
                 consumed_any = true;
                 continue;
             }
@@ -921,12 +924,16 @@ pub fn vim_input(
         }
         match key.char() {
             Some(':') if !key.is_shift() => {
-                rw_vim::open_command(ctx);
+                // `vim_input` owns the state (egui storage is empty here), so open the overlays
+                // by mutating it directly instead of `rw_vim::open_command`.
+                vim.mode = Mode::Command;
+                vim.command = Some(CommandLineState::new(CommandKind::Command));
                 consumed_any = true;
                 continue;
             }
             Some('?') => {
-                rw_vim::open_help(ctx);
+                vim.mode = Mode::Help;
+                vim.help = true;
                 consumed_any = true;
                 continue;
             }
@@ -935,7 +942,10 @@ pub fn vim_input(
                     modals::focus_first_text(ctx, vim);
                     consumed_any = true;
                 } else if is_gui_scope(active_scope(vim).unwrap_or(vim.scope)) {
-                    rw_vim::open_search(ctx, false);
+                    vim.mode = Mode::Search;
+                    vim.search_backwards = false;
+                    vim.search_text.clear();
+                    vim.command = Some(CommandLineState::new(CommandKind::Search));
                     consumed_any = true;
                 }
                 continue;
@@ -1429,6 +1439,18 @@ mod tests {
         let theme = Theme::default();
         draw_modals(&ctx, &mut app, &mut rt, &theme);
 
+        // A freshly opened modal takes the ring, and the default is content, not the close button.
+        let state = rw_vim::take_state(&ctx);
+        assert_eq!(state.scope, Scope::Modal);
+        assert!(
+            state
+                .focus
+                .active()
+                .is_some_and(|node| node.id.scope() == Scope::Modal),
+            "modal default focus must land inside the modal"
+        );
+        rw_vim::set_state(&ctx, state);
+
         let ids = focus_ids(&ctx);
         for key in [
             "restore:interval",
@@ -1537,6 +1559,65 @@ mod tests {
         draw_modals(&ctx, &mut app, &mut rt, &theme);
         assert!(focus_ids(&ctx).is_empty());
         assert!(rw_vim::focus_snapshot(&ctx).nodes().is_empty());
+    }
+
+    #[test]
+    fn colon_and_help_open_the_overlays_from_a_gui_scope() {
+        let ctx = enabled_ctx();
+        let sprite = FocusId::item(Scope::SpriteList, "sprite:1");
+        register(
+            &ctx,
+            FocusNode::new(
+                sprite.clone(),
+                Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0)),
+                FocusKind::ListItem,
+                "Sprite1",
+                0,
+            ),
+        );
+        focus_id(&ctx, sprite);
+        let mut app = AppState::default();
+        let mut rt = rw_bridge::NullRuntime::default();
+
+        let mut vim = rw_vim::take_state(&ctx);
+        vim.keys = vec![VimKey::from_key(
+            egui::Key::Colon,
+            egui::Modifiers::NONE,
+            false,
+        )];
+        assert!(vim_input(
+            &ctx,
+            &mut vim,
+            &mut app,
+            &mut rt,
+            &Theme::default()
+        ));
+        rw_vim::set_state(&ctx, vim);
+        let vim = rw_vim::take_state(&ctx);
+        assert_eq!(vim.mode, Mode::Command);
+        assert!(vim.command.is_some());
+        rw_vim::set_state(&ctx, vim);
+
+        let mut vim = rw_vim::take_state(&ctx);
+        vim.mode = Mode::Normal;
+        vim.command = None;
+        vim.keys = vec![VimKey::from_key(
+            egui::Key::Questionmark,
+            egui::Modifiers::SHIFT,
+            false,
+        )];
+        assert!(vim_input(
+            &ctx,
+            &mut vim,
+            &mut app,
+            &mut rt,
+            &Theme::default()
+        ));
+        rw_vim::set_state(&ctx, vim);
+        let vim = rw_vim::take_state(&ctx);
+        assert_eq!(vim.mode, Mode::Help);
+        assert!(vim.help);
+        rw_vim::set_state(&ctx, vim);
     }
 
     #[test]

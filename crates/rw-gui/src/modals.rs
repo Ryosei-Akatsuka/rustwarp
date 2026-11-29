@@ -68,8 +68,8 @@ pub(crate) fn request_library_toggle_play(ctx: &egui::Context, index: usize) {
 }
 
 /// Dismiss the alert that owns the Vim focus ring, if any (`Esc` on an alert).
-pub(crate) fn close_focused_alert(ctx: &egui::Context) -> bool {
-    alerts::close_focused(ctx)
+pub(crate) fn close_focused_alert(ctx: &egui::Context, vim: &rw_vim::VimState) -> bool {
+    alerts::close_focused(ctx, vim)
 }
 
 /// Close the restore point interval dropdown before its modal (`Esc`).

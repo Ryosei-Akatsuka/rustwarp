@@ -170,9 +170,10 @@ fn alert_close_request_id() -> egui::Id {
 }
 
 /// Dismiss the alert under the Vim focus ring (`Esc`). The request is applied by the next draw so
-/// alert indices stay valid for the whole frame.
-pub(crate) fn close_focused(ctx: &egui::Context) -> bool {
-    let Some(node) = crate::vim::focused_node(ctx) else {
+/// alert indices stay valid for the whole frame. Takes the state explicitly because `vim_input`
+/// already owns it (egui storage is empty during dispatch).
+pub(crate) fn close_focused(ctx: &egui::Context, vim: &rw_vim::VimState) -> bool {
+    let Some(node) = vim.focus.active() else {
         return false;
     };
     if node.id.scope() != rw_vim::Scope::Modal {
