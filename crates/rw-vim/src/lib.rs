@@ -67,8 +67,19 @@ pub fn register_focus(ctx: &Context, node: FocusNode) {
     with_focus(ctx, |focus| focus.register(node));
 }
 
+/// Whether the layer is currently enabled.
+pub fn is_enabled(ctx: &Context) -> bool {
+    ctx.data(|data| {
+        data.get_temp::<VimState>(egui::Id::unique(STATE_ID))
+            .is_some_and(|state| state.enabled)
+    })
+}
+
 /// Register a pane rectangle. `Ctrl+w h/j/k/l` and `Ctrl+w w` use these to move between panes.
 pub fn register_scope(ctx: &Context, scope: Scope, rect: egui::Rect) {
+    if !is_enabled(ctx) {
+        return;
+    }
     with_focus(ctx, |focus| {
         focus.register(FocusNode::new(
             FocusId::Scope(scope),
