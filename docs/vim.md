@@ -206,7 +206,7 @@ Ownership:
 | Milestone | Status |
 | --- | --- |
 | M0 core skeleton, settings, HUD, capture, pointer | implemented |
-| M1 Vim engine + block adapter | implemented (`feat/vim-blocks`), command bridge pending |
+| M1 Vim engine + block adapter | implemented (motions, operators, insert, search, Ex commands) |
 | M2 chrome adapters | implemented |
 | M3 modals/library/settings/backpack | implemented (incl. restore points, recorder, security) |
 | M4 costume editor | implemented (incl. reshape/colour/addons) |
@@ -221,7 +221,7 @@ keyboard pointer reaches it.
 
 | Surface | Semantic | Pointer | Test |
 | --- | --- | --- | --- |
-| Block workspace | implemented | pending | `cargo test -p rw-blocks` |
+| Block workspace | implemented (incl. `:mk`/`:s`/`:normal`) | pending | `cargo test -p rw-blocks` |
 | Menu bar | implemented | pending | `cargo test -p rw-gui` |
 | Tabs | pending | pending | pending |
 | Stage header | pending | pending | pending |
