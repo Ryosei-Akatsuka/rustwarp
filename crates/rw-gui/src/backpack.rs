@@ -139,6 +139,46 @@ fn context_menu_id() -> Id {
     Id::unique("rw-backpack-context-menu")
 }
 
+fn rename_flag_id() -> Id {
+    Id::unique("rw-backpack-rename-open")
+}
+
+fn rename_cancel_id() -> Id {
+    Id::unique("rw-backpack-rename-cancel")
+}
+
+/// Whether the backpack rename dialog is on screen. The Vim adapter uses this so `Esc` cancels it
+/// instead of leaking to the editor.
+pub(crate) fn rename_open(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(rename_flag_id()))
+        .unwrap_or(false)
+}
+
+/// Ask the rename dialog to cancel on its next draw.
+pub(crate) fn request_rename_cancel(ctx: &Context) {
+    ctx.data_mut(|data| data.insert_temp(rename_cancel_id(), true));
+    ctx.request_repaint();
+}
+
+fn take_rename_cancel(ctx: &Context) -> bool {
+    ctx.data_mut(|data| {
+        let cancel = data.get_temp::<bool>(rename_cancel_id()).unwrap_or(false);
+        data.remove::<bool>(rename_cancel_id());
+        cancel
+    })
+}
+
+#[cfg(test)]
+pub(crate) fn set_rename_open(ctx: &Context, open: bool) {
+    ctx.data_mut(|data| data.insert_temp(rename_flag_id(), open));
+}
+
+#[cfg(test)]
+pub(crate) fn rename_cancel_requested(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(rename_cancel_id()))
+        .unwrap_or(false)
+}
+
 fn forget_contents_images(ctx: &Context, contents: &Contents) {
     for item in &contents.items {
         ctx.forget_image(&format!("bytes://backpack/{}.png", item.id));
@@ -677,11 +717,13 @@ impl Backpack {
 
     fn rename_dialog(&mut self, ctx: &Context, theme: &Theme) {
         let Some((id, name)) = self.rename.as_mut() else {
+            ctx.data_mut(|data| data.insert_temp(rename_flag_id(), false));
             return;
         };
+        ctx.data_mut(|data| data.insert_temp(rename_flag_id(), true));
         let title = t("tw.backpack.rename", "New name:");
         let mut commit = false;
-        let mut cancel = false;
+        let mut cancel = take_rename_cancel(ctx);
         let item_id = *id;
 
         let screen = ctx.content_rect();
@@ -775,6 +817,19 @@ impl Backpack {
                         Sense::click(),
                     )
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let close_focus = crate::vim::id(rw_vim::Scope::Backpack, "rename:close");
+                if crate::vim::registering(ctx) {
+                    crate::vim::register(
+                        ctx,
+                        rw_vim::FocusNode::new(
+                            close_focus.clone(),
+                            close_rect,
+                            rw_vim::FocusKind::Button,
+                            t("gui.modal.close", "Close"),
+                            3,
+                        ),
+                    );
+                }
                 let close_hovered = close_resp.hovered();
                 let close_r = if close_hovered { 14.0 * 1.1 } else { 14.0 };
                 let ring_w = if close_hovered { 4.0 } else { 2.0 };
@@ -795,7 +850,7 @@ impl Backpack {
                     [close_center + vec2(x_r, -x_r), close_center + vec2(-x_r, x_r)],
                     x_stroke,
                 );
-                if close_resp.clicked() {
+                if close_resp.clicked() || crate::vim::activate(ctx, &close_focus) {
                     cancel = true;
                 }
 
@@ -821,6 +876,33 @@ impl Backpack {
                     let input_rect =
                         Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), 48.0));
                     let input_id = ui.scope_id().with(("backpack-rename-input", item_id));
+                    let input_focus = crate::vim::id(rw_vim::Scope::Backpack, "rename:input");
+                    crate::vim::register_text(
+                        ctx,
+                        input_focus.clone(),
+                        input_id,
+                        input_rect,
+                        t("tw.backpack.rename", "New name:"),
+                        0,
+                    );
+                    // While the dialog is open it owns the Vim focus and scope, so `Esc` is routed
+                    // to the GUI adapter (`Menu`/`Backpack` both count) even when it was opened
+                    // from the context menu. If Escape pops the scope before the adapter sees it,
+                    // the scope mismatch below cancels the dialog instead.
+                    let ring_inside = crate::vim::focused_node(ctx)
+                        .filter(|node| node.id.scope() == rw_vim::Scope::Backpack)
+                        .is_some_and(|node| match node.id {
+                            rw_vim::FocusId::Item { key, .. } => key.starts_with("rename:"),
+                            rw_vim::FocusId::Scope(_) => false,
+                        });
+                    if crate::vim::registering(ctx) {
+                        if !ring_inside {
+                            crate::vim::focus_id(ctx, input_focus.clone());
+                            rw_vim::set_scope(ctx, rw_vim::Scope::Backpack);
+                        } else if rw_vim::scope(ctx) != rw_vim::Scope::Backpack {
+                            cancel = true;
+                        }
+                    }
                     let first_frame = !ui
                         .ctx()
                         .data_mut(|data| data.get_temp::<bool>(input_id).unwrap_or(false));
@@ -848,6 +930,10 @@ impl Backpack {
                     if first_frame {
                         ui.ctx().data_mut(|data| data.insert_temp(input_id, true));
                         response.request_focus();
+                        if crate::vim::registering(ctx) {
+                            // Vim keeps the ring on the field so Insert mode can return to it.
+                            crate::vim::focus_id(ctx, input_focus.clone());
+                        }
                         if let Some(mut edit) = egui::TextEdit::load_state(ui.ctx(), input_id) {
                             edit.cursor.set_char_range(Some(egui::text::CCursorRange::two(
                                 egui::text::CCursor::new(0),
@@ -879,6 +965,19 @@ impl Backpack {
                     let ok_resp = ui
                         .interact(ok_rect, ui.scope_id().with("bp-rename-ok"), Sense::click())
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let ok_focus = crate::vim::id(rw_vim::Scope::Backpack, "rename:ok");
+                    if crate::vim::registering(ctx) {
+                        crate::vim::register(
+                            ctx,
+                            rw_vim::FocusNode::new(
+                                ok_focus.clone(),
+                                ok_rect,
+                                rw_vim::FocusKind::Button,
+                                ok_label.clone(),
+                                1,
+                            ),
+                        );
+                    }
                     ui.painter()
                         .rect_filled(ok_rect, CornerRadius::same(4), theme.looks_secondary);
                     text::paint_aligned(
@@ -896,6 +995,19 @@ impl Backpack {
                             Sense::click(),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let cancel_focus = crate::vim::id(rw_vim::Scope::Backpack, "rename:cancel");
+                    if crate::vim::registering(ctx) {
+                        crate::vim::register(
+                            ctx,
+                            rw_vim::FocusNode::new(
+                                cancel_focus.clone(),
+                                cancel_rect,
+                                rw_vim::FocusKind::Button,
+                                cancel_label.clone(),
+                                2,
+                            ),
+                        );
+                    }
                     ui.painter().rect(
                         cancel_rect,
                         CornerRadius::same(4),
@@ -911,10 +1023,10 @@ impl Backpack {
                         button_style,
                         theme.text_primary,
                     );
-                    if ok_resp.clicked() {
+                    if ok_resp.clicked() || crate::vim::activate(ctx, &ok_focus) {
                         commit = true;
                     }
-                    if cancel_resp.clicked() {
+                    if cancel_resp.clicked() || crate::vim::activate(ctx, &cancel_focus) {
                         cancel = true;
                     }
                     let used_height = (button_y + 41.0 + padding_y - content.top()).max(0.0);
@@ -932,6 +1044,7 @@ impl Backpack {
         }
         if commit || cancel {
             self.rename = None;
+            ctx.data_mut(|data| data.insert_temp(rename_flag_id(), false));
         }
     }
 
@@ -992,6 +1105,24 @@ fn styled_more_button(ui: &mut Ui, theme: &Theme) -> bool {
     let response = ui
         .interact(btn_rect, Id::unique("rw-backpack-more"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let more_focus = crate::vim::id(rw_vim::Scope::Backpack, "more");
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                more_focus.clone(),
+                btn_rect,
+                rw_vim::FocusKind::Button,
+                label.clone(),
+                9_000,
+            ),
+        );
+        if crate::vim::is_focused(ui.ctx(), &more_focus)
+            && !ui.clip_rect().intersects(btn_rect)
+        {
+            ui.scroll_to_rect(btn_rect, Some(egui::Align::Center));
+        }
+    }
     ui.painter()
         .rect_filled(btn_rect, CornerRadius::same(MORE_RADIUS), theme.looks_secondary); // backpack.css:91,96
     text::paint_aligned(
@@ -1002,7 +1133,7 @@ fn styled_more_button(ui: &mut Ui, theme: &Theme) -> bool {
         style,
         theme.ui_white, // scratch-gui components/backpack/backpack.css:92 (color: $ui-white)
     );
-    response.clicked()
+    response.clicked() || crate::vim::activate(ui.ctx(), &more_focus)
 }
 
 fn draw_status(ui: &Ui, rect: Rect, label: &str, color: Color32) {

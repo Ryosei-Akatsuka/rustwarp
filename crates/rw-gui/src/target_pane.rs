@@ -50,6 +50,16 @@ pub use sprite_info::SpriteInfoSize;
 pub(crate) use widgets::ContextMenuItem;
 pub use widgets::show_drag_layer;
 
+/// Whether the sprite info direction popover is open (Vim `Esc`).
+pub(crate) fn direction_popover_open(ctx: &egui::Context) -> bool {
+    sprite_info::is_popover_open(ctx)
+}
+
+/// Ask the direction popover to close on its next draw.
+pub(crate) fn request_direction_popover_close(ctx: &egui::Context) {
+    sprite_info::request_popover_close(ctx);
+}
+
 #[cfg(test)]
 pub(crate) static LOCALE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 

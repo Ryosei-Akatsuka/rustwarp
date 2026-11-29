@@ -31,6 +31,25 @@ fn platform_to_string(name: Option<&str>, url: Option<&str>) -> String {
     }
 }
 
+/// Acknowledge the prompt (Vim `Esc`/`Enter`), matching the Continue button. Ignored until the
+/// same one-second delay the mouse path enforces has elapsed.
+pub(crate) fn acknowledge(state: &mut AppState, rt: &mut dyn Runtime, now: f64) {
+    let Some(prompt) = state.modals.unknown_platform.as_ref() else {
+        return;
+    };
+    let prompt_id = prompt.id;
+    if let Some(opened_at) = prompt.opened_at
+        && (now - opened_at).max(0.0) < BUTTON_DELAY_SECS
+    {
+        return;
+    }
+    rt.send(Command::Raw {
+        method: "tw.unknownPlatformResponse".into(),
+        args_json: format!("[{prompt_id}]"),
+    });
+    state.modals.close_unknown_platform(prompt_id);
+}
+
 pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
     let Some(prompt_id) = state.modals.unknown_platform.as_ref().map(|s| s.id) else {
         state.modals.close();
@@ -111,6 +130,17 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             let resp = ui
                 .interact(btn_rect, ui.scope_id().with("unknown-platform-continue"), sense)
                 .on_hover_cursor(if can_close { CursorIcon::PointingHand } else { CursorIcon::Default });
+            let continue_focus = crate::vim::id(rw_vim::Scope::Modal, "unknown:continue");
+            if crate::vim::registering(ui.ctx()) {
+                let node = rw_vim::FocusNode::new(
+                    continue_focus.clone(),
+                    btn_rect,
+                    rw_vim::FocusKind::Button,
+                    label.clone(),
+                    0,
+                );
+                crate::vim::register(ui.ctx(), if can_close { node } else { node.disabled() });
+            }
             let alpha = if can_close { 1.0 } else { BUTTON_DISABLED_OPACITY };
             ui.painter().rect(
                 btn_rect,
@@ -127,7 +157,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 TextStyle::gui(BODY_FONT_SIZE).bold(),
                 Color32::WHITE.gamma_multiply(alpha),
             );
-            if can_close && resp.clicked() {
+            if can_close && (resp.clicked() || crate::vim::activate(ui.ctx(), &continue_focus)) {
                 acknowledged = true;
             }
 

@@ -5,6 +5,13 @@
 //! Vim semantics: tab/hjkl navigation, `Enter` activation, type-to-search and per-surface
 //! shortcuts (sprite list, asset list, stage header, menu bar, modals, backpack).
 //!
+//! Modals are covered surface by surface: restore points, about, alerts, security manager,
+//! custom extension, sound recorder, connection, fonts, prompts, username, settings and the
+//! library (category tags, favorite star, sound preview, search). `h`/`l` on a
+//! [`rw_vim::FocusKind::Range`] node queue an [`take_adjust`] step instead of moving the ring,
+//! which is how the direction dial, the recorder trim handles and the restore-point interval
+//! select are adjusted.
+//!
 //! The layer is inert while `VimState::enabled` is false: no nodes are registered, no keys are
 //! consumed and no pixels change.
 //!
@@ -29,6 +36,7 @@
 
 pub mod assets;
 pub mod backpack;
+pub mod library;
 pub mod menu;
 pub mod modals;
 pub mod stage;
@@ -38,9 +46,13 @@ use egui::{Context, Id, Key, Rect};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, ModalKind, PromptRequest, TargetId};
 use rw_theme::Theme;
-use rw_vim::{Direction, FocusId, FocusKind, FocusNode, Mode, Scope, VimKey, VimState};
+use rw_vim::{
+    CommandKind, CommandLineState, Direction, FocusId, FocusKind, FocusNode, Mode, Scope, VimKey,
+    VimState,
+};
 
 const ACTIVATION_ID: &str = "rw-gui-vim-activation";
+const ADJUST_ID: &str = "rw-gui-vim-adjust";
 const TEXT_FIELD_ID: &str = "rw-gui-vim-text-fields";
 const PENDING_ID: &str = "rw-gui-vim-pending";
 const SEARCH_ID: &str = "rw-gui-vim-search";
@@ -60,6 +72,15 @@ struct Activation {
 #[derive(Clone, Copy, Debug)]
 struct TextField {
     edit: Id,
+    frame: u64,
+}
+
+/// A one-shot `h`/`l` step for a [`rw_vim::FocusKind::Range`] node. Range values live in the
+/// owning draw code, so the adapter only queues the delta; the widget applies it and repaints.
+#[derive(Clone, Debug)]
+struct Adjust {
+    id: FocusId,
+    delta: f64,
     frame: u64,
 }
 
@@ -101,6 +122,10 @@ struct ContextRequest {
 
 fn activation_id() -> Id {
     Id::unique(ACTIVATION_ID)
+}
+
+fn adjust_id() -> Id {
+    Id::unique(ADJUST_ID)
 }
 
 fn text_field_id() -> Id {
@@ -203,6 +228,11 @@ pub fn focused_node(ctx: &Context) -> Option<FocusNode> {
     rw_vim::with_state(ctx, |state| state.focus.active().cloned())
 }
 
+/// Whether the focus ring is on `id` this frame.
+pub fn is_focused(ctx: &Context, id: &FocusId) -> bool {
+    rw_vim::with_state(ctx, |state| state.focus.active_id() == Some(id))
+}
+
 /// Take a queued activation for `id`. Returns true at most once per key press.
 pub fn activate(ctx: &Context, id: &FocusId) -> bool {
     let now = ctx.cumulative_frame_nr();
@@ -244,6 +274,32 @@ pub fn take_activation(ctx: &Context, scope: Scope) -> Option<FocusId> {
         }
         data.remove::<Activation>(activation_id());
         Some(activation.id)
+    })
+}
+
+/// Queue an `h`/`l` step for a range node. The owning draw code calls [`take_adjust`] and applies
+/// the delta to its value.
+pub fn request_adjust(ctx: &Context, id: FocusId, delta: f64) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| data.insert_temp(adjust_id(), Adjust { id, delta, frame }));
+    ctx.request_repaint();
+}
+
+/// Take a queued step for `id`. Valid for the frame it was queued in plus the next two, so the
+/// order of `vim_input` and the draw pass does not matter.
+pub fn take_adjust(ctx: &Context, id: &FocusId) -> Option<f64> {
+    let now = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| {
+        let adjust = data.get_temp::<Adjust>(adjust_id())?;
+        if now > adjust.frame + 2 {
+            data.remove::<Adjust>(adjust_id());
+            return None;
+        }
+        if &adjust.id != id {
+            return None;
+        }
+        data.remove::<Adjust>(adjust_id());
+        Some(adjust.delta)
     })
 }
 
@@ -758,6 +814,21 @@ pub fn vim_input(
                 consumed_any = true;
                 continue;
             }
+            // Drawing-code owned dialogs that are not `ModalKind`s still need a safe Escape.
+            if crate::backpack::rename_open(ctx) {
+                crate::backpack::request_rename_cancel(ctx);
+                consumed_any = true;
+                continue;
+            }
+            if crate::target_pane::direction_popover_open(ctx) {
+                crate::target_pane::request_direction_popover_close(ctx);
+                consumed_any = true;
+                continue;
+            }
+            if crate::modals::close_focused_alert(ctx, vim) {
+                consumed_any = true;
+                continue;
+            }
             if matches!(vim.scope, Scope::MenuBar | Scope::Menu) {
                 vim.scope = Scope::Editor;
                 vim.status.clear();
@@ -853,12 +924,16 @@ pub fn vim_input(
         }
         match key.char() {
             Some(':') if !key.is_shift() => {
-                rw_vim::open_command(ctx);
+                // `vim_input` owns the state (egui storage is empty here), so open the overlays
+                // by mutating it directly instead of `rw_vim::open_command`.
+                vim.mode = Mode::Command;
+                vim.command = Some(CommandLineState::new(CommandKind::Command));
                 consumed_any = true;
                 continue;
             }
             Some('?') => {
-                rw_vim::open_help(ctx);
+                vim.mode = Mode::Help;
+                vim.help = true;
                 consumed_any = true;
                 continue;
             }
@@ -867,7 +942,10 @@ pub fn vim_input(
                     modals::focus_first_text(ctx, vim);
                     consumed_any = true;
                 } else if is_gui_scope(active_scope(vim).unwrap_or(vim.scope)) {
-                    rw_vim::open_search(ctx, false);
+                    vim.mode = Mode::Search;
+                    vim.search_backwards = false;
+                    vim.search_text.clear();
+                    vim.command = Some(CommandLineState::new(CommandKind::Search));
                     consumed_any = true;
                 }
                 continue;
@@ -913,6 +991,24 @@ pub fn vim_input(
             pending.prefix = "g".to_owned();
             pending.frame = ctx.cumulative_frame_nr();
             store_pending(ctx, pending.clone());
+            consumed_any = true;
+            continue;
+        }
+
+        // `h`/`l` on a range node steps the value instead of moving the ring. Shift multiplies
+        // the step by 10 (dial degrees, trim percent, list intervals).
+        let range_step = match key.key {
+            Some(Key::H) | Some(Key::ArrowLeft) => Some(-1.0_f64),
+            Some(Key::L) | Some(Key::ArrowRight) => Some(1.0_f64),
+            _ => None,
+        };
+        if let Some(step) = range_step
+            && let Some(node) = vim.focus.active().cloned()
+            && node.kind.is_range()
+        {
+            let multiplier = if key.is_shift() { 10.0 } else { 1.0 };
+            request_adjust(ctx, node.id, step * multiplier);
+            vim.status = format!("{} {}{}", node.label, if step > 0.0 { "+" } else { "" }, step);
             consumed_any = true;
             continue;
         }
@@ -985,9 +1081,13 @@ pub fn vim_help() -> &'static [(&'static str, &'static str)] {
         ("J / K", "reorder the focused asset"),
         ("v", "show or hide the focused sprite"),
         ("m", "open the context menu for the focused item"),
+        ("f / p", "favorite / preview the focused library card"),
+        ("t / T", "next / previous library category"),
+        ("s", "focus the library search field"),
+        ("h / l", "adjust a focused range (direction dial, trim, interval)"),
         ("r / s / f", "run / stop / fullscreen on the stage header"),
         ("1 / 2 / 3", "small / large / full stage size"),
-        ("Esc", "close menu / modal, or leave the surface"),
+        ("Esc", "close menu / modal / popup, or leave the surface"),
         ("? / :", "help / command line"),
     ]
 }
@@ -1205,5 +1305,365 @@ mod tests {
             rt.commands.as_slice(),
             [Command::Raw { method, .. }] if method == "deleteSprite"
         ));
+    }
+
+    fn enabled_ctx() -> Context {
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        rw_vim::apply_settings(&ctx, VimSettings::default().with_enabled(true));
+        rw_vim::begin_frame(&ctx);
+        ctx
+    }
+
+    fn focus_ids(ctx: &Context) -> Vec<FocusId> {
+        rw_vim::with_state(ctx, |state| {
+            state
+                .focus
+                .nodes()
+                .iter()
+                .map(|node| node.id.clone())
+                .collect()
+        })
+    }
+
+    /// Draw the alert bar / loader / modal stack once and swallow the texture deltas.
+    fn draw_modals(
+        ctx: &Context,
+        app: &mut AppState,
+        rt: &mut dyn rw_bridge::Runtime,
+        theme: &Theme,
+    ) {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |_ui| {
+            crate::modals::show(ctx, app, rt, theme);
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn h_and_l_adjust_a_range_node_instead_of_moving_focus() {
+        let ctx = enabled_ctx();
+        let dial = FocusId::item(Scope::SpriteInfo, "direction_dial");
+        register(
+            &ctx,
+            FocusNode::new(
+                dial.clone(),
+                Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(100.0, 100.0)),
+                FocusKind::Range,
+                "Direction",
+                0,
+            ),
+        );
+        focus_id(&ctx, dial.clone());
+        let mut vim = rw_vim::take_state(&ctx);
+        vim.keys = vec![VimKey::from_key(
+            egui::Key::L,
+            egui::Modifiers::NONE,
+            false,
+        )];
+        let mut app = AppState::default();
+        let mut rt = rw_bridge::NullRuntime::default();
+        assert!(vim_input(
+            &ctx,
+            &mut vim,
+            &mut app,
+            &mut rt,
+            &Theme::default()
+        ));
+        rw_vim::set_state(&ctx, vim);
+        assert_eq!(take_adjust(&ctx, &dial), Some(1.0));
+
+        // Shift scales the step for coarse range edits.
+        let mut vim = rw_vim::take_state(&ctx);
+        vim.keys = vec![VimKey::from_key(
+            egui::Key::H,
+            egui::Modifiers::SHIFT,
+            false,
+        )];
+        assert!(vim_input(
+            &ctx,
+            &mut vim,
+            &mut app,
+            &mut rt,
+            &Theme::default()
+        ));
+        rw_vim::set_state(&ctx, vim);
+        assert_eq!(take_adjust(&ctx, &dial), Some(-10.0));
+    }
+
+    #[test]
+    fn library_tag_cycle_focuses_the_next_pill_and_queues_activation() {
+        let ctx = enabled_ctx();
+        for (order, tag) in ["all", "animals", "music"].into_iter().enumerate() {
+            register(
+                &ctx,
+                FocusNode::new(
+                    FocusId::item(Scope::Modal, format!("library:tag:{tag}")),
+                    Rect::from_min_size(
+                        egui::pos2(order as f32 * 60.0, 0.0),
+                        egui::vec2(56.0, 32.0),
+                    ),
+                    FocusKind::Tab,
+                    tag,
+                    order,
+                ),
+            );
+        }
+        focus_id(&ctx, FocusId::item(Scope::Modal, "library:tag:all"));
+        let mut vim = rw_vim::take_state(&ctx);
+        let key = VimKey::from_key(egui::Key::T, egui::Modifiers::NONE, false);
+        assert!(library::handle_key(&ctx, &mut vim, &key));
+        assert_eq!(
+            vim.focus.active_id(),
+            Some(&FocusId::item(Scope::Modal, "library:tag:animals"))
+        );
+        rw_vim::set_state(&ctx, vim);
+        assert_eq!(
+            take_activation(&ctx, Scope::Modal),
+            Some(FocusId::item(Scope::Modal, "library:tag:animals"))
+        );
+    }
+
+    #[test]
+    fn restore_points_modal_registers_rows_and_actions_and_delete_all_confirms() {
+        let ctx = enabled_ctx();
+        let mut app = AppState::default();
+        app.modals.restore_points.points = vec![rw_core::RestorePoint {
+            id: 42,
+            label: "Project".into(),
+            size_bytes: 1024,
+            created: 1_764_267_843,
+            asset_count: 3,
+        }];
+        app.modals.open(ModalKind::RestorePoints);
+        let mut rt = rw_bridge::NullRuntime::default();
+        let theme = Theme::default();
+        draw_modals(&ctx, &mut app, &mut rt, &theme);
+
+        // A freshly opened modal takes the ring, and the default is content, not the close button.
+        let state = rw_vim::take_state(&ctx);
+        assert_eq!(state.scope, Scope::Modal);
+        assert!(
+            state
+                .focus
+                .active()
+                .is_some_and(|node| node.id.scope() == Scope::Modal),
+            "modal default focus must land inside the modal"
+        );
+        rw_vim::set_state(&ctx, state);
+
+        let ids = focus_ids(&ctx);
+        for key in [
+            "restore:interval",
+            "restore:row:42",
+            "restore:export:42",
+            "restore:delete:42",
+            "restore:delete_all",
+            "close:restore-points-modal",
+        ] {
+            let id = FocusId::item(Scope::Modal, key);
+            assert!(ids.contains(&id), "missing focus node {key}");
+        }
+
+        request_activation(
+            &ctx,
+            FocusId::item(Scope::Modal, "restore:delete_all"),
+        );
+        draw_modals(&ctx, &mut app, &mut rt, &theme);
+        assert!(app.modals.is_open(ModalKind::Confirm));
+    }
+
+    #[test]
+    fn settings_modal_registers_help_links_and_store_button() {
+        let ctx = enabled_ctx();
+        let mut app = AppState::default();
+        app.modals.settings.help_open[1] = true;
+        app.modals.open(ModalKind::Settings);
+        let mut rt = rw_bridge::NullRuntime::default();
+        let theme = Theme::default();
+        draw_modals(&ctx, &mut app, &mut rt, &theme);
+
+        let ids = focus_ids(&ctx);
+        for key in [
+            "settings:1",
+            "settings:help:1",
+            "settings:learn:1",
+            "settings:stage_help",
+            "settings:store_project_options",
+        ] {
+            let id = FocusId::item(Scope::Modal, key);
+            assert!(ids.contains(&id), "missing focus node {key}");
+        }
+    }
+
+    #[test]
+    fn alerts_register_their_close_button() {
+        let ctx = enabled_ctx();
+        let mut app = AppState::default();
+        app.modals
+            .alert(rw_core::Alert::warn("Could not save the project."));
+        let mut rt = rw_bridge::NullRuntime::default();
+        let theme = Theme::default();
+        draw_modals(&ctx, &mut app, &mut rt, &theme);
+        let ids = focus_ids(&ctx);
+        assert!(ids.contains(&FocusId::item(Scope::Modal, "alert:0:close")));
+    }
+
+    #[test]
+    fn library_registers_tags_items_open_links_and_sound_controls() {
+        let ctx = enabled_ctx();
+        let mut app = AppState::default();
+        app.modals.open_library(rw_core::LibraryKind::Sound);
+        let mut rt = rw_bridge::NullRuntime::default();
+        let theme = Theme::default();
+        draw_modals(&ctx, &mut app, &mut rt, &theme);
+
+        let keys: Vec<String> = focus_ids(&ctx)
+            .into_iter()
+            .filter_map(|id| match id {
+                FocusId::Item { key, .. } => Some(key),
+                FocusId::Scope(_) => None,
+            })
+            .collect();
+        assert!(keys.iter().any(|key| key == "library:search"));
+        assert!(keys.iter().any(|key| key == "library:tag:all"));
+        assert!(keys.iter().any(|key| key.starts_with("library:item:")));
+        assert!(keys.iter().any(|key| key.starts_with("library:play:")));
+        assert!(keys.iter().any(|key| key.starts_with("library:favorite:")));
+
+        // `s` jumps to the search field, `f` queues a favorite toggle for the focused card.
+        let mut vim = rw_vim::take_state(&ctx);
+        let s = VimKey::from_key(egui::Key::S, egui::Modifiers::NONE, false);
+        assert!(library::handle_key(&ctx, &mut vim, &s));
+        assert_eq!(
+            vim.focus.active_id(),
+            Some(&FocusId::item(Scope::Modal, "library:search"))
+        );
+        rw_vim::set_state(&ctx, vim);
+    }
+
+    #[test]
+    fn modal_default_focus_skips_alert_buttons() {
+        let ctx = enabled_ctx();
+        let mut app = AppState::default();
+        app.modals
+            .alert(rw_core::Alert::warn("Could not save the project."));
+        app.modals.open(ModalKind::Settings);
+        let mut rt = rw_bridge::NullRuntime::default();
+        let theme = Theme::default();
+        draw_modals(&ctx, &mut app, &mut rt, &theme);
+
+        let state = rw_vim::take_state(&ctx);
+        let active = state.focus.active().expect("settings modal takes focus");
+        let key = match &active.id {
+            FocusId::Item { key, .. } => key.clone(),
+            FocusId::Scope(_) => String::new(),
+        };
+        assert!(
+            !key.starts_with("alert:"),
+            "default focus must not land on an alert button, got {key}"
+        );
+        rw_vim::set_state(&ctx, state);
+    }
+
+    #[test]
+    fn vim_off_registers_no_focus_nodes() {
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let mut app = AppState::default();
+        app.modals.restore_points.points = vec![rw_core::RestorePoint {
+            id: 7,
+            label: "Project".into(),
+            size_bytes: 10,
+            created: 0,
+            asset_count: 1,
+        }];
+        app.modals.open(ModalKind::RestorePoints);
+        let mut rt = rw_bridge::NullRuntime::default();
+        let theme = Theme::default();
+        draw_modals(&ctx, &mut app, &mut rt, &theme);
+        assert!(focus_ids(&ctx).is_empty());
+        assert!(rw_vim::focus_snapshot(&ctx).nodes().is_empty());
+    }
+
+    #[test]
+    fn colon_and_help_open_the_overlays_from_a_gui_scope() {
+        let ctx = enabled_ctx();
+        let sprite = FocusId::item(Scope::SpriteList, "sprite:1");
+        register(
+            &ctx,
+            FocusNode::new(
+                sprite.clone(),
+                Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(64.0, 64.0)),
+                FocusKind::ListItem,
+                "Sprite1",
+                0,
+            ),
+        );
+        focus_id(&ctx, sprite);
+        let mut app = AppState::default();
+        let mut rt = rw_bridge::NullRuntime::default();
+
+        let mut vim = rw_vim::take_state(&ctx);
+        vim.keys = vec![VimKey::from_key(
+            egui::Key::Colon,
+            egui::Modifiers::NONE,
+            false,
+        )];
+        assert!(vim_input(
+            &ctx,
+            &mut vim,
+            &mut app,
+            &mut rt,
+            &Theme::default()
+        ));
+        rw_vim::set_state(&ctx, vim);
+        let vim = rw_vim::take_state(&ctx);
+        assert_eq!(vim.mode, Mode::Command);
+        assert!(vim.command.is_some());
+        rw_vim::set_state(&ctx, vim);
+
+        let mut vim = rw_vim::take_state(&ctx);
+        vim.mode = Mode::Normal;
+        vim.command = None;
+        vim.keys = vec![VimKey::from_key(
+            egui::Key::Questionmark,
+            egui::Modifiers::SHIFT,
+            false,
+        )];
+        assert!(vim_input(
+            &ctx,
+            &mut vim,
+            &mut app,
+            &mut rt,
+            &Theme::default()
+        ));
+        rw_vim::set_state(&ctx, vim);
+        let vim = rw_vim::take_state(&ctx);
+        assert_eq!(vim.mode, Mode::Help);
+        assert!(vim.help);
+        rw_vim::set_state(&ctx, vim);
+    }
+
+    #[test]
+    fn escape_requests_backpack_rename_cancel() {
+        let ctx = enabled_ctx();
+        crate::backpack::set_rename_open(&ctx, true);
+        let mut vim = rw_vim::take_state(&ctx);
+        vim.keys = vec![VimKey::from_key(
+            egui::Key::Escape,
+            egui::Modifiers::NONE,
+            false,
+        )];
+        let mut app = AppState::default();
+        let mut rt = rw_bridge::NullRuntime::default();
+        assert!(vim_input(
+            &ctx,
+            &mut vim,
+            &mut app,
+            &mut rt,
+            &Theme::default()
+        ));
+        rw_vim::set_state(&ctx, vim);
+        assert!(crate::backpack::rename_cancel_requested(&ctx));
     }
 }

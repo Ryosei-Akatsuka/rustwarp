@@ -78,6 +78,24 @@ pub fn is_popover_open(ctx: &egui::Context) -> bool {
     })
 }
 
+fn popover_close_request_id() -> egui::Id {
+    egui::Id::unique("rw_direction_popover_vim_close")
+}
+
+/// Ask the popover to close on its next draw (`Esc` while the dial has focus).
+pub(crate) fn request_popover_close(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(popover_close_request_id(), true));
+    ctx.request_repaint();
+}
+
+fn take_popover_close(ctx: &egui::Context) -> bool {
+    ctx.data_mut(|d| {
+        let requested = d.get_temp::<bool>(popover_close_request_id()).unwrap_or(false);
+        d.remove::<bool>(popover_close_request_id());
+        requested
+    })
+}
+
 fn row_heights(ctx: &egui::Context, info_size: SpriteInfoSize) -> (f32, f32) {
     let label_above = is_wide_locale() && info_size != SpriteInfoSize::Small;
     match info_size {
@@ -1161,8 +1179,38 @@ fn popover(
                         mk("left-right", target.rotation_style == LEFT_RIGHT),
                         mk("dont-rotate", target.rotation_style == DONT_ROTATE),
                     ];
-                    if let Some(clicked) =
-                        toggle_buttons(ui, buttons_rect, &buttons, 20.0, disabled, theme)
+                    let mut vim_style: Option<usize> = None;
+                    for (i, button) in buttons.iter().enumerate() {
+                        let rect = Rect::from_min_size(
+                            Pos2::new(
+                                buttons_rect.left() + i as f32 * TOGGLE_SIZE,
+                                buttons_rect.top(),
+                            ),
+                            Vec2::splat(TOGGLE_SIZE),
+                        );
+                        let focus = crate::vim::id(
+                            rw_vim::Scope::SpriteInfo,
+                            format!("rotation:{i}"),
+                        );
+                        if crate::vim::registering(ui.ctx()) {
+                            let node = rw_vim::FocusNode::new(
+                                focus.clone(),
+                                rect,
+                                rw_vim::FocusKind::Toggle,
+                                button.title.clone(),
+                                5 + i,
+                            );
+                            crate::vim::register(
+                                ui.ctx(),
+                                if disabled { node.disabled() } else { node },
+                            );
+                        }
+                        if crate::vim::activate(ui.ctx(), &focus) {
+                            vim_style = Some(i);
+                        }
+                    }
+                    if let Some(clicked) = toggle_buttons(ui, buttons_rect, &buttons, 20.0, disabled, theme)
+                        .or(vim_style)
                     {
                         let style = [ALL_AROUND, LEFT_RIGHT, DONT_ROTATE][clicked];
                         rt.send(raw(
@@ -1183,6 +1231,28 @@ fn popover(
     if ctx.input(|i| i.key_pressed(egui::Key::Escape) || i.key_pressed(egui::Key::Enter)) {
         close = true;
     }
+    if take_popover_close(&ctx) {
+        close = true;
+    }
+    // Escape pops the sprite-info scope in the app router before the GUI adapter runs; the dial
+    // (or the direction field that opened the popover) keeps the ring, so a scope mismatch while
+    // it owns the focus means "close the popover".
+    if crate::vim::registering(&ctx)
+        && crate::vim::focused_node(&ctx).is_some_and(|node| match &node.id {
+            rw_vim::FocusId::Item {
+                scope: rw_vim::Scope::SpriteInfo,
+                key,
+            } => {
+                key == "direction"
+                    || key == "direction_dial"
+                    || key.starts_with("rotation:")
+            }
+            _ => false,
+        })
+        && rw_vim::scope(&ctx) != rw_vim::Scope::SpriteInfo
+    {
+        close = true;
+    }
     if close {
         state.open = false;
         state.drag_offset = None;
@@ -1199,6 +1269,26 @@ fn draw_dial(
     state: &mut PopoverState,
     rt: &mut dyn Runtime,
 ) {
+    let dial_focus = crate::vim::id(rw_vim::Scope::SpriteInfo, "direction_dial");
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                dial_focus.clone(),
+                rect,
+                rw_vim::FocusKind::Range,
+                rw_i18n::t("gui.SpriteInfo.direction", "Direction"),
+                4,
+            ),
+        );
+    }
+    if let Some(delta) = crate::vim::take_adjust(ui.ctx(), &dial_focus) {
+        let value = ((direction + delta + 180.0).rem_euclid(360.0)) - 180.0;
+        state.live_direction = Some(value);
+        rt.send(raw("postSpriteInfo", format!("{{\"direction\":{value}}}")));
+        ui.ctx().request_repaint();
+    }
+    let direction = state.live_direction.unwrap_or(direction);
     let painter = ui.painter();
     let center = rect.center();
     let radius = rect.width() / 2.0;

@@ -165,6 +165,46 @@ struct LaidOutButton {
     layout: text::TextLayout,
 }
 
+fn alert_close_request_id() -> egui::Id {
+    egui::Id::unique("rw-alert-vim-close")
+}
+
+/// Dismiss the alert under the Vim focus ring (`Esc`). The request is applied by the next draw so
+/// alert indices stay valid for the whole frame. Takes the state explicitly because `vim_input`
+/// already owns it (egui storage is empty during dispatch).
+pub(crate) fn close_focused(ctx: &egui::Context, vim: &rw_vim::VimState) -> bool {
+    let Some(node) = vim.focus.active() else {
+        return false;
+    };
+    if node.id.scope() != rw_vim::Scope::Modal {
+        return false;
+    }
+    let rw_vim::FocusId::Item { key, .. } = &node.id else {
+        return false;
+    };
+    let Some(rest) = key.strip_prefix("alert:") else {
+        return false;
+    };
+    let Some(index) = rest
+        .split(':')
+        .next()
+        .and_then(|value| value.parse::<usize>().ok())
+    else {
+        return false;
+    };
+    ctx.data_mut(|data| data.insert_temp(alert_close_request_id(), index));
+    ctx.request_repaint();
+    true
+}
+
+fn take_close_request(ctx: &egui::Context) -> Option<usize> {
+    ctx.data_mut(|data| {
+        let index = data.get_temp::<usize>(alert_close_request_id());
+        data.remove::<usize>(alert_close_request_id());
+        index
+    })
+}
+
 fn icon_slot_width(alert: &Alert) -> f32 {
     match alert.icon {
         Some(AlertIcon::Spinner) => 42.0,
@@ -362,7 +402,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             args_json: serde_json::json!([url]).to_string(),
         });
     }
-    if let Some((index, kind)) = triggered_button {
+    if let Some(triggered) = triggered_button {
+        let (index, kind) = triggered;
         match kind {
             AlertButtonKind::SaveNow => {
                 state.modals.show_standard_alert("saving");
@@ -383,6 +424,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 }
             }
         }
+    }
+    if close_index.is_none() {
+        close_index = take_close_request(ctx);
     }
     if let Some(index) = close_index
         && index < state.modals.alerts.len()
@@ -557,7 +601,20 @@ fn alert_card(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
-        if link_resp.clicked() {
+        let link_focus = crate::vim::id(rw_vim::Scope::Modal, format!("alert:{index}:link"));
+        if crate::vim::registering(ui.ctx()) {
+            crate::vim::register(
+                ui.ctx(),
+                rw_vim::FocusNode::new(
+                    link_focus.clone(),
+                    link_rect,
+                    rw_vim::FocusKind::Button,
+                    label.to_owned(),
+                    3,
+                ),
+            );
+        }
+        if link_resp.clicked() || crate::vim::activate(ui.ctx(), &link_focus) {
             *open_url = Some(url.to_owned());
         }
         galley.size.x
@@ -605,6 +662,22 @@ fn alert_card(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
+        let action_focus = crate::vim::id(
+            rw_vim::Scope::Modal,
+            format!("alert:{index}:action:{btn_idx}"),
+        );
+        if crate::vim::registering(ui.ctx()) {
+            crate::vim::register(
+                ui.ctx(),
+                rw_vim::FocusNode::new(
+                    action_focus.clone(),
+                    btn_rect,
+                    rw_vim::FocusKind::Button,
+                    spec.label.clone(),
+                    btn_idx + 1,
+                ),
+            );
+        }
         ui.painter().rect_filled(
             btn_rect,
             CornerRadius::same(ACTION_BUTTON_RADIUS),
@@ -622,7 +695,7 @@ fn alert_card(
             );
             line_y += line.height;
         }
-        if resp.clicked() {
+        if resp.clicked() || crate::vim::activate(ui.ctx(), &action_focus) {
             *triggered_button = Some((index, spec.kind.clone()));
         }
     }
@@ -645,6 +718,19 @@ fn alert_card(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
+        let close_focus = crate::vim::id(rw_vim::Scope::Modal, format!("alert:{index}:close"));
+        if crate::vim::registering(ui.ctx()) {
+            crate::vim::register(
+                ui.ctx(),
+                rw_vim::FocusNode::new(
+                    close_focus.clone(),
+                    button,
+                    rw_vim::FocusKind::Button,
+                    "Close",
+                    0,
+                ),
+            );
+        }
         let color = match alert.level {
             AlertLevel::Warn => close_orange_bg(),
             AlertLevel::Success => pal.extensions_transparent,
@@ -673,7 +759,7 @@ fn alert_card(
         egui::Image::new(close_icon)
             .rotate(std::f32::consts::FRAC_PI_4, vec2(0.5, 0.5))
             .paint_at(ui, icon_rect);
-        if resp.clicked() {
+        if resp.clicked() || crate::vim::activate(ui.ctx(), &close_focus) {
             *close_index = Some(index);
         }
     }

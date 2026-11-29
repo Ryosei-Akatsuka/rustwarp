@@ -60,12 +60,30 @@ fn is_definitely_executable(name: &str) -> bool {
     DEFINITELY_EXECUTABLE.contains(&lower.as_str())
 }
 
+/// Deny the pending security prompt (Vim `Esc`), matching the modal's Deny button. Ignored until
+/// the same `BUTTON_DELAY` the mouse path enforces has elapsed.
+pub(crate) fn deny(state: &mut AppState, rt: &mut dyn Runtime, now: f64) {
+    let Some(prompt) = state.modals.security_manager.as_ref() else {
+        return;
+    };
+    let prompt_id = prompt.id;
+    if let Some(opened_at) = prompt.opened_at
+        && (now - opened_at).max(0.0) < BUTTON_DELAY_SECS
+    {
+        return;
+    }
+    rt.send(Command::Raw {
+        method: "tw.securityManagerResponse".into(),
+        args_json: format!("[{prompt_id},false,false]"),
+    });
+    state.modals.close_security_manager(prompt_id);
+}
+
 pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme: &Theme) {
     let Some(prompt_id) = state.modals.security_manager.as_ref().map(|s| s.id) else {
         state.modals.close();
         return;
     };
-
     let now = ctx.input(|i| i.time);
     let enabled = {
         let sm = state.modals.security_manager.as_mut().expect("security_manager");
@@ -130,8 +148,25 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             let hit_resp = ui
                                 .interact(hit, ui.scope_id().with("sm-unsandboxed-row"), Sense::click())
                                 .on_hover_cursor(CursorIcon::PointingHand);
+                            let unsandboxed_focus =
+                                crate::vim::id(rw_vim::Scope::Modal, "security:unsandboxed");
+                            if crate::vim::registering(ui.ctx()) {
+                                crate::vim::register(
+                                    ui.ctx(),
+                                    rw_vim::FocusNode::new(
+                                        unsandboxed_focus.clone(),
+                                        hit,
+                                        rw_vim::FocusKind::Toggle,
+                                        label.clone(),
+                                        0,
+                                    ),
+                                );
+                            }
                             let chk = frame::checkbox(ui, check, sm.unsandboxed, &pal, "sm-unsandboxed");
-                            if hit_resp.clicked() || chk {
+                            if hit_resp.clicked()
+                                || chk
+                                || crate::vim::activate(ui.ctx(), &unsandboxed_focus)
+                            {
                                 sm.unsandboxed = !sm.unsandboxed;
                             }
                             text::paint_aligned(
@@ -356,6 +391,17 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let deny_resp = ui
                     .interact(deny_rect, ui.scope_id().with("sm-deny"), sense)
                     .on_hover_cursor(if enabled { CursorIcon::PointingHand } else { CursorIcon::Default });
+                let deny_focus = crate::vim::id(rw_vim::Scope::Modal, "security:deny");
+                if crate::vim::registering(ui.ctx()) {
+                    let node = rw_vim::FocusNode::new(
+                        deny_focus.clone(),
+                        deny_rect,
+                        rw_vim::FocusKind::Button,
+                        deny_label.clone(),
+                        2,
+                    );
+                    crate::vim::register(ui.ctx(), if enabled { node } else { node.disabled() });
+                }
                 ui.painter().rect(
                     deny_rect,
                     CornerRadius::same(BTN_RADIUS),
@@ -375,6 +421,17 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let allow_resp = ui
                     .interact(allow_rect, ui.scope_id().with("sm-allow"), sense)
                     .on_hover_cursor(if enabled { CursorIcon::PointingHand } else { CursorIcon::Default });
+                let allow_focus = crate::vim::id(rw_vim::Scope::Modal, "security:allow");
+                if crate::vim::registering(ui.ctx()) {
+                    let node = rw_vim::FocusNode::new(
+                        allow_focus.clone(),
+                        allow_rect,
+                        rw_vim::FocusKind::Button,
+                        allow_label.clone(),
+                        1,
+                    );
+                    crate::vim::register(ui.ctx(), if enabled { node } else { node.disabled() });
+                }
                 ui.painter().rect(
                     allow_rect,
                     CornerRadius::same(BTN_RADIUS),
@@ -392,9 +449,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 );
 
                 if enabled {
-                    if deny_resp.clicked() {
+                    if deny_resp.clicked() || crate::vim::activate(ui.ctx(), &deny_focus) {
                         decision = Some((false, false));
-                    } else if allow_resp.clicked() {
+                    } else if allow_resp.clicked() || crate::vim::activate(ui.ctx(), &allow_focus) {
                         decision = Some((true, sm.unsandboxed));
                     }
                 }

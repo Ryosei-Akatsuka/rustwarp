@@ -293,6 +293,19 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
                 let resp = ui
                     .interact(button, ui.scope_id().with("view-restore-points"), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
+                let restore_focus = crate::vim::id(rw_vim::Scope::Modal, "invalid:restore");
+                if crate::vim::registering(ui.ctx()) {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            restore_focus.clone(),
+                            button,
+                            rw_vim::FocusKind::Button,
+                            btn_label.clone(),
+                            0,
+                        ),
+                    );
+                }
                 ui.painter().rect(
                     button,
                     CornerRadius::same(4),
@@ -307,7 +320,7 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
                     btn_style,
                     Color32::WHITE,
                 );
-                if resp.clicked() {
+                if resp.clicked() || crate::vim::activate(ui.ctx(), &restore_focus) {
                     restore = true;
                 }
                 ui.allocate_rect(
@@ -336,6 +349,18 @@ fn invalid_project(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runti
 // ---------------------------------------------------------------------------
 
 const RESTORE_INTERVAL_POPUP_ID: &str = "rw_restore_point_interval_open";
+
+/// Close the interval dropdown if it is open. `Esc` closes the dropdown before the modal, matching
+/// `ModalSpec::close_on_escape(!was_dropdown_open)`.
+pub(crate) fn close_interval_popup(ctx: &egui::Context) -> bool {
+    let id = egui::Id::unique(RESTORE_INTERVAL_POPUP_ID);
+    let open = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+    if open {
+        ctx.data_mut(|d| d.insert_temp(id, false));
+        ctx.request_repaint();
+    }
+    open
+}
 
 fn forget_all_restore_thumbs(ctx: &egui::Context, state: &mut AppState) {
     for uri in state.modals.restore_points.loaded_thumb_uris.drain(..) {
@@ -555,6 +580,35 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                 Sense::click(),
                             )
                             .on_hover_cursor(CursorIcon::PointingHand);
+                        let interval_focus =
+                            crate::vim::id(rw_vim::Scope::Modal, "restore:interval");
+                        if crate::vim::registering(ui.ctx()) {
+                            crate::vim::register(
+                                ui.ctx(),
+                                rw_vim::FocusNode::new(
+                                    interval_focus.clone(),
+                                    select_rect,
+                                    rw_vim::FocusKind::Range,
+                                    selected_label.clone(),
+                                    1,
+                                ),
+                            );
+                        }
+                        if crate::vim::activate(ui.ctx(), &interval_focus) {
+                            dropdown_open = !dropdown_open;
+                        }
+                        if let Some(delta) = crate::vim::take_adjust(ui.ctx(), &interval_focus) {
+                            let options = [1_u32, 5, 10, 15, 30, 0];
+                            let current = options
+                                .iter()
+                                .position(|minutes| *minutes == new_interval)
+                                .unwrap_or(0);
+                            let next = (current as isize + delta.signum() as isize)
+                                .rem_euclid(options.len() as isize)
+                                as usize;
+                            new_interval = options[next];
+                            ctx.request_repaint();
+                        }
                         ui.painter().rect(
                             select_rect,
                             CornerRadius::same(4),
@@ -741,6 +795,29 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                         Sense::click(),
                                     )
                                     .on_hover_cursor(CursorIcon::PointingHand);
+                                let row_focus = crate::vim::id(
+                                    rw_vim::Scope::Modal,
+                                    format!("restore:row:{}", point.id),
+                                );
+                                if crate::vim::registering(ui.ctx()) {
+                                    crate::vim::register(
+                                        ui.ctx(),
+                                        rw_vim::FocusNode::new(
+                                            row_focus.clone(),
+                                            row,
+                                            rw_vim::FocusKind::ListItem,
+                                            point.label.clone(),
+                                            index,
+                                        ),
+                                    );
+                                    if crate::vim::is_focused(ui.ctx(), &row_focus) {
+                                        let clip = ui.clip_rect();
+                                        if !clip.intersects(row) {
+                                            ui.scroll_to_rect(row, Some(egui::Align::Center));
+                                        }
+                                    }
+                                }
+                                let row_activated = crate::vim::activate(ui.ctx(), &row_focus);
 
                                 let exp_resp = restore_icon_button(
                                     ui,
@@ -758,6 +835,10 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                     is_exporting,
                                     &pal,
                                 );
+                                let export_focus = crate::vim::id(
+                                    rw_vim::Scope::Modal,
+                                    format!("restore:export:{}", point.id),
+                                );
                                 let del_resp = restore_icon_button(
                                     ui,
                                     delete_rect,
@@ -774,12 +855,57 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                     is_exporting,
                                     &pal,
                                 );
+                                let delete_focus = crate::vim::id(
+                                    rw_vim::Scope::Modal,
+                                    format!("restore:delete:{}", point.id),
+                                );
+                                if crate::vim::registering(ui.ctx()) {
+                                    let export_node = rw_vim::FocusNode::new(
+                                        export_focus.clone(),
+                                        export_rect,
+                                        rw_vim::FocusKind::Button,
+                                        rw_i18n::t("tw.restorePoints.export", "Export"),
+                                        index * 4 + 1,
+                                    );
+                                    crate::vim::register(
+                                        ui.ctx(),
+                                        if is_exporting {
+                                            export_node.disabled()
+                                        } else {
+                                            export_node
+                                        },
+                                    );
+                                    let delete_node = rw_vim::FocusNode::new(
+                                        delete_focus.clone(),
+                                        delete_rect,
+                                        rw_vim::FocusKind::Button,
+                                        rw_i18n::t("tw.restorePoints.delete", "Delete"),
+                                        index * 4 + 2,
+                                    );
+                                    crate::vim::register(
+                                        ui.ctx(),
+                                        if is_exporting {
+                                            delete_node.disabled()
+                                        } else {
+                                            delete_node
+                                        },
+                                    );
+                                }
+                                let export_activated =
+                                    crate::vim::activate(ui.ctx(), &export_focus);
+                                let delete_activated =
+                                    crate::vim::activate(ui.ctx(), &delete_focus);
 
-                                if exp_resp.clicked() && !is_exporting {
+                                if (exp_resp.clicked() || export_activated) && !is_exporting {
                                     export_id = Some(point.id);
-                                } else if del_resp.clicked() && !is_exporting {
+                                } else if (del_resp.clicked() || delete_activated)
+                                    && !is_exporting
+                                {
                                     delete_target = Some((point.id, point.label.clone()));
-                                } else if row_resp.clicked()
+                                } else if (row_resp.clicked()
+                                    || (row_activated
+                                        && !exp_resp.hovered()
+                                        && !del_resp.hovered()))
                                     && !exp_resp.hovered()
                                     && !del_resp.hovered()
                                 {
@@ -957,6 +1083,22 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                     Sense::click(),
                                 )
                                 .on_hover_cursor(CursorIcon::PointingHand);
+                            let delete_all_focus = crate::vim::id(
+                                rw_vim::Scope::Modal,
+                                "restore:delete_all",
+                            );
+                            if crate::vim::registering(ui.ctx()) {
+                                crate::vim::register(
+                                    ui.ctx(),
+                                    rw_vim::FocusNode::new(
+                                        delete_all_focus.clone(),
+                                        delete_all_rect,
+                                        rw_vim::FocusKind::Button,
+                                        delete_all_label.clone(),
+                                        10_000,
+                                    ),
+                                );
+                            }
                             ui.painter().rect(
                                 delete_all_rect,
                                 CornerRadius::same(4),
@@ -972,7 +1114,7 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                                 del_btn_style,
                                 Color32::WHITE,
                             );
-                            if resp.clicked() {
+                            if resp.clicked() || crate::vim::activate(ui.ctx(), &delete_all_focus) {
                                 delete_all = true;
                             }
                             y += extra_h;
@@ -1033,6 +1175,22 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                             Sense::click(),
                         )
                         .on_hover_cursor(CursorIcon::PointingHand);
+                    let option_focus = crate::vim::id(
+                        rw_vim::Scope::Modal,
+                        format!("restore:interval:{minutes}"),
+                    );
+                    if crate::vim::registering(ui.ctx()) {
+                        crate::vim::register(
+                            ui.ctx(),
+                            rw_vim::FocusNode::new(
+                                option_focus.clone(),
+                                item_rect,
+                                rw_vim::FocusKind::MenuItem,
+                                restore_interval_label(*minutes),
+                                idx,
+                            ),
+                        );
+                    }
                     let selected = *minutes == new_interval;
                     if resp.hovered() || selected {
                         ui.painter().rect_filled(
@@ -1069,7 +1227,7 @@ fn restore_points(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                         TextStyle::gui(13.5),
                         color,
                     );
-                    if resp.clicked() {
+                    if resp.clicked() || crate::vim::activate(ui.ctx(), &option_focus) {
                         new_interval = *minutes;
                         dropdown_open = false;
                         clicked_inside = true;
@@ -1575,6 +1733,25 @@ fn about(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme:
                                 let resp = ui
                                     .interact(rect, ui.scope_id().with(("about-link", url)), Sense::click())
                                     .on_hover_cursor(CursorIcon::PointingHand);
+                                let link_focus =
+                                    crate::vim::id(rw_vim::Scope::Modal, format!("about:{url}"));
+                                if crate::vim::registering(ui.ctx()) {
+                                    crate::vim::register(
+                                        ui.ctx(),
+                                        rw_vim::FocusNode::new(
+                                            link_focus.clone(),
+                                            rect,
+                                            rw_vim::FocusKind::Button,
+                                            (*label).to_owned(),
+                                            1,
+                                        ),
+                                    );
+                                    if crate::vim::is_focused(ui.ctx(), &link_focus)
+                                        && !ui.clip_rect().intersects(rect)
+                                    {
+                                        ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                                    }
+                                }
                                 paint_text_line(
                                     ui,
                                     rect,
@@ -1592,7 +1769,7 @@ fn about(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, theme:
                                         Stroke::new(1.0, pal.link_color),
                                     );
                                 }
-                                if resp.clicked() {
+                                if resp.clicked() || crate::vim::activate(ui.ctx(), &link_focus) {
                                     open = Some(url);
                                 }
                                 y += ABOUT_LINK_LINE_HEIGHT;

@@ -599,6 +599,20 @@ fn boolean_setting(
         pal.text_primary,
     );
     egui::Image::new(help_icon_source(theme)).paint_at(ui, help_rect);
+    let hide_help = crate::vim::id(rw_vim::Scope::Modal, format!("settings:help:{index}"));
+    let fps_vim = crate::vim::id(rw_vim::Scope::Modal, format!("settings:fps:{index}"));
+    let learn_vim = crate::vim::id(rw_vim::Scope::Modal, format!("settings:learn:{index}"));
+    if crate::vim::registering(ui.ctx()) {
+        let focused_here = [&setting_id, &hide_help]
+            .into_iter()
+            .any(|id| crate::vim::is_focused(ui.ctx(), id));
+        if focused_here && !ui.clip_rect().intersects(row) {
+            ui.scroll_to_rect(row, Some(egui::Align::Center));
+        }
+    }
+    if crate::vim::activate(ui.ctx(), &hide_help) {
+        settings.help_open[index] = !settings.help_open[index];
+    }
     let help_resp = ui
         .interact(
             help_rect,
@@ -607,6 +621,18 @@ fn boolean_setting(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(rw_i18n::t("tw.settingsModal.help", "Click for help"));
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                hide_help.clone(),
+                help_rect,
+                rw_vim::FocusKind::Button,
+                format!("{} — {}", text.label, rw_i18n::t("tw.settingsModal.help", "Help")),
+                index * 4 + 3,
+            ),
+        );
+    }
     if help_resp.clicked() {
         settings.help_open[index] = !settings.help_open[index];
     }
@@ -637,6 +663,18 @@ fn boolean_setting(
                     Sense::click(),
                 )
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if crate::vim::registering(ui.ctx()) {
+                crate::vim::register(
+                    ui.ctx(),
+                    rw_vim::FocusNode::new(
+                        fps_vim.clone(),
+                        link_rect,
+                        rw_vim::FocusKind::Button,
+                        fps_link_label.clone().unwrap_or_default(),
+                        index * 4 + 1,
+                    ),
+                );
+            }
             fg.paint(ui.painter(), pos2(fx, y), pal.link_color);
             if resp.hovered() {
                 ui.painter().line_segment(
@@ -647,7 +685,7 @@ fn boolean_setting(
                     Stroke::new(1.0, pal.link_color),
                 );
             }
-            if resp.clicked() {
+            if resp.clicked() || crate::vim::activate(ui.ctx(), &fps_vim) {
                 wants_framerate_prompt = true;
             }
             y += fg.size.y + 4.0;
@@ -666,6 +704,18 @@ fn boolean_setting(
                 Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if crate::vim::registering(ui.ctx()) {
+            crate::vim::register(
+                ui.ctx(),
+                rw_vim::FocusNode::new(
+                    learn_vim.clone(),
+                    link_rect,
+                    rw_vim::FocusKind::Button,
+                    learn_label.clone(),
+                    index * 4 + 2,
+                ),
+            );
+        }
         text::paint_aligned(
             ui.painter(),
             if rtl { pos2(link_rect.right(), link_rect.top()) } else { link_rect.min },
@@ -683,7 +733,7 @@ fn boolean_setting(
                 Stroke::new(1.0, pal.link_color),
             );
         }
-        if resp.clicked() {
+        if resp.clicked() || crate::vim::activate(ui.ctx(), &learn_vim) {
             open_url(rt, &format!("https://docs.turbowarp.org/{}", text.slug));
         }
     }
@@ -861,6 +911,21 @@ fn custom_stage_size(
         }
         send_stage_size(settings, rt);
     }
+    let stage_help = crate::vim::id(rw_vim::Scope::Modal, "settings:stage_help");
+    let stage_learn = crate::vim::id(rw_vim::Scope::Modal, "settings:stage_learn");
+    if crate::vim::registering(ui.ctx()) {
+        let width_focus = crate::vim::id(rw_vim::Scope::Modal, "settings:stage-width-input");
+        let height_focus = crate::vim::id(rw_vim::Scope::Modal, "settings:stage-height-input");
+        let focused_here = [&stage_help, &stage_learn, &width_focus, &height_focus]
+            .into_iter()
+            .any(|id| crate::vim::is_focused(ui.ctx(), id));
+        if focused_here && !ui.clip_rect().intersects(row) {
+            ui.scroll_to_rect(row, Some(egui::Align::Center));
+        }
+    }
+    if crate::vim::activate(ui.ctx(), &stage_help) {
+        settings.help_open[7] = !settings.help_open[7];
+    }
     let help_rect = Rect::from_center_size(pos2(x + 10.0, controls_cy), vec2(20.0, 20.0));
     egui::Image::new(help_icon_source(theme)).paint_at(ui, help_rect);
     let help_resp = ui
@@ -871,6 +936,18 @@ fn custom_stage_size(
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(rw_i18n::t("tw.settingsModal.help", "Click for help"));
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                stage_help.clone(),
+                help_rect,
+                rw_vim::FocusKind::Button,
+                format!("{} — {}", text.label, rw_i18n::t("tw.settingsModal.help", "Help")),
+                30,
+            ),
+        );
+    }
     if help_resp.clicked() {
         settings.help_open[7] = !settings.help_open[7];
     }
@@ -902,6 +979,18 @@ fn custom_stage_size(
                 Sense::click(),
             )
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if crate::vim::registering(ui.ctx()) {
+            crate::vim::register(
+                ui.ctx(),
+                rw_vim::FocusNode::new(
+                    stage_learn.clone(),
+                    link_rect,
+                    rw_vim::FocusKind::Button,
+                    learn_label.clone(),
+                    31,
+                ),
+            );
+        }
         text::paint_aligned(
             ui.painter(),
             if rtl { pos2(link_rect.right(), link_rect.top()) } else { link_rect.min },
@@ -919,7 +1008,7 @@ fn custom_stage_size(
                 Stroke::new(1.0, pal.link_color),
             );
         }
-        if resp.clicked() {
+        if resp.clicked() || crate::vim::activate(ui.ctx(), &stage_learn) {
             open_url(rt, &format!("https://docs.turbowarp.org/{}", text.slug));
         }
         bottom = ly + learn_size.y.max(20.0) + 4.0;
@@ -1029,6 +1118,22 @@ fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Ru
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let store_focus = crate::vim::id(rw_vim::Scope::Modal, "settings:store_project_options");
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                store_focus.clone(),
+                button,
+                rw_vim::FocusKind::Button,
+                label.clone(),
+                40,
+            ),
+        );
+        if crate::vim::is_focused(ui.ctx(), &store_focus) && !ui.clip_rect().intersects(row) {
+            ui.scroll_to_rect(row, Some(egui::Align::Center));
+        }
+    }
     ui.painter()
         .rect_filled(button, CornerRadius::same(SETTING_RADIUS), pal.looks_secondary);
     text::paint_aligned(
@@ -1039,7 +1144,7 @@ fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Ru
         btn_style,
         Color32::WHITE,
     );
-    if resp.clicked() {
+    if resp.clicked() || crate::vim::activate(ui.ctx(), &store_focus) {
         raw(rt, "storeProjectOptions", serde_json::json!([]));
     }
     let help_x = if rtl {

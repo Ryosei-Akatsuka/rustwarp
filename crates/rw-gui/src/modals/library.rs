@@ -115,6 +115,7 @@ pub fn show(
         LibraryKind::Sound => "library:sound",
         LibraryKind::Extension => "library:extension",
     });
+    mark_open(ctx);
     // 初回フレームで localStorage からお気に入りを読み込む（pixeltest 時は空のまま）。
     if state.modals.library.frames_waited == 0
         && !crate::is_pixel_state(ctx, "library-sprite")
@@ -250,6 +251,10 @@ pub fn show(
         return;
     }
 
+    if action.is_none() {
+        action = take_vim_request(ctx, state.modals.library.playing);
+    }
+
     match action {
         Some(Action::Select(index)) => {
             if let Some(item) = items.get(index) {
@@ -347,6 +352,73 @@ fn extension_cards(ctx: &egui::Context, status: Option<GalleryStatus>, version: 
         locale_revision, version, items: items.clone(),
     })));
     items
+}
+
+/// Actions queued by the Vim adapter (`crate::vim::library`) for the next draw.
+#[derive(Clone, Copy, Debug)]
+enum VimRequest {
+    Favorite(usize),
+    TogglePlay(usize),
+}
+
+const VIM_REQUEST_ID: &str = "rw-library-vim-request";
+
+#[derive(Clone, Copy, Debug)]
+struct PendingVimRequest {
+    action: VimRequest,
+    frame: u64,
+}
+
+/// Toggle the favorite star of `index` (Vim `f`).
+pub(crate) fn request_favorite(ctx: &egui::Context, index: usize) {
+    store_vim_request(ctx, VimRequest::Favorite(index));
+}
+
+/// Preview/stop the sound at `index` (Vim `p`).
+pub(crate) fn request_toggle_play(ctx: &egui::Context, index: usize) {
+    store_vim_request(ctx, VimRequest::TogglePlay(index));
+}
+
+fn store_vim_request(ctx: &egui::Context, action: VimRequest) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| {
+        data.insert_temp(
+            egui::Id::unique(VIM_REQUEST_ID),
+            PendingVimRequest { action, frame },
+        )
+    });
+    ctx.request_repaint();
+}
+
+fn take_vim_request(ctx: &egui::Context, playing: Option<usize>) -> Option<Action> {
+    let now = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| {
+        let pending = data.get_temp::<PendingVimRequest>(egui::Id::unique(VIM_REQUEST_ID))?;
+        data.remove::<PendingVimRequest>(egui::Id::unique(VIM_REQUEST_ID));
+        if now > pending.frame + 2 {
+            return None;
+        }
+        Some(match pending.action {
+            VimRequest::Favorite(index) => Action::Favorite(index),
+            VimRequest::TogglePlay(index) if playing == Some(index) => Action::Stop,
+            VimRequest::TogglePlay(index) => Action::Play(index),
+        })
+    })
+}
+
+const OPEN_FRAME_ID: &str = "rw-library-open-frame";
+
+fn mark_open(ctx: &egui::Context) {
+    let frame = ctx.cumulative_frame_nr();
+    ctx.data_mut(|data| data.insert_temp(egui::Id::unique(OPEN_FRAME_ID), frame));
+}
+
+/// Whether the library modal was drawn in the last two frames. The Vim adapter uses this to route
+/// library-only keys without owning `AppState`.
+pub(crate) fn is_open(ctx: &egui::Context) -> bool {
+    let now = ctx.cumulative_frame_nr();
+    ctx.data(|data| data.get_temp::<u64>(egui::Id::unique(OPEN_FRAME_ID)))
+        .is_some_and(|frame| now <= frame + 2)
 }
 
 /// `icon--filter.svg` の形（円 + 斜めの持ち手）を任意の色で描く。
@@ -794,7 +866,6 @@ fn filter_bar(
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn grid(
     ui: &mut Ui,
     body: Rect,
@@ -836,6 +907,27 @@ fn grid(
             let time = ui.input(|i| i.time);
             let mut any_hovered = false;
             let mut hovered_sound_now: Option<usize> = None;
+
+            // Keep the focused card in view when `j`/`k`/`Tab` moves past the viewport.
+            if crate::vim::registering(ui.ctx())
+                && let Some(node) = crate::vim::focused_node(ui.ctx())
+                && let rw_vim::FocusId::Item {
+                    scope: rw_vim::Scope::Modal,
+                    key,
+                } = &node.id
+                && let Ok(index) = key
+                    .strip_prefix("library:item:")
+                    .unwrap_or_default()
+                    .parse::<usize>()
+                && let Some(cell) = placed.cells.iter().find(|cell| {
+                    matches!(&cell.kind, CellKind::Item { data_index, .. } if *data_index == index)
+                })
+            {
+                let rect = cell.outer.translate(origin.to_vec2());
+                if !clip.intersects(rect) {
+                    ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                }
+            }
 
             // Cells are in row order. A regular card can be shorter than a featured
             // card in the same row, so use the row bound to find the first visible row.
@@ -1246,6 +1338,23 @@ fn ordinary_item(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
+        let play_focus = crate::vim::id(rw_vim::Scope::Modal, format!("library:play:{data_index}"));
+        if crate::vim::registering(ui.ctx()) {
+            crate::vim::register(
+                ui.ctx(),
+                rw_vim::FocusNode::new(
+                    play_focus.clone(),
+                    button,
+                    rw_vim::FocusKind::Button,
+                    if playing {
+                        rw_i18n::t("gui.soundLibrary.stop", "Stop")
+                    } else {
+                        rw_i18n::t("gui.soundLibrary.play", "Play")
+                    },
+                    data_index * 4 + 2,
+                ),
+            );
+        }
         ui.painter()
             .circle_filled(button.center(), 20.0, SOUND_PRIMARY);
         if playing
@@ -1281,7 +1390,10 @@ fn ordinary_item(
         } else if play_resp.hovered() && lib.last_hovered_sound == Some(data_index) {
             *hovered_sound_now = Some(data_index);
         }
-        if play_resp.clicked() {
+        if play_resp.clicked() || crate::vim::activate(ui.ctx(), &play_focus) {
+            if play_resp.clicked() {
+                crate::vim::sync_click(ui.ctx(), &play_focus);
+            }
             *action = Some(if playing {
                 Action::Stop
             } else {
@@ -1292,47 +1404,96 @@ fn ordinary_item(
     }
 
     let favorite = is_favorite(lib, item);
-    if favorite || hovered {
-        let star = if rtl {
-            Rect::from_min_size(
-                pos2(inner.right() - 8.0 - 32.0, inner.top() + 8.0),
-                vec2(32.0, 32.0),
-            )
-        } else {
-            Rect::from_min_size(
-                pos2(inner.left() + 8.0, inner.top() + 8.0),
-                vec2(32.0, 32.0),
-            )
-        };
-        let star_tooltip = if favorite {
-            rw_i18n::t("tw.unfavorite", "Unfavorite")
-        } else {
-            rw_i18n::t("tw.favorite", "Favorite")
-        };
-        let star_resp = ui
-            .interact(
-                star,
-                ui.scope_id().with(("favorite", favorite_copy, data_index)),
-                Sense::click(),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(star_tooltip);
-        let icon = if favorite {
-            rw_theme::gui_asset!("components/library-item/favorite-active.svg")
-        } else {
-            rw_theme::gui_asset!("components/library-item/favorite-inactive.svg")
-        };
-        frame::image_fit(ui, star, icon);
-        if star_resp.clicked() {
-            *action = Some(Action::Favorite(data_index));
-            return hovered;
-        }
+    if favorite_star(
+        ui,
+        inner,
+        data_index,
+        favorite_copy,
+        favorite,
+        favorite || hovered,
+        "library:favorite",
+        action,
+    ) {
+        return hovered;
     }
 
     if resp.clicked() {
         *action = Some(Action::Select(data_index));
     }
     hovered
+}
+
+/// The 32x32 favorite badge shared by ordinary and featured cards. Returns true when the star
+/// was clicked or activated, so the caller can stop before selecting the card.
+#[allow(clippy::too_many_arguments)]
+fn favorite_star(
+    ui: &mut Ui,
+    inner: Rect,
+    data_index: usize,
+    favorite_copy: bool,
+    favorite: bool,
+    visible: bool,
+    key_prefix: &str,
+    action: &mut Option<Action>,
+) -> bool {
+    let rtl = rw_i18n::is_rtl();
+    let star = if rtl {
+        Rect::from_min_size(
+            pos2(inner.right() - 8.0 - 32.0, inner.top() + 8.0),
+            vec2(32.0, 32.0),
+        )
+    } else {
+        Rect::from_min_size(
+            pos2(inner.left() + 8.0, inner.top() + 8.0),
+            vec2(32.0, 32.0),
+        )
+    };
+    let focus_id = crate::vim::id(rw_vim::Scope::Modal, format!("{key_prefix}:{data_index}"));
+    if crate::vim::registering(ui.ctx()) {
+        crate::vim::register(
+            ui.ctx(),
+            rw_vim::FocusNode::new(
+                focus_id.clone(),
+                star,
+                rw_vim::FocusKind::Toggle,
+                rw_i18n::t("tw.favorite", "Favorite"),
+                data_index * 4 + 1,
+            ),
+        );
+    }
+    let focused = !visible
+        && crate::vim::registering(ui.ctx())
+        && crate::vim::is_focused(ui.ctx(), &focus_id);
+    if !(visible || focused) {
+        return false;
+    }
+    let star_tooltip = if favorite {
+        rw_i18n::t("tw.unfavorite", "Unfavorite")
+    } else {
+        rw_i18n::t("tw.favorite", "Favorite")
+    };
+    let star_resp = ui
+        .interact(
+            star,
+            ui.scope_id().with(("favorite", key_prefix, favorite_copy, data_index)),
+            Sense::click(),
+        )
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(star_tooltip);
+    let icon = if favorite {
+        rw_theme::gui_asset!("components/library-item/favorite-active.svg")
+    } else {
+        rw_theme::gui_asset!("components/library-item/favorite-inactive.svg")
+    };
+    frame::image_fit(ui, star, icon);
+    if star_resp.clicked() || crate::vim::activate(ui.ctx(), &focus_id) {
+        if star_resp.clicked() {
+            crate::vim::sync_click(ui.ctx(), &focus_id);
+        }
+        *action = Some(Action::Favorite(data_index));
+        return true;
+    }
+    false
 }
 
 fn paint_sized_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture) {
@@ -1652,9 +1813,23 @@ fn featured_item(
                     Sense::click(),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
+            let link_focus =
+                crate::vim::id(rw_vim::Scope::Modal, format!("library:docs:{data_index}"));
+            if crate::vim::registering(ui.ctx()) {
+                crate::vim::register(
+                    ui.ctx(),
+                    rw_vim::FocusNode::new(
+                        link_focus.clone(),
+                        rect,
+                        rw_vim::FocusKind::Button,
+                        label.to_owned(),
+                        data_index * 4 + 3,
+                    ),
+                );
+            }
             frame::text_left(ui, rect, label, 16.0, muted);
             underline(ui, rect, muted);
-            if resp.clicked() {
+            if resp.clicked() || crate::vim::activate(ui.ctx(), &link_focus) {
                 link_clicked = true;
                 *action = Some(Action::OpenUrl(url.to_string()));
             }
@@ -1681,9 +1856,23 @@ fn featured_item(
                     Sense::click(),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
+            let sample_focus =
+                crate::vim::id(rw_vim::Scope::Modal, format!("library:sample:{data_index}"));
+            if crate::vim::registering(ui.ctx()) {
+                crate::vim::register(
+                    ui.ctx(),
+                    rw_vim::FocusNode::new(
+                        sample_focus.clone(),
+                        rect,
+                        rw_vim::FocusKind::Button,
+                        label.to_owned(),
+                        data_index * 4 + 4,
+                    ),
+                );
+            }
             frame::text_left(ui, rect, label, 16.0, muted);
             underline(ui, rect, muted);
-            if resp.clicked() {
+            if resp.clicked() || crate::vim::activate(ui.ctx(), &sample_focus) {
                 link_clicked = true;
                 *action = Some(Action::OpenUrl(href.clone()));
             }
@@ -1729,7 +1918,23 @@ fn featured_item(
                         Sense::click(),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);
-                if resp.clicked() {
+                let credit_focus = crate::vim::id(
+                    rw_vim::Scope::Modal,
+                    format!("library:credit:{data_index}:{idx}"),
+                );
+                if crate::vim::registering(ui.ctx()) {
+                    crate::vim::register(
+                        ui.ctx(),
+                        rw_vim::FocusNode::new(
+                            credit_focus.clone(),
+                            rect,
+                            rw_vim::FocusKind::Button,
+                            token.text.clone(),
+                            data_index * 4 + 5 + idx,
+                        ),
+                    );
+                }
+                if resp.clicked() || crate::vim::activate(ui.ctx(), &credit_focus) {
                     link_clicked = true;
                     *action = Some(Action::OpenUrl(link.to_string()));
                 }
@@ -1801,42 +2006,17 @@ fn featured_item(
     }
 
     let favorite = is_favorite(lib, item);
-    if favorite || hovered {
-        let star = if rtl {
-            Rect::from_min_size(
-                pos2(inner.right() - 8.0 - 32.0, inner.top() + 8.0),
-                vec2(32.0, 32.0),
-            )
-        } else {
-            Rect::from_min_size(
-                pos2(inner.left() + 8.0, inner.top() + 8.0),
-                vec2(32.0, 32.0),
-            )
-        };
-        let star_tooltip = if favorite {
-            rw_i18n::t("tw.unfavorite", "Unfavorite")
-        } else {
-            rw_i18n::t("tw.favorite", "Favorite")
-        };
-        let star_resp = ui
-            .interact(
-                star,
-                ui.scope_id()
-                    .with(("featured-favorite", favorite_copy, data_index)),
-                Sense::click(),
-            )
-            .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(star_tooltip);
-        let icon = if favorite {
-            rw_theme::gui_asset!("components/library-item/favorite-active.svg")
-        } else {
-            rw_theme::gui_asset!("components/library-item/favorite-inactive.svg")
-        };
-        frame::image_fit(ui, star, icon);
-        if star_resp.clicked() {
-            *action = Some(Action::Favorite(data_index));
-            return hovered;
-        }
+    if favorite_star(
+        ui,
+        inner,
+        data_index,
+        favorite_copy,
+        favorite,
+        favorite || hovered,
+        "library:favorite",
+        action,
+    ) {
+        return hovered;
     }
 
     if !link_clicked && !item.disabled && resp.clicked() {

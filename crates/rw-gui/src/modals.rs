@@ -52,6 +52,46 @@ pub use dialogs::open_about;
 pub use library::variable_prompt_command;
 pub use settings::open_framerate_prompt;
 
+/// Whether the library modal was drawn recently. The Vim adapter uses this to route its keys.
+pub(crate) fn library_is_open(ctx: &egui::Context) -> bool {
+    library::is_open(ctx)
+}
+
+/// Toggle a library card's favorite star from the Vim adapter.
+pub(crate) fn request_library_favorite(ctx: &egui::Context, index: usize) {
+    library::request_favorite(ctx, index);
+}
+
+/// Preview/stop a library sound from the Vim adapter.
+pub(crate) fn request_library_toggle_play(ctx: &egui::Context, index: usize) {
+    library::request_toggle_play(ctx, index);
+}
+
+/// Dismiss the alert that owns the Vim focus ring, if any (`Esc` on an alert).
+pub(crate) fn close_focused_alert(ctx: &egui::Context, vim: &rw_vim::VimState) -> bool {
+    alerts::close_focused(ctx, vim)
+}
+
+/// Close the restore point interval dropdown before its modal (`Esc`).
+pub(crate) fn close_restore_interval_popup(ctx: &egui::Context) -> bool {
+    dialogs::close_interval_popup(ctx)
+}
+
+/// Sound recorder Escape cleanup (stops the cancellable recording).
+pub(crate) fn cancel_sound_recorder(ctx: &egui::Context, app: &mut AppState, rt: &mut dyn Runtime) {
+    sound_recorder::cancel_if_open(ctx, app, rt);
+}
+
+/// Security manager Escape cleanup (answers "deny" so the project is not left waiting).
+pub(crate) fn deny_security_prompt(app: &mut AppState, rt: &mut dyn Runtime, now: f64) {
+    security_manager::deny(app, rt, now);
+}
+
+/// Unknown platform Escape cleanup (answers like the Continue button).
+pub(crate) fn acknowledge_unknown_platform(app: &mut AppState, rt: &mut dyn Runtime, now: f64) {
+    unknown_platform::acknowledge(app, rt, now);
+}
+
 /// モーダルを開く（他クレート向けの入口）。
 pub fn open(state: &mut AppState, kind: ModalKind) {
     state.modals.open(kind);
@@ -96,6 +136,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             | ModalKind::About
             | ModalKind::Username => dialogs::show(ctx, state, rt, theme, kind),
         }
+    }
+
+    // Vim: a freshly opened modal takes the focus ring so `Enter`/`Esc` act on it immediately.
+    if state.modals.any_modal_open() {
+        crate::vim::modals::focus_modal_default(ctx);
     }
 }
 
