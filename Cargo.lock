@@ -3337,6 +3337,7 @@ dependencies = [
  "rw-core",
  "rw-i18n",
  "rw-theme",
+ "rw-vim",
  "serde",
  "serde_json",
  "unicode-normalization",
